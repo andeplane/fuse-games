@@ -1,54 +1,49 @@
 import type { RosterMember } from "fuse-ui";
-import {
-  CAPACITY,
-  TICKS_PER_SECOND,
-  type FuseFrogsPlayerView,
-  type FuseFrogsView,
-} from "../game/index.js";
+import { TUNING, type FuseFrogsView, type Run } from "../game/index.js";
 
 /**
- * What the fuseFrogs screen shows, as a pure function of the view and who this device is. The screen renders from the
- * view (state), never from events: a rollback can change a roll after it was shown, and events are deduplicated by
- * position, so only the view carries the correction.
+ * What the Fuse Frogs screen shows, as a pure function of the view, who this device is, its own predicted run and
+ * the clock taps are stamped with. The screen renders from the view (state), never from events: a rollback can undo a
+ * flip, and only the view carries the correction.
  */
 export interface Viewer {
   /** This device's member id ("solo" alone, "" before the room service admitted it). */
   me: string;
-  /** This device created the room: it starts matches and adds or removes bots. */
+  /** This device created the room: it starts runs and adds or removes bots. */
   host: boolean;
   solo: boolean;
-  /** The shared screen (`?display=1`): it shows the table and never plays. */
+  /** The shared screen (`?display=1`): it shows every board and never plays. */
   display: boolean;
-  /** The room's settings make it one shared screen with phones as controllers. */
+  /** The room's settings make it one shared screen with phones as the boards. */
   shared: boolean;
 }
 
-export interface PlayerRow {
+/** A room holds up to five players. */
+export const CAPACITY = 5;
+/** How long the "+1.5s" flyout stays by the clock after a clear, ms of game time. */
+export const BONUS_SHOW_MS = 1200;
+
+/** One board as the screen draws it: the player's own (predicted) or another's (as the view has it). */
+export interface BoardModel {
   id: string;
   name: string;
-  /** The name as the card shows it: marked when it is this device's seat. */
+  /** The name with this device's seat marked YOU. */
   label: string;
-  score: number;
-  /** One mark per round win needed, filled for each won: "●○". */
-  wins: string;
-  roundWins: number;
-  /** Banked plus this turn's total, toward the target, 0 to 1. */
-  progress: number;
-  current: boolean;
+  slot: number;
   you: boolean;
   bot: boolean;
   away: boolean;
-  winner: boolean;
+  run: Run;
+  remainingMs: number;
+  /** remainingMs as a share of the cap, 0 to 1, for a time bar. */
+  fill: number;
+  swarms: number;
+  warn: boolean;
+  done: boolean;
+  /** The last clear's bonus while its flyout shows. */
+  bonus?: { key: number; ms: number };
 }
-export interface DieModel {
-  value: number;
-  /** Which of the nine pip cells are lit, row by row. */
-  pips: boolean[];
-  bust: boolean;
-  /** Changes with every roll, even two equal rolls in a row: the screen restarts its roll animation on it. */
-  key: string;
-  by: string;
-}
+
 /** One player's line of the final standings. */
 export interface ResultRow {
   id: string;
@@ -56,22 +51,24 @@ export interface ResultRow {
   name: string;
   you: boolean;
   bot: boolean;
-  /** 1 for the winner; equal round wins and points share a place. */
+  /** 1 for the winner; the engine's rank (swarms, then the earlier last clear, then the seat). */
   place: number;
-  roundWins: number;
-  rolls: number;
-  bestTurn: number;
-  busts: number;
+  swarms: number;
+  taps: number;
 }
 export interface ResultModel {
+  solo: boolean;
   title: string;
-  /** Rounds the match took. */
-  rounds: number;
+  /** This device's own swarms (0 for a watcher). */
+  swarms: number;
+  /** A solo run: the best before this one, and whether this run beat it. */
+  best?: number;
+  newBest: boolean;
   /** Best first. */
   rows: ResultRow[];
-  /** The winner's seat, or -1 when they are no longer seated. */
+  /** The winner's seat, or -1 when there is none. */
   winnerSlot: number;
-  /** This device may start the rematch or return to the lobby. */
+  /** This device may start the next run or return to the lobby. */
   host: boolean;
   waiting: string;
 }
@@ -84,90 +81,72 @@ export interface LobbyModel {
   /** The bots this device may remove. */
   removable: string[];
 }
-export interface TableModel {
-  screen: "lobby" | "table";
-  /** A seated phone in a shared-screen room is a controller: big buttons, its own score. */
-  layout: "table" | "controller";
-  /** This device has a seat. */
+export interface FrogsModel {
+  screen: "lobby" | "play";
+  /**
+   * `solo` and `room` play on this device; `controller` is a phone seated in a Shared TV room (its board alone);
+   * `display` is the TV (every board, no input); `watch` is a page in the room without a seat.
+   */
+  layout: "solo" | "room" | "controller" | "display" | "watch";
   seated: boolean;
   /** This device should offer its name to join: not seated, not the shared screen. */
   askName: boolean;
-  round: string;
-  headline: string;
-  detail: string;
-  players: PlayerRow[];
-  you?: PlayerRow;
-  die?: DieModel;
-  turnTotal: number;
-  /** The turn timer, 1 when a turn starts and 0 when it holds by itself; 0 when no turn runs. */
-  timer: number;
-  seconds: number;
-  controls: { visible: boolean; roll: boolean; hold: boolean };
+  /** A run is on (countdown included) and the result is not up: the stage takes the screen. */
+  live: boolean;
+  /** 3, 2, 1 before a room's first board; 0 once boards are open. */
+  countdown: number;
+  /** This device's own board may take a tap now. */
+  canTap: boolean;
+  own?: BoardModel;
+  /** Everyone else, by seat: the small chips in a room. */
+  others: BoardModel[];
+  /** Every player, by seat: the Shared TV's boards. */
+  boards: BoardModel[];
   result?: ResultModel;
   lobby: LobbyModel;
 }
 
-/** Pig has no countdown: teach controls for four simulation seconds when a new round first reaches this page. */
-export function createRoundControlGuide(): (
-  view: FuseFrogsView,
-  matchId?: string,
-) => boolean {
-  let round = 0;
-  let match = "";
-  let openedAtTick = 0;
-  let finished = false;
-  return (view, matchId = "") => {
-    if (view.phase !== "running") {
-      round = 0;
-      return false;
-    }
-    if (view.round !== round || matchId !== match) {
-      round = view.round;
-      match = matchId;
-      openedAtTick = view.tick;
-      finished = false;
-    }
-    if (view.tick - openedAtTick >= 4 * TICKS_PER_SECOND) finished = true;
-    return !finished;
-  };
-}
+const label = (name: string, you: boolean) =>
+  you ? (name === "You" ? "YOU" : `${name} · YOU`) : name;
 
-const PIPS: Record<number, number[]> = {
-  1: [4],
-  2: [2, 6],
-  3: [2, 4, 6],
-  4: [0, 2, 6, 8],
-  5: [0, 2, 4, 6, 8],
-  6: [0, 2, 3, 5, 6, 8],
-};
-/** The lit cells of a 3×3 die face; a blank face for 0. */
-export const pips = (value: number): boolean[] =>
-  Array.from({ length: 9 }, (_, cell) => PIPS[value]?.includes(cell) ?? false);
-
-const possessive = (name: string) =>
-  `${name.toUpperCase()}${name.endsWith("s") ? "'" : "'S"}`;
-
-function row(view: FuseFrogsView, player: FuseFrogsPlayerView, me: string): PlayerRow {
-  const current = view.currentId === player.id,
-    banked = player.score + (current ? view.turnTotal : 0);
+function board(
+  player: FuseFrogsView["players"][number],
+  run: Run,
+  me: string,
+  clockMs: number,
+  startMs: number,
+): BoardModel {
   const you = player.id === me;
+  // Before the start the clock shows what the run starts with, not the countdown on top.
+  const at = Math.max(clockMs, startMs);
+  const remainingMs = run.done ? 0 : Math.max(0, run.deadlineMs - at);
+  const showBonus =
+    run.lastClearMs > 0 &&
+    run.lastBonusMs > 0 &&
+    clockMs >= run.lastClearMs &&
+    clockMs - run.lastClearMs < BONUS_SHOW_MS;
   return {
     id: player.id,
     name: player.name,
-    label: you && player.name !== "You" ? `${player.name} (you)` : player.name,
-    score: player.score,
-    wins: Array.from({ length: view.winsNeeded }, (_, index) =>
-      index < player.roundWins ? "●" : "○",
-    ).join(""),
-    roundWins: player.roundWins,
-    progress: Math.min(1, banked / view.target),
-    current,
+    label: label(player.name, you),
+    slot: player.slot,
     you,
     bot: player.bot,
     away: !player.bot && !player.connected,
-    winner:
-      view.winnerId === player.id ||
-      (view.phase === "between" && view.roundWinnerId === player.id),
+    run,
+    remainingMs,
+    fill: Math.max(0, Math.min(1, remainingMs / TUNING.capMs)),
+    swarms: run.swarms,
+    warn: !run.done && remainingMs > 0 && remainingMs <= TUNING.warnMs,
+    done: run.done,
+    ...(showBonus
+      ? {
+          bonus: {
+            key: run.lastClearMs,
+            ms: run.lastBonusMs,
+          },
+        }
+      : {}),
   };
 }
 
@@ -178,23 +157,20 @@ function lobby(view: FuseFrogsView, viewer: Viewer): LobbyModel {
     members: players.map((player) => ({
       id: player.id,
       slot: player.slot,
-      name:
-        player.id === viewer.me && player.name !== "You"
-          ? `${player.name} (you)`
-          : player.name,
+      name: label(player.name, player.id === viewer.me),
       status: player.bot ? "BOT" : player.connected ? "READY" : "AWAY",
       avatar: player.avatarId,
     })),
-    canStart: host && players.length >= 2,
+    canStart: host && players.length >= 1,
     showStart: host,
     note:
-      players.length >= 2
+      players.length >= 1
         ? host
           ? ""
           : "Waiting for the host to start"
         : viewer.display || !host
           ? "Waiting for players"
-          : "Add a bot or invite a friend: two players start a match",
+          : "Take a seat, add AI or invite friends",
     canAddBot: host && players.length < CAPACITY,
     removable: host
       ? players.filter((player) => player.bot).map((player) => player.id)
@@ -202,115 +178,116 @@ function lobby(view: FuseFrogsView, viewer: Viewer): LobbyModel {
   };
 }
 
-export function presentTable(view: FuseFrogsView, viewer: Viewer): TableModel {
-  const players = view.players.map((player) => row(view, player, viewer.me)),
-    you = players.find((player) => player.you),
-    name = (id: string | undefined) =>
-      view.players.find((player) => player.id === id)?.name ?? "Someone";
-  const seated = you !== undefined && !viewer.display,
-    running = view.phase === "running",
-    yourTurn = running && seated && view.currentId === viewer.me;
-  const roll = view.lastRoll;
-  const die: DieModel | undefined = roll && {
-    value: roll.value,
-    pips: pips(roll.value),
-    bust: roll.value === 1,
-    key: `${view.round}:${roll.n}`,
-    by: name(roll.id),
-  };
-  let headline = "",
-    detail = "";
-  if (view.phase === "lobby") {
-    headline = "WAITING FOR PLAYERS";
-    detail = `First to ${view.target} wins a round. ${view.winsNeeded} round wins take the match.`;
-  } else if (running) {
-    headline = yourTurn
-      ? "YOUR TURN"
-      : view.currentId
-        ? `${possessive(name(view.currentId))} TURN`
-        : "WAITING";
-    if (die?.bust && roll!.id !== view.currentId)
-      detail = `${die.by} rolled a 1: bust!`;
-    else if (view.turnTotal > 0)
-      detail = yourTurn
-        ? `Hold to bank ${view.turnTotal}, or roll on`
-        : `${view.turnTotal} at risk`;
-    else detail = yourTurn ? "Roll the die" : "";
-  } else if (view.phase === "between") {
-    headline = `${name(view.roundWinnerId).toUpperCase()} WINS ROUND ${view.round}`;
-    detail = "Next round starting…";
-  } else {
-    headline = `${name(view.winnerId).toUpperCase()} WINS THE MATCH`;
-    detail = "";
-  }
+const swarmsText = (n: number) => `${n} ${n === 1 ? "SWARM" : "SWARMS"}`;
+
+function result(
+  view: FuseFrogsView,
+  viewer: Viewer,
+  seated: boolean,
+  best: number | undefined,
+): ResultModel {
+  const rows: ResultRow[] = view.players
+    .filter((player) => player.playing)
+    .sort((a, b) => a.rank - b.rank || a.slot - b.slot)
+    .map((player) => ({
+      id: player.id,
+      slot: player.slot,
+      name: player.name,
+      you: player.id === viewer.me,
+      bot: player.bot,
+      place: player.rank,
+      swarms: player.swarms,
+      taps: player.taps,
+    }));
+  const mine = rows.find((row) => row.you);
+  const swarms = seated ? (mine?.swarms ?? 0) : 0;
+  const winner = view.players.find((player) => player.id === view.winnerId);
   const host = viewer.host && !viewer.display;
-  const result: ResultModel | undefined =
-    view.phase === "over"
-      ? {
-          title:
-            view.winnerId === viewer.me && seated
-              ? "YOU WIN!"
-              : `${name(view.winnerId).toUpperCase()} WINS`,
-          rounds: view.round,
-          rows: [...view.players]
-            .sort(
-              (a, b) =>
-                b.roundWins - a.roundWins ||
-                b.score - a.score ||
-                a.slot - b.slot,
-            )
-            .map((player) => ({
-              id: player.id,
-              slot: player.slot,
-              name: player.name,
-              you: player.id === viewer.me,
-              bot: player.bot,
-              place:
-                1 +
-                view.players.filter(
-                  (other) =>
-                    other.roundWins > player.roundWins ||
-                    (other.roundWins === player.roundWins &&
-                      other.score > player.score),
-                ).length,
-              roundWins: player.roundWins,
-              rolls: player.rolls,
-              bestTurn: player.bestTurn,
-              busts: player.busts,
-            })),
-          winnerSlot:
-            view.players.find((player) => player.id === view.winnerId)?.slot ??
-            -1,
-          host,
-          waiting: host ? "" : "Waiting for the host to start a rematch",
-        }
-      : undefined;
+  const solo = viewer.solo;
+  const newBest = solo && swarms > 0 && (best === undefined || swarms > best);
   return {
-    screen: view.phase === "lobby" ? "lobby" : "table",
-    layout: viewer.shared && seated ? "controller" : "table",
+    solo,
+    title: solo
+      ? swarmsText(swarms)
+      : winner?.id === viewer.me && seated
+        ? "YOU WIN!"
+        : winner
+          ? `${winner.name.toUpperCase()} WINS`
+          : "TIME!",
+    swarms,
+    ...(solo && best !== undefined ? { best } : {}),
+    newBest,
+    rows,
+    winnerSlot: winner?.slot ?? -1,
+    host,
+    waiting: host ? "" : "Waiting for the host to start the next run",
+  };
+}
+
+/**
+ * The screen for one frame. `own` is this device's predicted run (a tap shows before the log has it); `clockMs` is the
+ * clock taps are stamped with, so the time left is what the rules will judge the next tap against. `best` is the
+ * solo best as it stood before this run.
+ */
+export function presentFrogs(
+  view: FuseFrogsView,
+  viewer: Viewer,
+  own: Run | undefined,
+  clockMs: number,
+  best?: number,
+): FrogsModel {
+  const running = view.phase === "running",
+    over = view.phase === "over";
+  const playing = running || over;
+  const me = view.players.find((player) => player.id === viewer.me);
+  // A seat taken after the start has no run this match: it watches until the next.
+  const seated =
+    me !== undefined && !viewer.display && (!playing || me.playing);
+  const clock = running ? clockMs : view.nowMs;
+  const ownBoard =
+    seated && playing
+      ? board(me!, own ?? me!, viewer.me, clock, view.startMs)
+      : undefined;
+  const boards = playing
+    ? view.players
+        .filter((player) => player.playing)
+        .sort((a, b) => a.slot - b.slot)
+        .map((player) =>
+          player.id === viewer.me && ownBoard
+            ? ownBoard
+            : board(player, player, viewer.me, view.nowMs, view.startMs),
+        )
+    : [];
+  const countdown =
+    running && clock < view.startMs
+      ? Math.max(1, Math.ceil((view.startMs - clock) / 1000))
+      : 0;
+  return {
+    screen: view.phase === "lobby" ? "lobby" : "play",
+    layout: viewer.display
+      ? "display"
+      : !seated
+        ? "watch"
+        : viewer.solo
+          ? "solo"
+          : viewer.shared
+            ? "controller"
+            : "room",
     seated,
-    askName: !seated && !viewer.display && viewer.me !== "",
-    round:
-      view.phase === "lobby"
-        ? `FIRST TO ${view.target}`
-        : `ROUND ${view.round} · FIRST TO ${view.target}`,
-    headline,
-    detail,
-    players,
-    ...(you ? { you } : {}),
-    ...(die ? { die } : {}),
-    turnTotal: running ? view.turnTotal : 0,
-    timer:
-      running && view.turnTicks > 0
-        ? Math.max(0, Math.min(1, view.timerTicks / view.turnTicks))
-        : 0,
-    seconds: running ? Math.ceil(view.timerTicks / TICKS_PER_SECOND) : 0,
-    controls: {
-      visible: seated,
-      roll: yourTurn,
-      hold: yourTurn && view.turnTotal > 0,
-    },
-    ...(result ? { result } : {}),
+    askName: !me && !viewer.display && viewer.me !== "",
+    live: running,
+    countdown,
+    canTap:
+      running &&
+      seated &&
+      countdown === 0 &&
+      !!ownBoard &&
+      !ownBoard.done &&
+      ownBoard.remainingMs > 0,
+    ...(ownBoard ? { own: ownBoard } : {}),
+    others: boards.filter((entry) => !entry.you),
+    boards,
+    ...(over ? { result: result(view, viewer, seated, best) } : {}),
     lobby: lobby(view, viewer),
   };
 }

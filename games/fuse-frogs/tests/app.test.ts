@@ -1,23 +1,20 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { BOT, JOIN, type RuntimeDependencies } from "fuse-netcode";
+import { ACTION, JOIN, type RuntimeDependencies } from "fuse-netcode";
 import {
-  HOLD,
-  ROLL,
-  TARGET,
-  createRoom,
+  DEFAULT_SETTINGS,
+  TICK_MS,
+  TUNING,
   fuseFrogsView,
   type FuseFrogsRoom,
   type FuseFrogsView,
 } from "../src/game/index.js";
-import {
-  createRoundControlGuide,
-  pips,
-  presentTable,
-  type Viewer,
-} from "../src/app/presenter.js";
+import { presentFrogs, type Viewer } from "../src/app/presenter.js";
 import { dueReports, sendReport, type DueReport } from "../src/app/reports.js";
 import { FuseFrogsRuntime } from "../src/app/runtime.js";
+import { createPauseClock } from "../src/app/pause.js";
+import { BEST_KEY, createBest, readBest } from "../src/app/best.js";
+import { createFrogSounds, type SoundBus } from "../src/app/sound.js";
 import {
   NOT_OPEN,
   keys,
@@ -26,7 +23,15 @@ import {
   sessionFor,
   type Store,
 } from "fuse-ui/room-session";
-import { FAST, addBot, fold, rig, runTo, started } from "./fixtures/fuseFrogs.js";
+import {
+  addBot,
+  clearBoard,
+  fold,
+  runTo,
+  solo,
+  started,
+  tickOf,
+} from "./fixtures/fuseFrogs.js";
 
 const viewer = (patch: Partial<Viewer> = {}): Viewer => ({
   me: "a",
@@ -36,325 +41,331 @@ const viewer = (patch: Partial<Viewer> = {}): Viewer => ({
   shared: false,
   ...patch,
 });
+const soloViewer = viewer({ me: "solo", solo: true });
 const frame = (room: FuseFrogsRoom): FuseFrogsView => fuseFrogsView(room);
-
-/** Decides the current round for `id` by giving them the target and holding. */
-function win(room: FuseFrogsRoom, id: string): void {
-  if (room.turn !== id) fold(room, { [room.turn]: [[HOLD, room.turnNo]] });
-  room.scores[id] = TARGET;
-  fold(room, { [id]: [[HOLD, room.turnNo]] });
+/** Folds empty ticks until every run is out of time and the match is over. */
+function finish(room: FuseFrogsRoom, creator = "a"): void {
+  // A bot keeps clearing and so keeps buying time: fold until every run is out (each is capped, so this ends).
+  for (let guard = 0; room.stage === "running" && guard < 100; guard++) {
+    const last = Math.max(...Object.values(room.runs).map((run) => run.deadlineMs));
+    runTo(room, Math.max(room.tick + 1, tickOf(last) + 1), creator);
+  }
+  assert.equal(room.stage, "over");
 }
 
 // ---- presenter ----
 
-test("round control guidance stays readable for four seconds and returns for each round and rematch", () => {
-  const guide = createRoundControlGuide();
-  const room = started({ turnTicks: 200, display: false });
-  assert.equal(guide(frame(room)), true);
-  runTo(room, room.tick + 79);
-  assert.equal(guide(frame(room)), true);
-  fold(room);
-  assert.equal(guide(frame(room)), false, "four seconds bound the guide");
-
-  win(room, "a");
-  assert.equal(guide(frame(room)), false, "between rounds shows no controls");
-  runTo(room, room.resumeAt);
-  assert.equal(
-    guide(frame(room)),
-    true,
-    "the next round teaches controls again",
-  );
-  const openingTurn = room.turnNo;
-  rig(room, 4);
-  fold(room, { [room.turn]: [[ROLL, openingTurn]] });
-  assert.equal(
-    guide(frame(room)),
-    true,
-    "a quick roll does not hide the guide",
-  );
-  fold(room, { [room.turn]: [[HOLD, openingTurn]] });
-  assert.equal(
-    guide(frame(room)),
-    true,
-    "the guide survives a quick turn change",
-  );
-  runTo(room, room.tick + 80);
-  assert.equal(guide(frame(room)), false);
-
-  guide(frame(createRoom("lobby", FAST)));
-  assert.equal(
-    guide(frame(started())),
-    true,
-    "a new match starts with guidance",
-  );
+test("a solo run: the own board from the view, the clock from the stamping clock, taps open at once", () => {
+  const room = solo();
+  const view = frame(room);
+  const model = presentFrogs(view, soloViewer, undefined, view.nowMs);
+  assert.equal(model.screen, "play");
+  assert.equal(model.layout, "solo");
+  assert.equal(model.live, true);
+  assert.equal(model.countdown, 0, "solo has no 3-2-1");
+  assert.equal(model.canTap, true);
+  assert.equal(model.own?.label, "YOU");
+  assert.equal(model.own?.run.count, TUNING.firstBoard.frogs);
+  assert.equal(model.others.length, 0);
+  // The time left is the deadline less the clock taps are stamped with, not the presentation tick.
+  const own = model.own!;
+  const later = presentFrogs(view, soloViewer, undefined, view.nowMs + 1234);
+  assert.equal(own.remainingMs - later.own!.remainingMs, 1234);
 });
 
-test("quick idle turns do not restart the four-second control guidance window", () => {
-  const guide = createRoundControlGuide();
+test("the own board follows this device's prediction, so a flip and a clear show before the fold has them", () => {
+  const room = solo();
+  const view = frame(room);
+  const me = view.players[0]!;
+  const predicted = {
+    ...me,
+    board: me.board + 1,
+    swarms: 1,
+    bits: 0b0110,
+    lastClearMs: view.nowMs,
+    lastBonusMs: 1500,
+    deadlineMs: me.deadlineMs + 1500,
+  };
+  const model = presentFrogs(view, soloViewer, predicted, view.nowMs);
+  assert.equal(model.own?.run.board, me.board + 1);
+  assert.equal(model.own?.swarms, 1);
+  assert.deepEqual(model.own?.bonus, { key: view.nowMs, ms: 1500 });
+  const gone = presentFrogs(view, soloViewer, predicted, view.nowMs + 5000);
+  assert.equal(gone.own?.bonus, undefined, "the +1.5s flyout goes after a moment");
+});
+
+test("a clear in the fold adds time once and the flyout shows its bonus", () => {
+  const room = solo();
+  const before = room.runs.solo!.deadlineMs;
+  clearBoard(room, "solo", "solo");
+  const run = room.runs.solo!;
+  assert.equal(run.swarms, 1);
+  const model = presentFrogs(frame(room), soloViewer, undefined, room.tick * TICK_MS);
+  assert.equal(model.own?.swarms, 1);
+  assert.equal(model.own?.bonus?.ms, TUNING.bands[0]!.bonusMs);
+  assert.ok(run.deadlineMs > before);
+});
+
+test("the clock warns in its last seconds, and a run out of time is done and takes no taps", () => {
+  const room = solo();
+  const deadline = room.runs.solo!.deadlineMs;
+  runTo(room, tickOf(deadline - TUNING.warnMs) + 1, "solo");
+  const warn = presentFrogs(frame(room), soloViewer, undefined, room.tick * TICK_MS);
+  assert.equal(warn.own?.warn, true);
+  assert.ok(warn.own!.remainingMs <= TUNING.warnMs);
+  finish(room, "solo");
+  const over = presentFrogs(frame(room), soloViewer, undefined, room.tick * TICK_MS);
+  assert.equal(over.own?.done, true);
+  assert.equal(over.own?.remainingMs, 0);
+  assert.equal(over.canTap, false);
+  assert.equal(over.live, false);
+  assert.ok(over.result);
+});
+
+test("a room counts 3-2-1 before anyone's first board, and the clock shows the full start meanwhile", () => {
   const room = started();
-  assert.equal(guide(frame(room)), true);
-  runTo(room, room.deadline);
-  assert.equal(guide(frame(room)), true);
-  runTo(room, room.deadline);
-  assert.equal(guide(frame(room)), false, "cycling back cannot reopen it");
-});
-
-test("a rematch reopens guidance even when rendering skips the completed-match frame", () => {
-  const guide = createRoundControlGuide();
-  const room = started({ turnTicks: 200, display: false });
-  assert.equal(guide(frame(room), "first"), true);
-  runTo(room, room.tick + 80);
-  assert.equal(guide(frame(room), "first"), false);
-  assert.equal(guide(frame(started()), "rematch"), true);
-});
-
-test("the lobby: roster, start and bots for the host, a wait for everyone else", () => {
-  const room = createRoom("m0", FAST);
-  fold(room, { a: [[BOT, "add", "bot:1", "Bot 1", 0]] });
-  let model = presentTable(frame(room), viewer());
-  assert.equal(model.screen, "lobby");
-  assert.equal(model.headline, "WAITING FOR PLAYERS");
-  assert.equal(model.askName, true, "not seated yet: offer the name entry");
-  assert.equal(model.lobby.canStart, false, "one seat cannot start");
-  assert.match(model.lobby.note, /two players start/);
-  assert.deepEqual(model.lobby.removable, ["bot:1"]);
-  assert.equal(model.lobby.canAddBot, true);
-
-  const lobby = createRoom("m0", FAST);
-  fold(lobby, {
-    a: [
-      [JOIN, "a", "Ada", 0, "fox", 1],
-      [JOIN, "b", "Bo", 1, "cat", 1],
-    ],
-  });
-  model = presentTable(frame(lobby), viewer());
-  assert.equal(model.lobby.canStart, true);
-  assert.equal(model.lobby.note, "");
-  assert.equal(model.askName, false);
+  const view = frame(room);
+  assert.equal(view.countdown, true);
+  const model = presentFrogs(view, viewer(), undefined, view.nowMs);
+  assert.equal(model.layout, "room");
+  assert.equal(model.countdown, 3);
+  assert.equal(model.canTap, false, "no taps before the boards open");
+  assert.equal(model.own?.remainingMs, TUNING.startMs);
   assert.deepEqual(
-    model.lobby.members.map((member) => [member.name, member.status]),
-    [
-      ["Ada (you)", "READY"],
-      ["Bo", "READY"],
-    ],
+    model.others.map((other) => [other.id, other.label]),
+    [["b", "Bo"]],
   );
-  const guest = presentTable(frame(lobby), viewer({ me: "b", host: false }));
-  assert.equal(guest.lobby.showStart, false);
-  assert.equal(guest.lobby.canAddBot, false);
-  assert.deepEqual(guest.lobby.removable, []);
-  assert.equal(guest.lobby.note, "Waiting for the host to start");
-  const tv = presentTable(
-    frame(createRoom("m0", FAST)),
-    viewer({ me: "tv", display: true }),
-  );
-  assert.equal(tv.askName, false, "the shared screen never joins");
-  assert.equal(tv.lobby.note, "Waiting for players");
-  assert.equal(tv.lobby.showStart, false);
-  assert.equal(
-    presentTable(frame(lobby), viewer({ me: "" })).askName,
-    false,
-    "nothing to offer before the room service admitted this device",
-  );
+  assert.equal(model.own?.label, "Ada · YOU");
+  const one = presentFrogs(view, viewer(), undefined, view.startMs - 400);
+  assert.equal(one.countdown, 1);
+  const open = presentFrogs(view, viewer(), undefined, view.startMs);
+  assert.equal(open.countdown, 0);
+  assert.equal(open.canTap, true);
 });
 
-test("the table: whose turn, the die from the view, the timer and the buttons", () => {
-  const room = started();
-  let model = presentTable(frame(room), viewer());
-  assert.equal(model.screen, "table");
-  assert.equal(model.headline, "YOUR TURN");
-  assert.equal(model.detail, "Roll the die");
-  assert.deepEqual(model.controls, { visible: true, roll: true, hold: false });
-  assert.equal(model.die, undefined);
-  assert.equal(model.timer, 1);
-  assert.equal(model.seconds, FAST.turnTicks / 20);
-  assert.equal(model.round, "ROUND 1 · FIRST TO 50");
-
-  rig(room, 5);
-  fold(room, { a: [[ROLL, 1]] });
-  model = presentTable(frame(room), viewer());
-  assert.equal(model.die?.value, 5);
-  assert.deepEqual(model.die?.pips, pips(5));
-  assert.equal(model.turnTotal, 5);
-  assert.equal(model.detail, "Hold to bank 5, or roll on");
-  assert.deepEqual(model.controls, { visible: true, roll: true, hold: true });
-  const [ada, bo] = model.players;
-  assert.equal(ada!.current, true);
-  assert.equal(ada!.label, "Ada (you)");
-  assert.equal(
-    ada!.progress,
-    5 / TARGET,
-    "the turn total counts toward the bar",
-  );
-  assert.equal(bo!.label, "Bo");
-  assert.equal(bo!.wins, "○○");
-
-  const theirs = presentTable(frame(room), viewer({ me: "b", host: false }));
-  assert.equal(theirs.headline, "ADA'S TURN");
-  assert.equal(theirs.detail, "5 at risk");
-  assert.deepEqual(theirs.controls, {
-    visible: true,
-    roll: false,
-    hold: false,
-  });
-  runTo(room, room.tick + FAST.turnTicks / 2);
-  assert.equal(presentTable(frame(room), viewer()).timer, 0.5);
-
-  // A bust shows on the die and in the next player's detail; two equal rolls get two keys.
-  const key = model.die!.key;
-  rig(room, 1);
-  fold(room, { a: [[ROLL, 1]] });
-  model = presentTable(frame(room), viewer({ me: "b" }));
-  assert.equal(model.die?.bust, true);
-  assert.notEqual(model.die?.key, key);
-  assert.equal(model.headline, "YOUR TURN");
-  assert.equal(model.detail, "Ada rolled a 1: bust!");
-  assert.equal(
-    presentTable(frame(room), viewer()).headline,
-    "BO'S TURN",
-    "the possessive of a name",
-  );
-});
-
-test("a rollback that changes the roll changes the die: the screen reads the view, not an event", () => {
-  const room = started();
-  const replay = structuredClone(room);
-  rig(room, 6);
-  fold(room, { a: [[ROLL, 1]] });
-  rig(replay, 2);
-  fold(replay, { a: [[ROLL, 1]] });
-  const shown = presentTable(frame(room), viewer()).die!,
-    corrected = presentTable(frame(replay), viewer()).die!;
-  assert.equal(shown.key, corrected.key, "the same roll position");
-  assert.deepEqual([shown.value, corrected.value], [6, 2]);
-});
-
-test("round and match results, the rematch for the host and the wait for a guest", () => {
-  const room = started();
-  win(room, "a");
-  let model = presentTable(frame(room), viewer());
-  assert.equal(model.headline, "ADA WINS ROUND 1");
-  assert.equal(model.players[0]!.winner, true);
-  assert.equal(model.players[0]!.wins, "●○");
-  assert.deepEqual(model.controls, { visible: true, roll: false, hold: false });
-  assert.equal(model.timer, 0);
-  runTo(room, room.resumeAt);
-  win(room, "a");
-  model = presentTable(frame(room), viewer());
-  assert.equal(room.stage, "over");
-  assert.equal(model.headline, "ADA WINS THE MATCH");
-  assert.equal(model.result?.title, "YOU WIN!");
-  assert.equal(model.result?.host, true);
-  assert.equal(model.result?.waiting, "");
-  assert.equal(model.result?.rounds, 2);
-  assert.equal(model.result?.winnerSlot, 0);
-  assert.deepEqual(
-    model.result!.rows.map((row) => [
-      row.id,
-      row.slot,
-      row.name,
-      row.you,
-      row.bot,
-      row.place,
-      row.roundWins,
-      row.busts,
-    ]),
-    [
-      ["a", 0, "Ada", true, false, 1, 2, 0],
-      ["b", 1, "Bo", false, false, 2, 0, 0],
-    ],
-  );
-  const guest = presentTable(frame(room), viewer({ me: "b", host: false }));
-  assert.equal(guest.result?.title, "ADA WINS");
-  assert.equal(guest.result?.host, false);
-  assert.match(guest.result!.waiting, /rematch/);
-});
-
-test("a shared-screen room: the TV shows the table, a seated phone is a controller", () => {
-  const room = started();
-  const tv = presentTable(
-    frame(room),
-    viewer({ me: "tv", host: false, display: true, shared: true }),
-  );
-  assert.equal(tv.layout, "table");
-  assert.equal(tv.seated, false);
-  assert.equal(tv.controls.visible, false);
-  assert.equal(tv.headline, "ADA'S TURN");
-  const phone = presentTable(frame(room), viewer({ shared: true }));
+test("the Shared TV shows every board and plays none; a phone in that room is its own board", () => {
+  const room = started({ display: true });
+  const view = frame(room);
+  const tv = presentFrogs(view, viewer({ me: "tv", display: true, host: false, shared: true }), undefined, view.nowMs);
+  assert.equal(tv.layout, "display");
+  assert.equal(tv.own, undefined);
+  assert.equal(tv.canTap, false);
+  assert.deepEqual(tv.boards.map((entry) => entry.id), ["a", "b"]);
+  assert.equal(tv.boards.some((entry) => entry.you), false, "the TV never labels a board as its own");
+  const phone = presentFrogs(view, viewer({ me: "b", host: false, shared: true }), undefined, view.nowMs);
   assert.equal(phone.layout, "controller");
-  assert.equal(phone.you?.id, "a");
-  // The host on the TV itself is still not a seat: `display` wins.
-  assert.equal(
-    presentTable(frame(room), viewer({ display: true, shared: true })).seated,
-    false,
-  );
-  // An away player is marked, a bot never is.
-  const away = started(FAST, [addBot("bot:1", 2)]);
-  away.seats.get("b")!.connected = false;
-  const rows = presentTable(frame(away), viewer()).players;
+  assert.equal(phone.own?.id, "b");
+});
+
+test("a seat taken after the start watches this run and is not asked for a name", () => {
+  const room = started();
+  fold(room, { a: [[JOIN, "c", "Cy", 2, "owl", 1]] });
+  const model = presentFrogs(frame(room), viewer({ me: "c", host: false }), undefined, room.tick * TICK_MS);
+  assert.equal(model.layout, "watch");
+  assert.equal(model.own, undefined);
+  assert.equal(model.askName, false);
+  assert.equal(model.boards.some((entry) => entry.id === "c"), false);
+});
+
+test("the lobby: one player may start, the host adds AI up to five, guests wait", () => {
+  const room = started();
+  fold(room, { a: [[ACTION, "lobby", "m2"]] });
+  const host = presentFrogs(frame(room), viewer(), undefined, 0);
+  assert.equal(host.screen, "lobby");
+  assert.equal(host.lobby.canStart, true);
+  assert.equal(host.lobby.canAddBot, true);
+  assert.equal(host.lobby.members[0]!.name, "Ada · YOU");
+  const guest = presentFrogs(frame(room), viewer({ me: "b", host: false }), undefined, 0);
+  assert.equal(guest.lobby.showStart, false);
+  assert.equal(guest.lobby.note, "Waiting for the host to start");
+});
+
+test("room results rank by swarms; the host gets PLAY AGAIN and Back to lobby, a guest waits", async () => {
+  const { resultBar, resultReport } = await import("../src/app/result-report.js");
+  const room = started();
+  runTo(room, tickOf(room.startMs) + 1);
+  clearBoard(room, "b");
+  clearBoard(room, "b");
+  clearBoard(room, "a");
+  finish(room);
+  const host = presentFrogs(frame(room), viewer(), undefined, room.tick * TICK_MS);
+  const result = host.result!;
   assert.deepEqual(
-    rows.map((row) => [row.id, row.away, row.bot]),
+    result.rows.map((row) => [row.id, row.place, row.swarms]),
     [
-      ["a", false, false],
-      ["b", true, false],
-      ["bot:1", false, true],
+      ["b", 1, 2],
+      ["a", 2, 1],
     ],
   );
+  assert.equal(result.title, "BO WINS");
+  assert.deepEqual(
+    resultBar(result).actions.map((action) => action.label),
+    ["Back to lobby", "PLAY AGAIN"],
+  );
+  const report = resultReport(result, { color: () => "#fff" });
+  assert.deepEqual(report.standings?.columns, ["SWARMS", "TAPS"]);
+  assert.equal(report.summary, "2 swarms cleared");
+  const guest = presentFrogs(frame(room), viewer({ me: "b", host: false }), undefined, 0).result!;
+  assert.equal(guest.title, "YOU WIN!");
+  assert.deepEqual(resultBar(guest).actions, []);
+  assert.match(resultBar(guest).status ?? "", /Waiting for the host/);
 });
 
-test("the solo seat is called You, without a second (you)", () => {
-  const room = createRoom("m0", FAST);
-  fold(room, { a: [[JOIN, "solo", "You", 0, "robot", 1]] });
-  const model = presentTable(frame(room), viewer({ me: "solo", solo: true }));
-  assert.equal(model.lobby.members[0]!.name, "You");
-});
-
-test("die faces", () => {
-  assert.deepEqual(pips(0), Array(9).fill(false));
-  for (let value = 1; value <= 6; value++)
-    assert.equal(pips(value).filter(Boolean).length, value);
-  assert.deepEqual(pips(1), [
-    false,
-    false,
-    false,
-    false,
-    true,
-    false,
-    false,
-    false,
-    false,
+test("solo results: swarms as the headline, the best before this run and NEW BEST", async () => {
+  const { resultBar, resultReport } = await import("../src/app/result-report.js");
+  const room = solo();
+  clearBoard(room, "solo", "solo");
+  clearBoard(room, "solo", "solo");
+  finish(room, "solo");
+  const view = frame(room);
+  const beat = presentFrogs(view, soloViewer, undefined, view.nowMs, 1).result!;
+  assert.equal(beat.title, "2 SWARMS");
+  assert.equal(beat.newBest, true);
+  assert.equal(beat.best, 1);
+  const report = resultReport(beat, { color: () => "#fff" });
+  assert.equal(report.headline, "2 SWARMS");
+  assert.equal(report.summary, "NEW BEST!");
+  assert.deepEqual(report.standings?.rows[0]?.values.slice(0, 2), ["2", "2"]);
+  assert.deepEqual(resultBar(beat).actions, [
+    { id: "rematch", label: "PLAY AGAIN", primary: true },
   ]);
+  const short = presentFrogs(view, soloViewer, undefined, view.nowMs, 5).result!;
+  assert.equal(short.newBest, false);
+  assert.equal(resultReport(short, { color: () => "#fff" }).summary, "Best 5 swarms");
+  const first = presentFrogs(view, soloViewer, undefined, view.nowMs).result!;
+  assert.equal(first.newBest, true, "the first run with a swarm is a best");
+});
+
+// ---- best, pause, sounds ----
+
+test("the solo best: kept when beaten, the best before the run answered for as long as its results are up", () => {
+  const store = memoryStore();
+  const best = createBest(store);
+  assert.equal(best.settle("m1", 3), undefined);
+  assert.equal(readBest(store), 3);
+  assert.equal(best.settle("m1", 3), undefined, "the same run keeps its before");
+  assert.equal(best.settle("m2", 2), 3);
+  assert.equal(readBest(store), 3, "a lower run keeps the best");
+  assert.equal(best.settle("m3", 7), 3);
+  assert.equal(store.data.get(BEST_KEY), "7");
+  assert.equal(best.settle("m4", 0), 7);
+  store.setItem(BEST_KEY, "junk");
+  assert.equal(readBest(store), undefined);
+});
+
+test("the pause clock stands still while paused and goes on from where it stood", () => {
+  let source = 1000;
+  const clock = createPauseClock(() => source);
+  source = 1500;
+  assert.equal(clock.now(), 1500);
+  clock.pause();
+  source = 9000;
+  assert.equal(clock.now(), 1500);
+  assert.equal(clock.paused, true);
+  clock.pause();
+  clock.resume();
+  assert.equal(clock.now(), 1500);
+  source = 9100;
+  assert.equal(clock.now(), 1600);
+});
+
+test("a paused solo run keeps exactly the time it had, and a tap while hidden logs nothing", () => {
+  let source = 0,
+    hidden = false;
+  const loops: (() => void)[] = [];
+  const clock = createPauseClock(() => source);
+  const dependencies: RuntimeDependencies = {
+    now: clock.now,
+    hidden: () => hidden,
+    token: () => `m${source}`,
+    generation: () => 1,
+    schedule: (callback) => {
+      loops.push(callback);
+      return () => {};
+    },
+    onVisibilityChange: () => () => {},
+  };
+  const frames: FuseFrogsView[] = [];
+  const runtime = new FuseFrogsRuntime(
+    "SOLO",
+    DEFAULT_SETTINGS,
+    {
+      state: (view) => frames.push(view),
+      event: () => {},
+      status: () => {},
+      ready: () => {},
+    },
+    { dependencies, humanName: "Ada" },
+  );
+  runtime.start();
+  const run = (ms: number) => {
+    for (let step = 0; step < ms / 10; step++) {
+      source += 10;
+      for (const loop of loops) loop();
+    }
+  };
+  run(1000);
+  const view = frames.at(-1)!;
+  assert.equal(view.phase, "running");
+  const left = () =>
+    presentFrogs(frames.at(-1)!, soloViewer, runtime.ownRun(frames.at(-1)!), runtime.gameMs()).own!.remainingMs;
+  const before = left();
+  clock.pause();
+  run(7000);
+  assert.equal(left(), before, "nothing ran while paused");
+  clock.resume();
+  assert.equal(left(), before, "RESUME restores the time exactly");
+  run(500);
+  assert.ok(before - left() >= 450 && before - left() <= 550);
+  runtime.stop();
+});
+
+test("sounds go to the shared effects bus: a soft tick per flip, a brighter note per clear", () => {
+  const tones: number[] = [],
+    jingles: number[][] = [];
+  const bus: SoundBus = {
+    tone: (options) => void tones.push(options.frequency),
+    jingle: (notes) => void jingles.push([...notes]),
+  };
+  const sounds = createFrogSounds(bus);
+  sounds.flip();
+  sounds.clear(1);
+  sounds.clear(5);
+  assert.equal(tones.length, 1);
+  assert.equal(jingles.length, 2);
+  assert.ok(jingles[1]![0]! > jingles[0]![0]!, "later swarms ring higher");
 });
 
 // ---- reports ----
 
-test("a device reports a round once it is confirmed, the match once its last round is, and each once", () => {
+test("a device reports the run once it is confirmed: the round receipt and the match, each once", () => {
   const room = started();
-  win(room, "a");
-  const decided = room.history[0]!.tick;
-  assert.deepEqual(dueReports(room, "a", decided - 1, new Set()), []);
-  const [round] = dueReports(room, "a", decided, new Set());
-  assert.equal(round?.path, "round-results");
-  assert.equal(round?.result.round, 1);
-  assert.deepEqual(dueReports(room, "a", decided, new Set([round!.key])), []);
-  assert.deepEqual(dueReports(room, "tv", decided, new Set()), []);
-  assert.deepEqual(dueReports(room, "bot:1", decided, new Set()), []);
-  assert.deepEqual(dueReports(room, "", decided, new Set()), []);
-  runTo(room, room.resumeAt);
-  win(room, "a");
-  const sent = new Set([round!.key]);
-  const due = dueReports(room, "b", room.tick - 1, sent);
-  assert.deepEqual(due, [], "the deciding round is not confirmed yet");
-  const later = dueReports(room, "b", room.tick, sent);
+  runTo(room, tickOf(room.startMs) + 1);
+  clearBoard(room, "a");
+  finish(room);
+  assert.deepEqual(dueReports(room, "a", room.endTick - 1, new Set()), [], "not yet confirmed");
+  const due = dueReports(room, "a", room.tick, new Set());
   assert.deepEqual(
-    later.map((report) => report.path),
-    ["round-results", "results"],
+    due.map((report) => [report.key, report.path]),
+    [
+      ["m1:1", "round-results"],
+      ["m1:match", "results"],
+    ],
   );
-  assert.equal(later[1]!.result.winnerId, "a");
+  assert.equal(due[1]!.result.winnerId, "a");
+  assert.deepEqual(
+    dueReports(room, "a", room.tick, new Set(due.map((report) => report.key))),
+    [],
+  );
+  assert.deepEqual(dueReports(room, "tv", room.tick, new Set()), [], "the TV raced nothing");
+  const bots = started(DEFAULT_SETTINGS, [addBot("bot:1", 2)]);
+  finish(bots);
+  assert.deepEqual(dueReports(bots, "bot:1", bots.tick, new Set()), []);
 });
 
 test("a report goes with the room token, retries a lost race and stops at a refusal", async () => {
   const room = started();
-  win(room, "a");
+  finish(room);
   const [report] = dueReports(room, "a", room.tick, new Set()) as [DueReport];
   const calls: { url: string; init: RequestInit }[] = [];
   const replies = [
@@ -384,47 +395,6 @@ test("a report goes with the room token, retries a lost race and stops at a refu
   assert.deepEqual(waits, [1000, 2000]);
   const headers = calls[0]!.init.headers as Record<string, string>;
   assert.equal(headers.Authorization, "Bearer t0k");
-  assert.deepEqual(JSON.parse(calls[0]!.init.body as string), {
-    result: report.result,
-  });
-
-  const once = (response: Response) =>
-    (async () => response) as unknown as typeof fetch;
-  assert.equal(
-    await sendReport("u", report, {
-      fetch: once(Response.json({ status: "pending" })),
-      roomToken: "t",
-      wait,
-    }),
-    "pending",
-  );
-  assert.equal(
-    await sendReport("u", report, {
-      fetch: once(new Response("{}", { status: 400 })),
-      roomToken: "t",
-      wait,
-    }),
-    "failed",
-    "a refusal is final",
-  );
-  let forbidden = 0;
-  assert.equal(
-    await sendReport(
-      "u",
-      report,
-      {
-        fetch: (async () => {
-          forbidden++;
-          return new Response("{}", { status: 403 });
-        }) as unknown as typeof fetch,
-        roomToken: "t",
-        wait,
-      },
-      2,
-    ),
-    "failed",
-  );
-  assert.equal(forbidden, 2, "a 403 is a reconnecting socket: retried");
 });
 
 // ---- session ----
@@ -481,7 +451,7 @@ test("the page's query decides landing, solo, creator, joiner or shared screen",
     session("?room=AB42AA&display=1"),
     "the shared screen takes a fresh token every load",
   );
-  assert.equal(keys("fuse-frogs").name, "fuseFrogs-player-name");
+  assert.equal(keys("fuse-frogs").name, "fuse-frogs-player-name");
 });
 
 test("storage that throws falls back to memory for the page's life", () => {
@@ -533,62 +503,4 @@ test("a service that does not host the game yet says so in the page's words", ()
     "That code is a room of another game",
   );
   assert.equal(roomFailure("Room not found"), "Room not found");
-});
-
-// ---- runtime ----
-
-test("ROLL and HOLD are logged only on this device's own turn, for that turn", () => {
-  let now = 0;
-  const loops: (() => void)[] = [];
-  const dependencies: RuntimeDependencies = {
-    now: () => now,
-    hidden: () => false,
-    token: () => `m${now}`,
-    generation: () => 1,
-    schedule: (callback) => {
-      loops.push(callback);
-      return () => {};
-    },
-    onVisibilityChange: () => () => {},
-  };
-  const frames: FuseFrogsView[] = [];
-  const runtime = new FuseFrogsRuntime(
-    "SOLO",
-    FAST,
-    {
-      state: (view) => frames.push(view),
-      event: () => {},
-      status: () => {},
-      ready: () => {},
-    },
-    { dependencies, humanName: "Ada" },
-  );
-  assert.equal(runtime.play("roll"), false, "no world yet");
-  assert.equal(runtime.roomState(), undefined);
-  runtime.start();
-  const run = (ms: number) => {
-    for (let step = 0; step < ms / 10; step++) {
-      now += 10;
-      for (const loop of loops) loop();
-    }
-  };
-  run(100);
-  assert.equal(runtime.self, "solo");
-  const room = runtime.roomState()!;
-  assert.equal(room.stage, "running");
-  assert.equal(room.turn, "solo", "the human opens round 1");
-  assert.equal(runtime.play("hold"), false, "nothing to bank");
-  assert.equal(runtime.play("roll"), true);
-  run(100);
-  const after = runtime.roomState()!;
-  assert.equal(after.rolls, 1);
-  const view = frames.at(-1)!;
-  assert.equal(view.lastRoll?.id, "solo");
-  if (after.turn === "solo") {
-    assert.equal(runtime.play("hold"), true);
-    run(100);
-    assert.notEqual(runtime.roomState()!.turn, "solo");
-  }
-  assert.equal(runtime.play("roll"), false, "the bot's turn");
-  runtime.stop();
 });

@@ -1,6 +1,7 @@
 {
   "name": "Fuse Frogs",
-  "tagline": "A new Fuse game.",
+  "tagline": "Tap frogs until they all glow the same colour. Each swarm buys you more time.",
   "mark": "FF",
-  "accent": "#16e7ff"
+  "accent": "#ffb43c",
+  "releaseDate": "2026-11-30"
 }

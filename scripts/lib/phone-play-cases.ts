@@ -77,6 +77,11 @@ const SURFACES: Record<string, PlaySurface> = {
     field: ".online-app canvas.online-arena",
     controls: ".online-controls button",
   },
+  "fuse-frogs": {
+    field: '.frogs-room[data-phase="running"] .ffr-board-canvas',
+    // The frogs are the controls: the board itself takes every tap.
+    controls: ".frogs-board-host .ffr-board",
+  },
   "fuse-surge": {
     field: '.fs-room[data-phase="play"] canvas.fs-layer-world',
     controls: ".fs-touch button, .fs-touch [role=button]",

@@ -8,11 +8,20 @@ import {
   startGameAnalytics,
   createPlayMetrics,
 } from "fuse-ui/play-metrics";
+import {
+  bindAudioInput,
+  browserAudioDependencies,
+  createAudioControl,
+  createGameAudio,
+} from "fuse-ui/game-audio";
+import "fuse-ui/game-audio.css";
+import { safeStorage } from "fuse-ui/safe-storage";
 import "@fontsource/press-start-2p/latin.css";
 import "fuse-ui/tokens.css";
 import "fuse-ui/components.css";
 import "fuse-ui/portal.css";
 import "fuse-ui/results.css";
+import "../render/render.css";
 import "./fuseFrogs.css";
 import QRCode from "qrcode";
 import {
@@ -22,11 +31,10 @@ import {
   installRoomLifecycle,
   validRoomCode,
 } from "fuse-network-fe";
-import { MAX_PACKET_BYTES, uuid } from "fuse-netcode";
+import { MAX_PACKET_BYTES, browserDependencies, uuid } from "fuse-netcode";
 import {
   button,
   createAppPortal,
-  createControllerRow,
   createGameMenu,
   createInviteCard,
   createLandingCard,
@@ -40,23 +48,33 @@ import {
   createRoundControls,
   createPlayScreen,
   el,
+  type HowToPlayOptions,
 } from "fuse-ui";
 import {
   DEFAULT_SETTINGS,
+  TUNING,
   fuseFrogsGame,
   seatName,
   type FuseFrogsSettings,
+  type FuseFrogsView,
+  type Run,
 } from "../game/index.js";
+import { createBoardView } from "../render/board.js";
+import { createHud } from "../render/hud.js";
+import { layoutBoard } from "../render/layout.js";
 import {
-  createRoundControlGuide,
-  presentTable,
-  type TableModel,
+  presentFrogs,
+  type BoardModel,
+  type FrogsModel,
   type Viewer,
 } from "./presenter.js";
 import { createReceiptReporter } from "fuse-ui/receipt-reporting";
 import { dueReports } from "./reports.js";
 import { resultBar, resultReport } from "./result-report.js";
 import { FuseFrogsRuntime, type FuseFrogsCallbacks } from "./runtime.js";
+import { createPauseClock } from "./pause.js";
+import { createBest, readBest } from "./best.js";
+import { createFrogSounds } from "./sound.js";
 import {
   NOT_OPEN,
   keys,
@@ -66,11 +84,12 @@ import {
 } from "fuse-ui/room-session";
 
 /**
- * The fuseFrogs page's glue: it reads the query, builds the screens from fuse-ui components, wires the runtime to the
- * transport the way Fuse Riders does, and hands every frame to `presentTable`. The decisions live in the presenter,
- * the reports and the session modules, which are unit-tested; this file only puts their answers on the page.
+ * The Fuse Frogs page's glue: it reads the query, builds the screens from fuse-ui components, wires the runtime to the
+ * transport, and every animation frame draws the boards from the view plus this device's predicted run. The decisions
+ * live in the presenter, the reports and the session modules, which are unit-tested; this file puts them on the page.
  */
 const GAME = fuseFrogsGame.id;
+const query = new URLSearchParams(location.search);
 const analytics = startGameAnalytics(GAME);
 const reportPlay = createPlayMetrics(analytics.track, () => performance.now());
 const endpoints = createEndpoints(
@@ -92,24 +111,56 @@ const social = createGameSocial({
 const store = safeStore(() => localStorage);
 const names = keys(GAME);
 const secret = () => uuid().replaceAll("-", "") + uuid().replaceAll("-", "");
-const COLORS = ["#16e7ff", "#ff2e9d", "#b6ff4d", "#ffe46b", "#a78bfa"];
+/** Seat colours, as the lobby and the results show them. */
+const COLORS = ["#ffb43c", "#16e7ff", "#ff2e9d", "#b6ff4d", "#a78bfa"];
 const app = document.querySelector<HTMLElement>("#app")!;
+/** One sound bus for the page: the header's mute and the shared volumes apply, `?mute` keeps a preview silent. */
+const audio = createGameAudio(
+  browserAudioDependencies(safeStorage(() => localStorage)),
+  { forceMute: query.has("mute") },
+);
+bindAudioInput(audio, document, window);
+const audioControl = createAudioControl(document, audio);
+const sounds = createFrogSounds(audio);
+const motionQuery = window.matchMedia?.("(prefers-reduced-motion: reduce)");
+const reducedMotion = () => motionQuery?.matches ?? false;
+const coarse = () => window.matchMedia?.("(pointer: coarse)").matches ?? false;
+
+const TAGLINE =
+  "Tap frogs until they all glow the same colour. Each swarm buys you more time.";
+const GOAL =
+  "Make every frog in the swarm glow the same colour before your clock runs out. Each swarm you clear deals a new one and adds time.";
 const CONTROLS = [
-  { keys: "Space / R", action: "Roll the die" },
-  { keys: "H / Enter", action: "Hold to bank your turn total" },
+  { keys: "Click a frog", action: "Flip its colour" },
+  { keys: "Esc", action: "Pause alone, or open a room's menu" },
 ];
 const TOUCH_CONTROLS = [
-  { keys: "ROLL", action: "Roll the die" },
-  { keys: "HOLD", action: "Bank your turn total" },
+  { keys: "Tap a frog", action: "Flip its colour" },
+  { keys: "Several fingers", action: "Tap several frogs at once" },
 ];
-const GOAL =
-  "Roll to build your total; a 1 loses it. Hold to bank points. First to 50 wins the round.";
+const RULES = [
+  "A tap flips one frog between amber and cyan. Amber frogs have a dot on the back, cyan frogs a stripe.",
+  "Either colour clears the swarm: flip the odd ones out.",
+  `Your clock starts at ${TUNING.startMs / 1000} s. The first swarms add ${TUNING.bands[0]!.bonusMs / 1000} s each, later ones less.`,
+  `The clock never holds more than ${TUNING.capMs / 1000} s.`,
+  "Alone you can pause (Esc or the menu). Rooms never pause: everyone races the same swarms at once.",
+];
+const GUIDE: HowToPlayOptions = {
+  goal: GOAL,
+  controls: CONTROLS,
+  touchControls: TOUCH_CONTROLS,
+  rules: RULES,
+  keycaps: false,
+};
 
-function header(extra: HTMLElement[] = []): HTMLElement {
-  const bar = el("header", "", "fuseFrogs-top"),
-    brand = el("a", "", "fuseFrogs-brand");
+function header(
+  extra: HTMLElement[] = [],
+  onOpenChange?: (open: boolean) => void,
+): HTMLElement {
+  const bar = el("header", "", "frogs-top"),
+    brand = el("a", "", "frogs-brand");
   brand.href = endpoints.appUrl();
-  brand.append(el("span", "PIG"), el("small", "A FUSE GAME"));
+  brand.append(el("span", "FUSE FROGS"), el("small", "A FUSE GAME"));
   // Every game opens the app portal top left; it lists the games that have a portal.json.
   const portal = createAppPortal({
     document,
@@ -117,23 +168,38 @@ function header(extra: HTMLElement[] = []): HTMLElement {
     base: import.meta.env.BASE_URL,
     search: location.search,
   });
-  bar.append(portal.element, brand, social.element(), ...extra);
-  return createTopBar({ element: bar, gameId: GAME });
+  bar.append(
+    portal.element,
+    brand,
+    social.element(),
+    audioControl.element,
+    ...extra,
+  );
+  return createTopBar({
+    element: bar,
+    gameId: GAME,
+    sound: audioControl.sound,
+    ...(onOpenChange ? { onOpenChange } : {}),
+  });
 }
+
+/** A link within the game that keeps this page's developer flags (`?mute`). */
+const withFlags = (search: string) => {
+  const flags = ["mute"].filter((flag) => query.has(flag));
+  if (!flags.length) return endpoints.appUrl(search);
+  return endpoints.appUrl(
+    `${search}${search.includes("?") ? "&" : "?"}${flags.join("&")}`,
+  );
+};
 
 function landing(): void {
   const card = createLandingCard({
-    howToPlay: {
-      goal: GOAL,
-      controls: CONTROLS,
-      touchControls: TOUCH_CONTROLS,
-    },
+    howToPlay: GUIDE,
     background: async (host) =>
       (await import("./attract.js")).createAttract(host),
-    title: "ROLL OR HOLD",
-    tagline:
-      "Roll as often as you dare: every roll adds up, but a 1 loses the lot. Hold to bank it. First to 50 wins the round, two rounds win the match.",
-    soloText: "PLAY SOLO VS BOTS",
+    title: "FUSE FROGS",
+    tagline: TAGLINE,
+    soloText: "PLAY",
     async onCreate() {
       const room = await createRoom(endpoints.apiUrl, fetch, GAME).catch(
         (error: unknown) => {
@@ -143,46 +209,85 @@ function landing(): void {
         },
       );
       store.setItem(names.host(room.code), room.token);
-      location.href = endpoints.appUrl(`?room=${room.code}`);
+      location.href = withFlags(`?room=${room.code}`);
     },
     onSolo: () => {
-      location.href = endpoints.appUrl("?solo=1");
+      location.href = withFlags("?solo=1");
     },
     valid: validRoomCode,
     onJoin: (code) => {
-      location.href = endpoints.appUrl(`?room=${code}`);
+      location.href = withFlags(`?room=${code}`);
     },
   });
-  const back = el("a", "All games", "fuseFrogs-back");
+  const back = el("a", "All games", "frogs-back");
   back.href = import.meta.env.BASE_URL;
   app.replaceChildren(header([back]), card.element);
 }
 
-/** A die face: nine cells, lit per the presenter's pips. */
-function createDie() {
-  const element = el("div", "", "fuseFrogs-die");
-  const cells = Array.from({ length: 9 }, () => el("span", "", "fuseFrogs-pip"));
-  element.append(...cells);
-  element.setAttribute("role", "img");
-  let key = "";
+/** A player's chip in a room: name, swarms and a small time bar. */
+function createChip() {
+  const element = el("article", "", "frogs-chip"),
+    name = el("strong", "", "frogs-chip-name"),
+    swarms = el("b", "", "frogs-chip-swarms"),
+    bar = el("span", "", "frogs-chip-bar"),
+    fill = el("i");
+  bar.append(fill);
+  element.append(name, swarms, bar);
   return {
     element,
-    render(model: TableModel["die"]) {
-      element.classList.toggle("blank", !model);
-      element.classList.toggle("bust", model?.bust === true);
-      element.setAttribute(
-        "aria-label",
-        model ? `${model.by} rolled ${model.value}` : "No roll yet",
+    update(model: BoardModel) {
+      element.style.setProperty(
+        "--frogs-seat",
+        COLORS[model.slot % COLORS.length]!,
       );
-      cells.forEach((cell, index) =>
-        cell.classList.toggle("on", model?.pips[index] ?? false),
+      element.classList.toggle("you", model.you);
+      element.classList.toggle("done", model.done);
+      element.classList.toggle("warn", model.warn);
+      element.classList.toggle("away", model.away);
+      name.textContent = model.label;
+      swarms.textContent = String(model.swarms);
+      swarms.setAttribute("aria-label", `${model.swarms} swarms`);
+      fill.style.width = `${(model.fill * 100).toFixed(1)}%`;
+    },
+  };
+}
+
+/** One player's card on the Shared TV: name, their clock and their board, small. */
+function createTvCard() {
+  const element = el("article", "", "frogs-tv-card"),
+    name = el("strong", "", "frogs-tv-name"),
+    hud = createHud(),
+    board = createBoardView({ reducedMotion, now: () => performance.now() });
+  board.element.classList.add("frogs-tv-board");
+  element.append(name, hud.element, board.element);
+  return {
+    element,
+    board,
+    update(model: BoardModel) {
+      element.style.setProperty(
+        "--frogs-seat",
+        COLORS[model.slot % COLORS.length]!,
       );
-      if (model && model.key !== key) {
-        element.classList.remove("rolled");
-        void element.offsetWidth; // restart the roll animation
-        element.classList.add("rolled");
-      }
-      key = model?.key ?? "";
+      element.classList.toggle("done", model.done);
+      name.textContent = model.label;
+      hud.update({
+        remainingMs: model.remainingMs,
+        capMs: TUNING.capMs,
+        swarms: model.swarms,
+        ...(model.bonus ? { bonus: model.bonus } : {}),
+        warn: model.warn,
+        reducedMotion: reducedMotion(),
+        layout: "top",
+      });
+      board.render({
+        board: model.run.board,
+        count: model.run.count,
+        bits: model.run.bits,
+        shape: model.run.shape,
+        layoutSeed: model.run.layoutSeed,
+        interactive: false,
+        small: true,
+      });
     },
   };
 }
@@ -192,13 +297,13 @@ function room(solo: boolean): void {
     ? ({ kind: "solo" } as const)
     : sessionFor(location.search, store, GAME, validRoomCode, secret);
   if (session.kind === "invalid" || session.kind === "landing") {
-    app.replaceChildren(header(), el("p", "Invalid room code", "fuseFrogs-error"));
+    app.replaceChildren(header(), el("p", "Invalid room code", "frogs-error"));
     return;
   }
   const code = session.kind === "room" ? session.code : "SOLO",
     role = session.kind === "room" ? session.role : "host",
     display = role === "display";
-  document.body.classList.toggle("fuseFrogs-display", display);
+  document.body.classList.toggle("frogs-display", display);
   const viewer: Viewer = {
     me: "",
     host: solo,
@@ -206,13 +311,13 @@ function room(solo: boolean): void {
     display,
     shared: false,
   };
+  /** Alone, the room keeps this page's time, and that can stand still: a pause (Fusemania's clock). */
+  const pauseClock = createPauseClock(() => performance.now());
+  const best = createBest(store);
 
   // ---- the page ----
-  // The room's line is at the room's foot; during a match the same words are in the bar. `say` writes both, and
-  // once the room is over nothing later replaces that.
-  const status = createNotice({ className: "fuseFrogs-room-status" }),
-    live = createNotice({ className: "fuseFrogs-status" }),
-    toast = createNotice({ holdMs: 2200, className: "fuseFrogs-toast" });
+  const status = createNotice({ className: "frogs-room-status" }),
+    live = createNotice({ className: "frogs-status" });
   let over = false;
   const say = (text: string, tone: "info" | "error", last = false) => {
     if (over) return;
@@ -220,6 +325,7 @@ function room(solo: boolean): void {
     status.show(text, tone);
     live.show(text, tone);
   };
+  let topOpen = false;
   const menu = createGameMenu({
     controls: CONTROLS,
     touchControls: TOUCH_CONTROLS,
@@ -227,12 +333,12 @@ function room(solo: boolean): void {
     onLobby: () => runtime.command({ type: "action", action: "lobby" }),
     onLeave: () => {
       runtime.stop();
-      location.href = endpoints.appUrl();
+      location.href = withFlags("");
     },
     onOpenChange: (open) => {
-      // The table owns Space/Enter after resuming; MENU must not consume the next roll or hold.
-      if (!open && main.dataset.phase === "running")
-        main.focus({ preventScroll: true });
+      // A solo run waits while its menu is up, and goes on only from RESUME.
+      if (open) pause();
+      else stage.focus({ preventScroll: true });
     },
   });
   const roundControls = createRoundControls({
@@ -240,26 +346,26 @@ function room(solo: boolean): void {
     touchControls: TOUCH_CONTROLS,
     goal: GOAL,
   });
-  const showRoundControls = createRoundControlGuide();
-  const top = header([live.element, menu.element]);
+  const top = header([live.element, menu.element], (open) => {
+    topOpen = open;
+    if (open) pause();
+  });
 
   // Lobby: invitation, roster with bot controls, name entry, start.
-  const lobby = el("section", "", "fuseFrogs-lobby"),
+  const lobby = el("section", "", "frogs-lobby"),
     roster = createRoster({
       emptyText: "Nobody has joined yet",
       removeBot: {
-        className: "fuseFrogs-remove",
+        className: "frogs-remove",
         onRemove: (id) =>
           runtime.command({ type: "bot", action: "remove", id }),
       },
     }),
-    addBot = button("+ ADD BOT", "fuseFrogs-add-bot"),
-    start = button("START MATCH", "fui-button-primary fuseFrogs-start"),
+    addBot = button("+ ADD AI", "frogs-add-bot"),
+    start = button("START", "fui-button-primary frogs-start"),
     lobbyNote = el("p", "", "fui-lobby-note");
-  // Shared TV is the room's choice, made in the room: the host turns it on here and opens the screen beside it.
-  // The choice is remembered for the next room this device creates, once the room has taken it.
   const sharedTv = createSharedTvOption({
-    className: "fuseFrogs-tv-option",
+    className: "frogs-tv-option",
     onChange: (display) => {
       const sent = runtime.command({
         type: "settings",
@@ -275,11 +381,10 @@ function room(solo: boolean): void {
         "noopener",
       ),
   });
-  const link = endpoints.appUrl(`?room=${code}`);
   if (!solo) {
     const invite = createInviteCard({
       code,
-      link,
+      link: endpoints.appUrl(`?room=${code}`),
       qr: (text) => QRCode.toDataURL(text, { margin: 1, width: 360 }),
     });
     lobby.append(invite.element);
@@ -307,68 +412,50 @@ function room(solo: boolean): void {
     });
   start.onclick = () => runtime.command({ type: "action", action: "start" });
 
-  // Table: scores, the die, the turn total, the timer and the buttons.
-  const table = el("section", "", "fuseFrogs-table"),
-    roundLine = el("p", "", "fuseFrogs-round"),
-    headline = el("h1", "", "fuseFrogs-headline"),
-    detail = el("p", "", "fuseFrogs-detail"),
-    board = el("div", "", "fuseFrogs-board"),
-    die = createDie(),
-    total = el("div", "", "fuseFrogs-total"),
-    totalValue = el("strong", "0"),
-    timer = el("div", "", "fuseFrogs-timer"),
-    timerFill = el("span"),
-    timerText = el("small", "", "fuseFrogs-timer-text");
-  total.append(el("small", "TURN TOTAL"), totalValue);
-  timer.append(timerFill);
-  timer.setAttribute("aria-hidden", "true");
-  const centre = el("div", "", "fuseFrogs-centre");
-  centre.append(die.element, total, toast.element);
-  const pad = createControllerRow({
-    buttons: [
-      {
-        label: "ROLL",
-        keys: "Space R",
-        title: "Roll the die (Space)",
-        onPress: () => runtime.play("roll"),
-      },
-      {
-        label: "HOLD",
-        keys: "H Enter",
-        title: "Bank the turn total (H)",
-        onPress: () => runtime.play("hold"),
-      },
-    ] as const,
-    className: "fui-controller fuseFrogs-pad",
+  // The stage: the clock and swarms, the other players' chips, this device's board (or every board on the TV).
+  const stage = el("section", "", "frogs-stage");
+  stage.tabIndex = -1;
+  stage.dataset.playfield = "";
+  stage.setAttribute("aria-label", "Fuse Frogs board");
+  const band = el("div", "", "frogs-band"),
+    chips = el("div", "", "frogs-chips"),
+    boardHost = el("div", "", "frogs-board-host"),
+    veil = el("div", "", "frogs-veil"),
+    tv = el("div", "", "frogs-tv"),
+    countdown = el("div", "", "frogs-countdown"),
+    pauseVeil = el("div", "", "frogs-pause"),
+    resume = button("RESUME", "fui-button-primary frogs-resume");
+  const hud = createHud();
+  const board = createBoardView({
+    reducedMotion,
+    now: () => performance.now(),
   });
-  const [rollButton, holdButton] = pad.buttons;
-  rollButton.classList.add("fuseFrogs-roll");
-  holdButton.classList.add("fuseFrogs-hold");
-  table.append(
-    roundLine,
-    roundControls.element,
-    headline,
-    detail,
-    board,
-    centre,
-    timer,
-    timerText,
-    pad.element,
-  );
-  const cards = new Map<string, Record<string, HTMLElement>>();
-  // A phone's live match is the whole screen: the table reflows to whichever way the phone is held.
-  table.dataset.playfield = "";
-  const playScreen = createPlayScreen({ stage: table });
+  countdown.setAttribute("aria-live", "assertive");
+  veil.setAttribute("role", "status");
+  pauseVeil.append(el("p", "PAUSED", "frogs-pause-title"), resume);
+  pauseVeil.hidden = veil.hidden = countdown.hidden = true;
+  band.append(hud.element, chips);
+  boardHost.append(board.element, veil);
+  stage.append(band, boardHost, tv, countdown, pauseVeil, roundControls.element);
+  const chipViews = new Map<string, ReturnType<typeof createChip>>();
+  const tvCards = new Map<string, ReturnType<typeof createTvCard>>();
+  // A phone's live run is the whole screen: the board reflows to whichever way the phone is held.
+  const playScreen = createPlayScreen({
+    stage,
+    onChange: () => {
+      board.resize();
+      measureTop();
+    },
+  });
 
-  // The result of a match: the shared results screen over the page, on the TV and a phone controller too.
+  // The result: the shared results screen over the page, on the TV and a phone too.
   const results = createResultsScreen({
     document,
-    // The screen covers the page's own bar: whoever is not the host still has a way out of the room.
     onBack: () => {
       runtime.stop();
-      location.href = endpoints.appUrl();
+      location.href = withFlags("");
     },
-    backText: "Leave",
+    backText: solo ? "Back" : "Leave",
     onAction: (id) =>
       runtime.command({
         type: "action",
@@ -377,9 +464,9 @@ function room(solo: boolean): void {
   });
   const liveResults = createLiveResults(results);
 
-  const main = el("main", "", "fuseFrogs-room");
+  const main = el("main", "", "frogs-room");
   main.tabIndex = -1;
-  main.append(nameEntry.form, lobby, table, results.element);
+  main.append(nameEntry.form, lobby, stage, results.element);
   app.replaceChildren(top, main);
   /** This device's own seat in the lobby, as the last frame had it. */
   let ownSeat: { name: string; slot: number } | undefined;
@@ -392,7 +479,6 @@ function room(solo: boolean): void {
     roster,
     capacity: 5,
     join: nameEntry.form,
-    // Seated already: any open seat is a move.
     ownSlot: () => ownSeat?.slot,
     onMove: (slot) => {
       if (ownSeat) runtime.command({ type: "join", name: ownSeat.name, slot });
@@ -404,94 +490,195 @@ function room(solo: boolean): void {
     actionsInHeader: true,
     status: status.element,
     ...(solo
-      ? { compact: true, heading: "Solo match" }
+      ? { compact: true, heading: "Solo run" }
       : { heading: "Room", extras: [sharedTv.element] }),
   });
-  table.hidden = true;
+  stage.hidden = true;
   nameEntry.form.hidden = true;
 
-  const render = (model: TableModel, managerId: string) => {
-    main.dataset.layout = model.layout;
+  /** Where the fixed top bar ends: a live desktop or iPad stage starts under it. */
+  function measureTop() {
+    const bottom = top.getBoundingClientRect().bottom;
+    document.documentElement.style.setProperty(
+      "--frogs-top",
+      `${Math.ceil(Math.max(0, bottom))}px`,
+    );
+  }
+  window.addEventListener("resize", measureTop);
+  new ResizeObserver(() => board.resize()).observe(boardHost);
+
+  // ---- the pause (solo only: a room is everybody's and never waits) ----
+  let lastModel: FrogsModel | undefined;
+  /** A run can be paused: alone, on, and this device still racing. */
+  const pausable = () =>
+    solo &&
+    lastModel?.screen === "play" &&
+    lastModel.live &&
+    !!lastModel.own &&
+    !lastModel.own.done;
+  function pause() {
+    if (pauseClock.paused || !pausable()) return;
+    pauseClock.pause();
+    draw();
+  }
+  resume.onclick = () => {
+    if (menu.isOpen()) menu.close();
+    pauseClock.resume();
+    draw();
+    stage.focus({ preventScroll: true });
+  };
+
+  // ---- drawing ----
+  let frame: FuseFrogsView | undefined;
+  let bestBefore: number | undefined = readBest(store);
+  /** What the sounds last heard, so each plays once per change. */
+  let heard = { match: "", swarms: 0, countdown: 0, second: 0, done: false };
+  const listen = (model: FrogsModel, matchId: string) => {
+    const own = model.own;
+    if (matchId !== heard.match) {
+      heard = {
+        match: matchId,
+        swarms: own?.swarms ?? 0,
+        countdown: model.countdown,
+        second: 0,
+        done: own?.done ?? false,
+      };
+      return;
+    }
+    if (model.countdown !== heard.countdown) {
+      if (model.countdown > 0) sounds.count();
+      else if (model.live) sounds.go();
+      heard.countdown = model.countdown;
+    }
+    if (!own || display) return;
+    if (own.swarms > heard.swarms) sounds.clear(own.swarms);
+    heard.swarms = own.swarms;
+    const second = own.warn ? Math.ceil(own.remainingMs / 1000) : 0;
+    if (second && second !== heard.second && !pauseClock.paused) sounds.warn();
+    heard.second = second;
+    if (own.done && !heard.done) sounds.over();
+    heard.done = own.done;
+  };
+  let liveShown = false;
+  function draw() {
+    if (!frame) return;
+    const view = frame;
+    const own: Run | undefined = display ? undefined : runtime.ownRun(view);
+    if (solo && view.phase === "over") {
+      const mine = view.players.find((player) => player.id === viewer.me);
+      bestBefore = best.settle(view.matchId, mine?.swarms ?? 0);
+    }
+    const model = presentFrogs(
+      view,
+      viewer,
+      own,
+      runtime.gameMs(),
+      solo ? bestBefore : undefined,
+    );
+    lastModel = model;
+    listen(model, view.matchId);
     main.dataset.screen = model.screen;
-    lobby.hidden = model.screen !== "lobby";
-    table.hidden = model.screen !== "table";
-    playScreen.update(
-      model.screen === "table" &&
-        model.controls.visible &&
-        !model.result &&
-        !display,
-    );
-    nameEntry.form.hidden = !model.askName;
-    // Lobby.
-    roster.update(
-      model.lobby.members.map((member) => ({
-        ...member,
-        removableBot: model.lobby.removable.includes(member.id),
-        host: member.id === managerId,
-        color: COLORS[(member.slot ?? 0) % COLORS.length]!,
-      })),
-    );
-    addBot.hidden = !model.lobby.canAddBot;
-    start.hidden = !model.lobby.showStart;
-    start.disabled = !model.lobby.canStart;
-    lobbyNote.textContent = model.lobby.note;
-    lobbyNote.hidden = !model.lobby.note;
-    sharedTv.update(
-      viewer.shared,
-      viewer.host && !display && !solo && model.screen === "lobby",
-    );
-    // Table.
-    roundLine.textContent = model.round;
-    headline.textContent = model.headline;
-    detail.textContent = model.detail;
-    for (const [id, card] of cards)
-      if (!model.players.some((player) => player.id === id)) {
-        card.root!.remove();
-        cards.delete(id);
-      }
-    model.players.forEach((player, index) => {
-      let card = cards.get(player.id);
-      if (!card) {
-        const root = el("article", "", "fuseFrogs-player");
-        card = {
-          root,
-          name: el("strong", "", "fuseFrogs-player-name"),
-          score: el("b", "", "fuseFrogs-player-score"),
-          wins: el("span", "", "fuseFrogs-player-wins"),
-          bar: el("i", "", "fuseFrogs-player-bar"),
-        };
-        const meter = el("span", "", "fuseFrogs-player-meter");
-        meter.append(card.bar!);
-        root.append(card.name!, card.wins!, card.score!, meter);
-        cards.set(player.id, card);
-        board.append(root);
-      }
-      const root = card.root!;
-      root.style.setProperty("--rider-color", COLORS[index % COLORS.length]!);
-      root.style.order = String(index);
-      root.classList.toggle("current", player.current);
-      root.classList.toggle("you", player.you);
-      root.classList.toggle("away", player.away);
-      root.classList.toggle("winner", player.winner);
-      card.name!.textContent = player.you
-        ? `${player.name} (you)`
-        : player.name;
-      card.score!.textContent = String(player.score);
-      card.wins!.textContent = player.wins;
-      card.wins!.setAttribute("aria-label", `${player.roundWins} round wins`);
-      card.bar!.style.width = `${Math.round(player.progress * 100)}%`;
+    main.dataset.layout = model.layout;
+    stage.dataset.layout = model.layout;
+    const playing = model.screen === "play";
+    stage.hidden = !playing;
+    const stageLive = playing && model.live && !model.result;
+    if (stageLive !== liveShown) {
+      liveShown = stageLive;
+      measureTop();
+      document.documentElement.classList.toggle("frogs-live", stageLive);
+    }
+    playScreen.update(stageLive && !display && model.seated);
+    const phone = playScreen.mode() !== "off";
+    const rect = stage.getBoundingClientRect();
+    const side = phone && rect.width > rect.height;
+    stage.dataset.hud = side ? "side" : "top";
+    const paused = pauseClock.paused && pausable();
+    pauseVeil.hidden = !paused;
+    stage.classList.toggle("paused", paused);
+    countdown.hidden = model.countdown === 0;
+    countdown.textContent = model.countdown ? String(model.countdown) : "";
+    roundControls.update({
+      round: view.matchId,
+      visible: model.countdown > 0,
+      display,
+      touch: viewer.shared || coarse(),
+      spectator: display || !model.seated,
     });
-    die.render(model.die);
-    totalValue.textContent = String(model.turnTotal);
-    timerFill.style.width = `${(model.timer * 100).toFixed(1)}%`;
-    timer.classList.toggle("low", model.timer > 0 && model.timer < 0.3);
-    timerText.textContent = model.seconds ? `${model.seconds}s` : "";
-    pad.element.hidden = !model.controls.visible;
-    rollButton.disabled = !model.controls.roll;
-    holdButton.disabled = !model.controls.hold;
-    // Result.
-    const result = model.result;
-    liveResults.render(result, {
+    // This device's board and clock.
+    const ownModel = model.own;
+    board.element.hidden = display || !ownModel;
+    band.hidden = display;
+    if (ownModel) {
+      hud.update({
+        remainingMs: ownModel.remainingMs,
+        capMs: TUNING.capMs,
+        swarms: ownModel.swarms,
+        ...(ownModel.bonus ? { bonus: ownModel.bonus } : {}),
+        warn: ownModel.warn,
+        reducedMotion: reducedMotion(),
+        layout: side ? "side" : "top",
+      });
+      board.render({
+        board: ownModel.run.board,
+        count: ownModel.run.count,
+        bits: ownModel.run.bits,
+        shape: ownModel.run.shape,
+        layoutSeed: ownModel.run.layoutSeed,
+        interactive: model.canTap && !paused,
+      });
+    }
+    hud.element.hidden = !ownModel;
+    veil.hidden = !ownModel?.done || !!model.result;
+    veil.textContent = ownModel?.done
+      ? `TIME! ${ownModel.swarms} ${ownModel.swarms === 1 ? "SWARM" : "SWARMS"}`
+      : "";
+    if (!ownModel && !display && playing && !model.result) {
+      veil.hidden = false;
+      veil.textContent = "WATCHING: you join the next run";
+    }
+    // Everybody else, as chips; the controller phone shows its own board alone.
+    const showChips = model.layout === "room" || model.layout === "watch";
+    chips.hidden = !showChips || model.others.length === 0;
+    if (showChips) {
+      for (const [id, chip] of chipViews)
+        if (!model.others.some((other) => other.id === id)) {
+          chip.element.remove();
+          chipViews.delete(id);
+        }
+      for (const other of model.others) {
+        let chip = chipViews.get(other.id);
+        if (!chip) {
+          chip = createChip();
+          chipViews.set(other.id, chip);
+        }
+        chips.append(chip.element);
+        chip.update(other);
+      }
+    }
+    // The Shared TV: every board, small.
+    tv.hidden = !display;
+    if (display) {
+      for (const [id, card] of tvCards)
+        if (!model.boards.some((entry) => entry.id === id)) {
+          card.board.destroy();
+          card.element.remove();
+          tvCards.delete(id);
+        }
+      tv.dataset.count = String(model.boards.length);
+      for (const entry of model.boards) {
+        let card = tvCards.get(entry.id);
+        if (!card) {
+          card = createTvCard();
+          tvCards.set(entry.id, card);
+          tv.append(card.element);
+          card.board.resize();
+        }
+        card.update(entry);
+      }
+    }
+    // The result.
+    liveResults.render(model.result, {
       friends: social.friends,
       report: (result, friend) =>
         resultReport(result, {
@@ -500,7 +687,32 @@ function room(solo: boolean): void {
         }),
       bar: resultBar,
     });
+  }
+  const loop = () => {
+    if (frame && frame.phase !== "lobby") draw();
+    requestAnimationFrame(loop);
   };
+  requestAnimationFrame(loop);
+  window.addEventListener("resize", () => {
+    board.resize();
+    for (const card of tvCards.values()) card.board.resize();
+  });
+
+  // ---- taps ----
+  board.onTap((boardIndex, frog) => {
+    if (
+      !lastModel?.canTap ||
+      pauseClock.paused ||
+      menu.isOpen() ||
+      topOpen ||
+      playtestInputBlocked(document)
+    )
+      return;
+    if (runtime.tap(boardIndex, frog)) {
+      sounds.flip();
+      draw();
+    }
+  });
 
   // ---- the runtime ----
   const reportReceipts = createReceiptReporter({
@@ -519,59 +731,48 @@ function room(solo: boolean): void {
   const remembered = seatName(
     social.playerName(store.getItem(names.name)) ?? "",
   );
-  let lastDie = "",
-    joinSent = false;
+  let joinSent = false;
   const callbacks: FuseFrogsCallbacks = {
-    state(frame, settings) {
+    state(next, settings) {
       observeConfirmedPlay(
         reportPlay,
-        frame,
+        next,
         () => runtime.confirmedFrame(),
-        (frame) => ({
-          matchId: frame.matchId,
-          roundActive: frame.phase === "running",
-          roundEnded: frame.phase === "between" || frame.phase === "over",
-          active: frame.phase === "running",
-          ended: frame.phase === "over",
-          round: frame.round,
-          playerCount: frame.players.length,
-          botCount: frame.players.filter((seat) => seat.bot).length,
-          seated: frame.players.some((seat) => seat.id === viewer.me),
+        (view) => ({
+          matchId: view.matchId,
+          // One run is the round and the match. The countdown is not play; the TV and watchers are not seated.
+          round: 1,
+          roundActive: view.phase === "running" && !view.countdown,
+          roundEnded: view.phase === "over",
+          active: view.phase === "running",
+          ended: view.phase === "over",
+          playerCount: view.players.filter((seat) => seat.playing).length,
+          botCount: view.players.filter((seat) => seat.bot && seat.playing)
+            .length,
+          seated:
+            !display &&
+            view.players.some((seat) => seat.id === viewer.me && seat.playing),
           mode: solo ? "solo" : settings.display ? "shared" : "online",
         }),
       );
       viewer.shared = settings.display;
       roomSettings = settings;
-      const model = presentTable(frame, viewer);
+      frame = next;
+      const model = presentFrogs(next, viewer, undefined, next.nowMs);
       ownSeat =
-        frame.phase === "lobby"
-          ? frame.players.find((seat) => seat.id === viewer.me)
+        next.phase === "lobby"
+          ? next.players.find((seat) => seat.id === viewer.me)
           : undefined;
-      const state = runtime.roomState();
-      const touch =
-        viewer.shared || window.matchMedia("(pointer: coarse)").matches;
       menu.update({
-        canLobby: viewer.host && !display && frame.phase !== "lobby",
+        canLobby: viewer.host && !display && !solo && next.phase !== "lobby",
         display,
-        touch,
+        touch: viewer.shared || coarse(),
         spectator: display || !model.seated,
       });
-      roundControls.update({
-        round: `${state?.matchId ?? code}:${frame.round}`,
-        visible: showRoundControls(frame, state?.matchId),
-        display,
-        touch,
-        spectator: display || !model.seated,
-      });
-      // For the browser smoke (scripts/fuseFrogs-smoke.ts) and the stylesheet.
-      main.dataset.phase = frame.phase;
-      main.dataset.round = String(frame.round);
-      if (model.die && model.die.key !== lastDie && model.die.bust)
-        toast.flash(`${model.die.by} rolled a 1: BUST!`, "warn");
-      lastDie = model.die?.key ?? "";
-      // A page that loads into a room with a name remembered from before (a reload frees a lobby seat) joins under it
-      // once; a name typed on this page joins only through JOIN.
-      // The host is seated like anyone else who has a name: opening a room is taking its first seat.
+      // For the browser smoke and the stylesheet.
+      main.dataset.phase = next.phase;
+      // A page that loads into a room with a name remembered from before joins under it once; a name typed on this
+      // page joins only through JOIN.
       if (model.askName && remembered && !joinSent) {
         joinSent = true;
         runtime.command({
@@ -581,11 +782,31 @@ function room(solo: boolean): void {
         });
       }
       if (model.seated) joinSent = false;
-      render(model, frame.managerId);
-      reportReceipts(state);
+      // Lobby.
+      lobby.hidden = model.screen !== "lobby";
+      nameEntry.form.hidden = !model.askName;
+      roster.update(
+        model.lobby.members.map((member) => ({
+          ...member,
+          removableBot: model.lobby.removable.includes(member.id),
+          host: member.id === next.managerId,
+          color: COLORS[(member.slot ?? 0) % COLORS.length]!,
+        })),
+      );
+      addBot.hidden = !model.lobby.canAddBot;
+      start.hidden = !model.lobby.showStart;
+      start.disabled = !model.lobby.canStart;
+      lobbyNote.textContent = model.lobby.note;
+      lobbyNote.hidden = !model.lobby.note;
+      sharedTv.update(
+        viewer.shared,
+        viewer.host && !display && !solo && model.screen === "lobby",
+      );
+      draw();
+      reportReceipts(runtime.roomState());
     },
     event() {
-      // Everything shown comes from the view: a rollback can change a roll after its event was emitted.
+      // Everything shown comes from the view: a rollback can undo a flip after its event was emitted.
     },
     status(text) {
       const shown = roomFailure(text);
@@ -597,8 +818,8 @@ function room(solo: boolean): void {
     },
     ended() {
       playScreen.destroy();
+      document.documentElement.classList.remove("frogs-live");
       say("Room ended", "error", true);
-      // A service that does not host this game closes the socket the same way: its game routes say which it was.
       void fetch(endpoints.apiUrl(`/api/games/${GAME}/leaderboard`))
         .then(async (response) => {
           const body = (await response.json()) as { error?: unknown };
@@ -639,38 +860,65 @@ function room(solo: boolean): void {
         }
       : {
           humanName: social.playerName(store.getItem(names.name)) ?? undefined,
+          // Alone, the room keeps this page's time, and that can stand still.
+          dependencies: { ...browserDependencies, now: pauseClock.now },
         },
   );
   installRoomLifecycle(window, {
     stop: () => runtime.stop(),
-    destroy: () => menu.dispose(),
+    destroy: () => {
+      menu.dispose();
+      board.destroy();
+    },
     reload: () => location.reload(),
   });
-  document.addEventListener("keydown", (event) => {
-    if (
-      playtestInputBlocked(document) ||
-      document.querySelector("dialog[open]")
-    )
-      return;
-    // A focused control answers its own keys: Enter or Space on ROLL must not also HOLD, and Space must still press
-    // START or REMATCH.
-    if (
-      event.target instanceof HTMLInputElement ||
-      event.target instanceof HTMLButtonElement ||
-      menu.isOpen() ||
-      event.repeat
-    )
-      return;
-    const key = event.key.toLowerCase();
-    if (key === " " || key === "r") {
-      event.preventDefault();
-      runtime.play("roll");
-    } else if (key === "h" || key === "enter") runtime.play("hold");
+  // Nobody is watching the frogs: a solo run waits for RESUME.
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) pause();
+  });
+  window.addEventListener("pagehide", () => pause());
+  // Escape during a run opens the shared top bar's game menu (the bar listens for it); alone that is the pause.
+  // A pinch or a double tap must never zoom the frogs away from under the fingers.
+  for (const type of ["gesturestart", "gesturechange", "dblclick"])
+    stage.addEventListener(type, (event) => event.preventDefault());
+  stage.addEventListener(
+    "touchstart",
+    (event) => {
+      if (event.touches.length > 1) event.preventDefault();
+    },
+    { passive: false },
+  );
+  stage.addEventListener("contextmenu", (event) => event.preventDefault());
+
+  // For smokes and debugging: this device's predicted run and where its frogs are on screen.
+  Object.assign(window, {
+    __fuseFrogs: {
+      phase: () => frame?.phase,
+      ownRun: () => (frame ? runtime.ownRun(frame) : undefined),
+      paused: () => pauseClock.paused,
+      remainingMs: () => lastModel?.own?.remainingMs,
+      frogs(): { x: number; y: number; r: number; cyan: boolean }[] {
+        const run = frame ? runtime.ownRun(frame) : undefined;
+        if (!run) return [];
+        const box = board.element.getBoundingClientRect();
+        return layoutBoard({
+          count: run.count,
+          shape: run.shape,
+          layoutSeed: run.layoutSeed,
+          width: Math.round(board.element.clientWidth),
+          height: Math.round(board.element.clientHeight),
+        }).frogs.map((frog, index) => ({
+          x: box.left + frog.x,
+          y: box.top + frog.y,
+          r: frog.r,
+          cyan: ((run.bits >> index) & 1) === 1,
+        }));
+      },
+    },
   });
   runtime.start();
 }
 
-const query = new URLSearchParams(location.search);
 if (query.get("solo") === "1") room(true);
 else if (query.has("room")) room(false);
 else landing();

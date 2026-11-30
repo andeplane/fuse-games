@@ -7,14 +7,14 @@ import {
   type FuseFrogsRoom,
 } from "../game/index.js";
 
-/** One result this device owes the room service: a rated round receipt, or the whole match. */
+/** One result this device owes the room service: the run's rated round receipt, or the whole match. */
 export type DueReport = MatchReceipt<FuseFrogsPlayerResult>;
 
 /**
  * The reports this device should send now. Every seated human reports what its own replica computed, and the service
- * keeps a result once a majority agree, so only confirmed history goes in: a round once the confirmed tick reaches the
- * tick it was decided at (a rollback cannot change it after that), and the match once its last round is confirmed.
- * A device that did not play the round (the shared screen, a latecomer, a bot id) owes nothing.
+ * keeps a result once a majority agree, so only confirmed history goes in: the run (round 1, the whole match) once the
+ * confirmed tick reaches the tick it ended at, so a rollback cannot change it after that. A device that did not race
+ * (the shared screen, a latecomer, a bot id) owes nothing.
  */
 export function dueReports(
   room: FuseFrogsRoom,
@@ -22,30 +22,18 @@ export function dueReports(
   confirmedTick: number,
   sent: ReadonlySet<string>,
 ): DueReport[] {
-  if (!me || isBotId(me)) return [];
+  if (!me || isBotId(me) || room.stage !== "over") return [];
+  if (room.endTick > confirmedTick || !room.finishers.includes(me)) return [];
   const due: DueReport[] = [];
-  for (const record of room.history) {
-    const key = `${room.matchId}:${record.round}`;
-    if (
-      sent.has(key) ||
-      record.tick > confirmedTick ||
-      !record.finishers.includes(me)
-    )
-      continue;
-    const result = roundResult(room, record.round);
-    if (result) due.push({ key, path: "round-results", result });
+  const roundKey = `${room.matchId}:1`;
+  if (!sent.has(roundKey)) {
+    const result = roundResult(room, 1);
+    if (result) due.push({ key: roundKey, path: "round-results", result });
   }
-  const last = room.history.at(-1),
-    key = `${room.matchId}:match`;
-  if (
-    room.stage === "over" &&
-    last &&
-    last.tick <= confirmedTick &&
-    !sent.has(key)
-  ) {
+  const matchKey = `${room.matchId}:match`;
+  if (!sent.has(matchKey)) {
     const result = matchResult(room);
-    if (result?.finishers.includes(me))
-      due.push({ key, path: "results", result });
+    if (result) due.push({ key: matchKey, path: "results", result });
   }
   return due;
 }
