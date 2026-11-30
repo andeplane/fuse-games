@@ -2,7 +2,7 @@
   "name": "fuse-frogs",
   "version": "0.1.0",
   "private": true,
-  "description": "Pig, the template game: roll a d6 or hold, first to 50 wins the round and two rounds win the match. Its rules run on fuse-netcode, its page (src/app/) on fuse-ui and fuse-network-fe.",
+  "description": "Fuse Frogs: tap glowing frogs until they all match before the clock runs out; race friends on the same swarms. Rules on fuse-netcode, page on fuse-ui and fuse-network-fe.",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"

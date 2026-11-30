@@ -5,45 +5,37 @@ import {
 } from "fuse-platform";
 import {
   CAPACITY,
-  MAX_POINTS,
-  MAX_ROUNDS,
+  MAX_SWARMS,
+  MAX_TAPS,
   isBotId,
   validName,
 } from "./game/basics.js";
 
 /**
- * The fuseFrogs game's part of the shared backend (`fuse-platform`): what a player's reported stats are and what a
- * confirmed match adds to an account. The room service registers it beside Fuse Riders' (`games/fuse-riders/src/platform.ts`) in `service/history.ts`;
- * attestation, settlement, Elo and storage are the platform's. It imports only `basics.ts`, so the service never loads
- * the netcode.
+ * Fuse Frogs' part of the shared backend (`fuse-platform`): what a player's reported stats are and what a confirmed
+ * match adds to an account. The room service registers it in `service/history.ts`; attestation, settlement, Elo and
+ * storage are the platform's. It imports only `basics.ts`, so the service never loads the netcode.
  */
 
 /** One player's result as the platform stores it; `FuseFrogsPlayerResult` in `game/result.ts` is the same shape. */
 export interface FuseFrogsStats extends PlayerResult {
-  points: number;
-  rolls: number;
-  holds: number;
-  busts: number;
-  bestTurn: number;
+  /** Boards cleared in the run. */
+  swarms: number;
+  taps: number;
 }
 export const TOTAL_KEYS = [
   "matches",
   "wins",
-  "roundWins",
-  "points",
-  "rolls",
-  "holds",
-  "busts",
-  "bestTurn",
+  "swarms",
+  "taps",
+  "bestSwarms",
 ] as const;
 export type FuseFrogsTotalsRecord = Record<(typeof TOTAL_KEYS)[number], number>;
-/** An account's standing in the fuseFrogs game beside its rating. */
+/** An account's standing in Fuse Frogs beside its rating. */
 export interface FuseFrogsTotals {
   totals: FuseFrogsTotalsRecord;
 }
 
-/** A forged report can only inflate the reporter's own totals, and by at most this much per match. */
-const MAX_EVENTS = 20_000;
 const KEYS = [
   "playerId",
   "name",
@@ -53,11 +45,8 @@ const KEYS = [
   "matchScoreUnits",
   "matchPlacement",
   "earlyExits",
-  "points",
-  "rolls",
-  "holds",
-  "busts",
-  "bestTurn",
+  "swarms",
+  "taps",
 ] as const satisfies readonly (keyof FuseFrogsStats)[];
 type Counter = Exclude<(typeof KEYS)[number], "playerId" | "name">;
 const COUNTERS = KEYS.slice(2) as readonly Counter[];
@@ -92,26 +81,27 @@ export function parseFuseFrogsStats(
     slot: CAPACITY - 1,
     roundsPlayed: rounds,
     roundWins: rounds,
-    // Round wins for a match; the points banked for a round receipt.
-    matchScoreUnits: MAX_POINTS * MAX_ROUNDS,
+    // The swarms of the run.
+    matchScoreUnits: MAX_SWARMS,
     matchPlacement: MAX_MATCH_PARTICIPANTS,
     earlyExits: 1,
-    points: MAX_POINTS * MAX_ROUNDS,
-    rolls: MAX_EVENTS,
-    holds: MAX_EVENTS,
-    busts: MAX_EVENTS,
-    bestTurn: MAX_POINTS,
+    swarms: MAX_SWARMS,
+    taps: MAX_TAPS,
   };
   if (!COUNTERS.every((key) => count(raw[key], most[key]))) return;
   if ((raw.matchPlacement as number) < 1) return;
-  if ((raw.busts as number) > (raw.rolls as number)) return;
+  // Every swarm took at least one tap, and the score is the swarms.
+  if ((raw.taps as number) < (raw.swarms as number)) return;
+  if (raw.matchScoreUnits !== raw.swarms) return;
   const player: Record<string, unknown> = {};
   for (const key of KEYS) player[key] = raw[key];
   return player as unknown as FuseFrogsStats;
 }
 
 export const emptyFuseFrogsTotals = (): FuseFrogsTotalsRecord =>
-  Object.fromEntries(TOTAL_KEYS.map((key) => [key, 0])) as FuseFrogsTotalsRecord;
+  Object.fromEntries(
+    TOTAL_KEYS.map((key) => [key, 0]),
+  ) as FuseFrogsTotalsRecord;
 
 export const fuseFrogsRegistration: GameRegistration<
   FuseFrogsStats,
@@ -119,29 +109,27 @@ export const fuseFrogsRegistration: GameRegistration<
   FuseFrogsTotalsRecord
 > = {
   id: "fuse-frogs",
-  minRatedRoundTicks: 20, // rules.ts TICKS_PER_SECOND
+  minRatedRoundTicks: 20, // board.ts TICK_MS: one second of play
   isBot: isBotId,
   parseStats: parseFuseFrogsStats,
   emptyTotals: () => ({ totals: emptyFuseFrogsTotals() }),
   credit: (player) => ({
     matches: 1,
     wins: player.matchPlacement === 1 ? 1 : 0,
-    roundWins: player.roundWins,
-    points: player.points,
-    rolls: player.rolls,
-    holds: player.holds,
-    busts: player.busts,
-    bestTurn: player.bestTurn,
+    swarms: player.swarms,
+    taps: player.taps,
+    bestSwarms: player.swarms,
   }),
   addTotals(standing, credit) {
     for (const key of TOTAL_KEYS)
       standing.totals[key] =
-        key === "bestTurn"
+        key === "bestSwarms"
           ? Math.max(standing.totals[key], credit[key])
           : standing.totals[key] + credit[key];
   },
   parseTotals(document) {
-    if (document.totals === undefined) return { totals: emptyFuseFrogsTotals() };
+    if (document.totals === undefined)
+      return { totals: emptyFuseFrogsTotals() };
     const stored = document.totals;
     if (
       !plain(stored) ||

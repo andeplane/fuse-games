@@ -1,39 +1,18 @@
-import {
-  RoomRuntime,
-  type Callbacks,
-  type RoomTransport,
-  type RuntimeDependencies,
-  type TransportEvents,
+import type {
+  Callbacks,
+  RoomTransport,
+  RuntimeDependencies,
+  TransportEvents,
 } from "fuse-netcode";
-import {
-  HOLD,
-  ROLL,
-  fuseFrogsGame,
-  type FuseFrogsEntry,
-  type FuseFrogsEvent,
-  type FuseFrogsRoom,
-  type FuseFrogsSettings,
-  type FuseFrogsView,
+import { FuseFrogsRuntime } from "../../src/app/runtime.js";
+import type {
+  FuseFrogsEvent,
+  FuseFrogsSettings,
+  FuseFrogsView,
 } from "../../src/game/index.js";
 
-/** The fuseFrogs runtime as a test drives it: ROLL and HOLD name the turn the player sees. */
-export class TestFuseFrogsRuntime extends RoomRuntime<
-  FuseFrogsRoom,
-  FuseFrogsEntry,
-  FuseFrogsView,
-  FuseFrogsEvent,
-  FuseFrogsSettings
-> {
-  press(action: typeof ROLL | typeof HOLD): boolean {
-    const room = this.world?.state;
-    if (!room || !this.player()?.connected || room.turn !== this.id)
-      return false;
-    this.append(action, room.turnNo);
-    return true;
-  }
-  roomState(): FuseFrogsRoom | undefined {
-    return this.world?.state;
-  }
+/** The real Fuse Frogs runtime, plus the retained hashes a test compares. */
+export class TestFuseFrogsRuntime extends FuseFrogsRuntime {
   hashAt(tick: number): string | undefined {
     return this.world?.hashAt(tick);
   }
@@ -46,6 +25,22 @@ interface Delivery {
   at: number;
   order: number;
   run: () => void;
+}
+
+/** Fake browser surfaces on one injected clock: no timers, no document. */
+export function fakeDependencies(
+  now: () => number,
+  schedule: (callback: () => void) => () => void,
+  token: () => string,
+): RuntimeDependencies {
+  return {
+    now,
+    hidden: () => false,
+    token,
+    generation: () => 1,
+    schedule,
+    onVisibilityChange: () => () => {},
+  };
 }
 
 /**
@@ -74,36 +69,30 @@ export class FuseFrogsMesh {
   join(id: string): TestFuseFrogsRuntime {
     const emitted: FuseFrogsEvent[] = [];
     this.emitted.set(id, emitted);
-    const callbacks: Callbacks<FuseFrogsView, FuseFrogsEvent, FuseFrogsSettings> = {
+    const callbacks: Callbacks<
+      FuseFrogsView,
+      FuseFrogsEvent,
+      FuseFrogsSettings
+    > = {
       state: () => {},
       event: (event) => emitted.push(event),
       status: () => {},
       ready: () => {},
     };
-    const dependencies: RuntimeDependencies = {
-      now: () => this.now,
-      hidden: () => false,
-      token: () => `token-${this.order++}`,
-      generation: () => 1,
-      schedule: (callback) => {
-        this.loops.set(id, callback);
-        return () => this.loops.delete(id);
-      },
-      onVisibilityChange: () => () => {},
-    };
-    const runtime = new TestFuseFrogsRuntime(
-      fuseFrogsGame,
-      "ROOM",
-      this.settings,
-      callbacks,
-      {
-        dependencies,
-        transport: (events) => {
-          this.events.set(id, events);
-          return this.transport(id);
+    const runtime = new TestFuseFrogsRuntime("ROOM", this.settings, callbacks, {
+      dependencies: fakeDependencies(
+        () => this.now,
+        (callback) => {
+          this.loops.set(id, callback);
+          return () => this.loops.delete(id);
         },
+        () => `token-${this.order++}`,
+      ),
+      transport: (events) => {
+        this.events.set(id, events);
+        return this.transport(id);
       },
-    );
+    });
     this.runtimes.set(id, runtime);
     runtime.start();
     return runtime;

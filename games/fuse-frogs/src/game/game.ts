@@ -1,86 +1,91 @@
 import { defaultText, type RollbackGame, type Stage } from "fuse-netcode";
 import { decodeRoom, encodeRoom, hashRoom } from "./checkpoint.js";
+import { TICK_MS, freshRun } from "./board.js";
+import type { Run } from "./model.js";
 import {
   BOT_PREFIX,
   CAPACITY,
   MAX_WATCHERS,
-  TARGET,
-  WINS_NEEDED,
   createRoom,
   foldTick,
   isAvatar,
   isFuseFrogsEntry,
-  noStats,
   parseSettings,
   players,
+  ranking,
   seatName,
   type FuseFrogsEntry,
   type FuseFrogsEvent,
   type FuseFrogsRoom,
   type FuseFrogsSettings,
 } from "./rules.js";
+import { TUNING } from "./tuning.js";
 
-export interface FuseFrogsPlayerView {
+/** The rules id: peers on different rules refuse each other. Bump it with any change to the fold or `TUNING`. */
+export const RULES = "fuse-frogs-1";
+
+export type FuseFrogsPlayerView = Run & {
   id: string;
   name: string;
   slot: number;
   avatarId: string;
   bot: boolean;
   connected: boolean;
-  /** Banked this round. */
-  score: number;
-  roundWins: number;
-  /** Their play this match. */
-  rolls: number;
-  busts: number;
-  bestTurn: number;
-}
-/** What the fuseFrogs UI renders. Outcomes are read from here, not from events, so a rollback's correction shows. */
+  /** Whether this seat has a run this match (false in the lobby and for a seat taken after the start). */
+  playing: boolean;
+  /** 1-based place among this match's runs by swarms, then earlier last clear, then slot; 0 without a run. */
+  rank: number;
+};
+
+/** What the Fuse Frogs UI renders. Outcomes are read from here, not from events, so a rollback's correction shows. */
 export interface FuseFrogsView {
   /** The game clock: the log tick. */
   tick: number;
   phase: Stage;
-  round: number;
-  target: number;
-  winsNeeded: number;
-  /** Seated players in turn (slot) order. */
+  matchId: string;
+  /** The board sequence's seed: `boardAt(seed, run.board)` is the board a run is on. */
+  seed: number;
+  /** Game ms the first board takes taps from. */
+  startMs: number;
+  /** Game ms at this frame: `tick × TICK_MS`. */
+  nowMs: number;
+  /** A room's 3-2-1 is running: the match is on, the boards are not yet. */
+  countdown: boolean;
+  /** Seated players in slot order. A seat without a run shows the first board on a full clock. */
   players: FuseFrogsPlayerView[];
   watchers: { id: string; name: string; connected: boolean }[];
-  /** Whose turn it is, and the turn number a ROLL or HOLD must name. */
-  currentId?: string;
-  turn: number;
-  turnTotal: number;
-  /** The newest roll; `n` counts rolls in the match, so two equal rolls in a row read as two. */
-  lastRoll?: { id: string; value: number; n: number };
-  /** Log ticks until the turn holds by itself, and the full turn. */
-  timerTicks: number;
-  turnTicks: number;
-  roundWinnerId?: string;
   winnerId?: string;
+  /** One shared screen with phones as controllers. */
+  display: boolean;
 }
 
 export function fuseFrogsView(room: FuseFrogsRoom): FuseFrogsView {
-  const running = room.stage === "running" && room.turn !== "";
+  const nowMs = room.tick * TICK_MS,
+    order = ranking(room);
   return {
     tick: room.tick,
     phase: room.stage,
-    round: room.round,
-    target: TARGET,
-    winsNeeded: WINS_NEEDED,
+    matchId: room.matchId,
+    seed: room.seed,
+    startMs: room.startMs,
+    nowMs,
+    countdown: room.stage === "running" && nowMs < room.startMs,
     players: players(room).map((seat) => {
-      const { rolls, busts, bestTurn } = room.stats[seat.id] ?? noStats();
+      const run = room.runs[seat.id];
       return {
+        ...(run ??
+          freshRun(
+            room.seed,
+            (room.stage === "lobby" ? 0 : room.startMs) + TUNING.startMs,
+          )),
         id: seat.id,
         name: seat.name,
         slot: seat.slot,
         avatarId: seat.avatarId,
         bot: seat.bot,
         connected: seat.connected,
-        score: room.scores[seat.id] ?? 0,
-        roundWins: room.wins[seat.id] ?? 0,
-        rolls,
-        busts,
-        bestTurn,
+        playing: run !== undefined,
+        rank: run ? order.indexOf(seat.id) + 1 : 0,
       };
     }),
     watchers: [...room.seats.values()]
@@ -91,22 +96,8 @@ export function fuseFrogsView(room: FuseFrogsRoom): FuseFrogsView {
         connected: seat.connected,
       }))
       .sort((a, b) => (a.id < b.id ? -1 : 1)),
-    ...(running ? { currentId: room.turn } : {}),
-    turn: room.turnNo,
-    turnTotal: room.turnTotal,
-    ...(room.lastRoll
-      ? {
-          lastRoll: {
-            id: room.lastRoller,
-            value: room.lastRoll,
-            n: room.rolls,
-          },
-        }
-      : {}),
-    timerTicks: running ? Math.max(0, room.deadline - room.tick) : 0,
-    turnTicks: room.turnTicks,
-    ...(room.roundWinner ? { roundWinnerId: room.roundWinner } : {}),
     ...(room.winner ? { winnerId: room.winner } : {}),
+    display: room.settings.display,
   };
 }
 
@@ -118,11 +109,12 @@ export const fuseFrogsGame: RollbackGame<
   FuseFrogsSettings
 > = {
   id: "fuse-frogs",
-  rules: "fuseFrogs-2",
+  rules: RULES,
+  tickMs: TICK_MS,
   isEntry: isFuseFrogsEntry,
   createRoom,
   createTicker: () => foldTick,
-  scope: (room) => ({ matchId: room.matchId, round: room.round }),
+  scope: (room) => ({ matchId: room.matchId, round: 1 }),
   clock: (room) => room.tick,
   steps: () => 1,
   maxSteps: 1,
@@ -140,6 +132,8 @@ export const fuseFrogsGame: RollbackGame<
   settings: (room) => room.settings,
   seating: {
     capacity: CAPACITY,
+    // One rider may race alone in a room as well as solo.
+    minPlayers: 1,
     maxWatchers: MAX_WATCHERS,
     seatName,
     isAvatar,
@@ -148,7 +142,7 @@ export const fuseFrogsGame: RollbackGame<
     soloSettings: (settings) => ({ ...settings, display: false }),
     sharedScreen: (settings) => settings.display,
     botId(room, pending) {
-      // Never an id this match remembers, so a new bot does not inherit a departed one's tallies.
+      // Never an id this match remembers, so a new bot does not inherit a departed one's run.
       let number = 1;
       const taken = (id: string) =>
         room.seats.has(id) || pending.has(id) || Object.hasOwn(room.roster, id);
@@ -156,7 +150,7 @@ export const fuseFrogsGame: RollbackGame<
       return `${BOT_PREFIX}${number}`;
     },
     botName: (slot) => `Bot ${slot + 1}`,
-    solo: { name: "You", bots: 1 },
+    solo: { name: "You", bots: 0 },
   },
   text: defaultText,
 };

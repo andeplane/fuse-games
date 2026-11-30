@@ -4,46 +4,46 @@ import {
   type SeatRecord,
   type Stage,
 } from "fuse-netcode";
+import { MAX_SWARMS, MAX_TAPS } from "./basics.js";
+import { TICK_MS, boardAt } from "./board.js";
+import { solved, type Run } from "./model.js";
 import {
-  BETWEEN_TICKS,
+  BOT_READ_TICKS,
   CAPACITY,
-  MAX_PARTICIPANTS,
-  MAX_POINTS,
-  MAX_ROUNDS,
-  MAX_TURN_TICKS,
   MAX_WATCHERS,
-  MIN_TURN_TICKS,
-  WINS_NEEDED,
   isAvatar,
   parseSettings,
   playerKey,
   players,
+  ranking,
+  runOrder,
+  seedOf,
   validMatchId,
   validName,
   type FuseFrogsRoom,
-  type PlayerStats,
   type RosterEntry,
-  type RoundRecord,
 } from "./rules.js";
+import { TUNING } from "./tuning.js";
 
 /**
- * The room as snapshot fields, and back. `decode` checks every field and how the fields fit together, and builds a
- * fresh room only once all of them pass: a corrupt or hostile snapshot yields `undefined`, never part of a room.
+ * The room as snapshot fields, and back. `decode` checks every field and how the fields fit together — each run against
+ * the board sequence its seed deals — and builds a fresh room only once all of them pass: a corrupt or hostile snapshot
+ * yields `undefined`, never part of a room. What follows from other fields (the seed, a board's size and silhouette) is
+ * not carried but derived again.
  */
-const STAGES: readonly Stage[] = ["lobby", "running", "between", "over"];
-/** The most a bot waits between entries (`botDelay`). */
-const MAX_BOT_DELAY = 20;
+const STAGES: readonly Stage[] = ["lobby", "running", "over"];
+const MAX_BONUS_MS = Math.max(...TUNING.bands.map((band) => band.bonusMs));
 
 export function encodeRoom(room: FuseFrogsRoom): unknown[] {
   return [
     [
       room.matchId,
-      room.round,
       room.stage,
-      room.rng,
-      room.turnNo,
-      room.rolls,
-      room.turnTicks,
+      room.solo,
+      room.startTick,
+      room.startMs,
+      room.winner,
+      room.endTick,
     ],
     players(room)
       .concat([...room.seats.values()].filter((seat) => seat.watcher))
@@ -57,49 +57,27 @@ export function encodeRoom(room: FuseFrogsRoom): unknown[] {
         seat.generation ?? null,
       ]),
     { ...room.settings },
-    [
-      room.turn,
-      room.turnTotal,
-      room.deadline,
-      room.nextAct,
-      room.lastRoll,
-      room.lastRoller,
-      room.roundWinner,
-      room.winner,
-      room.resumeAt,
-      room.roundStartTick,
-    ],
-    [
-      room.scores,
-      room.wins,
-      room.played,
-      Object.entries(room.roster).map(([id, entry]) => [
+    runOrder(room).map((id) => {
+      const run = room.runs[id]!,
+        entry = room.roster[id]!;
+      return [
         id,
         entry.name,
         entry.slot,
-      ]),
-      room.history.map((record) => [
-        record.round,
-        record.winnerId,
-        record.scores,
-        record.tick,
-        record.present,
-        record.finishers,
-        record.durationTicks,
-      ]),
-      Object.entries(room.stats).map(([id, stats]) => [
-        id,
-        stats.rolls,
-        stats.holds,
-        stats.busts,
-        stats.bestTurn,
-      ]),
-    ],
+        run.board,
+        run.bits,
+        run.deadlineMs,
+        run.taps,
+        run.lastClearMs,
+        run.lastBonusMs,
+        run.done,
+        room.botNext[id] ?? null,
+      ];
+    }),
+    [room.present, room.finishers],
   ];
 }
 
-const plain = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 const optionalId = (value: unknown): value is string =>
   value === "" || playerKey(value);
 
@@ -129,25 +107,8 @@ function decodeSeat(raw: unknown): SeatRecord | undefined {
     ...(generation === null ? {} : { generation }),
   };
 }
-/** A record of counts keyed by known players, rebuilt as own data properties. */
-function counts(
-  raw: unknown,
-  known: ReadonlySet<string>,
-  most: number,
-): Record<string, number> | undefined {
-  if (!plain(raw)) return;
-  const entries = Object.entries(raw);
-  if (
-    entries.length > MAX_PARTICIPANTS ||
-    !entries.every(
-      ([id, count]) => known.has(id) && uint32(count) && count <= most,
-    )
-  )
-    return;
-  return Object.fromEntries(entries) as Record<string, number>;
-}
 
-/** A sorted list of distinct known players, at most a room's seats: who was present when a round was decided. */
+/** A sorted list of distinct known ids, at most a room's seats. */
 function idList(
   raw: unknown,
   known: ReadonlySet<string>,
@@ -171,35 +132,45 @@ export function decodeRoom(
   tick: number,
 ): FuseFrogsRoom | undefined {
   if (fields.length !== 5 || !uint32(tick)) return;
-  const [header, rawSeats, rawSettings, rawTurn, tallies] = fields;
+  const [header, rawSeats, rawSettings, rawRuns, rawEnd] = fields;
   if (
     !Array.isArray(header) ||
     header.length !== 7 ||
     !Array.isArray(rawSeats) ||
     rawSeats.length > CAPACITY + MAX_WATCHERS ||
-    !Array.isArray(rawTurn) ||
-    rawTurn.length !== 10 ||
-    !Array.isArray(tallies) ||
-    tallies.length !== 6
+    !Array.isArray(rawRuns) ||
+    rawRuns.length > CAPACITY ||
+    !Array.isArray(rawEnd) ||
+    rawEnd.length !== 2
   )
     return;
-  const [matchId, round, stage, rng, turnNo, rolls, turnTicks] = header;
+  const [matchId, stage, solo, startTick, startMs, winner, endTick] = header;
   const settings = parseSettings(rawSettings);
   if (
     !validMatchId(matchId) ||
-    !uint32(round) ||
-    round < 1 ||
-    round > MAX_ROUNDS ||
     !STAGES.includes(stage as Stage) ||
-    !uint32(rng) ||
-    !uint32(turnNo) ||
-    !uint32(rolls) ||
-    !uint32(turnTicks) ||
-    turnTicks < MIN_TURN_TICKS ||
-    turnTicks > MAX_TURN_TICKS ||
+    typeof solo !== "boolean" ||
+    !uint32(startTick) ||
+    !uint32(startMs) ||
+    !uint32(endTick) ||
+    !optionalId(winner) ||
     !settings
   )
     return;
+  const lobby = stage === "lobby",
+    over = stage === "over";
+  if (
+    lobby
+      ? startTick !== 0 || startMs !== 0 || rawRuns.length !== 0
+      : startTick < 1 ||
+        startTick > tick ||
+        startMs !==
+          (startTick - 1) * TICK_MS + (solo ? 0 : TUNING.roomCountdownMs)
+  )
+    return;
+  if (over ? endTick < startTick || endTick > tick : endTick !== 0) return;
+  // A running match has runs: one without any ends on the tick it starts.
+  if (stage === "running" && rawRuns.length === 0) return;
 
   const seats = new Map<string, SeatRecord>(),
     slots = new Set<number>();
@@ -214,176 +185,125 @@ export function decodeRoom(
   }
   if (watchers > MAX_WATCHERS) return;
 
-  const [rawScores, rawWins, rawPlayed, rawRoster, rawHistory, rawStats] =
-    tallies;
-  if (
-    !Array.isArray(rawRoster) ||
-    rawRoster.length > MAX_PARTICIPANTS ||
-    !Array.isArray(rawHistory) ||
-    rawHistory.length > MAX_ROUNDS ||
-    !Array.isArray(rawStats) ||
-    rawStats.length > MAX_PARTICIPANTS
-  )
-    return;
-  const roster: Record<string, RosterEntry> = {};
-  for (const raw of rawRoster) {
-    if (!Array.isArray(raw) || raw.length !== 3) return;
-    const [id, name, slot] = raw;
+  const seed = seedOf(matchId),
+    // The tick a run's clock was last judged at: the end of the match, or now.
+    judged = (over ? endTick : tick) * TICK_MS,
+    firstDeadline = startMs + TUNING.startMs;
+  const runs: Record<string, Run> = {},
+    roster: Record<string, RosterEntry> = {},
+    botNext: Record<string, number> = {},
+    rosterSlots = new Set<number>();
+  for (const raw of rawRuns) {
+    if (!Array.isArray(raw) || raw.length !== 11) return;
+    const [
+      id,
+      name,
+      slot,
+      board,
+      bits,
+      deadlineMs,
+      taps,
+      lastClearMs,
+      lastBonusMs,
+      done,
+      next,
+    ] = raw;
     if (
       !playerKey(id) ||
-      Object.hasOwn(roster, id) ||
+      Object.hasOwn(runs, id) ||
       !validName(name) ||
       !uint32(slot) ||
-      slot >= CAPACITY
+      slot >= CAPACITY ||
+      rosterSlots.has(slot) ||
+      !uint32(board) ||
+      board > MAX_SWARMS ||
+      !uint32(bits) ||
+      !uint32(deadlineMs) ||
+      !uint32(taps) ||
+      taps > MAX_TAPS ||
+      taps < board ||
+      !uint32(lastClearMs) ||
+      !uint32(lastBonusMs) ||
+      typeof done !== "boolean"
     )
       return;
+    const dealt = boardAt(seed, board);
+    if (
+      bits >= 2 ** dealt.count ||
+      solved(dealt.count, bits) ||
+      // The clock starts full, only ever grows, and never past the cap from the last clear.
+      deadlineMs < firstDeadline ||
+      deadlineMs > tick * TICK_MS + TUNING.capMs ||
+      (board === 0
+        ? lastClearMs !== 0 || lastBonusMs !== 0 || deadlineMs !== firstDeadline
+        : lastClearMs < startMs ||
+          lastClearMs > judged ||
+          lastClearMs >= deadlineMs ||
+          deadlineMs > Math.max(firstDeadline, lastClearMs + TUNING.capMs) ||
+          lastBonusMs > MAX_BONUS_MS) ||
+      // A run is done exactly when its deadline has passed by the tick it was last judged at.
+      done !== deadlineMs <= judged
+    )
+      return;
+    const seat = seats.get(id);
+    if (next !== null) {
+      // A bot removed mid-run keeps its last next-act tick; a bot seated with a run always has one.
+      if (
+        !uint32(next) ||
+        next >
+          Math.max(tick, Math.ceil(startMs / TICK_MS)) + 1 + BOT_READ_TICKS[1]
+      )
+        return;
+      botNext[id] = next;
+    } else if (seat?.bot) return;
+    rosterSlots.add(slot);
     roster[id] = { name, slot };
-  }
-  const known = new Set(Object.keys(roster));
-  const scores = counts(rawScores, known, MAX_POINTS),
-    wins = counts(rawWins, known, WINS_NEEDED),
-    played = counts(rawPlayed, known, MAX_ROUNDS);
-  if (!scores || !wins || !played) return;
-  const history: RoundRecord[] = [];
-  for (const raw of rawHistory) {
-    if (!Array.isArray(raw) || raw.length !== 7) return;
-    const [
-      at,
-      winnerId,
-      roundScores,
-      decidedAt,
-      rawPresent,
-      rawFinishers,
-      durationTicks,
-    ] = raw;
-    const decided = counts(roundScores, known, MAX_POINTS),
-      present = idList(rawPresent, known),
-      finishers = idList(rawFinishers, known);
-    if (
-      !present ||
-      !finishers ||
-      !finishers.every((id) => present.includes(id)) ||
-      !uint32(at) ||
-      at < 1 ||
-      at > round ||
-      // Rounds are decided in order, one record each, and none after the room's tick.
-      at <= (history.at(-1)?.round ?? 0) ||
-      !uint32(decidedAt) ||
-      !uint32(durationTicks) ||
-      durationTicks > decidedAt ||
-      decidedAt > tick ||
-      decidedAt < (history.at(-1)?.tick ?? 0) ||
-      !known.has(winnerId as string) ||
-      !decided
-    )
-      return;
-    history.push({
-      round: at,
-      winnerId: winnerId as string,
-      tick: decidedAt,
-      durationTicks,
-      scores: decided,
-      present,
-      finishers,
-    });
-  }
-  // Anyone who took a turn: seated now, or remembered from a round.
-  const players = new Set([...known, ...seats.keys()]);
-  const stats: Record<string, PlayerStats> = {};
-  for (const raw of rawStats) {
-    if (!Array.isArray(raw) || raw.length !== 5) return;
-    const [id, rolls, holds, busts, bestTurn] = raw;
-    if (
-      typeof id !== "string" ||
-      !players.has(id) ||
-      Object.hasOwn(stats, id) ||
-      !uint32(rolls) ||
-      !uint32(holds) ||
-      !uint32(busts) ||
-      busts > rolls ||
-      !uint32(bestTurn) ||
-      bestTurn > MAX_POINTS
-    )
-      return;
-    stats[id] = { rolls, holds, busts, bestTurn };
+    runs[id] = {
+      board,
+      count: dealt.count,
+      bits,
+      shape: dealt.shape,
+      layoutSeed: dealt.layoutSeed,
+      deadlineMs,
+      swarms: board,
+      taps,
+      lastClearMs,
+      lastBonusMs,
+      done,
+    };
   }
 
-  const [
-    turn,
-    turnTotal,
-    deadline,
-    nextAct,
-    lastRoll,
-    lastRoller,
-    roundWinner,
-    winner,
-    resumeAt,
-    roundStartTick,
-  ] = rawTurn;
-  const turnSeat = typeof turn === "string" ? seats.get(turn) : undefined;
+  const known = new Set(Object.keys(runs));
+  const present = idList(rawEnd[0], known),
+    finishers = idList(rawEnd[1], known);
   if (
-    !optionalId(turn) ||
-    (turn !== "" && (stage !== "running" || !turnSeat || turnSeat.watcher)) ||
-    !uint32(turnTotal) ||
-    turnTotal > MAX_POINTS ||
-    (turn === "" && turnTotal !== 0) ||
-    !uint32(deadline) ||
-    deadline > tick + MAX_TURN_TICKS ||
-    !uint32(nextAct) ||
-    nextAct > tick + MAX_BOT_DELAY ||
-    !uint32(lastRoll) ||
-    lastRoll > 6 ||
-    !optionalId(lastRoller) ||
-    (lastRoll === 0) !== (lastRoller === "") ||
-    !optionalId(roundWinner) ||
-    (roundWinner !== "" && !known.has(roundWinner)) ||
-    !optionalId(winner) ||
-    // A winner exactly when the match is over: one with the round wins for it, or the leader of a match that ran to
-    // `MAX_ROUNDS` (`leader` in the rules).
-    (stage === "over") !== (winner !== "") ||
-    (winner !== "" &&
-      (!known.has(winner) ||
-        ((wins[winner] ?? 0) < WINS_NEEDED &&
-          history.length !== MAX_ROUNDS))) ||
-    !uint32(resumeAt) ||
-    !uint32(roundStartTick) ||
-    roundStartTick > tick ||
-    resumeAt > tick + BETWEEN_TICKS ||
-    (turn !== "" && turnNo === 0) ||
-    // A round win is exactly one decided round.
-    history.length > round ||
-    Object.values(wins).reduce((sum, count) => sum + count, 0) !==
-      history.length
+    !present ||
+    !finishers ||
+    !finishers.every((id) => present.includes(id)) ||
+    (!over && (present.length > 0 || finishers.length > 0))
   )
     return;
-  return {
+  const room: FuseFrogsRoom = {
     tick,
     matchId,
-    round,
+    solo,
     stage: stage as Stage,
     seats,
     settings,
-    turnTicks,
-    rng,
-    turnNo,
-    rolls,
-    turn,
-    turnTotal,
-    deadline,
-    nextAct,
-    lastRoll,
-    lastRoller,
-    roundWinner,
-    winner,
-    resumeAt,
-    roundStartTick,
-    scores,
-    wins,
-    played,
+    seed,
+    startTick,
+    startMs,
+    runs,
+    botNext,
     roster,
-    history,
-    stats,
+    winner,
+    endTick,
+    present,
+    finishers,
   };
+  // The winner is the best run, exactly when the match is over.
+  if (winner !== (over ? (ranking(room)[0] ?? "") : "")) return;
+  return room;
 }
 
 /** Canonical JSON (sorted keys, seats in slot then id order), then FNV-1a in two lanes: 16 hex characters. */

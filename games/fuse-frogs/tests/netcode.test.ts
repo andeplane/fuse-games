@@ -8,23 +8,41 @@ import {
   World,
   decodeSnapshot,
   encodeSnapshot,
+  type Frame,
   type WorldEvent,
 } from "fuse-netcode";
 import {
-  HOLD,
-  ROLL,
+  DEFAULT_SETTINGS,
+  TAP,
+  TICK_MS,
+  TUNING,
+  applyTap,
+  boardAt,
   createRoom,
   fuseFrogsGame,
+  seedOf,
   type FuseFrogsEntry,
   type FuseFrogsEvent,
   type FuseFrogsRoom,
   type FuseFrogsSettings,
   type FuseFrogsView,
+  type Run,
 } from "../src/game/index.js";
-import { FAST } from "./fixtures/fuseFrogs.js";
-import { FuseFrogsMesh, type TestFuseFrogsRuntime } from "./fixtures/mesh.js";
+import { FuseFrogsRuntime } from "../src/app/runtime.js";
+import { minority } from "./fixtures/fuseFrogs.js";
+import {
+  FuseFrogsMesh,
+  fakeDependencies,
+  type TestFuseFrogsRuntime,
+} from "./fixtures/mesh.js";
 
-type FuseFrogsWorld = World<FuseFrogsRoom, FuseFrogsEntry, FuseFrogsView, FuseFrogsEvent, FuseFrogsSettings>;
+type FuseFrogsWorld = World<
+  FuseFrogsRoom,
+  FuseFrogsEntry,
+  FuseFrogsView,
+  FuseFrogsEvent,
+  FuseFrogsSettings
+>;
 
 /** A seeded generator, so a lossy mesh is the same mesh on every run. */
 function seeded(seed: number): () => number {
@@ -38,140 +56,202 @@ function seeded(seed: number): () => number {
   };
 }
 
+/** The room's countdown ends here: 50 ms (the start tick's start) plus 3 s. */
+const OPEN_MS = 50 + TUNING.roomCountdownMs;
+
 /**
- * A replica of one room: the creator `a` (not seated) seats `b` at slot 0 and a bot at slot 1 at tick 1 and starts at
- * tick 2, so b opens. Only b's stream is remote.
+ * A replica of one room: the creator `a` (not seated) seats `b` at slot 0, and a bot at slot 1 when `bot`, at tick 1
+ * and starts match `m1` at tick 2. Only b's stream is remote.
  */
-function replica(self = "a"): FuseFrogsWorld {
-  const world = new World(fuseFrogsGame, createRoom("m0", FAST), "a", self);
+function replica(self = "a", bot = true, matchId = "m1"): FuseFrogsWorld {
+  const world = new World(
+    fuseFrogsGame,
+    createRoom("m0", DEFAULT_SETTINGS),
+    "a",
+    self,
+  );
   const a = world.stream("a", 1);
   world.stream("b", 1);
   a.append(1, [JOIN, "b", "Bo", 0, "cat", 1]);
-  a.append(1, [BOT, "add", "bot:1", "Bot 2", 1]);
-  a.append(2, [ACTION, "start", "m1"]);
-  a.through = 400;
+  if (bot) a.append(1, [BOT, "add", "bot:1", "Bot 2", 1]);
+  a.append(2, [ACTION, "start", matchId]);
+  a.through = 2000;
   return world;
+}
+/** Delivers b's `entries` in packets of at most six (the wire's limit), each promising the stream up to the next one. */
+function deliver(
+  world: FuseFrogsWorld,
+  entries: readonly FuseFrogsEntry[],
+  through: number,
+): WorldEvent<FuseFrogsEvent>[] {
+  const events: WorldEvent<FuseFrogsEvent>[] = [];
+  for (let at = 0; at < entries.length || at === 0; at += 6) {
+    const packet = entries.slice(at, at + 6),
+      next = entries[at + 6],
+      upTo = next ? next[1] - 1 : through;
+    const result = world.receive(
+      "b",
+      packet,
+      packet.at(-1)?.[0] ?? 0,
+      upTo,
+      through,
+    );
+    assert.equal(result.status, "accepted");
+    events.push(...result.events);
+  }
+  return events;
 }
 const kinds = (events: readonly WorldEvent<FuseFrogsEvent>[]) =>
   events.map(({ event }) => event);
 
+/**
+ * b's entries clearing `boards` boards of match `matchId`, the first at `firstTick` and one every `every` ticks, each
+ * board's taps one per tick from its own tick; seq from `seq`.
+ */
+function clears(
+  boards: number,
+  firstTick: number,
+  every = 10,
+  matchId = "m1",
+  seq = 1,
+): FuseFrogsEntry[] {
+  const seed = seedOf(matchId),
+    entries: FuseFrogsEntry[] = [];
+  for (let index = 0; index < boards; index++) {
+    const frogs = minority(boardAt(seed, index));
+    frogs.forEach((frog, step) => {
+      const tick = firstTick + index * every + step;
+      entries.push([seq++, tick, TAP, index, frog, (tick - 1) * TICK_MS + 7]);
+    });
+  }
+  return entries;
+}
+
 test("the same log folds to the same room and hash on every replica, however the packets batch it", () => {
-  const entries: FuseFrogsEntry[] = [
-    [1, 5, ROLL, 1],
-    [2, 9, ROLL, 1],
-    [3, 14, HOLD, 1],
-  ];
+  const entries = clears(6, OPEN_MS / TICK_MS + 5),
+    last = entries.at(-1)![1];
   const whole = replica(),
     trickled = replica("b");
-  whole.receive("b", entries, 3, 300, 300);
+  deliver(whole, entries, 300);
   whole.advance(300);
   for (const [index, entry] of entries.entries()) {
     trickled.receive("b", [entry], index + 1, entry[1], entry[1]);
     trickled.advance(entry[1] + 2);
   }
-  trickled.receive("b", [], 3, 300, 300);
+  trickled.receive("b", [], entries.length, 300, 300);
   trickled.advance(300);
-  assert.equal(fuseFrogsGame.hash(whole.state), fuseFrogsGame.hash(trickled.state));
+  assert.ok(last < 300);
+  assert.equal(whole.state.runs.b!.swarms, 6);
+  assert.equal(
+    fuseFrogsGame.hash(whole.state),
+    fuseFrogsGame.hash(trickled.state),
+  );
   assert.equal(whole.hashAt(296), trickled.hashAt(296));
   assert.deepEqual(whole.view()[0], trickled.view()[0]);
-  assert.ok(whole.state.rolls >= 2, "b rolled and the bot played on");
-  // A different match id seeds different fuseFrogs.
-  const other = new World(fuseFrogsGame, createRoom("m0", FAST), "a", "a");
-  const log = other.stream("a", 1);
-  other.stream("b", 1);
-  log.append(1, [JOIN, "b", "Bo", 0, "cat", 1]);
-  log.append(1, [BOT, "add", "bot:1", "Bot 2", 1]);
-  log.append(2, [ACTION, "start", "another"]);
-  log.through = 400;
-  other.receive("b", entries, 3, 300, 300);
+  // Another match id deals another sequence: the same taps clear nothing past what they happen to fit.
+  const other = replica("a", true, "another");
+  deliver(other, entries, 300);
   other.advance(300);
-  assert.notEqual(fuseFrogsGame.hash(other.state), fuseFrogsGame.hash(whole.state));
+  assert.notEqual(
+    fuseFrogsGame.hash(other.state),
+    fuseFrogsGame.hash(whole.state),
+  );
 });
 
-test("a late HOLD stamped before the timer ran out undoes a replica's speculative auto-hold and the bot's next roll", () => {
-  // b rolls at tick 5, so its turn holds by itself at tick 45; b pressed HOLD at tick 44.
-  const roll: FuseFrogsEntry = [1, 5, ROLL, 1],
-    hold: FuseFrogsEntry = [2, 44, HOLD, 1];
-  const onTime = replica();
-  onTime.receive("b", [roll, hold], 2, 120, 120);
-  const heard = kinds(onTime.advance(120).events);
-  const pressed = heard.find((event) => event.type === "hold");
-  assert.ok(
-    pressed?.type === "hold" && pressed.id === "b" && !pressed.auto,
-    "b's own hold",
-  );
+test("a late clear stamped just before the deadline undoes a replica's speculative end of the run", () => {
+  const deadline = OPEN_MS + TUNING.startMs,
+    last = deadline / TICK_MS;
+  const frogs = minority(boardAt(seedOf("m1"), 0));
+  const late: FuseFrogsEntry[] = frogs.map((frog, index) => [
+    index + 1,
+    last,
+    TAP,
+    0,
+    frog,
+    deadline - 1,
+  ]);
+  const onTime = replica("a", false);
+  onTime.receive("b", late, late.length, last + 20, last + 20);
+  onTime.advance(last + 20);
+  assert.equal(onTime.state.runs.b!.swarms, 1);
+  assert.equal(onTime.state.stage, "running");
 
-  const late = replica();
-  // b's HOLD is in flight: b has only promised its stream through tick 43, and the replica speculates past it.
-  late.receive("b", [roll], 1, 43, 43);
-  const speculated = kinds(late.advance(80).events);
-  assert.equal(late.tick, 80);
+  const speculating = replica("a", false);
+  // b's taps are in flight: b has promised its stream only through the tick before them.
+  speculating.receive("b", [], 0, last - 1, last - 1);
+  const ended = kinds(speculating.advance(last + 20).events);
   assert.deepEqual(
-    speculated.find((event) => event.type === "hold"),
-    { ...pressed, auto: true },
-    "the replica held for b when the timer ran out",
+    ended.map((event) => event.type),
+    ["done", "match"],
   );
-  assert.ok(
-    speculated.some((event) => event.type === "roll" && event.id === "bot:1"),
-    "and the bot took its turn after the auto-hold",
-  );
-  assert.notEqual(fuseFrogsGame.hash(late.state), fuseFrogsGame.hash(onTime.state));
+  assert.equal(speculating.state.stage, "over");
 
-  const corrected = late.receive("b", [roll, hold], 2, 120, 120);
+  const corrected = speculating.receive(
+    "b",
+    late,
+    late.length,
+    last + 20,
+    last + 20,
+  );
   assert.equal(corrected.status, "accepted");
-  assert.ok(corrected.rollbackTicks > 80 - 44);
-  assert.deepEqual(
-    kinds(corrected.events).find((event) => event.type === "hold"),
-    pressed,
-    "the corrected hold is b's own",
+  assert.ok(corrected.rollbackTicks >= 20);
+  // Events are deduplicated by position, and the speculated "done" held this one: the screen reads the clear from the view.
+  speculating.advance(last + 20);
+  assert.equal(speculating.state.runs.b!.swarms, 1);
+  assert.equal(speculating.state.stage, "running");
+  assert.equal(
+    fuseFrogsGame.hash(speculating.state),
+    fuseFrogsGame.hash(onTime.state),
   );
-  late.advance(120);
-  assert.equal(fuseFrogsGame.hash(late.state), fuseFrogsGame.hash(onTime.state));
-  assert.equal(late.hashAt(116), onTime.hashAt(116));
   assert.deepEqual(
-    late.view()[0],
+    speculating.view()[0],
     onTime.view()[0],
-    "the view shows the corrected turn, timer and roll",
+    "the view shows the run going on",
   );
-  // The same packet again changes nothing.
-  const again = late.receive("b", [roll, hold], 2, 120, 120);
+  const again = speculating.receive(
+    "b",
+    late,
+    late.length,
+    last + 20,
+    last + 20,
+  );
   assert.equal(again.rollbackTicks, 0);
   assert.deepEqual(again.events, []);
 });
 
-test("dropped, duplicated and reordered entries converge on the on-time room", () => {
-  const entries: FuseFrogsEntry[] = [
-    [1, 4, ROLL, 1],
-    [2, 8, ROLL, 1],
-    [3, 12, ROLL, 1],
-    [4, 16, HOLD, 1],
-  ];
+test("dropped, duplicated and reordered taps converge on the on-time room", () => {
+  const entries = clears(4, OPEN_MS / TICK_MS + 2, 6),
+    through = 200;
   const onTime = replica();
-  onTime.receive("b", entries, 4, 200, 200);
-  onTime.advance(200);
+  deliver(onTime, entries, through);
+  onTime.advance(through);
 
   const lossy = replica();
+  const [first, second, third, ...rest] = entries;
   // Seq 1 is dropped and seq 3 arrives before seq 2; the gap holds them until seq 1 is repaired.
-  lossy.receive("b", [entries[2]!], 3, 12, 12);
-  lossy.advance(20);
-  lossy.receive("b", [entries[1]!, entries[1]!], 3, 12, 12);
-  lossy.advance(30);
-  lossy.receive("b", [entries[0]!, entries[2]!], 3, 12, 12);
-  lossy.advance(40);
-  lossy.receive("b", [entries[3]!, entries[3]!], 4, 200, 200);
-  lossy.receive("b", entries, 4, 200, 200);
-  lossy.advance(200);
-  assert.equal(fuseFrogsGame.hash(lossy.state), fuseFrogsGame.hash(onTime.state));
-  assert.equal(lossy.state.history.length, onTime.state.history.length);
-  assert.equal(lossy.state.rolls, onTime.state.rolls);
+  lossy.receive("b", [third!], 3, third![1], third![1]);
+  lossy.advance(third![1] + 5);
+  lossy.receive("b", [second!, second!], 3, third![1], third![1]);
+  lossy.advance(third![1] + 10);
+  lossy.receive("b", [first!, third!], 3, third![1], third![1]);
+  lossy.advance(third![1] + 20);
+  lossy.receive("b", [...rest].reverse(), entries.length, through, through);
+  deliver(lossy, entries, through);
+  lossy.advance(through);
+  assert.equal(
+    fuseFrogsGame.hash(lossy.state),
+    fuseFrogsGame.hash(onTime.state),
+  );
+  assert.equal(lossy.state.runs.b!.swarms, 4);
 });
 
-test("a room snapshot carries the fuseFrogs room whole, and a tampered one is refused", () => {
+test("a room snapshot carries the room whole, and a tampered one is refused", () => {
   const source = replica();
-  source.receive("b", [[1, 5, ROLL, 1]], 1, 60, 60);
-  source.advance(60);
+  const entries = clears(3, OPEN_MS / TICK_MS + 2);
+  deliver(source, entries, 120);
+  source.advance(120);
   const chunks = encodeSnapshot(source, 4);
-  assert.equal(chunks[0]!.rules, "fuseFrogs-2");
+  assert.equal(chunks[0]!.rules, "fuse-frogs-1");
   const assembler = new SnapshotAssembler(fuseFrogsGame, 4);
   let complete: { tick: number; bytes: Uint8Array } | undefined;
   for (const chunk of chunks) complete = assembler.accept(chunk);
@@ -182,10 +262,12 @@ test("a room snapshot carries the fuseFrogs room whole, and a tampered one is re
     fuseFrogsGame.hash(decoded.state),
     fuseFrogsGame.hash(source.servable().state),
   );
-  // A replica that installs it folds on to the same room.
   const joiner = replica();
   joiner.install(decoded.state);
-  assert.deepEqual(fuseFrogsGame.view(joiner.state), fuseFrogsGame.view(decoded.state));
+  assert.deepEqual(
+    fuseFrogsGame.view(joiner.state),
+    fuseFrogsGame.view(decoded.state),
+  );
   const flipped = complete.bytes.slice();
   const at = flipped.length - 3;
   flipped[at] = flipped[at]! ^ 0xff;
@@ -203,9 +285,12 @@ function assertConverged(runtimes: TestFuseFrogsRuntime[]): void {
   for (const hash of hashes) assert.equal(hash, hashes[0]);
 }
 
-test("three phones and a bot play Pig over dropped, duplicated and reordered packets and agree on every roll", () => {
+/** The newest frame a runtime shows. */
+const newest = (runtime: FuseFrogsRuntime) => runtime.frameTiming()?.newer;
+
+test("three phones and a bot race over dropped, duplicated and reordered packets and agree on every board", () => {
   const random = seeded(11);
-  const mesh = new FuseFrogsMesh("a", { turnTicks: 60, display: false });
+  const mesh = new FuseFrogsMesh("a", DEFAULT_SETTINGS);
   const ids = ["a", "b", "c"];
   const runtimes = ids.map((id) => mesh.join(id));
   mesh.run(200);
@@ -213,16 +298,14 @@ test("three phones and a bot play Pig over dropped, duplicated and reordered pac
     runtime.command({ type: "join", name: ids[index]!.toUpperCase() }),
   );
   mesh.run(3000);
-  assert.equal(
-    runtimes[1]!.command({ type: "action", action: "start" }),
-    false,
-  );
   assert.equal(runtimes[0]!.command({ type: "bot", action: "add" }), true);
   mesh.run(300);
   assert.equal(runtimes[0]!.command({ type: "action", action: "start" }), true);
   mesh.run(300);
-  for (const runtime of runtimes)
+  for (const runtime of runtimes) {
     assert.equal(runtime.roomState()!.stage, "running");
+    assert.ok(newest(runtime)!.countdown, "a room counts down");
+  }
 
   mesh.fast = () => {
     const roll = random();
@@ -232,59 +315,115 @@ test("three phones and a bot play Pig over dropped, duplicated and reordered pac
       ...(roll > 0.85 ? { duplicateMs: 40 + Math.floor(random() * 200) } : {}),
     };
   };
-  // Each phone rolls while its turn total is under 12, then holds; a press every 300 ms of its own clock.
-  let pressed = 0;
-  const lastPress = new Map<string, number>();
-  mesh.run(60_000, () => {
+  // Each phone taps a minority frog of the board it sees (its prediction) every 120–250 ms of its own clock.
+  let tapped = 0;
+  const nextTap = new Map<string, number>();
+  mesh.run(40_000, () => {
     for (const [index, runtime] of runtimes.entries()) {
       const id = ids[index]!,
-        room = runtime.roomState();
-      if (!room || room.turn !== id) continue;
-      if (mesh.now - (lastPress.get(id) ?? 0) < 300) continue;
-      lastPress.set(id, mesh.now);
-      if (runtime.press(room.turnTotal < 12 ? ROLL : HOLD)) pressed++;
+        view = newest(runtime);
+      if (!view || mesh.now < (nextTap.get(id) ?? 0)) continue;
+      nextTap.set(id, mesh.now + 120 + Math.floor(random() * 130));
+      const run = runtime.ownRun(view);
+      if (!run || run.done || view.phase !== "running" || view.countdown)
+        continue;
+      if (runtime.tap(run.board, minority(run)[0]!)) tapped++;
     }
   });
   mesh.fast = () => ({ delayMs: 20 });
-  mesh.run(3000);
+  mesh.run(60_000);
   assertConverged(runtimes);
-  assert.ok(pressed > 20, `the phones pressed (${pressed})`);
+  assert.ok(tapped > 100, `the phones tapped (${tapped})`);
   const room = runtimes[0]!.roomState()!;
-  assert.ok(room.history.length >= 1, "at least one round was decided");
+  assert.equal(room.stage, "over", "every run ran out");
+  for (const id of ids)
+    assert.ok(room.runs[id]!.swarms >= 10, `${id} cleared boards`);
+  assert.ok(room.runs["bot:1"]!.swarms > 0, "the bot raced too");
   assert.ok(
     runtimes.some((runtime) => runtime.metrics().rollbacks > 0),
     "late packets rolled a replica back",
   );
-  // Rounds decided agree everywhere: every replica heard each round's decision once per timeline, and the room says who won.
-  for (const runtime of runtimes)
-    assert.deepEqual(runtime.roomState()!.history, room.history);
+  for (const runtime of runtimes) {
+    assert.deepEqual(runtime.roomState()!.runs, room.runs);
+    assert.equal(runtime.roomState()!.winner, room.winner);
+  }
 });
 
-test("a lobby seat is a choice: a guest joins the seat it asks for, host and guest move to any free one, and a taken one is refused", () => {
-  const mesh = new FuseFrogsMesh("a", { turnTicks: 60, display: false });
-  const host = mesh.join("a"),
-    guest = mesh.join("b");
-  mesh.run(200);
-  const slots = (runtime: TestFuseFrogsRuntime) =>
-    Object.fromEntries(
-      [...runtime.roomState()!.seats.values()].map((seat) => [
-        seat.id,
-        seat.slot,
-      ]),
-    );
-  host.command({ type: "join", name: "A" });
-  guest.command({ type: "join", name: "B", slot: 3 });
-  mesh.run(3000);
-  assert.deepEqual(slots(host), { a: 0, b: 3 });
-  assert.ok(guest.command({ type: "join", name: "B", slot: 1 }));
-  mesh.run(3000);
-  assert.ok(host.command({ type: "join", name: "A", slot: 4 }));
-  mesh.run(800);
-  assert.deepEqual(slots(host), { a: 4, b: 1 });
-  assert.deepEqual(slots(guest), slots(host));
-  // A seat somebody holds is not on offer, and asking for it moves nobody.
-  guest.command({ type: "join", name: "B", slot: 4 });
-  mesh.run(3000);
-  assert.deepEqual(slots(host), { a: 4, b: 1 });
-  assert.equal(host.command({ type: "action", action: "start" }), true);
+test("solo: no countdown, and a tap shows at once in ownRun and folds to exactly what it showed", () => {
+  let now = 0,
+    loop = () => {};
+  const frames: Frame<FuseFrogsView>[] = [];
+  const runtime = new FuseFrogsRuntime(
+    "SOLO",
+    DEFAULT_SETTINGS,
+    {
+      state: (frame) => frames.push(frame),
+      event: () => {},
+      status: () => {},
+      ready: () => {},
+    },
+    {
+      dependencies: fakeDependencies(
+        () => now,
+        (callback) => {
+          loop = callback;
+          return () => {};
+        },
+        () => "token",
+      ),
+    },
+  );
+  runtime.start();
+  const run = (ms: number) => {
+    for (let end = now + ms; now < end;) {
+      now += 10;
+      loop();
+    }
+  };
+  run(100);
+  let view = newest(runtime)!;
+  assert.equal(view.phase, "running");
+  assert.equal(view.countdown, false);
+  assert.equal(view.players.length, 1);
+  assert.equal(runtime.self, "solo");
+  const before = runtime.ownRun(view)!;
+  assert.deepEqual(before, runtime.ownRun(view), "no taps, no change");
+
+  // Two taps between loop passes: the first clears board 0, the second flips a frog of board 1.
+  const frog = minority(before)[0]!;
+  const stamp = runtime.gameMs();
+  assert.ok(runtime.tap(before.board, frog));
+  let predicted = runtime.ownRun(view)!;
+  assert.equal(predicted.board, 1, "the next board shows at once");
+  assert.equal(predicted.swarms, 1);
+  assert.ok(runtime.tap(1, 0));
+  predicted = runtime.ownRun(view)!;
+  assert.equal(predicted.bits, boardAt(view.seed, 1).bits ^ 1);
+  // A tap naming the old board is logged but changes nothing.
+  assert.ok(runtime.tap(0, frog));
+  assert.deepEqual(runtime.ownRun(view), predicted);
+
+  run(200);
+  view = newest(runtime)!;
+  const folded = view.players[0]!;
+  const ownFolded: Run = runtime.ownRun(view)!;
+  assert.deepEqual(ownFolded, predicted, "the fold changed nothing shown");
+  assert.equal(folded.swarms, 1);
+  assert.equal(folded.taps, 2);
+  // The clear was stamped with the clock the tick came from: inside that tick, at the moment of the tap.
+  assert.ok(Math.abs(folded.lastClearMs - Math.floor(stamp)) < TICK_MS);
+  assert.ok(runtime.gameMs() > folded.lastClearMs);
+  assert.equal(
+    folded.deadlineMs,
+    view.startMs + TUNING.startMs + 1500,
+    "the bonus landed once",
+  );
+  // The prediction is the pure rule over the folded run.
+  assert.deepEqual(
+    applyTap(before, { board: 0, frog, atMs: folded.lastClearMs }, view.seed)
+      .run.deadlineMs,
+    folded.deadlineMs,
+  );
+  assert.ok(frames.length > 0);
+  runtime.stop();
 });

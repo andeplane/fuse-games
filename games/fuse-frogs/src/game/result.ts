@@ -1,102 +1,100 @@
 import type { MatchResult } from "fuse-platform";
 import type { FuseFrogsStats } from "../platform.js";
-import { noStats, type FuseFrogsRoom } from "./rules.js";
+import { ranking, type FuseFrogsRoom } from "./rules.js";
 
 /**
  * One player's result as `fuse-platform` stores it (`parseFuseFrogsStats` is its boundary): the fields it reads itself,
- * the points they banked over the rounds reported, and their play in the match. A round receipt carries its points
- * and no play (all zero): it rates, and never credits totals.
+ * and the run's swarms and taps.
  */
 export type FuseFrogsPlayerResult = FuseFrogsStats;
 
-/** 1 plus the number of players strictly ahead; ties share a place. */
-function placements<T>(items: T[], better: (a: T, b: T) => boolean): number[] {
-  return items.map(
-    (item) => 1 + items.filter((other) => better(other, item)).length,
+/** 1 plus the number of `ids` strictly ahead by swarms then earlier last clear; equal runs share a place. */
+function places(room: FuseFrogsRoom, ids: string[]): Record<string, number> {
+  const better = (a: string, b: string) => {
+    const x = room.runs[a]!,
+      y = room.runs[b]!;
+    return (
+      x.swarms > y.swarms ||
+      (x.swarms === y.swarms && x.lastClearMs < y.lastClearMs)
+    );
+  };
+  return Object.fromEntries(
+    ids.map((id) => [id, 1 + ids.filter((other) => better(other, id)).length]),
   );
 }
 
+/** The rows of the runs `ids`, placed among themselves, in slot order; `winner` is the one round win. */
+function rows(
+  room: FuseFrogsRoom,
+  ids: string[],
+  winner: string,
+): FuseFrogsPlayerResult[] {
+  const place = places(room, ids),
+    present = new Set(room.present);
+  return [...ids]
+    .sort(
+      (a, b) => room.roster[a]!.slot - room.roster[b]!.slot || (a < b ? -1 : 1),
+    )
+    .map((id) => {
+      const run = room.runs[id]!,
+        entry = room.roster[id]!;
+      return {
+        playerId: id,
+        name: entry.name,
+        slot: entry.slot,
+        roundsPlayed: 1,
+        roundWins: id === winner ? 1 : 0,
+        matchScoreUnits: run.swarms,
+        matchPlacement: place[id]!,
+        earlyExits: present.has(id) ? 0 : 1,
+        swarms: run.swarms,
+        taps: run.taps,
+      };
+    });
+}
+
 /**
- * The finished match as every replica computes it, or undefined before the match is over. Placement is by round wins,
- * then points; `matchScoreUnits` is the round wins. A player no longer seated (or absent) when the deciding round was
- * decided left early. Who finished and who left are read from that round's record, frozen at the tick it was decided,
- * so every device writes the same receipt however seats change afterwards.
+ * The finished match as every replica computes it, or undefined before it is over. The match is one run: placement by
+ * swarms, then the earlier last clear; `matchScoreUnits` is the swarms. A player no longer here when it ended left
+ * early. Everything is read from the room as frozen at the tick it ended, so every device writes the same receipt.
  */
 export function matchResult(
   room: FuseFrogsRoom,
 ): MatchResult<FuseFrogsPlayerResult> | undefined {
-  const decided = room.history.at(-1);
-  if (room.stage !== "over" || !room.winner || !decided) return;
-  const seated = new Set(decided.present);
-  const rows = Object.entries(room.roster)
-    .map(([id, entry]) => ({
-      id,
-      ...entry,
-      wins: room.wins[id] ?? 0,
-      points: room.history.reduce(
-        (sum, record) => sum + (record.scores[id] ?? 0),
-        0,
-      ),
-    }))
-    .sort((a, b) => a.slot - b.slot || (a.id < b.id ? -1 : 1));
-  const places = placements(
-    rows,
-    (a, b) => a.wins > b.wins || (a.wins === b.wins && a.points > b.points),
-  );
+  if (room.stage !== "over" || !room.winner) return;
   return {
     matchId: room.matchId,
-    length: room.history.length,
+    length: 1,
     winnerId: room.winner,
-    finishers: decided.finishers,
-    players: rows.map((row, index) => ({
-      playerId: row.id,
-      name: row.name,
-      slot: row.slot,
-      roundsPlayed: room.played[row.id] ?? 0,
-      roundWins: row.wins,
-      matchScoreUnits: row.wins,
-      matchPlacement: places[index]!,
-      earlyExits: seated.has(row.id) ? 0 : 1,
-      points: row.points,
-      ...(room.stats[row.id] ?? noStats()),
-    })),
+    finishers: [...room.finishers],
+    players: rows(room, Object.keys(room.runs), room.winner),
   };
 }
 
 /**
- * One decided round as a rating receipt (`round` set, `length` 1): its players are those who played it, placed by the
- * points they had banked when it was decided. Undefined for a round not decided in this match.
+ * The run as a rating receipt (`round` 1, `length` 1): the players who were here when it ended, placed among
+ * themselves, the best of them its winner. Undefined before the match is over, with nobody here, or for any other
+ * round.
  */
 export function roundResult(
   room: FuseFrogsRoom,
   round: number,
 ): MatchResult<FuseFrogsPlayerResult> | undefined {
-  const record = room.history.find((entry) => entry.round === round);
-  if (!record) return;
-  const rows = Object.entries(record.scores)
-    .map(([id, points]) => ({ id, points, ...room.roster[id]! }))
-    .sort((a, b) => a.slot - b.slot || (a.id < b.id ? -1 : 1));
-  const places = placements(rows, (a, b) => a.points > b.points);
+  if (round !== 1 || room.stage !== "over") return;
+  const present = new Set(room.present),
+    ids = ranking(room).filter((id) => present.has(id)),
+    winner = ids[0];
+  if (!winner) return;
   return {
     matchId: room.matchId,
-    round,
-    roundDuration: { version: 1, ticks: record.durationTicks },
+    round: 1,
+    roundDuration: { version: 1, ticks: room.endTick - room.startTick },
     length: 1,
-    winnerId: record.winnerId,
-    finishers: record.finishers.filter((id) =>
-      Object.hasOwn(record.scores, id),
-    ),
-    players: rows.map((row, index) => ({
-      playerId: row.id,
-      name: row.name,
-      slot: row.slot,
-      roundsPlayed: 1,
-      roundWins: row.id === record.winnerId ? 1 : 0,
-      matchScoreUnits: row.points,
-      matchPlacement: places[index]!,
-      earlyExits: 0,
-      points: row.points,
-      ...noStats(),
-    })),
+    winnerId: winner,
+    finishers: [...room.finishers],
+    players: rows(room, ids, winner),
   };
 }
+
+/** The ids of this match's runs, best first: the results screen's order. */
+export const standings = (room: FuseFrogsRoom): string[] => ranking(room);

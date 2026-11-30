@@ -4,6 +4,7 @@ import {
   PRESENCE,
   SPECTATOR,
   applyManagementTick,
+  entriesForGeneration,
   isManagementEntry,
   memberId,
   uint32,
@@ -13,146 +14,84 @@ import {
   type SeatRecord,
   type Stage,
   type StreamEntries,
-  entriesForGeneration,
 } from "fuse-netcode";
-import {
-  CAPACITY,
-  MAX_POINTS,
-  MAX_ROUNDS,
-  TARGET,
-  WINS_NEEDED,
-  validName,
-} from "./basics.js";
+import { CAPACITY, MAX_SWARMS, validName } from "./basics.js";
+import { TICK_MS, applyTap, botFrog, freshRun, mix } from "./board.js";
+import type { Run, Tap } from "./model.js";
+import { TUNING } from "./tuning.js";
 
 export { seatPlayerName as seatName } from "fuse-platform/player-name";
 
 export * from "./basics.js";
 
 /**
- * Pig on the shared log. On your turn you roll a d6 as often as you like, adding each roll to the turn total; a 1 busts
- * (the total is lost and the turn passes) and HOLD banks the total and passes the turn. The first to `TARGET` banked
- * points wins the round and the first to `WINS_NEEDED` round wins takes the match.
+ * Fuse Frogs on the shared log. Every seated player races the same board sequence (`boardAt`) on their own clock: a tap
+ * flips one frog, a board whose frogs all show one colour clears and adds time, and a run ends at its deadline. The
+ * match is one run (one round): it ends once every player still here is done, ranked by swarms.
  *
- * Everything here is a pure function of the room and the tick's entries, so every replica folds the same room. The
- * fuseFrogs come from the seeded generator in the room (`rng`): every member can compute the rolls to come, which the trust
- * model allows, since every member is trusted with the shared log.
+ * Everything here is a pure function of the room and the tick's entries, so every replica folds the same room.
  */
-export const ROLL = 0,
-  HOLD = 1;
-export type FuseFrogsAction = typeof ROLL | typeof HOLD;
+export const TAP = 1;
 
 export const MAX_WATCHERS = 8;
 /** Log ticks are the fixed 50 ms clock: 20 per second. */
-export const TICKS_PER_SECOND = 20;
-export const MIN_TURN_TICKS = 2 * TICKS_PER_SECOND;
-export const MAX_TURN_TICKS = 60 * TICKS_PER_SECOND;
-/** Log ticks between a decided round and the next one. */
-export const BETWEEN_TICKS = 3 * TICKS_PER_SECOND;
-/** Everyone who ever sat in a match, departed seats included. */
-export const MAX_PARTICIPANTS = 64;
+export const TICKS_PER_SECOND = 1000 / TICK_MS;
 
 export interface FuseFrogsSettings {
-  /** How long a turn waits for its player, in log ticks; running out holds for them. */
-  turnTicks: number;
   /** One shared screen with phones as controllers. */
   display: boolean;
 }
-export const DEFAULT_SETTINGS: FuseFrogsSettings = {
-  turnTicks: 15 * TICKS_PER_SECOND,
-  display: false,
-};
+export const DEFAULT_SETTINGS: FuseFrogsSettings = { display: false };
 
-/** A player's entry names the turn it is for: it applies only while that turn is the room's current one. */
-export type PlayEntry = [
+/**
+ * A tap names the board the player saw and the game ms it happened at (the device's clock, the same one that picked the
+ * tick). The fold clamps `atMs` into the tick's own 50 ms.
+ */
+export type TapEntry = [
   seq: number,
   tick: number,
-  kind: FuseFrogsAction,
-  turn: number,
+  kind: typeof TAP,
+  board: number,
+  frog: number,
+  atMs: number,
 ];
-export type FuseFrogsEntry = ManagementEntry<FuseFrogsSettings> | PlayEntry;
+export type FuseFrogsEntry = ManagementEntry<FuseFrogsSettings> | TapEntry;
 
 export interface RosterEntry {
   name: string;
   slot: number;
 }
-export interface RoundRecord {
-  round: number;
-  winnerId: string;
-  /** The log tick the round was decided at: a device reports the round once its confirmed tick reaches it. */
+
+export interface FuseFrogsRoom extends ManagedRoom<FuseFrogsSettings> {
+  /** The log tick folded through; the game's clock is the same tick. */
   tick: number;
-  durationTicks: number;
-  /** Every round player's bank when the round was decided. */
-  scores: Record<string, number>;
-  /** Seated players taking turns (bots, and humans who were here) when the round was decided; sorted. */
+  matchId: string;
+  /** Whether this is a solo room (its creator is "solo"): no countdown. Read off the fold's creator every tick. */
+  solo: boolean;
+  stage: Stage;
+  /** The board sequence's seed, from the match id. */
+  seed: number;
+  /** The tick the match started at (0 before one). */
+  startTick: number;
+  /** Game ms the first board takes taps from: the start tick's start, plus the room countdown. */
+  startMs: number;
+  /** Each run this match, by player id: everyone seated and present when it started. */
+  runs: Record<string, Run>;
+  /** Each bot's next tap, as a log tick. */
+  botNext: Record<string, number>;
+  /** Everyone with a run, as they were last seated. */
+  roster: Record<string, RosterEntry>;
+  winner: string;
+  /** The tick the match ended at (0 before). */
+  endTick: number;
+  /** Players with a run still here when it ended, sorted; the humans among them are the finishers. */
   present: string[];
-  /** The humans among `present`: who can report the round, and the match when this round decided it; sorted. */
   finishers: string[];
 }
 
-/** One player's play this match, for the result a device reports and the account totals it credits. */
-export interface PlayerStats {
-  rolls: number;
-  holds: number;
-  busts: number;
-  /** The most banked in one hold. */
-  bestTurn: number;
-}
-export const noStats = (): PlayerStats => ({
-  rolls: 0,
-  holds: 0,
-  busts: 0,
-  bestTurn: 0,
-});
-
-export interface FuseFrogsRoom extends ManagedRoom<FuseFrogsSettings> {
-  /** The log tick folded through; the game's clock is the same tick (one step per log tick). */
-  tick: number;
-  roundStartTick: number;
-  matchId: string;
-  round: number;
-  stage: Stage;
-  /**
-   * The turn timer this match plays with: `settings.turnTicks` as it was when the match started. A SETTINGS entry
-   * changes `settings` at once (the lobby shows it) but a running match keeps its own timer.
-   */
-  turnTicks: number;
-  /** The generator's state (mulberry32), seeded from the match id at start. */
-  rng: number;
-  /** Turns taken this match; a play entry names the turn it is for. 0 before the first. */
-  turnNo: number;
-  /** Rolls this match, so two equal rolls in a row still read as two rolls. */
-  rolls: number;
-  /** The seat whose turn it is, or "" when nobody's. */
-  turn: string;
-  turnTotal: number;
-  /** The log tick at which the current turn holds for its player. */
-  deadline: number;
-  /** The log tick a bot whose turn it is acts next. */
-  nextAct: number;
-  lastRoll: number;
-  lastRoller: string;
-  roundWinner: string;
-  winner: string;
-  /** Between rounds: the log tick the next round starts. */
-  resumeAt: number;
-  /** Banked points this round. */
-  scores: Record<string, number>;
-  /** Round wins this match. */
-  wins: Record<string, number>;
-  /** Rounds each player finished seated this match. */
-  played: Record<string, number>;
-  /** Everyone who sat in this match, as they were last seated. */
-  roster: Record<string, RosterEntry>;
-  history: RoundRecord[];
-  /** Each player's play this match, by id: anyone who took a turn. */
-  stats: Record<string, PlayerStats>;
-}
-
 export type FuseFrogsEvent =
-  | { type: "roll"; id: string; value: number }
-  | { type: "bust"; id: string }
-  | { type: "hold"; id: string; banked: number; score: number; auto: boolean }
-  | { type: "round"; id: string; round: number }
+  | { type: "clear"; id: string; swarms: number; bonusMs: number }
+  | { type: "done"; id: string; swarms: number }
   | { type: "match"; id: string };
 
 export const AVATARS = [
@@ -181,18 +120,14 @@ export const playerKey = (value: unknown): value is string =>
 export function parseSettings(raw: unknown): FuseFrogsSettings | undefined {
   if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return;
   const keys = Object.keys(raw);
-  const { turnTicks, display } = raw as Partial<FuseFrogsSettings>;
+  const { display } = raw as Partial<FuseFrogsSettings>;
   if (
-    keys.length !== 2 ||
-    !keys.includes("turnTicks") ||
-    !keys.includes("display") ||
-    !uint32(turnTicks) ||
-    turnTicks < MIN_TURN_TICKS ||
-    turnTicks > MAX_TURN_TICKS ||
+    keys.length !== 1 ||
+    keys[0] !== "display" ||
     typeof display !== "boolean"
   )
     return;
-  return { turnTicks, display };
+  return { display };
 }
 
 const payloads = {
@@ -201,7 +136,7 @@ const payloads = {
   settings: (value: unknown) => parseSettings(value) !== undefined,
   capacity: CAPACITY,
 };
-/** The wire boundary for every entry: the shared management entries, and ROLL/HOLD naming a turn. */
+/** The wire boundary for every entry: the shared management entries, and TAP with integer bounds. */
 export function isFuseFrogsEntry(raw: unknown): raw is FuseFrogsEntry {
   if (isManagementEntry(raw, payloads)) {
     if (raw[2] === ACTION) return validMatchId(raw[4]);
@@ -212,147 +147,160 @@ export function isFuseFrogsEntry(raw: unknown): raw is FuseFrogsEntry {
   }
   return (
     Array.isArray(raw) &&
-    raw.length === 4 &&
+    raw.length === 6 &&
     uint32(raw[0]) &&
     raw[0] > 0 &&
     uint32(raw[1]) &&
     raw[1] > 0 &&
-    (raw[2] === ROLL || raw[2] === HOLD) &&
+    raw[2] === TAP &&
     uint32(raw[3]) &&
-    raw[3] > 0
+    raw[3] <= MAX_SWARMS &&
+    uint32(raw[4]) &&
+    raw[4] < 16 &&
+    uint32(raw[5])
   );
 }
 
-/** mulberry32: one step of the room's generator. */
-export function nextRandom(state: number): { value: number; state: number } {
-  const next = (state + 0x6d2b79f5) >>> 0;
-  let t = next;
-  t = Math.imul(t ^ (t >>> 15), t | 1);
-  t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-  return { value: (t ^ (t >>> 14)) >>> 0, state: next };
-}
-/** A d6 from the room's generator; advances it. */
-export function rollDie(room: FuseFrogsRoom): number {
-  const { value, state } = nextRandom(room.rng);
-  room.rng = state;
-  return 1 + Math.floor((value / 0x1_0000_0000) * 6);
-}
-/** FNV-1a over the match id: the seed every replica derives alike. */
-export function seedOf(matchId: string): number {
+/** FNV-1a over a string: the match seed every replica derives alike. */
+export function seedOf(text: string): number {
   let hash = 0x811c9dc5;
-  for (let index = 0; index < matchId.length; index++)
-    hash = Math.imul(hash ^ matchId.charCodeAt(index), 0x01000193) >>> 0;
+  for (let index = 0; index < text.length; index++)
+    hash = Math.imul(hash ^ text.charCodeAt(index), 0x01000193) >>> 0;
   return hash;
 }
 
-export function createRoom(matchId: string, settings: FuseFrogsSettings): FuseFrogsRoom {
+export function createRoom(
+  matchId: string,
+  settings: FuseFrogsSettings,
+): FuseFrogsRoom {
   return {
     tick: 0,
-    roundStartTick: 0,
     matchId,
-    round: 1,
+    solo: false,
     stage: "lobby",
     seats: new Map(),
     settings: { ...settings },
-    turnTicks: settings.turnTicks,
-    rng: seedOf(matchId),
-    turnNo: 0,
-    rolls: 0,
-    turn: "",
-    turnTotal: 0,
-    deadline: 0,
-    nextAct: 0,
-    lastRoll: 0,
-    lastRoller: "",
-    roundWinner: "",
-    winner: "",
-    resumeAt: 0,
-    scores: {},
-    wins: {},
-    played: {},
+    seed: seedOf(matchId),
+    startTick: 0,
+    startMs: 0,
+    runs: {},
+    botNext: {},
     roster: {},
-    history: [],
-    stats: {},
+    winner: "",
+    endTick: 0,
+    present: [],
+    finishers: [],
   };
 }
 
-/** Seated players (no watchers), in slot order: the turn order. */
+/** Seated players (no watchers), in slot order. */
 export function players(room: FuseFrogsRoom): SeatRecord[] {
   return [...room.seats.values()]
     .filter((seat) => !seat.watcher)
     .sort((a, b) => a.slot - b.slot);
 }
-/** A seat that takes its turns: a bot, or a human who is here. */
+/** A seat that plays: a bot, or a human who is here. */
 const active = (seat: SeatRecord) => seat.bot || seat.connected;
-
-/** How long a bot waits before its next entry: 0.6–1.0 s, varied by the turn so it reads as a person pressing. */
-export function botDelay(room: FuseFrogsRoom): number {
-  return 12 + ((room.turnNo * 7 + room.turnTotal) % 9);
+/** Whether the run of `id` still holds the match open: its player is seated and here. */
+function here(room: FuseFrogsRoom, id: string): boolean {
+  const seat = room.seats.get(id);
+  return seat !== undefined && !seat.watcher && active(seat);
 }
 
-function beginTurn(room: FuseFrogsRoom, id: string, tick: number): void {
-  room.turn = id;
-  room.turnNo++;
-  room.turnTotal = 0;
-  room.deadline = tick + room.turnTicks;
-  room.nextAct = tick + botDelay(room);
+/** Run ids in roster slot order (then id): the order the fold visits runs. */
+export function runOrder(room: FuseFrogsRoom): string[] {
+  return Object.keys(room.runs).sort(
+    (a, b) => room.roster[a]!.slot - room.roster[b]!.slot || (a < b ? -1 : 1),
+  );
 }
-/** Pass the turn to the next active seat after the current one, or to the first; nobody's when no seat is active. */
-function passTurn(room: FuseFrogsRoom, tick: number): void {
-  const seats = players(room),
-    current = seats.find((seat) => seat.id === room.turn),
-    next =
-      seats.find(
-        (seat) =>
-          active(seat) && current !== undefined && seat.slot > current.slot,
-      ) ?? seats.find(active);
-  if (next) beginTurn(room, next.id, tick);
-  else {
-    room.turn = "";
-    room.turnTotal = 0;
-  }
+
+/**
+ * Runs best first: most swarms, then the earlier last clear, then the lower slot, then the lower id. Every run counts,
+ * those of players who left included.
+ */
+export function ranking(room: FuseFrogsRoom): string[] {
+  return Object.keys(room.runs).sort((a, b) => {
+    const x = room.runs[a]!,
+      y = room.runs[b]!;
+    return (
+      y.swarms - x.swarms ||
+      x.lastClearMs - y.lastClearMs ||
+      room.roster[a]!.slot - room.roster[b]!.slot ||
+      (a < b ? -1 : 1)
+    );
+  });
 }
-function remember(room: FuseFrogsRoom): void {
-  for (const seat of players(room))
-    room.roster[seat.id] = { name: seat.name, slot: seat.slot };
+
+/** Ticks a bot takes over its next tap: 350–600 ms, varied by its own run so it reads as a person tapping. */
+export const BOT_TAP_TICKS = [7, 12] as const;
+/** Ticks a bot looks at a new board before its first tap: 500–850 ms. */
+export const BOT_READ_TICKS = [10, 17] as const;
+function botDelay(
+  room: FuseFrogsRoom,
+  id: string,
+  run: Run,
+  range: readonly [number, number],
+): number {
+  const roll = mix(room.seed ^ seedOf(id), run.taps);
+  return range[0] + (roll % (range[1] - range[0] + 1));
 }
-function startRound(room: FuseFrogsRoom, tick: number): void {
-  room.roundStartTick = tick;
-  room.stage = "running";
-  room.scores = {};
-  room.roundWinner = "";
-  room.lastRoll = 0;
-  room.lastRoller = "";
-  const seats = players(room).filter(active);
-  for (const seat of seats) room.scores[seat.id] = 0;
-  remember(room);
-  // The first turn moves round by round, so nobody always opens.
-  const first = seats[(room.round - 1) % Math.max(1, seats.length)];
-  if (first) beginTurn(room, first.id, tick);
-  else room.turn = "";
+
+/**
+ * The bot `id`'s tap at `tick`, or nothing yet: the lowest frog of the smaller colour on the board it is on, once its
+ * next-act tick comes. It reads only the room, so every replica decides alike and a rollback replays it exactly.
+ */
+export function botTap(
+  room: FuseFrogsRoom,
+  id: string,
+  tick: number,
+): Tap | undefined {
+  const run = room.runs[id];
+  if (room.stage !== "running" || !run || run.done) return;
+  if (tick < (room.botNext[id] ?? Infinity)) return;
+  return { board: run.board, frog: botFrog(run), atMs: (tick - 1) * TICK_MS };
 }
+
+/** The taps of `seat` at `tick`, from the stream generation its seat follows, in seq order. */
+function tapEntries(
+  seat: SeatRecord,
+  streams: ReadonlyMap<string, StreamEntries<FuseFrogsEntry>>,
+  tick: number,
+): TapEntry[] {
+  const entries = entriesForGeneration(streams.get(seat.id), seat.generation);
+  return entries
+    .filter((entry): entry is TapEntry => entry[1] === tick && entry[2] === TAP)
+    .sort((a, b) => a[0] - b[0]);
+}
+
 function resetMatch(room: FuseFrogsRoom, matchId: string): void {
   room.matchId = matchId;
-  room.turnTicks = room.settings.turnTicks;
-  room.round = 1;
-  room.rng = seedOf(matchId);
-  room.turnNo = 0;
-  room.rolls = 0;
-  room.turn = "";
-  room.turnTotal = 0;
-  room.deadline = 0;
-  room.nextAct = 0;
-  room.lastRoll = 0;
-  room.lastRoller = "";
-  room.roundWinner = "";
-  room.winner = "";
-  room.resumeAt = 0;
-  room.scores = {};
-  room.wins = {};
-  room.played = {};
+  room.seed = seedOf(matchId);
+  room.startTick = 0;
+  room.startMs = 0;
+  room.runs = {};
+  room.botNext = {};
   room.roster = {};
-  room.history = [];
-  room.stats = {};
+  room.winner = "";
+  room.endTick = 0;
+  room.present = [];
+  room.finishers = [];
+}
+/** Everyone seated and present starts a run at once (solo) or after the room countdown. */
+function startRun(room: FuseFrogsRoom, tick: number): void {
+  room.stage = "running";
+  room.startTick = tick;
+  room.startMs =
+    (tick - 1) * TICK_MS + (room.solo ? 0 : TUNING.roomCountdownMs);
+  for (const seat of players(room).filter(active)) {
+    const run = freshRun(room.seed, room.startMs + TUNING.startMs);
+    room.runs[seat.id] = run;
+    room.roster[seat.id] = { name: seat.name, slot: seat.slot };
+    if (seat.bot)
+      room.botNext[seat.id] =
+        Math.ceil(room.startMs / TICK_MS) +
+        1 +
+        botDelay(room, seat.id, run, BOT_READ_TICKS);
+  }
 }
 
 /** Management hooks; `room.tick + 1` is the tick being folded, since management applies before the fold moves `tick`. */
@@ -363,11 +311,11 @@ export const lifecycle: LifecycleHooks<FuseFrogsRoom, FuseFrogsSettings> = {
   botAvatar: "robot",
   start(room, matchId) {
     resetMatch(room, matchId);
-    startRound(room, room.tick + 1);
+    startRun(room, room.tick + 1);
   },
   rematch(room, matchId) {
     resetMatch(room, matchId);
-    startRound(room, room.tick + 1);
+    startRun(room, room.tick + 1);
   },
   lobby(room, matchId) {
     resetMatch(room, matchId);
@@ -375,137 +323,30 @@ export const lifecycle: LifecycleHooks<FuseFrogsRoom, FuseFrogsSettings> = {
   },
 };
 
-/** Most round wins, then most points over the decided rounds, then the lower slot, then the lower id. */
-function leader(room: FuseFrogsRoom): string {
-  const points = (id: string) =>
-    room.history.reduce((sum, record) => sum + (record.scores[id] ?? 0), 0);
-  return Object.keys(room.wins).sort(
-    (a, b) =>
-      room.wins[b]! - room.wins[a]! ||
-      points(b) - points(a) ||
-      room.roster[a]!.slot - room.roster[b]!.slot ||
-      (a < b ? -1 : 1),
-  )[0]!;
-}
-
-function endRound(
+function endMatch(
   room: FuseFrogsRoom,
-  id: string,
   tick: number,
   events: FuseFrogsEvent[],
 ): void {
-  room.wins[id] = (room.wins[id] ?? 0) + 1;
-  room.roundWinner = id;
-  remember(room);
-  for (const seat of players(room))
-    if (active(seat) && seat.id in room.scores)
-      room.played[seat.id] = (room.played[seat.id] ?? 0) + 1;
-  const present = players(room).filter(active);
-  room.history.push({
-    round: room.round,
-    winnerId: id,
-    tick,
-    durationTicks: tick - room.roundStartTick,
-    scores: { ...room.scores },
-    present: present.map((seat) => seat.id).sort(),
-    finishers: present
-      .filter((seat) => !seat.bot)
-      .map((seat) => seat.id)
-      .sort(),
-  });
-  room.turn = "";
-  room.turnTotal = 0;
-  events.push({ type: "round", id, round: room.round });
-  if (room.wins[id]! >= WINS_NEEDED || room.round >= MAX_ROUNDS) {
-    const winner = room.wins[id]! >= WINS_NEEDED ? id : leader(room);
-    room.stage = "over";
-    room.winner = winner;
-    events.push({ type: "match", id: winner });
-  } else {
-    room.stage = "between";
-    room.resumeAt = tick + BETWEEN_TICKS;
+  for (const id of Object.keys(room.runs)) {
+    const seat = room.seats.get(id);
+    if (seat && !seat.watcher)
+      room.roster[id] = { name: seat.name, slot: seat.slot };
   }
-}
-
-/** One action of the current player, as an entry or the timer applies it. */
-export function act(
-  room: FuseFrogsRoom,
-  action: FuseFrogsAction,
-  tick: number,
-  events: FuseFrogsEvent[],
-  auto = false,
-): void {
-  const id = room.turn,
-    stats = (room.stats[id] ??= noStats());
-  if (action === ROLL) {
-    const value = rollDie(room);
-    room.rolls++;
-    stats.rolls++;
-    room.lastRoll = value;
-    room.lastRoller = id;
-    events.push({ type: "roll", id, value });
-    if (value === 1) {
-      stats.busts++;
-      room.turnTotal = 0;
-      events.push({ type: "bust", id });
-      passTurn(room, tick);
-      return;
-    }
-    room.turnTotal += value;
-    // Each roll gives the player the whole timer again to decide.
-    room.deadline = tick + room.turnTicks;
-    room.nextAct = tick + botDelay(room);
-    return;
-  }
-  const banked = room.turnTotal,
-    score = (room.scores[id] ?? 0) + banked;
-  room.scores[id] = score;
-  stats.holds++;
-  stats.bestTurn = Math.max(stats.bestTurn, banked);
-  room.turnTotal = 0;
-  events.push({ type: "hold", id, banked, score, auto });
-  if (score >= TARGET) endRound(room, id, tick, events);
-  else passTurn(room, tick);
-}
-
-/** A bot holds once its turn total reaches this. */
-export const BOT_HOLD_AT = 20;
-/**
- * The bot: the entry it logs for the current turn at `tick`, or nothing yet. It holds at `BOT_HOLD_AT` or when the
- * hold would reach `TARGET`, and otherwise rolls, one entry per `botDelay`.
- *
- * A bot logs nothing: `foldTick` asks this function for the bot's entry while folding, as Fuse Riders' bots decide
- * inside the simulation. It reads only the room, so every replica decides the same way at the same tick, and a
- * rollback or a checkpoint recovery replays the bot's play exactly.
- */
-export function botEntry(
-  room: FuseFrogsRoom,
-  tick: number,
-): [FuseFrogsAction, number] | undefined {
-  if (room.stage !== "running" || !room.turn || tick < room.nextAct) return;
-  const total = room.turnTotal,
-    score = room.scores[room.turn] ?? 0;
-  const hold = total > 0 && (total >= BOT_HOLD_AT || score + total >= TARGET);
-  return [hold ? HOLD : ROLL, room.turnNo];
-}
-
-/** The play entries of `seat` at `tick`, from the stream generation its seat follows. */
-function playEntries(
-  seat: SeatRecord,
-  streams: ReadonlyMap<string, StreamEntries<FuseFrogsEntry>>,
-  tick: number,
-): PlayEntry[] {
-  const stream = streams.get(seat.id),
-    entries = entriesForGeneration(stream, seat.generation);
-  return entries.filter(
-    (entry): entry is PlayEntry =>
-      entry[1] === tick && (entry[2] === ROLL || entry[2] === HOLD),
-  );
+  const present = Object.keys(room.runs)
+    .filter((id) => here(room, id))
+    .sort();
+  room.present = present;
+  room.finishers = present.filter((id) => !room.seats.get(id)!.bot);
+  room.winner = ranking(room)[0] ?? "";
+  room.endTick = tick;
+  room.stage = "over";
+  if (room.winner) events.push({ type: "match", id: room.winner });
 }
 
 /**
- * One log tick: management first, then the current player's entries (a bot's own), then the turn timer, then the
- * break between rounds. Entries for any turn but the current one, and from anyone but its player, are ignored.
+ * One log tick: management first, then each run in slot order — that tick's taps (a bot's own), each with `atMs`
+ * clamped into the tick, then the deadline — and the match ends once every run still here is done.
  */
 export function foldTick(
   room: FuseFrogsRoom,
@@ -514,36 +355,62 @@ export function foldTick(
 ): FuseFrogsEvent[] {
   const tick = room.tick + 1,
     events: FuseFrogsEvent[] = [];
+  room.solo = creatorId === "solo";
   applyManagementTick(room, tick, creatorId, streams, lifecycle);
-  // A seat that joins a running round takes turns in it, so the roster knows it from the tick it sits down.
-  if (room.stage === "running") remember(room);
-  if (room.stage === "between" && tick >= room.resumeAt) {
-    room.round++;
-    startRound(room, tick);
-  } else if (room.stage === "running") {
-    const seat = room.turn ? room.seats.get(room.turn) : undefined;
-    if (!seat || seat.watcher) passTurn(room, tick);
-    else {
-      const turn = room.turnNo;
-      const entries: [FuseFrogsAction, number][] = seat.bot
-        ? [botEntry(room, tick)].filter((entry) => entry !== undefined)
-        : seat.connected
-          ? playEntries(seat, streams, tick).map((entry) => [
-              entry[2],
-              entry[3],
-            ])
-          : [];
-      for (const [action, forTurn] of entries) {
-        if (room.stage !== "running" || room.turnNo !== turn) break;
-        if (forTurn === turn) act(room, action, tick, events);
+  if (room.stage === "running") {
+    const low = (tick - 1) * TICK_MS,
+      high = tick * TICK_MS - 1;
+    for (const id of runOrder(room)) {
+      let run = room.runs[id]!;
+      const seat = room.seats.get(id);
+      const taps: Tap[] =
+        !seat || seat.watcher
+          ? []
+          : seat.bot
+            ? [botTap(room, id, tick)].filter((tap) => tap !== undefined)
+            : seat.connected
+              ? tapEntries(seat, streams, tick).map(
+                  ([, , , board, frog, at]) => ({
+                    board,
+                    frog,
+                    atMs: Math.max(low, Math.min(high, at)),
+                  }),
+                )
+              : [];
+      for (const tap of taps) {
+        if (tap.atMs < room.startMs) continue;
+        const result = applyTap(run, tap, room.seed);
+        if (result.run === run) continue;
+        run = result.run;
+        if (result.cleared)
+          events.push({
+            type: "clear",
+            id,
+            swarms: run.swarms,
+            bonusMs: run.lastBonusMs,
+          });
+        if (seat?.bot)
+          room.botNext[id] =
+            tick +
+            botDelay(
+              room,
+              id,
+              run,
+              result.cleared ? BOT_READ_TICKS : BOT_TAP_TICKS,
+            );
       }
-      if (
-        room.stage === "running" &&
-        room.turnNo === turn &&
-        tick >= room.deadline
-      )
-        act(room, HOLD, tick, events, true);
+      if (!run.done && run.deadlineMs <= tick * TICK_MS) {
+        run = { ...run, done: true };
+        events.push({ type: "done", id, swarms: run.swarms });
+      }
+      room.runs[id] = run;
     }
+    if (
+      Object.entries(room.runs).every(
+        ([id, run]) => run.done || !here(room, id),
+      )
+    )
+      endMatch(room, tick, events);
   }
   room.tick = tick;
   return events;

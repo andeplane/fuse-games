@@ -1,265 +1,201 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { JOIN, packMessage, unpackMessage } from "fuse-netcode";
 import {
-  ACTION,
-  BOT,
-  JOIN,
-  LEAVE,
-  PRESENCE,
-  SETTINGS,
-  SPECTATOR,
-  packMessage,
-  unpackMessage,
-} from "fuse-netcode";
-import {
-  HOLD,
-  ROLL,
-  TARGET,
+  DEFAULT_SETTINGS,
+  TICK_MS,
   createRoom,
+  TUNING,
   fuseFrogsGame,
-  isFuseFrogsEntry,
-  parseSettings,
+  fuseFrogsView,
   type FuseFrogsRoom,
 } from "../src/game/index.js";
-import { FAST, addBot, fold, rig, runTo, started } from "./fixtures/fuseFrogs.js";
+import {
+  addBot,
+  clearBoard,
+  fold,
+  runTo,
+  solo,
+  started,
+} from "./fixtures/fuseFrogs.js";
 
 const { encode, decode } = fuseFrogsGame.checkpoint;
-/** Encoded as a snapshot carries it: through MessagePack and back. */
-const wire = (room: FuseFrogsRoom): unknown[] =>
-  unpackMessage(packMessage(encode(room))) as unknown[];
-const roundTrip = (room: FuseFrogsRoom) => decode(wire(room), room.tick);
+const roundTrip = (room: FuseFrogsRoom) =>
+  decode(unpackMessage(packMessage(encode(room))) as unknown[], room.tick);
 
-/** Rooms in every stage, with a watcher, a bot, a departed player and decided rounds. */
-function rooms() {
-  const lobby = createRoom("m0", FAST);
-  fold(lobby, { a: [[JOIN, "a", "Ada", 0, "fox", 1]] });
-  const running = started(FAST, [
-    addBot("bot:1", 2),
-    [SPECTATOR, "join", "w", "Wat", 1],
-  ]);
-  rig(running, 5);
-  fold(running, { a: [[ROLL, 1]] });
-  const between = started();
-  between.scores.a = TARGET;
-  fold(between, { a: [[HOLD, 1]] });
-  const over = structuredClone(between);
-  runTo(over, over.resumeAt);
-  over.scores.b = TARGET;
-  fold(over, { b: [[HOLD, over.turnNo]] });
-  runTo(over, over.resumeAt);
-  fold(over, { a: [[LEAVE, "b"]] });
-  over.scores.a = TARGET;
-  fold(over, { a: [[HOLD, over.turnNo]] });
-  return { lobby, running, between, over };
+/** The room's fields as plain mutable data, to corrupt one at a time. */
+const fieldsOf = (room: FuseFrogsRoom): unknown[][] =>
+  structuredClone(encode(room)) as unknown[][];
+/** The encoded run row of the first run. */
+const RUN = {
+  board: 3,
+  bits: 4,
+  deadline: 5,
+  taps: 6,
+  lastClear: 7,
+  bonus: 8,
+  done: 9,
+  next: 10,
+};
+
+/** A room mid-run: two humans and a bot, boards cleared, and a seat taken late. */
+function midRun(): FuseFrogsRoom {
+  const room = started(undefined, [addBot("bot:1", 2)]);
+  runTo(room, room.startMs / TICK_MS + 20);
+  clearBoard(room, "a");
+  clearBoard(room, "a");
+  clearBoard(room, "b");
+  fold(room, { a: [[JOIN, "c", "Cy", 3, "owl", 1]] });
+  runTo(room, room.tick + 30);
+  return room;
 }
 
-test("every stage of a room survives the checkpoint whole: the same hash, and it folds on identically", () => {
-  for (const [stage, room] of Object.entries(rooms())) {
+test("the checkpoint round-trips the room whole in every stage", () => {
+  const lobby = createRoom("m0", DEFAULT_SETTINGS);
+  fold(lobby, { a: [[JOIN, "a", "Ada", 0, "fox", 1], addBot("bot:1", 1)] });
+  const rooms: [string, FuseFrogsRoom][] = [
+    ["lobby", lobby],
+    ["countdown", started(undefined, [addBot("bot:1", 2)])],
+    ["solo", solo()],
+    ["mid-run", midRun()],
+  ];
+  const over = midRun();
+  runTo(over, 20_000);
+  assert.equal(over.stage, "over");
+  rooms.push(["over", over]);
+  for (const [name, room] of rooms) {
     const decoded = roundTrip(room);
-    assert.ok(decoded, `${stage} decodes`);
-    assert.equal(fuseFrogsGame.hash(decoded), fuseFrogsGame.hash(room), stage);
-    assert.deepEqual(fuseFrogsGame.view(decoded), fuseFrogsGame.view(room), stage);
-    runTo(decoded, room.tick + 100);
-    runTo(room, room.tick + 100);
-    assert.equal(fuseFrogsGame.hash(decoded), fuseFrogsGame.hash(room), `${stage} later`);
+    assert.ok(decoded, `${name} decodes`);
+    assert.equal(fuseFrogsGame.hash(decoded), fuseFrogsGame.hash(room), name);
+    assert.deepEqual(fuseFrogsView(decoded), fuseFrogsView(room), name);
+    // And it folds on exactly as the original.
+    if (room.stage === "running") {
+      runTo(decoded, room.tick + 200);
+      runTo(room, room.tick + 200);
+      assert.equal(fuseFrogsGame.hash(decoded), fuseFrogsGame.hash(room), name);
+    }
   }
-  assert.equal(rooms().over.stage, "over");
-  assert.equal(rooms().between.stage, "between");
-  // The decoded room shares nothing with the fields it came from.
-  const room = rooms().running,
-    fields = wire(room),
-    decoded = decode(fields, room.tick)!;
-  decoded.scores.a = 49;
-  decoded.seats.get("a")!.name = "Changed";
-  assert.deepEqual(decode(fields, room.tick), roundTrip(room));
 });
 
-/** Rewrites one encoded field of a running room; the result must be refused. */
-function tampered(change: (fields: unknown[]) => void, tick?: number) {
-  const room = rooms().running,
-    fields = wire(room);
-  change(fields);
-  return decode(fields, tick ?? room.tick);
-}
-const at = (fields: unknown[], ...path: number[]): unknown[] =>
-  path.reduce<unknown[]>((value, index) => value[index] as unknown[], fields);
-
-test("a corrupt or hostile checkpoint is refused whole", () => {
-  assert.ok(
-    tampered(() => {}),
-    "the untouched fields decode",
-  );
-  const refused: [string, (fields: unknown[]) => void, number?][] = [
-    ["too few fields", (f) => f.pop()],
-    ["a header that is not a list", (f) => (f[0] = "x")],
-    ["a match id with spaces", (f) => (at(f, 0)[0] = "a b")],
-    ["round 0", (f) => (at(f, 0)[1] = 0)],
-    ["an unknown stage", (f) => (at(f, 0)[2] = "paused")],
-    ["a negative generator", (f) => (at(f, 0)[3] = -1)],
-    ["a fractional turn number", (f) => (at(f, 0)[4] = 1.5)],
-    ["a match timer out of bounds", (f) => (at(f, 0)[6] = 1)],
-    ["seats that are not a list", (f) => (f[1] = {})],
-    ["a seat with a bad id", (f) => (at(f, 1, 0)[0] = "no spaces")],
-    ["a seat named __proto__", (f) => (at(f, 1, 0)[0] = "__proto__")],
-    ["a seat with an empty name", (f) => (at(f, 1, 0)[1] = "")],
-    ["a seat past capacity", (f) => (at(f, 1, 0)[2] = 5)],
-    ["an unknown avatar", (f) => (at(f, 1, 0)[3] = "unicorn")],
-    ["a human without a generation", (f) => (at(f, 1, 0)[6] = null)],
-    ["a bot with a generation", (f) => (at(f, 1, 2)[6] = 1)],
-    ["a watcher with a slot", (f) => (at(f, 1, 3)[2] = 3)],
-    ["two seats in one slot", (f) => (at(f, 1, 1)[2] = 0)],
-    [
-      "one seat twice",
-      (f) => (f[1] as unknown[]).push([...(at(f, 1, 0) as unknown[])]),
-    ],
-    [
-      "settings out of bounds",
-      (f) => (f[2] = { turnTicks: 1, display: false }),
-    ],
-    ["turn fields missing", (f) => at(f, 3).pop()],
-    ["the turn of an unknown seat", (f) => (at(f, 3)[0] = "zed")],
-    ["the turn of a watcher", (f) => (at(f, 3)[0] = "w")],
-    ["a negative turn total", (f) => (at(f, 3)[1] = -5)],
-    ["a deadline past any timer", (f) => (at(f, 3)[2] = 1_000_000)],
-    ["a bot waiting too long", (f) => (at(f, 3)[3] = 1_000_000)],
-    ["a die showing 7", (f) => (at(f, 3)[4] = 7)],
-    ["a roll with nobody rolling", (f) => (at(f, 3)[5] = "")],
-    ["a round winner nobody knows", (f) => (at(f, 3)[6] = "zed")],
-    ["a winner while running", (f) => (at(f, 3)[7] = "a")],
-    ["a break past its length", (f) => (at(f, 3)[8] = 1_000_000)],
-    ["scores for a stranger", (f) => (at(f, 4)[0] = { zed: 3 })],
-    [
-      "scores with a __proto__ key",
-      (f) => (at(f, 4)[0] = JSON.parse('{"__proto__": 3}') as unknown),
-    ],
-    ["scores past any game", (f) => (at(f, 4)[0] = { a: 1_000_000 })],
-    ["a round win nobody played for", (f) => (at(f, 4)[1] = { a: 1 })],
-    ["roster entries twice", (f) => at(f, 4, 3).push(at(f, 4, 3)[0])],
-    ["a roster entry without a name", (f) => (at(f, 4, 3, 0)[1] = 7)],
-    ["history that is not a list", (f) => (at(f, 4)[4] = {})],
-    [
-      "a decided round in the future",
-      (f) => (at(f, 4)[4] = [[5, "a", { a: 50 }, 3, ["a"], ["a"]]]),
-    ],
-    ["a tick that is not a tick", () => {}, -1],
-  ];
-  for (const [what, change, tick] of refused)
-    assert.equal(tampered(change, tick), undefined, what);
-
-  // Stage and winners must agree.
-  const over = rooms().over,
-    fields = wire(over);
-  at(fields, 3)[7] = "";
-  assert.equal(decode(fields, over.tick), undefined, "over without a winner");
-  const between = rooms().between,
-    history = wire(between);
-  at(history, 4)[4] = [];
-  assert.equal(
-    decode(history, between.tick),
-    undefined,
-    "a round win with no decided round",
-  );
-  const doubled = wire(between);
-  at(doubled, 4)[4] = [
-    [1, "a", { a: 50, b: 0 }, 3, ["a", "b"], ["a", "b"]],
-    [1, "a", { a: 50, b: 0 }, 3, ["a", "b"], ["a", "b"]],
-  ];
-  at(doubled, 4)[1] = { a: 2 };
-  assert.equal(decode(doubled, between.tick), undefined, "one round twice");
-  const future = wire(between);
-  at(future, 4, 4, 0)[3] = between.tick + 1;
-  assert.equal(
-    decode(future, between.tick),
-    undefined,
-    "a round decided after the room's tick",
-  );
-  const stats: [string, (row: unknown[]) => void][] = [
-    ["more busts than rolls", (row) => (row[3] = 99)],
-    ["a stranger's stats", (row) => (row[0] = "z")],
-    ["a negative roll count", (row) => (row[1] = -1)],
-    ["a best turn past the bank", (row) => (row[4] = 20_000)],
-    ["a short row", (row) => row.pop()],
-  ];
-  for (const [name, change] of stats) {
-    const fields = wire(between);
-    change(at(fields, 4, 5, 0));
-    assert.equal(decode(fields, between.tick), undefined, name);
-  }
-  const twice = wire(between);
-  at(twice, 4)[5] = [at(twice, 4, 5, 0), at(twice, 4, 5, 0)];
-  assert.equal(decode(twice, between.tick), undefined, "one player twice");
-  const record = (present: unknown, finishers: unknown) => {
-    const fields = wire(between);
-    const decided = at(fields, 4, 4, 0);
-    decided[4] = present;
-    decided[5] = finishers;
-    return decode(fields, between.tick);
+test("a corrupt or inconsistent checkpoint is refused whole", () => {
+  const room = midRun();
+  assert.ok(roundTrip(room));
+  const corrupt = (
+    name: string,
+    change: (fields: unknown[][], run: unknown[]) => void,
+    tick = room.tick,
+  ) => {
+    const fields = fieldsOf(room),
+      run = fields[3]![0] as unknown[];
+    change(fields, run);
+    assert.equal(decode(fields, tick), undefined, name);
   };
-  assert.ok(record(["a", "b"], ["a"]), "a well-formed record decodes");
-  assert.equal(record(["b", "a"], []), undefined, "present out of order");
-  assert.equal(record(["a", "a"], []), undefined, "present twice");
-  assert.equal(record(["a", "zed"], []), undefined, "a stranger present");
-  assert.equal(record(["a"], ["b"]), undefined, "a finisher not present");
+  const a = room.runs.a!;
+  corrupt("bits past the board", (_, run) => {
+    run[RUN.bits] = 2 ** a.count;
+  });
+  corrupt("a solved board", (_, run) => {
+    run[RUN.bits] = 0;
+  });
+  corrupt("a board the swarms do not match", (_, run) => {
+    run[RUN.board] = (run[RUN.board] as number) + 7;
+  });
+  corrupt("a deadline past the cap", (_, run) => {
+    run[RUN.deadline] = room.tick * TICK_MS + TUNING.capMs + 1;
+  });
+  corrupt("a deadline below the starting clock", (_, run) => {
+    run[RUN.deadline] = room.startMs + TUNING.startMs - 1;
+  });
+  corrupt("done before the deadline", (_, run) => {
+    run[RUN.done] = true;
+  });
+  corrupt("fewer taps than swarms", (_, run) => {
+    run[RUN.taps] = 0;
+  });
+  corrupt("a clear in the future", (_, run) => {
+    run[RUN.lastClear] = room.tick * TICK_MS + 1;
+  });
+  corrupt("a bonus no band gives", (_, run) => {
+    run[RUN.bonus] = 5000;
+  });
+  corrupt("a fractional deadline", (_, run) => {
+    run[RUN.deadline] = a.deadlineMs + 0.5;
+  });
+  corrupt("a bot without its next tap", (fields) => {
+    const bot = (fields[3] as unknown[][]).find((row) => row[0] === "bot:1")!;
+    bot[RUN.next] = null;
+  });
+  corrupt("a bot's next tap far ahead", (fields) => {
+    const bot = (fields[3] as unknown[][]).find((row) => row[0] === "bot:1")!;
+    bot[RUN.next] = room.tick + 1000;
+  });
+  corrupt("a run id that is Object.prototype's", (_, run) => {
+    run[0] = "constructor";
+  });
+  corrupt("two runs in one slot", (fields) => {
+    (fields[3] as unknown[][])[1]![2] = 0;
+  });
+  corrupt("the same run twice", (fields) => {
+    (fields[3] as unknown[][]).push((fields[3] as unknown[][])[0]!);
+  });
+  corrupt("a start that is not the start tick's", (fields) => {
+    fields[0]![4] = (fields[0]![4] as number) + 1;
+  });
+  corrupt("a solo flag the start disagrees with", (fields) => {
+    fields[0]![2] = true;
+  });
+  corrupt("an unknown stage", (fields) => {
+    fields[0]![1] = "between";
+  });
+  corrupt("a winner while running", (fields) => {
+    fields[0]![5] = "a";
+  });
+  corrupt("an end tick while running", (fields) => {
+    fields[0]![6] = room.tick;
+  });
+  corrupt("finishers while running", (fields) => {
+    fields[4] = [["a"], ["a"]];
+  });
+  corrupt("settings with a stray key", (fields) => {
+    (fields as unknown[])[2] = { display: false, turnTicks: 300 };
+  });
+  corrupt("an extra field", (fields) => {
+    fields.push([]);
+  });
+  corrupt("a start after the tick", () => {}, room.startTick - 1);
+
+  // Over: the winner must be the best run, and the present list known runs in order.
+  const over = midRun();
+  runTo(over, 20_000);
+  const end = (change: (fields: unknown[][]) => void, name: string) => {
+    const fields = fieldsOf(over);
+    change(fields);
+    assert.equal(decode(fields, over.tick), undefined, name);
+  };
+  assert.ok(roundTrip(over));
+  end((fields) => {
+    fields[0]![5] = "b";
+  }, "a winner who is not the best run");
+  end((fields) => {
+    fields[0]![5] = "";
+  }, "no winner when over");
+  end((fields) => {
+    fields[4] = [["b", "a"], []];
+  }, "an unsorted present list");
+  end((fields) => {
+    fields[4] = [["a"], ["b"]];
+  }, "a finisher who was not present");
+  end((fields) => {
+    fields[4] = [["zed"], []];
+  }, "a present player with no run");
+  end((fields) => {
+    const row = (fields[3] as unknown[][])[0]!;
+    row[RUN.done] = false;
+  }, "a run not done though its deadline passed before the end");
 });
 
-test("the entry parser accepts ROLL and HOLD naming a turn, and the shared management entries, and nothing else", () => {
-  const accepted: unknown[] = [
-    [1, 1, ROLL, 1],
-    [4_294_967_295, 4_294_967_295, HOLD, 4_294_967_295],
-    [1, 1, JOIN, "a", "Ada", 0, "fox", 1],
-    [1, 1, JOIN, "a", "constructor", 4, "robot", 0],
-    [1, 1, LEAVE, "a"],
-    [1, 1, PRESENCE, "a", false, 2],
-    [1, 1, SETTINGS, { turnTicks: 40, display: true }],
-    [1, 1, ACTION, "start", "m1"],
-    [1, 1, BOT, "add", "bot:1", "Bot 1", 1],
-    [1, 1, BOT, "remove", "bot:1"],
-    [1, 1, SPECTATOR, "join", "w", "Wat", 1],
-    [1, 1, SPECTATOR, "leave", "w"],
-  ];
-  for (const entry of accepted)
-    assert.equal(isFuseFrogsEntry(entry), true, JSON.stringify(entry));
-  const refused: unknown[] = [
-    undefined,
-    null,
-    "roll",
-    {},
-    [],
-    [1, 1, ROLL],
-    [1, 1, ROLL, 1, 1],
-    [0, 1, ROLL, 1],
-    [1, 0, ROLL, 1],
-    [1, 1, ROLL, 0],
-    [1, 1, 2, 1],
-    [1, 1, "0", 1],
-    [1.5, 1, ROLL, 1],
-    [1, -1, HOLD, 1],
-    [1, 1, HOLD, 4_294_967_296],
-    [1, 1, HOLD, "1"],
-    [-0, 1, HOLD, 1],
-    [1, 1, JOIN, "a", "Ada", 5, "fox", 1],
-    [1, 1, JOIN, "a", "", 0, "fox", 1],
-    [1, 1, JOIN, "a", " Ada", 0, "fox", 1],
-    [1, 1, JOIN, "a", "x".repeat(19), 0, "fox", 1],
-    [1, 1, JOIN, "a", "Ada", 0, "unicorn", 1],
-    [1, 1, JOIN, "__proto__", "Ada", 0, "fox", 1],
-    [1, 1, LEAVE, "constructor"],
-    [1, 1, PRESENCE, "toString", true, 1],
-    [1, 1, BOT, "add", "__proto__", "Bot", 1],
-    [1, 1, SPECTATOR, "join", "hasOwnProperty", "Wat", 1],
-    [1, 1, SETTINGS, { turnTicks: 39, display: false }],
-    [1, 1, SETTINGS, { turnTicks: 40 }],
-    [1, 1, SETTINGS, { turnTicks: 40, display: false, extra: 1 }],
-    [1, 1, ACTION, "explode", "m1"],
-  ];
-  for (const entry of refused)
-    assert.equal(isFuseFrogsEntry(entry), false, JSON.stringify(entry));
-  assert.equal(
-    parseSettings({ turnTicks: 1200, display: false })?.turnTicks,
-    1200,
-  );
-  assert.equal(parseSettings({ turnTicks: 1201, display: false }), undefined);
-  assert.equal(parseSettings([40, false]), undefined);
-  assert.equal(parseSettings(null), undefined);
-  assert.equal(parseSettings({ turnTicks: 40, display: "yes" }), undefined);
+test("a lobby carries no runs", () => {
+  const fields = fieldsOf(solo());
+  fields[0]![1] = "lobby";
+  assert.equal(decode(fields, 10), undefined);
 });
