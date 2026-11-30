@@ -125,10 +125,8 @@ test("a solo run reports one finisher, and the stats boundary refuses what a run
   });
   // A tie shares a placement but only the ranked winner (roundWins) credits a win.
   assert.equal(
-    registration.credit(
-      { ...player, matchPlacement: 1, roundWins: 0, matchWins: 0 },
-      [],
-    ).wins,
+    registration.credit({ ...player, matchPlacement: 1, roundWins: 0 }, [])
+      .wins,
     0,
   );
 });
