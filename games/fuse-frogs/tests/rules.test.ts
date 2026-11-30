@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { ACTION, JOIN, PRESENCE } from "fuse-netcode";
 import {
+  BOT_READ_TICKS,
+  BOT_TAP_TICKS,
   MAX_FROGS,
   SHAPES,
   TAP,
@@ -344,8 +346,14 @@ test("bots tap minority frogs at a person's cadence, inside the fold, and every 
   const gaps = one.tapsAt
     .slice(1)
     .map((tick, index) => tick - one.tapsAt[index]!);
-  assert.ok(Math.min(...gaps) >= 7, "at least 350 ms between taps");
-  assert.ok(Math.max(...gaps) <= 17, "at most 850 ms between taps");
+  assert.ok(
+    Math.min(...gaps) >= BOT_TAP_TICKS[0],
+    "a person's gap between taps",
+  );
+  assert.ok(
+    Math.max(...gaps) <= Math.max(BOT_TAP_TICKS[1], BOT_READ_TICKS[1]),
+    "never longer than a read",
+  );
   assert.ok(
     one.tapsAt[0]! * TICK_MS > one.room.startMs,
     "no tap in the countdown",

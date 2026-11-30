@@ -231,10 +231,10 @@ export function ranking(room: FuseFrogsRoom): string[] {
   });
 }
 
-/** Ticks a bot takes over its next tap: 350–600 ms, varied by its own run so it reads as a person tapping. */
-export const BOT_TAP_TICKS = [7, 12] as const;
-/** Ticks a bot looks at a new board before its first tap: 500–850 ms. */
-export const BOT_READ_TICKS = [10, 17] as const;
+/** Ticks a bot takes over its next tap: 450–800 ms, varied by its own run so it reads as a person tapping. */
+export const BOT_TAP_TICKS = [9, 16] as const;
+/** Ticks a bot looks at a new board before its first tap: 800–1300 ms. */
+export const BOT_READ_TICKS = [16, 26] as const;
 function botDelay(
   room: FuseFrogsRoom,
   id: string,
