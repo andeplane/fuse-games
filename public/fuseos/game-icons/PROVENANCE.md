@@ -64,3 +64,7 @@ when shrunk to 32 pixels."
 | graveyard-shift | `public/gallery/graveyard-shift.jpg`            | a mint ghost pulled into a vacuum nozzle       |
 | fusemania       | `public/gallery/fusemania.jpg`                  | a magenta rhythm arrow with a cyan music note  |
 | killer-fuse     | `games/killer-fuse/public/killer-fuse/art/cover.png` | the crowned cyan queen bee with her spear |
+
+Fuse Frogs (2026-11-30): an original amber frog seen from above with its dot marking, drawn with Pillow polygons at
+8× and downsampled to a 32×32 transparent RGBA original with a 1 px dark outline; the 64×64 icon uses nearest-neighbor
+scaling.

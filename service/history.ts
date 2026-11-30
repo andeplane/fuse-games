@@ -22,6 +22,7 @@ import { fuseVolleyRegistration } from "fuse-volley/platform";
 import { killerFuseRegistration } from "killer-fuse/platform";
 import { elastoFuseRegistration } from "elasto-fuse/platform";
 import { fuseSurgeRegistration } from "fuse-surge/platform";
+import { fuseFrogsRegistration } from "fuse-frogs/platform";
 import { fusemaniaRegistration } from "fusemania/platform";
 import {
   ACCOUNT_RULES,
@@ -68,6 +69,7 @@ export const GAMES = [
   elastoFuseRegistration,
   fuseSurgeRegistration,
   fusemaniaRegistration,
+  fuseFrogsRegistration,
 ] as const;
 
 /** Fuse Riders plus the named games: a smaller service for tests. The room service is configured with the same ids. */

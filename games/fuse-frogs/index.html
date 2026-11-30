@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#06102a" />
+    <!-- Added to a home screen, a game opens full screen: no browser bars around the play. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <meta
+      name="description"
+      content="Fuse Frogs: tap frogs until they all glow the same colour. Each swarm buys you more time. Solo or with up to 5 friends."
+    />
+    <link
+      rel="icon"
+      type="image/png"
+      href="/fuseos/game-icons/fuse-frogs.png"
+    />
+    <title>Fuse Frogs · Fuse</title>
+  </head>
+  <body class="fui-app frogs-page">
+    <div id="app"></div>
+    <script type="module" src="./src/app/main.ts"></script>
+  </body>
+</html>

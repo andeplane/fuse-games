@@ -287,6 +287,31 @@ export const RECIPES: Record<string, Recipe> = {
     await hold(page, ["KeyQ"], 1640);
     await hold(page, ["KeyW"], 3000);
   },
+  "fuse-frogs": async (page) => {
+    // PLAY goes straight into a run: no room screen.
+    await openPlayOptions(page, "single");
+    await page
+      .locator('.frogs-room[data-phase="running"] .ffr-board-canvas')
+      .waitFor({ timeout: 30_000 });
+    // Clear a few swarms through real pointer presses, then stop on a fresh board with a few frogs flipped.
+    for (let press = 0; press < 14; press++) {
+      const frogs = await page.evaluate(() =>
+        (
+          window as unknown as {
+            __fuseFrogs: {
+              frogs(): { x: number; y: number; cyan: boolean }[];
+            };
+          }
+        ).__fuseFrogs.frogs(),
+      );
+      const cyan = frogs.filter((frog) => frog.cyan),
+        amber = frogs.filter((frog) => !frog.cyan);
+      const target = (cyan.length <= amber.length ? cyan : amber)[0];
+      if (!target) break;
+      await page.mouse.click(target.x, target.y);
+      await page.waitForTimeout(120);
+    }
+  },
   "fuse-surge": async (page) => {
     await openPlayOptions(page, "single");
     await page

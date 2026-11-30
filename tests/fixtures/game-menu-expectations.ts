@@ -23,6 +23,7 @@ export const gameMenus: Readonly<Record<string, GameMenu>> = {
   "fuse-birds": sharedRadio,
   "fuse-bombers": sharedRadio,
   "fuse-choppers": sharedRadio,
+  "fuse-frogs": radioAndEffects,
   "fuse-craft": {
     radio: true,
     controls: [
