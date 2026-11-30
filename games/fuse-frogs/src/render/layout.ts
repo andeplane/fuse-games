@@ -39,7 +39,7 @@ export interface BoardLayout {
 /** A tap circle is at least 48 CSS px across, aims for 56 to 80, and stops growing at 96 so an iPad's frogs stay frogs. */
 export const MIN_R = 24;
 export const TARGET_R = 28;
-export const MAX_R = 48;
+export const MAX_R = 64;
 export const GAP = 8;
 export const BASE_R = 32;
 /** Jitter as a fraction of the radius, tried in order on a tight box. */

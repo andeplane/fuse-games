@@ -1,7 +1,13 @@
 {
   "name": "Fuse Frogs",
+  "screenshot": "gallery/fuse-frogs.jpg",
   "tagline": "Tap frogs until they all glow the same colour. Each swarm buys you more time.",
   "mark": "FF",
   "accent": "#ffb43c",
-  "releaseDate": "2026-11-30"
+  "releaseDate": "2026-11-30",
+  "screenshots": [
+    "gallery/fuse-frogs.jpg",
+    "gallery/fuse-frogs-menu.jpg",
+    "gallery/fuse-frogs-room.jpg"
+  ]
 }
