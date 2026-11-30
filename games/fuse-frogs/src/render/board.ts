@@ -39,8 +39,16 @@ interface FrogColours {
   mark: string;
 }
 /** Amber wears a round dot on its back, cyan a stripe, so the two read apart without hue. */
-const AMBER: FrogColours = { body: "#ffb22e", shade: "#b86400", mark: "#4a2100" };
-const CYAN: FrogColours = { body: "#3ce9ff", shade: "#0a86a8", mark: "#04314a" };
+const AMBER: FrogColours = {
+  body: "#ffb22e",
+  shade: "#b86400",
+  mark: "#4a2100",
+};
+const CYAN: FrogColours = {
+  body: "#3ce9ff",
+  shade: "#0a86a8",
+  mark: "#04314a",
+};
 
 interface Decor {
   kind: "light" | "reed";
@@ -63,7 +71,12 @@ function random(seed: number): () => number {
 }
 
 /** Lights and reeds along the edges of the box, dropped wherever they would come near a frog. */
-export function decorFor(layout: BoardLayout, width: number, height: number, small: boolean): Decor[] {
+export function decorFor(
+  layout: BoardLayout,
+  width: number,
+  height: number,
+  small: boolean,
+): Decor[] {
   const next = random(Math.round(width) * 31 + Math.round(height));
   const decor: Decor[] = [];
   const edge = Math.min(width, height);
@@ -71,7 +84,13 @@ export function decorFor(layout: BoardLayout, width: number, height: number, sma
   for (let i = 0; i < reeds; i += 1) {
     const left = i % 2 === 0;
     const x = left ? next() * width * 0.16 : width - next() * width * 0.16;
-    decor.push({ kind: "reed", x, y: height, size: edge * (0.12 + next() * 0.14), lean: (next() - 0.5) * 0.5 });
+    decor.push({
+      kind: "reed",
+      x,
+      y: height,
+      size: edge * (0.12 + next() * 0.14),
+      lean: (next() - 0.5) * 0.5,
+    });
   }
   const lights = small ? 4 : 14;
   for (let i = 0; i < lights; i += 1) {
@@ -84,16 +103,25 @@ export function decorFor(layout: BoardLayout, width: number, height: number, sma
   }
   return decor.filter((item) =>
     layout.frogs.every((frog) => {
-      const clearance = frog.r * 1.6 + 10 + (item.kind === "reed" ? item.size * 0.3 : 0);
+      const clearance =
+        frog.r * 1.6 + 10 + (item.kind === "reed" ? item.size * 0.3 : 0);
       const tipY = item.kind === "reed" ? item.y - item.size : item.y;
-      const nearest = Math.min(Math.hypot(frog.x - item.x, frog.y - item.y), Math.hypot(frog.x - item.x, frog.y - tipY));
+      const nearest = Math.min(
+        Math.hypot(frog.x - item.x, frog.y - item.y),
+        Math.hypot(frog.x - item.x, frog.y - tipY),
+      );
       return nearest > clearance;
     }),
   );
 }
 
 /** A frog seen from above, facing up, in a circle of radius 1: legs, body, head, eyes and the colour's mark. */
-function drawFrog(ctx: CanvasRenderingContext2D, colours: FrogColours, stripe: boolean, glow: number): void {
+function drawFrog(
+  ctx: CanvasRenderingContext2D,
+  colours: FrogColours,
+  stripe: boolean,
+  glow: number,
+): void {
   ctx.lineCap = "round";
   ctx.lineJoin = "round";
   ctx.strokeStyle = colours.shade;
@@ -186,7 +214,14 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
   let frame = 0;
   const taps: ((board: number, frog: number) => void)[] = [];
 
-  const ratio = () => Math.min(3, Math.max(1, deps.devicePixelRatio?.() ?? globalThis.devicePixelRatio ?? 1));
+  const ratio = () =>
+    Math.min(
+      3,
+      Math.max(
+        1,
+        deps.devicePixelRatio?.() ?? globalThis.devicePixelRatio ?? 1,
+      ),
+    );
 
   function currentLayout(): BoardLayout | undefined {
     if (!shown || width <= 0 || height <= 0) return undefined;
@@ -210,7 +245,8 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
     const nextWidth = Math.round(element.clientWidth);
     const nextHeight = Math.round(element.clientHeight);
     const nextDpr = ratio();
-    if (nextWidth === width && nextHeight === height && nextDpr === dpr) return false;
+    if (nextWidth === width && nextHeight === height && nextDpr === dpr)
+      return false;
     width = nextWidth;
     height = nextHeight;
     dpr = nextDpr;
@@ -231,7 +267,14 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
     const now = deps.now();
     const reduced = deps.reducedMotion();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const sky = ctx.createRadialGradient(width / 2, height * 0.45, 0, width / 2, height * 0.45, Math.hypot(width, height) / 2);
+    const sky = ctx.createRadialGradient(
+      width / 2,
+      height * 0.45,
+      0,
+      width / 2,
+      height * 0.45,
+      Math.hypot(width, height) / 2,
+    );
     sky.addColorStop(0, "#0d1d47");
     sky.addColorStop(1, "#050c22");
     ctx.fillStyle = sky;
@@ -245,7 +288,12 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
         ctx.lineCap = "round";
         ctx.beginPath();
         ctx.moveTo(item.x, item.y);
-        ctx.quadraticCurveTo(item.x, item.y - item.size * 0.6, item.x + item.lean * item.size * 0.5, item.y - item.size);
+        ctx.quadraticCurveTo(
+          item.x,
+          item.y - item.size * 0.6,
+          item.x + item.lean * item.size * 0.5,
+          item.y - item.size,
+        );
         ctx.stroke();
       } else {
         ctx.fillStyle = `rgba(255, 236, 150, ${0.18 + item.lean * 0.3})`;
@@ -254,13 +302,16 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
         ctx.fill();
       }
     }
-    const fade = reduced ? 1 : Math.min(1, Math.max(0, (now - fadeFrom) / FADE_MS));
+    const fade = reduced
+      ? 1
+      : Math.min(1, Math.max(0, (now - fadeFrom) / FADE_MS));
     ctx.globalAlpha = 0.35 + 0.65 * fade;
     const turn = random(shown.layoutSeed ^ 0x51f15e);
     current.frogs.forEach((frog, i) => {
       const cyan = ((shown!.bits >>> i) & 1) === 1;
       const pressed = pulses.get(i);
-      const t = pressed === undefined || reduced ? 1 : (now - pressed) / PULSE_MS;
+      const t =
+        pressed === undefined || reduced ? 1 : (now - pressed) / PULSE_MS;
       const pulse = t < 1 ? 1 + 0.06 * Math.sin(Math.PI * t) : 1;
       const r = frog.r * pulse;
       ctx.save();
@@ -268,7 +319,12 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
       ctx.rotate((turn() - 0.5) * 0.7);
       ctx.scale(r, r);
       // shadowBlur is in device pixels and ignores the transform: a tight glow, about a quarter of the radius.
-      drawFrog(ctx, cyan ? CYAN : AMBER, cyan, shown!.small ? 0 : frog.r * 0.28 * dpr);
+      drawFrog(
+        ctx,
+        cyan ? CYAN : AMBER,
+        cyan,
+        shown!.small ? 0 : frog.r * 0.28 * dpr,
+      );
       ctx.restore();
     });
     ctx.globalAlpha = 1;
@@ -281,7 +337,8 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
   }
 
   function schedule(): void {
-    if (frame === 0 && typeof requestAnimationFrame === "function") frame = requestAnimationFrame(tick);
+    if (frame === 0 && typeof requestAnimationFrame === "function")
+      frame = requestAnimationFrame(tick);
   }
 
   function redraw(): void {
@@ -293,7 +350,10 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
     const rect = canvas.getBoundingClientRect();
     const sx = rect.width > 0 ? width / rect.width : 1;
     const sy = rect.height > 0 ? height / rect.height : 1;
-    return { x: (event.clientX - rect.left) * sx, y: (event.clientY - rect.top) * sy };
+    return {
+      x: (event.clientX - rect.left) * sx,
+      y: (event.clientY - rect.top) * sy,
+    };
   }
 
   const onPointerDown = (event: PointerEvent) => {
@@ -349,7 +409,11 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
     render(state) {
       if (sameState(shown, state)) return;
       const first = shown === undefined;
-      if (first || shown!.board !== state.board || shown!.layoutSeed !== state.layoutSeed) {
+      if (
+        first ||
+        shown!.board !== state.board ||
+        shown!.layoutSeed !== state.layoutSeed
+      ) {
         pulses.clear();
         fadeFrom = first || deps.reducedMotion() ? -Infinity : deps.now();
       }
@@ -367,7 +431,8 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
     },
     destroy() {
       observer?.disconnect();
-      if (frame !== 0 && typeof cancelAnimationFrame === "function") cancelAnimationFrame(frame);
+      if (frame !== 0 && typeof cancelAnimationFrame === "function")
+        cancelAnimationFrame(frame);
       frame = 0;
       canvas.removeEventListener("pointerdown", onPointerDown);
       canvas.removeEventListener("pointermove", onPointerMove);

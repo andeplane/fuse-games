@@ -295,15 +295,14 @@ export const RECIPES: Record<string, Recipe> = {
       .waitFor({ timeout: 30_000 });
     // Clear a few swarms through real pointer presses, then stop on a fresh board with a few frogs flipped.
     for (let press = 0; press < 14; press++) {
-      const frogs = await page.evaluate(
-        () =>
-          (
-            window as unknown as {
-              __fuseFrogs: {
-                frogs(): { x: number; y: number; cyan: boolean }[];
-              };
-            }
-          ).__fuseFrogs.frogs(),
+      const frogs = await page.evaluate(() =>
+        (
+          window as unknown as {
+            __fuseFrogs: {
+              frogs(): { x: number; y: number; cyan: boolean }[];
+            };
+          }
+        ).__fuseFrogs.frogs(),
       );
       const cyan = frogs.filter((frog) => frog.cyan),
         amber = frogs.filter((frog) => !frog.cyan);

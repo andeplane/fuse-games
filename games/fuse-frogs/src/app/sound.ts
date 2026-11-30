@@ -42,12 +42,30 @@ export function createFrogSounds(audio: SoundBus): FrogSounds {
       });
     },
     count: () =>
-      audio.tone({ frequency: 440, duration: 0.12, type: "square", volume: 0.035 }),
+      audio.tone({
+        frequency: 440,
+        duration: 0.12,
+        type: "square",
+        volume: 0.035,
+      }),
     go: () =>
-      audio.tone({ frequency: 880, duration: 0.25, type: "square", volume: 0.04 }),
+      audio.tone({
+        frequency: 880,
+        duration: 0.25,
+        type: "square",
+        volume: 0.04,
+      }),
     warn: () =>
-      audio.tone({ frequency: 700, duration: 0.05, type: "sine", volume: 0.035 }),
+      audio.tone({
+        frequency: 700,
+        duration: 0.05,
+        type: "sine",
+        volume: 0.035,
+      }),
     over: () =>
-      audio.jingle([659, 523, 392, 262], 110, { type: "triangle", volume: 0.05 }),
+      audio.jingle([659, 523, 392, 262], 110, {
+        type: "triangle",
+        volume: 0.05,
+      }),
   };
 }

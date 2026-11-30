@@ -61,7 +61,8 @@
   font-variant-numeric: tabular-nums;
   text-align: right;
   color: var(--ffr-hud-colour);
-  text-shadow: 0 0 6px color-mix(in srgb, var(--ffr-hud-colour) 55%, transparent);
+  text-shadow: 0 0 6px
+    color-mix(in srgb, var(--ffr-hud-colour) 55%, transparent);
 }
 .ffr-hud-time::after {
   content: "s";
@@ -76,7 +77,8 @@
   margin-left: 6px;
   font-size: 0.6rem;
   color: var(--fui-lime, #b4ff5c);
-  text-shadow: 0 0 6px color-mix(in srgb, var(--fui-lime, #b4ff5c) 60%, transparent);
+  text-shadow: 0 0 6px
+    color-mix(in srgb, var(--fui-lime, #b4ff5c) 60%, transparent);
   white-space: nowrap;
   pointer-events: none;
   opacity: 0;

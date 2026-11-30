@@ -220,11 +220,7 @@ html.frogs-live .frogs-stage {
   background: var(--frogs-seat);
 }
 .frogs-chip.warn .frogs-chip-bar > i {
-  background: repeating-linear-gradient(
-    -45deg,
-    #ff8a5c 0 4px,
-    #ffd0a0 4px 8px
-  );
+  background: repeating-linear-gradient(-45deg, #ff8a5c 0 4px, #ffd0a0 4px 8px);
 }
 .frogs-chip.done {
   opacity: 0.5;

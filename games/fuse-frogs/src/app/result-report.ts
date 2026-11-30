@@ -67,7 +67,8 @@ function soloReport(result: ResultModel, parts: ReportParts): ResultsReport {
     highlights: {
       title: "RUN HIGHLIGHTS",
       cards,
-      empty: "Every swarm cleared adds time: tap fast, aim for the odd ones out.",
+      empty:
+        "Every swarm cleared adds time: tap fast, aim for the odd ones out.",
     },
   };
 }

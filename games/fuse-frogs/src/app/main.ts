@@ -436,7 +436,14 @@ function room(solo: boolean): void {
   pauseVeil.hidden = veil.hidden = countdown.hidden = true;
   band.append(hud.element, chips);
   boardHost.append(board.element, veil);
-  stage.append(band, boardHost, tv, countdown, pauseVeil, roundControls.element);
+  stage.append(
+    band,
+    boardHost,
+    tv,
+    countdown,
+    pauseVeil,
+    roundControls.element,
+  );
   const chipViews = new Map<string, ReturnType<typeof createChip>>();
   const tvCards = new Map<string, ReturnType<typeof createTvCard>>();
   // A phone's live run is the whole screen: the board reflows to whichever way the phone is held.
@@ -837,7 +844,10 @@ function room(solo: boolean): void {
   const shared =
     !solo && role === "host" && store.getItem(names.shared) === "1";
   /** The room's settings as the last frame had them: the Shared TV tick changes one of them and keeps the rest. */
-  let roomSettings: FuseFrogsSettings = { ...DEFAULT_SETTINGS, display: shared };
+  let roomSettings: FuseFrogsSettings = {
+    ...DEFAULT_SETTINGS,
+    display: shared,
+  };
   const runtime = new FuseFrogsRuntime(
     code,
     roomSettings,

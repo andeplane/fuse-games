@@ -19,7 +19,9 @@ test("solo receipts omit room capabilities and leave IDs for the shared identity
     calls.push(init ?? {});
     return Response.json({ status: "confirmed" });
   };
-  await sendReport("/api/games/fuse-frogs/me/results", report, { fetch: fetcher });
+  await sendReport("/api/games/fuse-frogs/me/results", report, {
+    fetch: fetcher,
+  });
   assert.equal(calls.length, 1);
   assert.equal(new Headers(calls[0]!.headers).has("Authorization"), false);
   assert.deepEqual(JSON.parse(String(calls[0]!.body)), {

@@ -19,16 +19,16 @@ pnpm dev             # serves every game; open the printed URL plus /fusefrogs/?
 
 ## Layout
 
-| Path                 | What it is                                                                                                       |
-| -------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `src/game/`          | The rules: board sequence (`board.ts`), the fold, bots, checkpoint, results; pure and deterministic             |
-| `src/render/`        | The board on a canvas (layout, frogs, hit test) and the HUD                                                      |
-| `src/app/runtime.ts` | The room runtime plus `tap(board, frog)` and the predicted own run                                               |
-| `src/app/main.ts`    | The page: shared fuse-ui top bar, menus, room, results; the stage, pause, sounds and phone play                  |
-| `src/app/presenter.ts` | View plus predicted run to screen model, pure                                                                  |
-| `src/app/pause.ts`   | The solo pause clock (the room clock alone)                                                                      |
-| `src/app/best.ts`    | The solo personal best                                                                                           |
-| `src/app/sound.ts`   | Original synth sounds on the shared effects bus                                                                  |
+| Path                   | What it is                                                                                          |
+| ---------------------- | --------------------------------------------------------------------------------------------------- |
+| `src/game/`            | The rules: board sequence (`board.ts`), the fold, bots, checkpoint, results; pure and deterministic |
+| `src/render/`          | The board on a canvas (layout, frogs, hit test) and the HUD                                         |
+| `src/app/runtime.ts`   | The room runtime plus `tap(board, frog)` and the predicted own run                                  |
+| `src/app/main.ts`      | The page: shared fuse-ui top bar, menus, room, results; the stage, pause, sounds and phone play     |
+| `src/app/presenter.ts` | View plus predicted run to screen model, pure                                                       |
+| `src/app/pause.ts`     | The solo pause clock (the room clock alone)                                                         |
+| `src/app/best.ts`      | The solo personal best                                                                              |
+| `src/app/sound.ts`     | Original synth sounds on the shared effects bus                                                     |
 
 Checks: `npx tsx --test games/fuse-frogs/tests/*.test.ts`.
 

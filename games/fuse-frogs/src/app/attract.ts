@@ -45,11 +45,20 @@ export function createAttract(host: HTMLElement) {
         ctx.shadowBlur = 24;
         ctx.fillStyle = colour;
         ctx.beginPath();
-        ctx.ellipse(frog.x, frog.y, frog.r * 0.7, frog.r * 0.8, 0, 0, Math.PI * 2);
+        ctx.ellipse(
+          frog.x,
+          frog.y,
+          frog.r * 0.7,
+          frog.r * 0.8,
+          0,
+          0,
+          Math.PI * 2,
+        );
         ctx.fill();
         ctx.shadowBlur = 0;
         ctx.fillStyle = "#06102a";
-        if (cyan) ctx.fillRect(frog.x - 3, frog.y - frog.r * 0.55, 6, frog.r * 1.1);
+        if (cyan)
+          ctx.fillRect(frog.x - 3, frog.y - frog.r * 0.55, 6, frog.r * 1.1);
         else {
           ctx.beginPath();
           ctx.arc(frog.x, frog.y, frog.r * 0.18, 0, Math.PI * 2);

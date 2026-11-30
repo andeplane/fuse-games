@@ -74,7 +74,8 @@ function rowsOf(widths: readonly number[]): Cell[] {
       flip = -flip;
     }
     previousParity = (parity + (shift === 0 ? 0 : 1)) % 2;
-    for (let i = 0; i < width; i += 1) cells.push({ x: i - (width - 1) / 2 + shift, row });
+    for (let i = 0; i < width; i += 1)
+      cells.push({ x: i - (width - 1) / 2 + shift, row });
   });
   return cells;
 }
@@ -99,7 +100,10 @@ function column(count: number): number[] {
   const widths: number[] = [];
   let left = count;
   for (let row = 0; left > 0; row += 1) {
-    const width = Math.min(left, row % 2 === 0 ? 2 : 1 + (count > 6 ? 1 : 0) + (row % 2));
+    const width = Math.min(
+      left,
+      row % 2 === 0 ? 2 : 1 + (count > 6 ? 1 : 0) + (row % 2),
+    );
     widths.push(width);
     left -= width;
   }
@@ -120,12 +124,16 @@ const DIAMONDS: Record<number, number[]> = {
 
 /** A smile: a bottom row with two arms that climb outward half a pitch per row. Flipped by the seed. */
 function arc(count: number, up: boolean): Cell[] {
-  const arms = Math.max(1, Math.min(Math.floor((count - 2) / 2), Math.round(count / 4)));
+  const arms = Math.max(
+    1,
+    Math.min(Math.floor((count - 2) / 2), Math.round(count / 4)),
+  );
   const base = count - 2 * arms;
   const rows = arms + 1;
   const cells: Cell[] = [];
   const bottom = up ? rows - 1 : 0;
-  for (let i = 0; i < base; i += 1) cells.push({ x: i - (base - 1) / 2, row: bottom });
+  for (let i = 0; i < base; i += 1)
+    cells.push({ x: i - (base - 1) / 2, row: bottom });
   for (let j = 1; j <= arms; j += 1) {
     const reach = (base - 1) / 2 + 0.5 * j;
     const row = up ? rows - 1 - j : j;
@@ -141,7 +149,10 @@ function preferred(count: number, shape: number, seed: number): Cell[] {
     case 1:
       return rowsOf(column(count));
     case 2:
-      return rowsOf(DIAMONDS[count] ?? balanced(count, Math.max(1, Math.round(Math.sqrt(count)))));
+      return rowsOf(
+        DIAMONDS[count] ??
+          balanced(count, Math.max(1, Math.round(Math.sqrt(count)))),
+      );
     default:
       return arc(count, (seed & 1) === 0);
   }
@@ -150,7 +161,8 @@ function preferred(count: number, shape: number, seed: number): Cell[] {
 /** Plain staggered grids of every row count: the arrangements a tight box falls back to. */
 function fallbacks(count: number): Cell[][] {
   const grids: Cell[][] = [];
-  for (let rows = 1; rows <= count; rows += 1) grids.push(rowsOf(balanced(count, rows)));
+  for (let rows = 1; rows <= count; rows += 1)
+    grids.push(rowsOf(balanced(count, rows)));
   return grids;
 }
 
@@ -161,14 +173,22 @@ interface Fit {
 }
 
 /** The largest radius (up to `max`) these cells take in the box at a jitter fraction, by the pitch rule. */
-function fit(cells: Cell[], jitter: number, width: number, height: number, max: number, gap: number): Fit {
+function fit(
+  cells: Cell[],
+  jitter: number,
+  width: number,
+  height: number,
+  max: number,
+  gap: number,
+): Fit {
   const xs = cells.map((cell) => cell.x);
   const rows = cells.map((cell) => cell.row);
   const spanX = Math.max(...xs) - Math.min(...xs);
   const spanY = (Math.max(...rows) - Math.min(...rows)) * ROW;
   // pitch = r(2 + 2f) + gap; pitch·span + 2r(1 + f) <= side.
   const k = 2 + 2 * jitter;
-  const limit = (side: number, span: number) => (side - gap * span) / (k * (span + 1));
+  const limit = (side: number, span: number) =>
+    (side - gap * span) / (k * (span + 1));
   const r = Math.min(max, limit(width, spanX), limit(height, spanY));
   return { cells, r, jitter };
 }
@@ -203,7 +223,11 @@ export function layoutBoard(input: LayoutInput): BoardLayout {
         if (!roomiest || option.r > roomiest.r) roomiest = option;
         break;
       }
-      if (jitter === 0 && (!roomiest || (roomiest.r < limits.target && option.r > roomiest.r))) roomiest = option;
+      if (
+        jitter === 0 &&
+        (!roomiest || (roomiest.r < limits.target && option.r > roomiest.r))
+      )
+        roomiest = option;
     }
   }
   // Keep the silhouette, giving up jitter first, while its frogs reach the target and are not much smaller than the
@@ -211,14 +235,21 @@ export function layoutBoard(input: LayoutInput): BoardLayout {
   let chosen: Fit | undefined;
   for (const jitter of JITTER_STEPS) {
     const option = fit(first, jitter, width, height, limits.max, gap);
-    if (option.r >= limits.target && option.r >= KEEP_SHAPE * (roomiest?.r ?? 0)) {
+    if (
+      option.r >= limits.target &&
+      option.r >= KEEP_SHAPE * (roomiest?.r ?? 0)
+    ) {
       chosen = option;
       break;
     }
   }
   chosen ??= roomiest;
-  const { cells, jitter } = chosen ?? fit(first, 0, width, height, limits.max, gap);
-  const r = Math.max(limits.min, Math.floor((chosen?.r ?? limits.min) * 100) / 100);
+  const { cells, jitter } =
+    chosen ?? fit(first, 0, width, height, limits.max, gap);
+  const r = Math.max(
+    limits.min,
+    Math.floor((chosen?.r ?? limits.min) * 100) / 100,
+  );
   const j = r * jitter;
   const minPitch = 2 * r + gap + 2 * j;
   const xs = cells.map((cell) => cell.x);
@@ -231,13 +262,21 @@ export function layoutBoard(input: LayoutInput): BoardLayout {
     span === 0 ? minPitch * MAX_SPREAD : (side - 2 * (r + j) - 0.02) / span; // 0.02: float slack at the edge
   // The pitch along each axis grows with the box, never below the minimum, never far past it, and the two stay
   // within MAX_SPREAD of each other so a silhouette is not stretched out of shape.
-  let pitchX = Math.min(minPitch * MAX_SPREAD, Math.max(minPitch, room(width, spanX)));
-  let pitchY = Math.min(minPitch * MAX_SPREAD, Math.max(minPitch, room(height, spanY)));
+  let pitchX = Math.min(
+    minPitch * MAX_SPREAD,
+    Math.max(minPitch, room(width, spanX)),
+  );
+  let pitchY = Math.min(
+    minPitch * MAX_SPREAD,
+    Math.max(minPitch, room(height, spanY)),
+  );
   pitchX = Math.min(pitchX, pitchY * MAX_SPREAD);
   pitchY = Math.min(pitchY, pitchX * MAX_SPREAD);
   const offsetX = (width - spanX * pitchX) / 2;
   const offsetY = (height - spanY * pitchY) / 2;
-  const next = random(layoutSeed ^ Math.imul(count, 0x9e3779b1) ^ (input.shape << 8));
+  const next = random(
+    layoutSeed ^ Math.imul(count, 0x9e3779b1) ^ (input.shape << 8),
+  );
   const frogs = cells.map((cell, i) => {
     const angle = next() * Math.PI * 2;
     const reach = j * Math.sqrt(next());

@@ -81,7 +81,10 @@ export function createHud(): Hud {
         time.textContent = text;
         shownTime = text;
       }
-      const fraction = state.capMs > 0 ? Math.min(1, Math.max(0, state.remainingMs / state.capMs)) : 0;
+      const fraction =
+        state.capMs > 0
+          ? Math.min(1, Math.max(0, state.remainingMs / state.capMs))
+          : 0;
       const rounded = Math.round(fraction * 1000) / 1000;
       if (rounded !== shownFill) {
         fill.style.transform = `scaleX(${rounded})`;
