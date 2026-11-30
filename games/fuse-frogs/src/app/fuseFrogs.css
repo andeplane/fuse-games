@@ -1,0 +1,437 @@
+/* The fuseFrogs page, on fuse-ui's tokens and components. Phone first; a wide screen spreads the table out. */
+body.fuseFrogs-page {
+  padding: 0;
+}
+#app {
+  display: grid;
+  /* The column is the screen, never the widest unbreakable line in it: a phone must not scroll sideways. */
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  min-height: 100dvh;
+  padding: 0 max(var(--fui-space-3), env(safe-area-inset-left))
+    env(safe-area-inset-bottom);
+}
+
+/* Header */
+.fuseFrogs-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--fui-space-2) var(--fui-space-3);
+  padding: var(--fui-space-3) 0;
+}
+.fuseFrogs-brand {
+  display: grid;
+  color: var(--fui-pink);
+  text-decoration: none;
+  font: 1.5rem/1 var(--fui-font-pixel);
+  text-shadow: var(--fui-glow-pink);
+}
+.fuseFrogs-brand small {
+  margin-top: var(--fui-space-1);
+  color: var(--fui-text-dim);
+  font-size: 0.5rem;
+  letter-spacing: 0.125rem;
+  text-shadow: none;
+}
+.fuseFrogs-back {
+  margin-left: auto;
+  color: var(--fui-cyan);
+  font: 0.625rem var(--fui-font-pixel);
+}
+/* The room's line during a match: in the bar's row where there is room, before its buttons. In the lobby the line
+   is at the room's foot, and on a narrower screen only a failure shows, under the bar. */
+.fuseFrogs-status {
+  max-width: 22rem;
+  color: var(--fui-text-dim);
+  font-size: 0.75rem;
+  line-height: 1.25rem;
+}
+body:has(.fuseFrogs-lobby:not([hidden])) .fuseFrogs-status {
+  display: none !important;
+}
+@media (min-width: 900px) {
+  .fuseFrogs-top .fui-top-bar-context {
+    inset: 0 16rem 0 12rem;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .fuseFrogs-status {
+    overflow: hidden;
+    text-align: right;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+}
+@media (max-width: 899px) {
+  .fuseFrogs-status:not([data-tone="error"]) {
+    display: none !important;
+  }
+}
+.fuseFrogs-top .fui-game-menu-trigger {
+  min-height: 2.25rem;
+  font: 0.625rem var(--fui-font-pixel);
+}
+
+/* Landing */
+.fuseFrogs-page .fui-landing {
+  align-content: start;
+  margin-top: 6vh;
+}
+.fuseFrogs-page .fui-landing-title {
+  color: var(--fui-yellow);
+  text-shadow: 0 0 1rem #ffe46b66;
+}
+.fuseFrogs-page .fui-landing-tagline {
+  line-height: 1.6;
+}
+.fuseFrogs-error {
+  color: var(--fui-pink-soft);
+  text-align: center;
+}
+
+/* Room */
+.fuseFrogs-room {
+  display: grid;
+  align-content: start;
+  gap: var(--fui-space-4);
+  width: min(56rem, 100%);
+  margin: 0 auto;
+  padding-bottom: var(--fui-space-5);
+}
+.fuseFrogs-room > .fui-name-entry {
+  width: min(32rem, 100%);
+  margin: 0 auto;
+}
+.fuseFrogs-lobby .fui-roster-row {
+  position: relative;
+}
+.fui-app .fuseFrogs-remove {
+  margin-left: auto;
+  min-height: 2rem;
+  padding: 0 var(--fui-space-3);
+  color: var(--fui-pink-soft);
+}
+/* Table: it starts under the bar, which is fixed over the page, below a phone's notch. */
+.fuseFrogs-room[data-screen="table"] {
+  padding-top: calc(max(12px, env(safe-area-inset-top)) + 52px);
+}
+.fuseFrogs-table {
+  display: grid;
+  gap: var(--fui-space-3);
+  text-align: center;
+}
+.fuseFrogs-round {
+  margin: 0;
+  color: var(--fui-text-dim);
+  font: 0.625rem var(--fui-font-pixel);
+  letter-spacing: 0.0625rem;
+}
+.fuseFrogs-headline {
+  margin: 0;
+  color: var(--fui-cyan);
+  font: clamp(1rem, 4.5vw, 1.75rem) / 1.3 var(--fui-font-pixel);
+  text-shadow: var(--fui-glow-text);
+}
+.fuseFrogs-detail {
+  min-height: 1.25rem;
+  margin: 0;
+  color: var(--fui-yellow);
+}
+.fuseFrogs-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  gap: var(--fui-space-2);
+}
+.fuseFrogs-player {
+  --rider-color: var(--fui-cyan);
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: var(--fui-space-1) var(--fui-space-2);
+  padding: var(--fui-space-2) var(--fui-space-3);
+  text-align: left;
+  background: var(--fui-deep);
+  border: var(--fui-stroke) solid transparent;
+  border-left: 0.3rem solid var(--rider-color);
+  border-radius: var(--fui-radius-small);
+  transition:
+    border-color 0.2s,
+    box-shadow 0.2s;
+}
+.fuseFrogs-player.current {
+  border-color: var(--rider-color);
+  box-shadow: 0 0 1rem color-mix(in srgb, var(--rider-color) 45%, transparent);
+}
+.fuseFrogs-player.away {
+  opacity: 0.5;
+}
+.fuseFrogs-player.winner .fuseFrogs-player-name::after {
+  content: " ★";
+  color: var(--fui-yellow);
+}
+.fuseFrogs-player-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 0.625rem/1.4 var(--fui-font-pixel);
+}
+.fuseFrogs-player.you .fuseFrogs-player-name {
+  color: var(--rider-color);
+}
+.fuseFrogs-player-wins {
+  color: var(--fui-yellow);
+  letter-spacing: 0.125rem;
+}
+.fuseFrogs-player-score {
+  grid-column: 1 / -1;
+  font: 1.5rem var(--fui-font-pixel);
+  color: var(--fui-text-bright);
+}
+.fuseFrogs-player-meter {
+  grid-column: 1 / -1;
+  height: 0.375rem;
+  background: #ffffff14;
+  border-radius: 0.25rem;
+  overflow: hidden;
+}
+.fuseFrogs-player-bar {
+  display: block;
+  height: 100%;
+  background: var(--rider-color);
+  transition: width 0.25s;
+}
+.fuseFrogs-centre {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--fui-space-5);
+  padding: var(--fui-space-3) 0;
+}
+.fuseFrogs-die {
+  display: grid;
+  grid-template: repeat(3, 1fr) / repeat(3, 1fr);
+  --die: clamp(6.5rem, 30vw, 9.5rem);
+  width: var(--die);
+  height: var(--die);
+  padding: calc(var(--die) * 0.12);
+  gap: calc(var(--die) * 0.05);
+  background: linear-gradient(160deg, #ffffff, #d6f6ff);
+  border-radius: 18%;
+  box-shadow:
+    0 0 0 0.25rem var(--fui-cyan),
+    0 0 2rem #16e7ff80;
+}
+.fuseFrogs-die.blank {
+  opacity: 0.35;
+}
+.fuseFrogs-die.bust {
+  background: linear-gradient(160deg, #ffd2e8, #ff72b3);
+  box-shadow:
+    0 0 0 0.25rem var(--fui-pink),
+    0 0 2rem var(--fui-pink);
+}
+.fuseFrogs-die.rolled {
+  animation: fuseFrogs-roll 0.35s ease-out;
+}
+@keyframes fuseFrogs-roll {
+  0% {
+    transform: rotate(-25deg) scale(0.75);
+  }
+  70% {
+    transform: rotate(6deg) scale(1.06);
+  }
+  100% {
+    transform: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fuseFrogs-die.rolled {
+    animation: none;
+  }
+}
+.fuseFrogs-pip {
+  border-radius: 50%;
+}
+.fuseFrogs-pip.on {
+  background: var(--fui-ink);
+  box-shadow: inset 0 -0.2rem 0 #ff2e9d99;
+}
+.fuseFrogs-total {
+  display: grid;
+  gap: var(--fui-space-2);
+}
+.fuseFrogs-total small {
+  color: var(--fui-text-dim);
+  font: 0.5rem var(--fui-font-pixel);
+  letter-spacing: 0.0625rem;
+}
+.fuseFrogs-total strong {
+  color: var(--fui-lime);
+  font: clamp(2rem, 9vw, 3.5rem) var(--fui-font-pixel);
+  text-shadow: 0 0 1rem #b6ff4d66;
+}
+.fuseFrogs-timer {
+  height: 0.625rem;
+  background: #ffffff14;
+  border-radius: 0.3125rem;
+  overflow: hidden;
+}
+.fuseFrogs-timer span {
+  display: block;
+  height: 100%;
+  background: var(--fui-cyan);
+  transition: width 0.1s linear;
+}
+.fuseFrogs-timer.low span {
+  background: var(--fui-pink);
+}
+.fuseFrogs-timer-text {
+  min-height: 1rem;
+  color: var(--fui-text-dim);
+  font-size: 0.75rem;
+}
+.fuseFrogs-pad {
+  position: sticky;
+  bottom: var(--fui-space-2);
+  min-height: 5.5rem;
+}
+.fui-app .fuseFrogs-pad .fuseFrogs-roll:enabled {
+  color: var(--fui-ink);
+  background: var(--fui-cyan-fill);
+  box-shadow: var(--fui-glow-cyan);
+}
+.fui-app .fuseFrogs-pad .fuseFrogs-hold:enabled {
+  border-color: var(--fui-lime);
+  color: var(--fui-lime);
+}
+
+/* A phone in a shared-screen room is a controller: its own card, the die and two huge buttons. */
+.fuseFrogs-room[data-layout="controller"] .fuseFrogs-player:not(.you) {
+  display: none;
+}
+.fuseFrogs-room[data-layout="controller"] .fuseFrogs-board {
+  grid-template-columns: 1fr;
+}
+.fuseFrogs-room[data-layout="controller"] .fuseFrogs-pad {
+  min-height: 40vh;
+}
+.fuseFrogs-room[data-layout="controller"] .fuseFrogs-pad button {
+  font-size: 1.5rem;
+}
+
+/* The shared screen: bigger everything, no controls. */
+body.fuseFrogs-display .fuseFrogs-room {
+  width: min(80rem, 100%);
+}
+body.fuseFrogs-display .fuseFrogs-board {
+  grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr));
+}
+body.fuseFrogs-display .fuseFrogs-player-score {
+  font-size: 2.25rem;
+}
+body.fuseFrogs-display .fuseFrogs-die {
+  --die: clamp(8rem, 22vw, 14rem);
+}
+
+/* Toast: over the top of the die, so a bust never covers whose turn it is. */
+.fuseFrogs-toast {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  z-index: var(--fui-z-alert);
+  transform: translateX(-50%);
+  padding: var(--fui-space-2) var(--fui-space-4);
+  background: var(--fui-panel);
+  border: 0.125rem solid var(--fui-pink);
+  border-radius: var(--fui-radius);
+  box-shadow: var(--fui-glow-pink);
+  font: 0.75rem/1.5 var(--fui-font-pixel);
+  white-space: nowrap;
+}
+
+/*
+ * A phone's live match (fuse-ui play-screen): the table is the screen, under the corner menu button. Upright it is
+ * one column with ROLL and HOLD at the thumbs; on its side the scores stand left and the die and buttons right.
+ */
+html[data-fui-play] .fuseFrogs-table .fuseFrogs-die {
+  --die: min(13rem, 50cqw, 26cqh);
+}
+html[data-fui-play] .fuseFrogs-table {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: var(--fui-space-2);
+  padding: max(var(--fui-space-3), var(--fui-play-top))
+    max(var(--fui-space-3), var(--fui-play-right))
+    max(var(--fui-space-3), var(--fui-play-bottom))
+    max(var(--fui-space-3), var(--fui-play-left));
+  background: radial-gradient(ellipse at 50% 35%, #0d2347, var(--fui-ink));
+}
+/* The round line and headline keep clear of the menu button in the top right. */
+html[data-fui-play] .fuseFrogs-round,
+html[data-fui-play] .fuseFrogs-headline {
+  padding-inline: 2.75rem;
+}
+html[data-fui-play] .fuseFrogs-board {
+  grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr));
+}
+html[data-fui-play] .fuseFrogs-centre {
+  flex: 1;
+  min-height: 0;
+  padding: 0;
+}
+html[data-fui-play] .fuseFrogs-pad {
+  position: static;
+  min-height: min(7rem, 15cqh);
+}
+/* The stage is the screen as held (it is never drawn turned), so the screen's own orientation is the stage's. */
+@media (orientation: landscape) {
+  html[data-fui-play] .fuseFrogs-table .fuseFrogs-die {
+    --die: min(9rem, 34cqh);
+  }
+  html[data-fui-play] .fuseFrogs-table {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-rows: auto auto auto minmax(0, 1fr) auto auto auto;
+    column-gap: var(--fui-space-4);
+    row-gap: var(--fui-space-1);
+  }
+  html[data-fui-play] .fuseFrogs-table > * {
+    grid-column: 1;
+  }
+  html[data-fui-play] .fuseFrogs-board {
+    grid-row: 4;
+    grid-template-columns: repeat(auto-fit, minmax(7.5rem, 1fr));
+    align-content: start;
+    overflow: auto;
+  }
+  html[data-fui-play] .fuseFrogs-player {
+    padding: var(--fui-space-1) var(--fui-space-2);
+  }
+  html[data-fui-play] .fuseFrogs-player-score {
+    font-size: 1.1rem;
+  }
+  html[data-fui-play] .fuseFrogs-table > .fuseFrogs-centre {
+    grid-column: 2;
+    grid-row: 1 / 5;
+  }
+  html[data-fui-play] .fuseFrogs-table > .fuseFrogs-timer {
+    grid-column: 2;
+    grid-row: 5;
+  }
+  html[data-fui-play] .fuseFrogs-table > .fuseFrogs-timer-text {
+    grid-column: 2;
+    grid-row: 6;
+  }
+  html[data-fui-play] .fuseFrogs-table > .fuseFrogs-pad {
+    grid-column: 1 / -1;
+    grid-row: 7;
+    min-height: min(4.5rem, 20cqh);
+  }
+  html[data-fui-play] .fuseFrogs-headline {
+    font-size: 1rem;
+  }
+}

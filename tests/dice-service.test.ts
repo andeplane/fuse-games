@@ -69,6 +69,7 @@ test("the service hosts dice rooms beside Fuse Riders, and a room refuses the ot
     "elasto-fuse",
     "fuse-surge",
     "fusemania",
+    "fuse-frogs",
   ]);
   assert.equal(platform.game("fuse-front").parseStats({}, 1), undefined);
   assert.equal(platform.game("fusero").parseStats({}, 1), undefined);

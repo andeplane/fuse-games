@@ -55,6 +55,7 @@
     "fuse-front": "workspace:*",
     "fuse-volley": "workspace:*",
     "fuse-surge": "workspace:*",
+    "fuse-frogs": "workspace:*",
     "fuse-lane": "workspace:*",
     "fuse-particles": "workspace:*",
     "fusero": "workspace:*",
