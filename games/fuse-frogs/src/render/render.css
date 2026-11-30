@@ -83,13 +83,15 @@
   pointer-events: none;
   opacity: 0;
 }
+/* On the side the timer stacks: "+1.5s" gets its own line under the time, clear of the bar. */
+.ffr-hud[data-layout="side"] .ffr-hud-timer {
+  flex-direction: column;
+  align-items: center;
+}
 .ffr-hud[data-layout="side"] .ffr-hud-bonus {
-  position: absolute;
   min-width: 0;
-  left: 50%;
-  top: 100%;
+  min-height: 1.2em;
   margin: 4px 0 0;
-  transform: translateX(-50%);
 }
 .ffr-hud-bonus.is-shown {
   animation: ffr-bonus 700ms ease-out forwards;
