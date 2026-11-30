@@ -115,7 +115,8 @@ export const fuseFrogsRegistration: GameRegistration<
   emptyTotals: () => ({ totals: emptyFuseFrogsTotals() }),
   credit: (player) => ({
     matches: 1,
-    wins: player.matchPlacement === 1 ? 1 : 0,
+    // The one ranked winner (ties broken by slot), so two equal runs never both credit a win.
+    wins: player.roundWins === 1 ? 1 : 0,
     swarms: player.swarms,
     taps: player.taps,
     bestSwarms: player.swarms,

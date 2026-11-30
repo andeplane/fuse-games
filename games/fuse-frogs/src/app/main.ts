@@ -567,7 +567,10 @@ function room(solo: boolean): void {
     heard.done = own.done;
   };
   let liveShown = false;
+  /** The room ended: nothing draws or goes back into phone play mode after that. */
+  let closed = false;
   function draw() {
+    if (closed) return;
     if (!frame) return;
     const view = frame;
     const own: Run | undefined = display ? undefined : runtime.ownRun(view);
@@ -696,6 +699,7 @@ function room(solo: boolean): void {
     });
   }
   const loop = () => {
+    if (closed) return;
     if (frame && frame.phase !== "lobby") draw();
     requestAnimationFrame(loop);
   };
@@ -824,6 +828,7 @@ function room(solo: boolean): void {
       viewer.host = host;
     },
     ended() {
+      closed = true;
       playScreen.destroy();
       document.documentElement.classList.remove("frogs-live");
       say("Room ended", "error", true);

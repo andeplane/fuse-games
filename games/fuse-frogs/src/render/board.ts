@@ -198,6 +198,11 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
   element.className = "ffr-board";
   const canvas = document.createElement("canvas");
   canvas.className = "ffr-board-canvas";
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute(
+    "aria-label",
+    "Frogs glowing amber (dot) or cyan (stripe); tap one to flip its colour",
+  );
   element.append(canvas);
   const ctx = canvas.getContext("2d");
 

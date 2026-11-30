@@ -239,7 +239,9 @@ export function decodeRoom(
         : lastClearMs < startMs ||
           lastClearMs > judged ||
           lastClearMs >= deadlineMs ||
-          deadlineMs > Math.max(firstDeadline, lastClearMs + TUNING.capMs) ||
+          // One tick of slack: a member may log same-tick taps whose ms are not in seq order.
+          deadlineMs >
+            Math.max(firstDeadline, lastClearMs + TUNING.capMs + TICK_MS) ||
           lastBonusMs > MAX_BONUS_MS) ||
       // A run is done exactly when its deadline has passed by the tick it was last judged at.
       done !== deadlineMs <= judged
