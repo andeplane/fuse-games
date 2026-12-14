@@ -394,6 +394,11 @@ export class RoomRuntime<
   get managing(): boolean {
     return this.management.managing;
   }
+  /** Check for a rolled-back start without rebuilding the seat list every frame. */
+  get partyStage() {
+    const room = this.world?.state;
+    return room ? this.game.stage(room) : "waiting";
+  }
   /** Read the applied seats, never pending joins, before an embedded room can start. */
   partyStatus(displayPeerId?: string) {
     const room = this.world?.state;
@@ -401,7 +406,7 @@ export class RoomRuntime<
     return {
       self: this.id,
       tick: this.tick,
-      stage: room ? this.game.stage(room) : "waiting",
+      stage: this.partyStage,
       seats: room
         ? [...this.game.members(room)].map(
             ({ id, slot, connected, bot, watcher }) => ({

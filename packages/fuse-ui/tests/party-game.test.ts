@@ -180,6 +180,9 @@ function fixture(a: PartyAssignment = assignment) {
   };
   const runtime = {
     managing: a.host,
+    get partyStage() {
+      return status.stage;
+    },
     command(command: Command) {
       commands.push(command);
       return true;
@@ -254,6 +257,44 @@ test("start waits for applied connected players, game readiness and the assigned
   ]);
 });
 
+test("a rolled back start reclaims the seat and clears recovery on each restart", () => {
+  const { commands, messages, driver, status, runtime } = fixture();
+  status.tick = 100;
+  driver.tick(runtime);
+  status.seats = seated;
+  driver.tick(runtime);
+  status.stage = "running";
+  driver.tick(runtime);
+  for (let i = 0; i < 2; i++) {
+    status.stage = "lobby";
+    status.tick = 0;
+    status.seats = [];
+    driver.tick(runtime);
+    driver.tick(runtime);
+    status.seats = seated;
+    driver.tick(runtime);
+    driver.tick(runtime);
+    status.stage = "running";
+    driver.tick(runtime);
+    driver.tick(runtime);
+  }
+  const start = [
+    { type: "join", name: host.name, slot: host.slot },
+    { type: "action", action: "start" },
+  ];
+  assert.deepEqual(commands, [...start, ...start, ...start]);
+  assert.deepEqual(
+    messages.map((m) => m.type),
+    [
+      "fuse-party-running",
+      "fuse-party-error",
+      "fuse-party-running",
+      "fuse-party-error",
+      "fuse-party-running",
+    ],
+  );
+});
+
 test("a conflicting roster cannot start, and never floods the parent with errors", () => {
   const { commands, messages, driver, status, runtime } = fixture();
   status.seats = [seated[0]!, { ...seated[1]!, bot: true }];
@@ -285,10 +326,20 @@ test("a shared display announces play without joining, starting or voting", () =
   driver.tick(runtime);
   status.stage = "running";
   driver.tick(runtime);
+  status.stage = "lobby";
+  driver.tick(runtime);
+  status.stage = "running";
+  driver.tick(runtime);
   status.stage = "over";
   driver.tick(runtime, result);
   assert.equal(commands.length, 0);
   assert.deepEqual(messages, [
+    { type: "fuse-party-running", attempt: assignment.attempt },
+    {
+      type: "fuse-party-error",
+      attempt: assignment.attempt,
+      message: "Reconnecting to the round…",
+    },
     { type: "fuse-party-running", attempt: assignment.attempt },
   ]);
 });

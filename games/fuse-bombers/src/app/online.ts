@@ -630,19 +630,7 @@ export function showRoom(
       if (dead) return;
       const confirmed = runtime.confirmedFrame();
       const cupResult = party && partyResult(confirmed);
-      if (party) {
-        party.tick(runtime, cupResult);
-        // After a native draw, a late snapshot can lack the first decision's
-        // active clock. Never substitute the next round's elapsed time.
-        if (!display && confirmed && confirmed.round > 1)
-          party.error(
-            "The first Fuse Bombers round could not be verified. Retry this round.",
-          );
-        if (next.round > 1) {
-          frame = next;
-          return render(present(next, viewer));
-        }
-      }
+      party?.tick(runtime, cupResult);
       if (!display && !party && confirmed)
         history.observe(historyReceipts(confirmed), confirmed.logTick);
       observeConfirmedPlay(
@@ -759,6 +747,7 @@ export function showRoom(
     session.kind === "solo"
       ? { humanName: social.playerName(store.getItem(names.name)) ?? undefined }
       : {
+          cup: !!assignment,
           transport: (events) =>
             social.transport(
               code,

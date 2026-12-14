@@ -130,6 +130,7 @@ export function partyTeamResult(
 
 export interface PartyGameRuntime {
   readonly managing: boolean;
+  readonly partyStage: string;
   command(
     command:
       | { type: "join"; name: string; slot: number }
@@ -214,9 +215,13 @@ export function createPartyGame(
   return {
     error,
     tick(runtime, result) {
-      // The game may publish a new frame on every tick. Once started, only
-      // players with a confirmed outcome need to read the roster again.
-      if (reported || (running && (display || !result))) return;
+      // A predicted start can roll back. Check the stage every frame but
+      // only read the roster again for a restored lobby or a result.
+      if (
+        reported ||
+        (running && (display || !result) && runtime.partyStage !== "lobby")
+      )
+        return;
       const status = runtime.partyStatus(displayPeerId);
       const { stage, self, tick } = status;
       if (!self) return;
@@ -225,7 +230,12 @@ export function createPartyGame(
         return error("This device is not assigned to the round.");
       }
       if (stage === "lobby") {
-        if (!mine || running) return;
+        if (running) {
+          running = false;
+          nextJoin = nextStart = 0;
+          error("Reconnecting to the round…");
+        }
+        if (!mine) return;
         const players = status.seats.filter((seat) => !seat.watcher);
         if (
           players.some(
@@ -261,6 +271,7 @@ export function createPartyGame(
         return;
       if (!running) {
         running = true;
+        lastError = undefined;
         send({ type: "fuse-party-running", attempt });
       }
       if (!result || display) return;
