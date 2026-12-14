@@ -117,26 +117,39 @@ async function configure(host: Page, endpoint: string, code: string) {
 }
 
 async function running(page: Page, gameId: string) {
-  const game = page.locator(
-    `body[data-playing="true"] iframe[data-party-game="${gameId}"]`,
+  const controller = shared && !new URL(page.url()).searchParams.has("display");
+  // Inspect the live frame in one render. An unattended Surge round can
+  // finish before several separate browser round trips have completed.
+  const observed = await page.waitForFunction(
+    ({ gameId, controller }) => {
+      const frame = document.querySelector<HTMLIFrameElement>(
+        `body[data-playing="true"] iframe[data-party-game="${gameId}"]`,
+      );
+      const child = frame?.contentDocument;
+      if (!frame || !child || frame.inert) return;
+      if (gameId === "fuse-freight" || gameId === "fuse-surge") {
+        const prefix = gameId === "fuse-freight" ? "ff" : "fs";
+        const live = child.querySelector(
+          `.${prefix}-room[data-stage="running"]`,
+        );
+        const screen = child.querySelector(
+          `.${prefix}-${controller ? "controller" : "stage"}`,
+        );
+        if (!live || !screen?.getClientRects().length) return;
+        if (child.querySelector(".fui-invite")?.getClientRects().length)
+          throw new Error("A native invitation is visible during the Cup");
+      }
+      return frame.src;
+    },
+    { gameId, controller },
   );
-  await game.waitFor();
-  const src = new URL((await game.getAttribute("src"))!, page.url());
+  const url = await observed.jsonValue();
+  assert.ok(url);
+  const src = new URL(url);
   assert.equal(src.origin, base.origin);
   assert.equal(src.searchParams.get("party"), "1");
   assert.ok(src.searchParams.has("mute"), "Mute must carry across games");
   assert.ok(!src.searchParams.has("token"), "No credential in the game URL");
-  if (gameId === "fuse-freight" || gameId === "fuse-surge") {
-    const prefix = gameId === "fuse-freight" ? "ff" : "fs";
-    const child = game.contentFrame();
-    await child.locator(`.${prefix}-room[data-stage="running"]`).waitFor();
-    assert.equal(await child.locator(".fui-invite:visible").count(), 0);
-    const controller =
-      shared && !new URL(page.url()).searchParams.has("display");
-    await child
-      .locator(`.${prefix}-${controller ? "controller" : "stage"}`)
-      .waitFor();
-  }
 }
 
 async function checkLobby(page: Page, code: string) {
@@ -200,13 +213,43 @@ async function settled(
 }
 
 async function usePad(guest: Page, id: string, control: string) {
-  const game = guest.frameLocator(
-    `body[data-playing="true"] iframe[data-party-game="${id}"]`,
+  const target = await guest.waitForFunction(
+    ({ id, control }) => {
+      const frame = document.querySelector<HTMLIFrameElement>(
+        `body[data-playing="true"] iframe[data-party-game="${id}"]`,
+      );
+      const game = frame?.contentDocument;
+      if (
+        !frame ||
+        !game ||
+        frame.inert ||
+        !game.querySelector('[data-phase="play"]')
+      )
+        return;
+      for (const pad of game.querySelectorAll(control)) {
+        const box = pad.getBoundingClientRect();
+        if (!box.width || !box.height) continue;
+        const x = box.left + box.width / 2;
+        const y = box.top + box.height / 2;
+        if (!pad.contains(game.elementFromPoint(x, y))) continue;
+        const origin = frame.getBoundingClientRect();
+        pad.addEventListener(
+          "pointerdown",
+          (event) => {
+            if (event.isTrusted) document.body.dataset.padHit = id;
+          },
+          { once: true },
+        );
+        return { x: x + origin.left, y: y + origin.top };
+      }
+    },
+    { id, control },
   );
-  const pad = game.locator(`${control}:visible`);
-  await pad.waitFor();
-  await game.locator('[data-phase="play"]').waitFor();
-  await pad.tap();
+  const point = await target.jsonValue();
+  assert.ok(point);
+  const { x, y } = point;
+  await guest.touchscreen.tap(x, y);
+  await guest.waitForFunction((id) => document.body.dataset.padHit === id, id);
   console.log("Tapped " + id);
 }
 
