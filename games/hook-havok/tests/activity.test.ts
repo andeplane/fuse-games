@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { JOIN, ACTION, World, type StreamEntries } from "fuse-netcode";
+import {
+  JOIN,
+  ACTION,
+  PRESENCE,
+  World,
+  type StreamEntries,
+} from "fuse-netcode";
 import {
   createRoom,
   foldTick,
@@ -14,7 +20,12 @@ import {
 import { CLASSIC_TUNING } from "../src/engine/world.js";
 import { ROUND_TICKS } from "../src/engine/contest.js";
 import { hookRegistration } from "../src/platform.js";
-import { partyResult, partySettings } from "../src/app/party.js";
+import {
+  keeperName,
+  missingKeeper,
+  partyResult,
+  partySettings,
+} from "../src/app/party.js";
 
 function fold(room: Room, entries: Entry[] = []) {
   const streams = new Map<string, StreamEntries<Entry>>();
@@ -30,6 +41,43 @@ function started(rules: "score" | "free") {
   fold(room, [[3, 2, ACTION, "start", "match"]]);
   return room;
 }
+test("Cup keeper names fit the native log without splitting a character", () => {
+  for (const [name, expected] of [
+    ["Ada", "Ada"],
+    ["🍄".repeat(13), "🍄".repeat(12)],
+    ["A" + "🍄".repeat(12), "A" + "🍄".repeat(11)],
+    ["A" + "🍄".repeat(11) + " Bo", "A" + "🍄".repeat(11)],
+  ] as const) {
+    const seat = keeperName(name);
+    assert.equal(seat, expected);
+    assert.equal(hookGame.seating.seatName(seat), seat);
+  }
+});
+
+test("the Cup detects a missed start only after the Hook Score roster freezes", () => {
+  const seats = ["a", "b", "c"].map((peerId) => ({ peerId }));
+  assert.equal(missingKeeper(undefined, seats), false);
+  for (const missedStart of [false, true]) {
+    const room = createRoom("lobby", partySettings("standard"));
+    fold(room, [
+      [1, 1, JOIN, "a", "Ada", 0, "keeper", 1],
+      [2, 1, JOIN, "b", "Bo", 1, "keeper", 1],
+      [3, 1, JOIN, "c", "Cy", 2, "keeper", 1],
+    ]);
+    fold(room, [[4, 2, ACTION, "start", "match"]]);
+    if (missedStart) fold(room, [[5, 3, PRESENCE, "c", false, 1]]);
+    assert.equal(room.simulation.contest.phase, "countdown");
+    assert.equal(missingKeeper(hookGame.view(room), seats), false);
+    for (let i = 0; i < 60; i++) fold(room);
+    assert.equal(room.simulation.contest.phase, "active");
+    assert.equal(missingKeeper(hookGame.view(room), seats), missedStart);
+    if (!missedStart) {
+      fold(room, [[5, room.tick + 1, PRESENCE, "c", false, 1]]);
+      assert.equal(missingKeeper(hookGame.view(room), seats), false);
+    }
+  }
+});
+
 test("the Cup starts Hook Score with the assigned map and excludes countdown ticks", () => {
   assert.equal(partySettings("spire").map, "spire");
   assert.equal(partySettings("belfry").map, "belfry");

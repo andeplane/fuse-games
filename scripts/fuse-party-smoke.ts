@@ -165,9 +165,15 @@ async function settled(
   return { results, scores, ids: players.map(({ id }) => id) };
 }
 
-async function usePad(guest: Page, control: string) {
-  const game = guest.frameLocator("iframe[data-party-game]");
-  await game.locator(`[data-phase="play"] ${control}:visible`).tap();
+async function usePad(guest: Page, id: string, control: string) {
+  const game = guest.frameLocator(
+    `body[data-playing="true"] iframe[data-party-game="${id}"]`,
+  );
+  const pad = game.locator(`${control}:visible`);
+  await pad.waitFor();
+  await game.locator('[data-phase="play"]').waitFor();
+  await pad.tap();
+  console.log("Tapped " + id);
 }
 
 async function checkScores(pages: Page[], endpoint: string, games: string[]) {
@@ -233,18 +239,19 @@ try {
   }
   await guest.getByRole("button", { name: /^Ready$/i }).click();
   await host.getByRole("button", { name: /^Start Cup$/i }).click();
-  await Promise.all(pages.map((page) => running(page, first)));
+  await Promise.all([
+    ...pages.map((page) => running(page, first)),
+    ...(!launch ? [usePad(guest, first, ".ff-pad-left")] : []),
+  ]);
   console.log(`Started ${first} on ${pages.length} devices`);
   if (!launch) {
-    await Promise.all([
-      checkScores(pages, endpoint, [first]),
-      usePad(guest, ".ff-pad-left"),
-    ]);
+    await checkScores(pages, endpoint, [first]);
     await host.locator("[data-party-next]").click();
-    await Promise.all(pages.map((page) => running(page, second)));
+    // Watch for the live input window before slower displays finish their checks.
     await Promise.all([
+      ...pages.map((page) => running(page, second)),
       checkScores(pages, endpoint, [first, second]),
-      usePad(guest, ".fs-jump"),
+      usePad(guest, second, ".fs-jump"),
     ]);
     await host.locator("[data-party-rematch]").click();
     for (const page of pages) {

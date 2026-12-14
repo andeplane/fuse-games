@@ -61,7 +61,7 @@ export type Client = Pick<
   Partial<Pick<BallRuntime, "lead" | "historyReceipts">>;
 export interface ScreenOptions {
   /** The Cup owns admission, seats, game selection and rematches. */
-  party?: boolean;
+  party?: { error(message: string): void };
   base?: string;
   search?: string;
   observePlay?: PlayObserver;
@@ -242,7 +242,7 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
   layout.append(arenaBox, side);
   const controlsRow = el("div", "", "touch-controls");
   root.append(top, heading, scoreboard, layout, controlsRow);
-  let renderer = options.renderer(canvasHost),
+  let renderer: ArenaRenderer | undefined,
     graphicsFailed = false,
     // A failed start or a stopped arena takes the room away for the retry; it stays away until the retry runs.
     retrying = false;
@@ -507,13 +507,14 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
     start.disabled = true;
     retrying = false;
     try {
-      if (graphicsFailed) {
-        renderer.destroy();
+      if (!renderer || graphicsFailed) {
+        renderer?.destroy();
         renderer = options.renderer(canvasHost);
         graphicsFailed = false;
       }
       await renderer.ready;
       if (stopped) return;
+      say("Ready for first contact");
       cancel();
       previousHud = "";
       audio.unlock();
@@ -562,7 +563,7 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
           update(f);
         },
         event: (e) => {
-          renderer.impact(e, options.now());
+          renderer?.impact(e, options.now());
           audio.play(e);
         },
         status: (text) => say(roomFailure(text)),
@@ -588,9 +589,13 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
       });
       runtime.start();
     } catch (error) {
+      if (stopped) return;
       graphicsFailed = true;
       playing = false;
       playScreen.update(false);
+      // During handoff the child frame is inert. Only the Cup can offer a retry.
+      if (options.party)
+        return options.party.error("Ball Bros could not start its arena.");
       // The retry is on the overlay, under the results screen.
       showResult(undefined);
       overlay.hidden = false;
@@ -609,14 +614,6 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
   }
   start.addEventListener("click", () => void begin(), { signal });
   restart.addEventListener("click", () => void begin(), { signal });
-  void renderer.ready.then(
-    () => say("Ready for first contact"),
-    () => {
-      graphicsFailed = true;
-      say("Arena could not load. Retry to play.");
-      start.textContent = "RETRY ARENA";
-    },
-  );
   update(
     view(
       0,
@@ -665,6 +662,8 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
     runtime = undefined;
     playing = false;
     playScreen.update(false);
+    if (options.party)
+      return options.party.error("The Ball Bros arena stopped rendering.");
     showResult(undefined);
     overlay.hidden = false;
     layout.hidden = false;
@@ -700,7 +699,7 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
               },
             );
           }
-          renderer.paint(drawn, now);
+          renderer?.paint(drawn, now);
         }
       }
     } catch {
@@ -717,7 +716,7 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
     runtime?.stop();
     playScreen.destroy();
     options.cancelFrame(frame);
-    renderer.destroy();
+    renderer?.destroy();
     audio.destroy();
     options.radio?.destroy();
     abort.abort();

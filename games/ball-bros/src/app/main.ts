@@ -178,7 +178,7 @@ function render(unavailableRoom?: string) {
         });
     const stop = mountGame(root, {
       attachHeader,
-      party: !!party,
+      party,
       online: online && {
         ...online,
         link: link(`?room=${online.code}`),

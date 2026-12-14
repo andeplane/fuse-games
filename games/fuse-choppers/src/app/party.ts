@@ -31,11 +31,12 @@ export function partyResult(
     elapsedMs: Math.round((steps * 1000) / STEPS_PER_SECOND),
     places: round.placings.map((pilot, index) => {
       const previous = round.placings[index - 1];
-      // The native recap uses seat order to display simultaneous crashes.
-      // Those crashes share the same place for Cup points.
+      // The engine picks the furthest pilot on simultaneous exits. After that
+      // winner, the recap uses seat order to display ties, which share Cup points.
       if (
-        pilot.state !== "crashed" ||
-        previous?.state !== "crashed" ||
+        !previous ||
+        previous.id === round.winner ||
+        previous.state !== pilot.state ||
         previous.lasted !== pilot.lasted
       )
         place = index + 1;

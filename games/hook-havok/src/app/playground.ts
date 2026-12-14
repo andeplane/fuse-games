@@ -5,7 +5,12 @@ import {
   partyGameSession,
   partyRoomSession,
 } from "fuse-ui/party-game";
-import { partyResult, partySettings } from "./party.js";
+import {
+  keeperName,
+  missingKeeper,
+  partyResult,
+  partySettings,
+} from "./party.js";
 import { createModalInputGate } from "fuse-ui/modal-input";
 import {
   playtestInputBlocked,
@@ -259,7 +264,15 @@ const assignment = partyGameSession("hook-havok");
 if (!assignment && query.get("party") === "1") {
   throw new Error("Open this round from your party.");
 }
-const party = createPartyGame(assignment);
+const party = createPartyGame(
+  assignment && {
+    ...assignment,
+    seats: assignment.seats.map((seat) => ({
+      ...seat,
+      name: keeperName(seat.name),
+    })),
+  },
+);
 const store = sessionStore(() => sessionStorage);
 const preferences = sessionStore(() => localStorage);
 const readVolume = (key: string, fallback: number) => {
@@ -887,7 +900,13 @@ const enterRoom = async () => {
         },
         state(frame, settings) {
           const confirmed = runtime?.confirmedFrame();
-          if (runtime) party?.tick(runtime, partyResult(confirmed));
+          if (party && assignment && runtime) {
+            if (missingKeeper(confirmed, assignment.seats))
+              party.error(
+                "A keeper missed the start. The host can replay this round.",
+              );
+            else party.tick(runtime, partyResult(confirmed));
+          }
           resultsHistory?.observe(
             (runtime?.historyReceipts() ?? []).flatMap((receipt) => [
               { tick: receipt.tick, result: { ...receipt.result, round: 1 } },
@@ -1168,10 +1187,13 @@ const enterRoom = async () => {
         },
       },
     );
-    roomDeadline = setTimeout(() => {
-      if (token === roomAttempt)
-        fail("The room could not connect. Try entering again.");
-    }, 15000);
+    // The Cup waits for every player and the TV, and offers its own recovery
+    // after 15 seconds. A slow device must not disconnect everyone else.
+    if (!party)
+      roomDeadline = setTimeout(() => {
+        if (token === roomAttempt)
+          fail("The room could not connect. Try entering again.");
+      }, 15000);
     runtime.start();
     host.focus();
   } catch (error) {

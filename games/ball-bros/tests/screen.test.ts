@@ -274,6 +274,7 @@ function screen(
     commands: RoomCommand<Settings>[] = [];
   const metrics: PlayFrame[] = [];
   const unavailableRooms: string[] = [];
+  const partyErrors: string[] = [];
   let callbacks!: Callbacks<RoomView, Impact, Settings>,
     paint!: (now: number) => void;
   let current = frame(),
@@ -318,7 +319,7 @@ function screen(
     historyReceipts: () => current.history,
   };
   const options: ScreenOptions = {
-    party: !!party,
+    party: party && { error: (message) => partyErrors.push(message) },
     ...(closeHistory ? { closeHistory } : {}),
     observePlay: (observed) => metrics.push(observed),
     online: online
@@ -351,21 +352,24 @@ function screen(
         disposed++;
       },
     },
-    renderer: () => ({
-      ready: readyFails
-        ? Promise.reject(new Error("load failed"))
-        : Promise.resolve(),
-      paint() {
-        if (renderFails) throw new Error();
-        paints++;
-      },
-      impact() {
-        impacts++;
-      },
-      destroy() {
-        disposed++;
-      },
-    }),
+    renderer() {
+      if (fail === "create") throw new Error("canvas unavailable");
+      return {
+        ready: readyFails
+          ? Promise.reject(new Error("load failed"))
+          : Promise.resolve(),
+        paint() {
+          if (renderFails) throw new Error();
+          paints++;
+        },
+        impact() {
+          impacts++;
+        },
+        destroy() {
+          disposed++;
+        },
+      };
+    },
     runtime(c) {
       callbacks = c;
       return client;
@@ -403,6 +407,7 @@ function screen(
     commands,
     metrics,
     unavailableRooms,
+    partyErrors,
     events,
     store,
     destroy,
@@ -763,6 +768,27 @@ test("Cup admission bypasses remembered seats and native results but retains pla
       true,
     );
     assert.deepEqual(s.commands, []);
+    s.destroy();
+  }
+});
+
+test("a failed Cup arena offers recovery through the parent at startup and during play", async () => {
+  for (const fault of ["create", "ready", "paint"]) {
+    const s = screen(true, false, false, fault, undefined, false, {
+      manager: false,
+    });
+    await flush();
+    if (fault === "paint") {
+      s.update(frame("running"));
+      s.draw();
+      s.draw();
+      assert.equal(s.counters().stopped, 1);
+    } else assert.equal(s.counters().starts, 0);
+    assert.deepEqual(s.partyErrors, [
+      fault !== "paint"
+        ? "Ball Bros could not start its arena."
+        : "The Ball Bros arena stopped rendering.",
+    ]);
     s.destroy();
   }
 });
