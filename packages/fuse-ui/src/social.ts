@@ -136,6 +136,8 @@ export function friendRoomUrl(
 export function createGameSocial(options: GameSocialOptions) {
   const doc = options.document,
     win = options.window;
+  const partyChild =
+    new URL(win.location.href).searchParams.get("party") === "1";
   const storage = options.storage ?? safeStorage(() => win.localStorage);
   let username: string | undefined;
   let nameRevision = 0;
@@ -425,6 +427,9 @@ export function createGameSocial(options: GameSocialOptions) {
       events: TransportEvents,
       create: (events: TransportEvents) => RoomTransport,
     ): RoomTransport {
+      // The private round is not a joinable room. Keep its credential out of
+      // friend presence, even when the child reconnects.
+      if (partyChild) return create(events);
       let admitted = false;
       const clear = () => {
         if (admitted) {

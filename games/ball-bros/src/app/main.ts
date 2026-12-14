@@ -6,6 +6,12 @@ import "fuse-ui/results.css";
 import { createTopBar } from "fuse-ui";
 import { createGameSocial } from "fuse-ui/social";
 import { createPlayMetrics, startGameAnalytics } from "fuse-ui/play-metrics";
+import {
+  createPartyGame,
+  partyGameSession,
+  partyRoomSession,
+} from "fuse-ui/party-game";
+import { partyResult, partySettings } from "./party.js";
 import "./style.css";
 import QRCode from "qrcode";
 import {
@@ -14,7 +20,7 @@ import {
   memberToken,
   PeerTransport,
 } from "fuse-network-fe";
-import { MAX_PACKET_BYTES } from "fuse-netcode";
+import { MAX_PACKET_BYTES, type TransportEvents } from "fuse-netcode";
 import { BallRuntime } from "../online/runtime.js";
 import { createRenderer } from "../render/arena.js";
 import { Audio } from "./audio.js";
@@ -82,6 +88,15 @@ let generation = 0;
 function render(unavailableRoom?: string) {
   const mounted = ++generation;
   destroy();
+  const assignment = partyGameSession("ball-bros");
+  if (
+    !assignment &&
+    new URLSearchParams(location.search).get("party") === "1"
+  ) {
+    root.textContent = "Open this round from your party.";
+    return;
+  }
+  const party = createPartyGame(assignment);
   activeAudio = undefined;
   const radio = createRadio(
     document,
@@ -99,7 +114,7 @@ function render(unavailableRoom?: string) {
     top: HTMLElement,
     onOpenChange?: (open: boolean) => void,
   ) => {
-    top.append(social.element());
+    if (!party) top.append(social.element());
     const brand =
       ([...top.children].find((node) => node.tagName === "A") as
         HTMLElement | undefined) ??
@@ -116,7 +131,13 @@ function render(unavailableRoom?: string) {
       sound,
     });
   };
-  const mode = session(location.search, store, memberToken);
+  const mode = assignment
+    ? {
+        ...partyRoomSession(assignment),
+        display: assignment.display,
+        shared: assignment.shared,
+      }
+    : session(location.search, store, memberToken);
   if (mode.kind === "landing" || mode.kind === "invalid") {
     const screen = landing(root, {
       base: import.meta.env.BASE_URL,
@@ -138,29 +159,33 @@ function render(unavailableRoom?: string) {
         "Invalid room code. Check your invite or create a new room.";
   } else {
     const online = mode.kind === "room" ? mode : undefined;
-    const settings = {
-      display: online?.shared ?? false,
-      mapId: chosenMap(store),
-    };
+    const settings = assignment
+      ? partySettings(assignment.pick.preset, assignment.shared)
+      : { display: online?.shared ?? false, mapId: chosenMap(store) };
     let historyPlayer = "";
-    const history = createResultsHistory({
-      fetch: social.reportFetch,
-      apiUrl: endpoints.apiUrl,
-      gameId: "ball-bros",
-      ...(online ? { room: { code: online.code, token: online.token } } : {}),
-      signedIn: social.isSignedIn,
-      playerId: () => historyPlayer,
-      now: () => performance.now(),
-    });
+    const history = party
+      ? undefined
+      : createResultsHistory({
+          fetch: social.reportFetch,
+          apiUrl: endpoints.apiUrl,
+          gameId: "ball-bros",
+          ...(online
+            ? { room: { code: online.code, token: online.token } }
+            : {}),
+          signedIn: social.isSignedIn,
+          playerId: () => historyPlayer,
+          now: () => performance.now(),
+        });
     const stop = mountGame(root, {
       attachHeader,
+      party: !!party,
       online: online && {
         ...online,
         link: link(`?room=${online.code}`),
         displayLink: link(`?room=${online.code}&display=1`),
       },
       store: playerStore,
-      ...(online
+      ...(online && !party
         ? { friends: social.friends, roomFriends: social.friends }
         : {}),
       settings,
@@ -168,10 +193,22 @@ function render(unavailableRoom?: string) {
       audio: (activeAudio = new Audio(!soundEnabled)),
       radio: activeRadio,
       renderer: (parent) => createRenderer(parent, import.meta.env.BASE_URL),
-      runtime: (callbacks) =>
-        new BallRuntime(
+      runtime: (callbacks) => {
+        const runtime: BallRuntime = new BallRuntime(
           {
             ...callbacks,
+            state(frame, rules) {
+              party?.tick(runtime, partyResult(runtime.confirmedFrame()));
+              callbacks.state(frame, rules);
+            },
+            ended() {
+              party?.error("The Ball Bros room ended.");
+              callbacks.ended?.();
+            },
+            kicked() {
+              party?.error("Your seat was removed from Ball Bros.");
+              callbacks.kicked?.();
+            },
             ready(id, hostId) {
               historyPlayer = id;
               callbacks.ready(id, hostId);
@@ -180,24 +217,30 @@ function render(unavailableRoom?: string) {
           online
             ? {
                 displayOnly: online.display,
-                transport: (events) =>
-                  social.transport(
-                    online.code,
-                    online.token,
-                    events,
-                    (events) =>
-                      new PeerTransport(online.code, online.token, events, {
-                        apiUrl: endpoints.apiUrl,
-                        gameId: "ball-bros",
-                        maxFastBytes: MAX_PACKET_BYTES,
-                      }),
-                  ),
+                transport: (events) => {
+                  const connect = (callbacks: TransportEvents) =>
+                    new PeerTransport(online.code, online.token, callbacks, {
+                      apiUrl: endpoints.apiUrl,
+                      gameId: "ball-bros",
+                      maxFastBytes: MAX_PACKET_BYTES,
+                    });
+                  return party
+                    ? connect(events)
+                    : social.transport(
+                        online.code,
+                        online.token,
+                        events,
+                        connect,
+                      );
+                },
               }
             : {},
           online?.code,
           settings,
           chosenAvatar(store),
-        ),
+        );
+        return runtime;
+      },
       now: () => performance.now(),
       frame: (callback) => requestAnimationFrame(callback),
       cancelFrame: (id) => cancelAnimationFrame(id),
@@ -206,6 +249,7 @@ function render(unavailableRoom?: string) {
       retry: render,
       roomUnavailable(code) {
         if (generation !== mounted) return;
+        if (party) return party.error("The Ball Bros room is unavailable.");
         window.history.replaceState(null, "", link());
         render(code);
       },
@@ -214,13 +258,13 @@ function render(unavailableRoom?: string) {
       observePlay,
       history(snapshot) {
         if (online?.display) return;
-        history.observe(snapshot.receipts, snapshot.confirmedTick);
+        history?.observe(snapshot.receipts, snapshot.confirmedTick);
       },
-      closeHistory: history.close,
+      closeHistory: history?.close,
     });
     destroy = () => {
       stop();
-      history.dispose();
+      history?.dispose();
     };
     activeRadio?.setMuted(!soundEnabled);
   }

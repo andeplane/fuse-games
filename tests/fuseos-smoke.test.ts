@@ -13,29 +13,32 @@ import { loadManifest } from "../scripts/lib/ci-manifest.js";
 // and the set of shots) is pinned here, with the manifest entry that puts the smoke in the release suite.
 
 test("osUrl opens the desktop muted, with the bare ?mute AGENTS.md shows", () => {
-  assert.equal(osUrl("http://127.0.0.1:8787/"), "http://127.0.0.1:8787/?mute");
+  assert.equal(
+    osUrl("http://127.0.0.1:8787/"),
+    "http://127.0.0.1:8787/desktop/?mute",
+  );
   assert.equal(
     osUrl("https://andeplane.github.io/fuse-riders/"),
-    "https://andeplane.github.io/fuse-riders/?mute",
+    "https://andeplane.github.io/fuse-riders/desktop/?mute",
   );
   assert.equal(
     osUrl("http://127.0.0.1:8787/", { mute: false }),
-    "http://127.0.0.1:8787/",
+    "http://127.0.0.1:8787/desktop/",
   );
 });
 
 test("osUrl adds the ?open= deep link before mute and keeps what the URL had", () => {
   assert.equal(
     osUrl("http://127.0.0.1:8787/", { open: ["paint"] }),
-    "http://127.0.0.1:8787/?open=paint&mute",
+    "http://127.0.0.1:8787/desktop/?open=paint&mute",
   );
   assert.equal(
     osUrl("http://127.0.0.1:8787/?x=1", { open: ["fuseball", "winamp"] }),
-    "http://127.0.0.1:8787/?x=1&open=fuseball%2Cwinamp&mute",
+    "http://127.0.0.1:8787/desktop/?x=1&open=fuseball%2Cwinamp&mute",
   );
   assert.equal(
     osUrl("http://127.0.0.1:8787/", { open: [] }),
-    "http://127.0.0.1:8787/?mute",
+    "http://127.0.0.1:8787/desktop/?mute",
   );
 });
 

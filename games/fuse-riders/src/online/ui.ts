@@ -1,5 +1,11 @@
 import { friendRoomUrl } from "fuse-ui/social";
 import {
+  createPartyGame,
+  partyGameSession,
+  partyRoomSession,
+} from "fuse-ui/party-game";
+import { partyResult, partySettings } from "./party.js";
+import {
   playtestInputBlocked,
   registerPlaytestInput,
 } from "fuse-ui/playtest-input";
@@ -233,7 +239,20 @@ export async function startOnline(): Promise<void> {
   app.className = "online-app";
   const url = new URL(location.href);
   // Before a room exists the page is the landing page (landing.ts); a room code, a solo run or a TV display is a room.
-  const route = onlineRoute(url.search, (code) => read(hostTokenKey(code)));
+  const assignment = partyGameSession(GAME_ID);
+  if (!assignment && url.searchParams.get("party") === "1") {
+    app.textContent = "Open this round from your party.";
+    return;
+  }
+  const party = createPartyGame(assignment);
+  const route = assignment
+    ? {
+        ...partyRoomSession(assignment),
+        solo: false,
+        displayOnly: assignment.display,
+        hostToken: null,
+      }
+    : onlineRoute(url.search, (code) => read(hostTokenKey(code)));
   if (route.kind === "landing") {
     showLanding({
       app,
@@ -257,7 +276,9 @@ export async function startOnline(): Promise<void> {
     solo && new URLSearchParams(location.search).get("local") === "1"
       ? await setupLocalPlayers(app)
       : undefined;
-  const token = solo ? "" : displayOnly ? secret() : hostToken || peerToken();
+  const token =
+    assignment?.token ??
+    (solo ? "" : displayOnly ? secret() : hostToken || peerToken());
   function peerToken() {
     const key = `fuse-peer-${code}`;
     const token = read(key) || secret();
@@ -265,7 +286,7 @@ export async function startOnline(): Promise<void> {
     return token;
   }
   const forgetHostToken = () => storage.removeItem(hostTokenKey(code));
-  if (!solo && !displayOnly) save(LAST_ROOM_KEY, code);
+  if (!party && !solo && !displayOnly) save(LAST_ROOM_KEY, code);
   let id = "",
     isHost = false,
     // Who runs the room as the fold sees it, and whether that is this device. The creator holds it while it is here;
@@ -275,7 +296,13 @@ export async function startOnline(): Promise<void> {
     joined = false,
     // This device has a place in the room's watching list: in the room, with no seat and no controls.
     watching = false,
-    settings = loadRoomSettings(storage),
+    settings = assignment
+      ? partySettings(
+          assignment.pick.preset,
+          assignment.shared,
+          assignment.round,
+        )
+      : loadRoomSettings(storage),
     snapshot: WorldView | undefined;
   /**
    * This device takes its own seat the moment the room's first frame arrives, rather than filling in a form first.
@@ -292,7 +319,7 @@ export async function startOnline(): Promise<void> {
    *
    * `display` is not a member and takes no seat; solo is seated by the runtime itself, with no room to arrive at.
    */
-  const seatsItself = role === "joiner";
+  const seatsItself = !party && role === "joiner";
   let readyPlayers: readonly string[] = [];
   startAnalytics({ role, mode: settings.mode, solo });
   track("App Opened");
@@ -358,37 +385,38 @@ export async function startOnline(): Promise<void> {
   let rawStatus = "",
     replacedHost = false;
   title.append(node("span", "FUSE"), node("span", "RIDERS"));
-  title.setAttribute("aria-label", `Fuse Riders · ${code}`);
+  title.setAttribute(
+    "aria-label",
+    party ? "Fuse Riders" : `Fuse Riders · ${code}`,
+  );
   // The brand is the way home on every screen. A closed room goes straight to the menu; anything live opens the same exit confirmation as EXIT / ROOM.
   const goHome = () => {
     if (roomEnded) location.href = appUrl();
     else menu.click();
   };
-  title.setAttribute("role", "link");
-  title.tabIndex = 0;
-  title.title = "Back to the main menu";
-  title.onclick = goHome;
-  title.onkeydown = (event) => {
-    if (event.key === "Enter") {
-      event.preventDefault();
-      goHome();
-    }
-  };
+  if (!party) {
+    title.setAttribute("role", "link");
+    title.tabIndex = 0;
+    title.title = "Back to the main menu";
+    title.onclick = goHome;
+    title.onkeydown = (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        goHome();
+      }
+    };
+    header.append(
+      createAppPortal({
+        document,
+        current: GAME_ID,
+        base: import.meta.env.BASE_URL,
+        search: location.search,
+      }).element,
+    );
+  }
   results.hidden = true;
   results.title = "Reopen the match results";
-  header.append(
-    createAppPortal({
-      document,
-      current: GAME_ID,
-      base: import.meta.env.BASE_URL,
-      search: location.search,
-    }).element,
-    title,
-    status,
-    statusAction,
-    roundChip,
-    results,
-  );
+  header.append(title, status, statusAction, roundChip, results);
   const joinForm = createJoinForm(
     storage,
     (playerName, avatarId, colorIndex) => {
@@ -424,7 +452,7 @@ export async function startOnline(): Promise<void> {
   joinForm.element.append(appearance);
   joinForm.submitButton.textContent = "Join";
   // Signed in on this browser but never opened MY GAMES here (an invite link on a new phone): learn the username while the form is still up.
-  if (!solo && remembersSignIn() && !accountUsername())
+  if (!party && !solo && remembersSignIn() && !accountUsername())
     void fetchUsername(apiUrl("/api/me"), (input, init) =>
       fetch(input, init),
     ).then((username) => {
@@ -433,10 +461,8 @@ export async function startOnline(): Promise<void> {
   const bootNote = node("p", "Warming up the arena…", "room-boot-note");
   const booting = node("div", "", "room-boot");
   booting.setAttribute("role", "status");
-  booting.append(
-    node("p", "PREPARING ROOM", "room-boot-title"),
-    node("strong", code, "shared-room-code"),
-  );
+  booting.append(node("p", "PREPARING ROOM", "room-boot-title"));
+  if (!party) booting.append(node("strong", code, "shared-room-code"));
   // Every role now waits on the boot card, so the connect hint belongs to it rather than to the join card: an invited
   // phone whose host is on another network must still be told that, and told it where it is looking.
   const joinNote = node("p", "", "room-join-note");
@@ -637,8 +663,8 @@ export async function startOnline(): Promise<void> {
   const { element: qrCard } = createInviteCard({
     code,
     link: joinLink,
-    showLink: !solo,
-    ...(solo ? {} : { qr: (link: string) => QRCode.toDataURL(link) }),
+    showLink: !party && !solo,
+    ...(party || solo ? {} : { qr: (link: string) => QRCode.toDataURL(link) }),
     classes: {
       root: "room-qr-card",
       qr: "",
@@ -649,7 +675,7 @@ export async function startOnline(): Promise<void> {
       copy: "room-qr-copy",
     },
   });
-  qrCard.hidden = solo;
+  qrCard.hidden = !!party || solo;
   const lobbyRoster = createRoster({
     emptyText: "Your crew belongs here. Share the code to get started.",
     avatar: (avatarId) => createAvatarPortrait(avatarId as AvatarId),
@@ -1128,7 +1154,7 @@ export async function startOnline(): Promise<void> {
   roomAccount.button.classList.add("player-account");
   app.append(roomAccount.dialog, roomFriends.dialog, roomFriends.banner);
   app.tabIndex = -1;
-  const voice = solo ? undefined : new VoiceChat();
+  const voice = party || solo ? undefined : new VoiceChat();
   const topMenu = node("nav", "", "game-top-menu");
   topMenu.setAttribute("aria-label", "Player menu");
   topMenu.append(
@@ -1141,6 +1167,7 @@ export async function startOnline(): Promise<void> {
   // One ☰ instead of two wrapped rows of buttons where the viewport is too short to spare them; top-menu.css decides
   // where that is, and the sheet it opens floats over the page so the lobby keeps its height either way.
   topMenu.append(results, menu, help);
+  menu.hidden = !!party;
   // The ways out of a race, as in every game: the shared top bar lifts these to the first rows of its ☰ menu (and
   // opens it on Escape). Back to lobby is the host's BACK TO LOBBY; Main menu asks first, as EXIT / ROOM does.
   const lobbyExit = node(
@@ -1160,7 +1187,7 @@ export async function startOnline(): Promise<void> {
   lobbyExit.hidden = true;
   lobbyExit.onclick = () => reset.click();
   homeExit.onclick = goHome;
-  topMenu.prepend(lobbyExit, homeExit);
+  if (!party) topMenu.prepend(lobbyExit, homeExit);
   createTopBar({
     music: false,
     element: header,
@@ -1265,7 +1292,7 @@ export async function startOnline(): Promise<void> {
   const callbacks: Callbacks = {
     // A host key the server rejects is a stale guest identity from an older build or a reused code: keep the identity under the peer key and re-enter as a joiner.
     ready: (peerId, host) => {
-      if (role === "host" && !host) {
+      if (!party && role === "host" && !host) {
         save(`fuse-peer-${code}`, token);
         forgetHostToken();
         location.reload();
@@ -1274,7 +1301,7 @@ export async function startOnline(): Promise<void> {
       id = peerId;
       isHost = host;
       // A display has no account and a solo run is not an online room; a rider tells friends where it is, and can invite them.
-      if (!displayOnly && !solo)
+      if (!party && !displayOnly && !solo)
         roomFriends.setRoom({ code, memberId: peerId, gameId: GAME_ID, token });
       joinForm.ready();
       hostControls.hidden = !host;
@@ -1286,6 +1313,7 @@ export async function startOnline(): Promise<void> {
       });
     },
     kicked: () => {
+      party?.error("Your seat was removed from Fuse Riders.");
       kickedFromRoom = true;
       kickedNote.hidden = false;
     },
@@ -1320,6 +1348,12 @@ export async function startOnline(): Promise<void> {
     // An ended room is no longer joined play (#44): the thirds controller gives way to the ordinary header so the status
     // reads without opening ☰ MENU. `controller-only` is only ever recomputed from a state update, and none arrives after the end.
     ended: () => {
+      if (party) {
+        roomEnded = true;
+        clearControls();
+        bootDone();
+        return party.error("The Fuse Riders room ended.");
+      }
       powerStatus.hidden = true;
       bootDone();
       roomEnded = true;
@@ -1371,22 +1405,29 @@ export async function startOnline(): Promise<void> {
     },
     state: (state, rules) => {
       if (roomEnded) return;
-      bootDone();
+      const confirmed = runtime.confirmedFrame();
+      party?.tick(runtime, partyResult(confirmed?.decidedRound));
       // Every replica folds the same log, so every screen names the same host — including the host's own screen.
       managerId = state.managerId;
       // The creator's own page keeps its controls even where the log hands the crown on: a creator that took no seat is
       // in the room and can see it, and the fold accepts its management entries whatever it says about the crown.
-      manages = id !== "" && (managerId === id || isHost) && !replacedHost;
+      manages =
+        !party && id !== "" && (managerId === id || isHost) && !replacedHost;
       if (snapshot && snapshot.phase !== state.phase) clearControls();
       funnel.onFrame(state, {
         playerId: id,
         host: isHost,
         confirmedTick: runtime.confirmedTick(),
-        confirmedRoundFrame: runtime.confirmedFrame(),
+        confirmedRoundFrame: confirmed,
+        party: !!party,
         rules,
       });
+      // The party assigns seats and starts the round. Keep the boot card up
+      // instead of briefly exposing the standalone room's setup controls.
+      if (party && state.phase === "lobby") return;
+      bootDone();
       const roundReport =
-        localPlayers || (solo && !remembersSignIn())
+        party || localPlayers || (solo && !remembersSignIn())
           ? undefined
           : buildRoundReport(state.decidedRound, id, runtime.confirmedTick());
       const ratingKey = roundReport
@@ -1456,7 +1497,7 @@ export async function startOnline(): Promise<void> {
       });
       const player = state.players.find((player) => player.id === id);
       // The final-round pause keeps the arena visible until phaseEndsAtTick; the report opens once per match afterwards and stays reopenable.
-      recapIsReady = recapReady(state);
+      recapIsReady = !party && recapReady(state);
       setIfChanged(results, "hidden", !recapIsReady);
       // Every device dismisses the report when the shared state moves on, including peers that did not click REMATCH.
       if (!recapIsReady) dialogs.close("recap");
@@ -1488,7 +1529,7 @@ export async function startOnline(): Promise<void> {
       }
       // What this rider actually wears is what the browser remembers, so the next room opens on the name, colour and
       // head it wore rather than on ones it asked for and did not get.
-      if (player && !localPlayers) {
+      if (!party && player && !localPlayers) {
         joinForm.colors.sync(player.color as RiderColorId);
         joinForm.picker.sync(player.avatarId);
         if (read("fuse-riders-player-name") !== player.name)
@@ -1550,7 +1591,7 @@ export async function startOnline(): Promise<void> {
       setIfChanged(controls, "hidden", view.controlsHidden);
       // A rider the room still lists as offline (page reload mid-round) reconnects by itself; anyone absent goes through the join card.
       // A watcher the room still lists does the same, asking for its place in the watching list back rather than for a seat.
-      if (player && !player.connected && !displayOnly) {
+      if (!party && player && !player.connected && !displayOnly) {
         if (!rejoinPending) {
           rejoinPending = true;
           runtime.command({
@@ -1816,7 +1857,7 @@ export async function startOnline(): Promise<void> {
       });
       setIfChanged(controllerReadyCount, "textContent", readyText);
       setIfChanged(start, "hidden", !solo);
-      setIfChanged(readyButton, "hidden", view.actions.ready.hidden);
+      setIfChanged(readyButton, "hidden", !!party || view.actions.ready.hidden);
       setIfChanged(readyButton, "textContent", view.actions.ready.label);
       setAttributeIfChanged(
         readyButton,
@@ -1838,7 +1879,7 @@ export async function startOnline(): Promise<void> {
       setIfChanged(
         share,
         "hidden",
-        !isHost || replacedHost || view.actions.shareHidden,
+        !!party || !isHost || replacedHost || view.actions.shareHidden,
       );
       voice?.setRoster(id, state.players);
       for (const [playerId, row] of rosterEntries)
@@ -1854,7 +1895,7 @@ export async function startOnline(): Promise<void> {
         setIfChanged(
           announceAction,
           "hidden",
-          view.actions.ready.hidden || state.phase !== "matchOver",
+          !!party || view.actions.ready.hidden || state.phase !== "matchOver",
         );
         setIfChanged(announceAction, "textContent", view.actions.ready.label);
       }
@@ -2098,6 +2139,7 @@ export async function startOnline(): Promise<void> {
   settingsButton.onclick = () => openSettings();
   labelSettingsAction(settingsButton, "room");
   createRoomLayout({
+    autoSeat: !party,
     // Seated already: any open seat is a move. The head goes along, and the colour is asked for again (`movedColor`).
     ownSlot: () => ownSeat?.slot,
     onMove: (slot) => {

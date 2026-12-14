@@ -21,7 +21,7 @@ const settle = async () => {
     await new Promise((resolve) => setImmediate(resolve));
 };
 
-function fixture(gameId = "fuse-craft", holdHydration = false) {
+function fixture(gameId = "fuse-craft", holdHydration = false, query = "mute") {
   const { document } = page();
   const events = new EventTarget();
   let reloads = 0;
@@ -91,7 +91,7 @@ function fixture(gameId = "fuse-craft", holdHydration = false) {
     apiOrigin: "https://api.example",
     window: {
       location: {
-        href: `https://games.example/arcade/${gameId}/?mute`,
+        href: `https://games.example/arcade/${gameId}/?${query}`,
         origin: "https://games.example",
         assign() {},
         reload() {
@@ -379,4 +379,20 @@ test("presence starts at admission, follows replacement membership and clears on
   assert.equal(f.social.friends.client.room(), undefined);
   assert.equal(closed, true);
   f.social.dispose();
+
+  const child = fixture("fuse-lane", false, "mute&party=1&room=AB12AA");
+  const welcome: string[] = [];
+  child.social.transport(
+    "AB12AA",
+    "child-token",
+    { ...events, welcome: (id) => welcome.push(id) },
+    (received) => {
+      received.welcome("child1", "host");
+      received.welcome("child2", "host");
+      return transport;
+    },
+  );
+  assert.deepEqual(welcome, ["child1", "child2"]);
+  assert.equal(child.social.friends.client.room(), undefined);
+  child.social.dispose();
 });

@@ -418,7 +418,10 @@ export function Phone({
                 )
                   navigate("home");
               });
-              const root = new URL(base, event.currentTarget.ownerDocument.URL);
+              const root = new URL(
+                `${base}desktop/`,
+                event.currentTarget.ownerDocument.URL,
+              );
               page?.addEventListener("click", (click) => {
                 const anchor = (click.target as Element | null)?.closest?.("a");
                 if (!anchor || anchor.target !== "_top") return;

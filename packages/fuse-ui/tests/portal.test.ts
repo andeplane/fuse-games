@@ -86,6 +86,10 @@ test("portal: a muted page keeps the other games muted", () => {
     links(portal.element).map((tile) => tile.getAttribute("href")),
     ["/?mute", "/hook-havok/?mute"],
   );
+  assert.equal(
+    portal.element.querySelector(".fui-portal-heading")!.getAttribute("href"),
+    "/?mute#games",
+  );
 });
 
 test("portal: inside a desktop window every link targets the top page and a game asks the desktop to open it", () => {
@@ -101,14 +105,14 @@ test("portal: inside a desktop window every link targets the top page and a game
   const heading = portal.element.querySelector<HTMLAnchorElement>(
     ".fui-portal-heading",
   )!;
-  assert.equal(heading.getAttribute("href"), "/fuse-riders/?mute");
+  assert.equal(heading.getAttribute("href"), "/fuse-riders/desktop/?mute");
   assert.equal(heading.getAttribute("target"), "_top");
   const tiles = links(portal.element);
   assert.deepEqual(
     tiles.map((tile) => tile.getAttribute("href")),
     [
-      "/fuse-riders/?open=fuse-riders&mute",
-      "/fuse-riders/?open=hook-havok&mute",
+      "/fuse-riders/desktop/?open=fuse-riders&mute",
+      "/fuse-riders/desktop/?open=hook-havok&mute",
     ],
   );
   assert.deepEqual(
@@ -130,10 +134,32 @@ test("portal: a static build's game pages reach the desktop one level up, unmute
   });
   assert.deepEqual(
     links(portal.element).map((tile) => tile.getAttribute("href")),
-    ["../?open=fuse-riders", "../?open=hook-havok"],
+    ["../desktop/?open=fuse-riders", "../desktop/?open=hook-havok"],
   );
   assert.equal(desktopOpenQuery("a b", false), "?open=a%20b");
   assert.equal(OPEN_PARAM, "open");
+});
+
+test("party portal leaves the Cup running and never forwards a child invite", () => {
+  const { document } = page();
+  const portal = createAppPortal({
+    document,
+    current: "fuse-riders",
+    base: "./",
+    games: GAMES,
+    embedded: true,
+    search: "?party=1&room=CHILD1&display=1&mute",
+  });
+  const anchors = [...portal.element.querySelectorAll<HTMLAnchorElement>("a")];
+  assert.deepEqual(
+    anchors.map((a) => a.getAttribute("href")),
+    ["../party/?mute", "../?mute", "../hook-havok/?mute"],
+  );
+  for (const link of anchors) {
+    assert.equal(link.target, "_blank");
+    assert.equal(link.rel, "noopener noreferrer");
+  }
+  assert.doesNotMatch(portal.element.outerHTML, /CHILD1/);
 });
 
 test("portal: a page that is its own tab (a bare document, a top window) is not embedded", () => {

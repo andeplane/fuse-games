@@ -6,6 +6,8 @@ import {
   type HttpExtension,
 } from "fuse-network-be";
 import { ROOM_LIMITS } from "./room-limits.js";
+import { MemoryPartyDatabase } from "./party-database.js";
+import { partyHttp } from "./party.js";
 import { listenFree } from "./listen-free.js";
 import {
   FriendsStore,
@@ -55,7 +57,7 @@ export function createDevRoomService(
     ...ROOM_LIMITS,
     gameIds: games.gameIds,
     ...options,
-    httpExtension: (store) => {
+    httpExtension: (store, reservePartyPoll) => {
       const history = new MemoryHistoryDatabase(games, now);
       const identity =
         options.identity ?? createIdentityVerifier(FIREBASE_PROJECT_ID);
@@ -81,6 +83,7 @@ export function createDevRoomService(
           now,
         }).http;
       return composeHttp(
+        partyHttp(new MemoryPartyDatabase(now), store, now, reservePartyPoll),
         elastoLevelTimesHttp(
           new MemoryTelemetryDatabase(),
           history,

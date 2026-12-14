@@ -14,6 +14,7 @@ import {
 import { CLASSIC_TUNING } from "../src/engine/world.js";
 import { ROUND_TICKS } from "../src/engine/contest.js";
 import { hookRegistration } from "../src/platform.js";
+import { partyResult, partySettings } from "../src/app/party.js";
 
 function fold(room: Room, entries: Entry[] = []) {
   const streams = new Map<string, StreamEntries<Entry>>();
@@ -29,6 +30,28 @@ function started(rules: "score" | "free") {
   fold(room, [[3, 2, ACTION, "start", "match"]]);
   return room;
 }
+test("the Cup starts Hook Score with the assigned map and excludes countdown ticks", () => {
+  assert.equal(partySettings("spire").map, "spire");
+  assert.equal(partySettings("belfry").map, "belfry");
+  const room = createRoom("lobby", partySettings("standard"));
+  assert.equal(room.settings.map, "crossroads");
+  assert.equal(room.settings.rules, "score");
+  fold(room, [
+    [1, 1, JOIN, "a", "Ada", 0, "keeper", 1],
+    [2, 1, JOIN, "b", "Bo", 1, "keeper", 1],
+  ]);
+  fold(room, [[3, 2, ACTION, "start", "match"]]);
+  assert.equal(partyResult(hookGame.view(room)), undefined);
+  for (let tick = 0; tick < 1260; tick++) fold(room);
+  assert.deepEqual(partyResult(hookGame.view(room)), {
+    elapsedMs: 60000,
+    places: [
+      { id: "a", place: 1 },
+      { id: "b", place: 1 },
+    ],
+  });
+});
+
 test("only competitive contests create frozen score history, including negative points", () => {
   const free = started("free");
   for (let i = 0; i < 65; i++) fold(free);

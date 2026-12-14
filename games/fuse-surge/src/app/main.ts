@@ -8,6 +8,8 @@ import {
   requestedRoomSlot,
 } from "fuse-ui";
 import { createGameSocial } from "fuse-ui/social";
+import { createPartyGame, partyGameSession } from "fuse-ui/party-game";
+import { partyResult, partySettings } from "./party.js";
 import "fuse-ui/social.css";
 import {
   createPlayMetrics,
@@ -127,6 +129,8 @@ import {
  * decisions live in the presenter, the renderer and the engine; nothing here changes the match.
  */
 const GAME = GAME_ID;
+const assignment = partyGameSession(GAME);
+const party = createPartyGame(assignment);
 const analytics = startGameAnalytics(GAME);
 const reportPlay = createPlayMetrics(analytics.track, () => performance.now());
 const endpoints = createEndpoints(
@@ -549,7 +553,7 @@ function room(solo: boolean): void {
     start = button("START MATCH", "fui-button-primary fs-start"),
     lobbyNote = el("p", "", "fui-lobby-note"),
     tvLink = button("OPEN TV SCREEN", "fs-tv");
-  if (!solo) {
+  if (!solo && !party) {
     const invite = createInviteCard({
       code,
       link: endpoints.appUrl(`?room=${code}`),
@@ -710,7 +714,9 @@ function room(solo: boolean): void {
     results.element,
   );
   app.replaceChildren(top, main);
+  if (party) top.remove();
   const roomLayout = createRoomLayout({
+    autoSeat: !party,
     primaryAction: start,
     playerName: () => social.playerName(undefined) ?? undefined,
     slotColor: (slot) => laneColor(slot),
@@ -811,6 +817,16 @@ function room(solo: boolean): void {
   const render = (next: Model, view: View) => {
     if (over) return;
     model = next;
+    if (party && view.stage !== "running") {
+      stage.hidden = controller.hidden = true;
+      playScreen.update(false);
+      connecting.hidden = false;
+      setText(
+        connecting,
+        view.stage === "lobby" ? "Joining the Cup…" : "Confirming the round…",
+      );
+      return;
+    }
     connecting.hidden = true;
     main.dataset.screen = next.screen;
     main.dataset.stage = view.stage;
@@ -820,7 +836,7 @@ function room(solo: boolean): void {
     lobby.hidden = next.screen !== "lobby";
     stage.hidden = next.screen !== "play";
     controller.hidden = next.screen !== "controller";
-    nameEntry.form.hidden = !next.askName;
+    nameEntry.form.hidden = !!party || !next.askName;
     // Lobby.
     roster.update(
       next.lobby.members.map((member) => ({
@@ -853,7 +869,8 @@ function room(solo: boolean): void {
     const touchGuide = coarse() || next.screen === "controller";
     const watching = display || (view.stage !== "lobby" && !next.riding);
     menu.update({
-      canLobby: viewer.host && view.stage !== "lobby" && !display,
+      canLobby: !party && viewer.host && view.stage !== "lobby" && !display,
+      canLeave: !party,
       touch: touchGuide,
       spectator: watching && view.stage === "running",
       display,
@@ -920,12 +937,15 @@ function room(solo: boolean): void {
   const callbacks: FuseSurgeCallbacks = {
     state(frame, roomSettings) {
       lastFrame = frame;
+      const confirmed = runtime.confirmedFrame();
+      const cupResult = party && partyResult(confirmed);
+      party?.tick(runtime, cupResult);
       // A round is the engine's: it is played while surges run (not in the countdown or the break), and it is
       // complete once the break after it is in confirmed history, so a rolled-back ending is never counted.
       observeConfirmedPlay(
         reportPlay,
         frame,
-        () => runtime.confirmedFrame(),
+        () => confirmed,
         (each) => {
           const players =
             each.stage === "lobby"
@@ -935,7 +955,7 @@ function room(solo: boolean): void {
           return {
             matchId: each.matchId,
             active: each.stage === "running",
-            ended: each.stage === "over",
+            ended: party ? !!cupResult : each.stage === "over",
             round: each.world?.round ?? 1,
             roundActive: each.stage === "running" && phase === "play",
             roundEnded: phase === "break" || phase === "over",
@@ -951,7 +971,7 @@ function room(solo: boolean): void {
         analytics.track("Round Decided", { ...round });
       settings = roomSettings;
       const next = present(frame, viewer);
-      if (next.askName && remembered && !joinSent && !viewer.host) {
+      if (!party && next.askName && remembered && !joinSent && !viewer.host) {
         joinSent = true;
         runtime.command({
           type: "join",
@@ -965,7 +985,7 @@ function room(solo: boolean): void {
       if (autopilot)
         controls.hold("autopilot", autopilotBits(state, viewer.me));
       runtime.flush();
-      reportReceipts(state);
+      if (!party) reportReceipts(state);
     },
     event() {
       // Everything shown comes from the view: a rollback can change an outcome after its event.
@@ -979,9 +999,11 @@ function room(solo: boolean): void {
       viewer.host = host;
     },
     kicked() {
+      party?.error("You lost your seat in Fuse Surge.");
       status.show("The host removed you from the room", "error");
     },
     ended() {
+      if (party) return party.error("The Fuse Surge room closed.");
       status.show("Room ended", "error");
       over = true;
       controls.clear();
@@ -1004,7 +1026,9 @@ function room(solo: boolean): void {
     !solo && role === "host" && store.getItem(names.shared) === "1";
   const runtime = new FuseSurgeRuntime(
     code,
-    { ...settings, display: shared },
+    assignment
+      ? partySettings(assignment.pick.preset, assignment.shared)
+      : { ...settings, display: shared },
     callbacks,
     session.kind === "room"
       ? {
@@ -1101,6 +1125,7 @@ function room(solo: boolean): void {
   runtime.start();
 }
 
-if (query.get("solo") === "1") room(true);
+if (assignment) room(false);
+else if (query.get("solo") === "1") room(true);
 else if (query.has("room")) room(false);
 else landing();

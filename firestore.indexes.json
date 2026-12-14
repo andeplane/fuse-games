@@ -330,6 +330,17 @@
       ]
     },
     {
+      "collectionGroup": "fuse-production-parties",
+      "fieldPath": "cleanupAt",
+      "ttl": true,
+      "indexes": []
+    },
+    {
+      "collectionGroup": "fuse-production-parties",
+      "fieldPath": "payload",
+      "indexes": []
+    },
+    {
       "collectionGroup": "fuse-production-rooms",
       "fieldPath": "cleanupAt",
       "ttl": true,

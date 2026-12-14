@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   RoomError,
   digest,
+  isPartyRoom,
   peerId,
   roomGameId,
   rateLimitAddress,
@@ -325,6 +326,12 @@ export class GameHistory<
       throw new RoomError(404, "Room is for another game");
     if (!member || member.expiresAt <= this.now())
       throw new RoomError(403, "Join the room first");
+    // Only the party service accepts results for these rooms. Refuse both match and round reports.
+    if (isPartyRoom(room))
+      throw new RoomError(
+        403,
+        "Party games do not count toward history or ratings",
+      );
     const allowed =
       (await this.rooms.database.allowance(
         digest(`${roundReport ? "round-results" : "results"}:${code}:${rider}`),

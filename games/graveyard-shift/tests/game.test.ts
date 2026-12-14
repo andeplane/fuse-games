@@ -28,9 +28,11 @@ import {
   decode,
   hash,
   isEntry,
+  view,
   type Entry,
   type Room,
 } from "../src/online/game.js";
+import { partyResult } from "../src/app/party.js";
 
 test("short pulse taps survive release in one tick, while cancellation suppresses the pending pulse", () => {
   for (const cancel of [false, true]) {
@@ -318,6 +320,21 @@ function seated() {
   });
   return r;
 }
+test("party starts from the assigned seats and preserves a tied 90 second shift", () => {
+  const room = seated();
+  fold(room, { a: [[3, 2, ACTION, "start", "cup"]] });
+  assert.equal(room.stage, "running");
+  assert.equal(partyResult(view(room)), undefined);
+  for (let i = 0; i < DURATION; i++) fold(room, {});
+  assert.deepEqual(partyResult(view(room)), {
+    elapsedMs: 90_000,
+    places: [
+      { id: "a", place: 1 },
+      { id: "b", place: 1 },
+    ],
+  });
+});
+
 test("readiness is unanimous, entries are scoped, and checkpoint replay converges", () => {
   const r = seated();
   fold(r, { a: [[3, 2, READY, "lobby", true]] });

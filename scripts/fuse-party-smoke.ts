@@ -1,0 +1,269 @@
+import assert from "node:assert/strict";
+import { parseArgs } from "node:util";
+import {
+  defaultPick,
+  partyGame,
+  type PartyConfig,
+  type PartySnapshot,
+} from "fuse-network-protocol";
+import type { Page } from "playwright";
+import { launchSelected, newSmokePage } from "./lib/browser.js";
+import { smokeTimeout } from "./smoke-timeout.js";
+
+// ONLINE_URL=http://localhost:8787/ pnpm exec tsx scripts/fuse-party-smoke.ts [--tv] [--launch game-id]
+// Only playlist setup uses an API command. Players join, ready up, start and
+// advance through the UI. The games must play out and submit their own results.
+const {
+  values: { tv: shared, launch },
+} = parseArgs({
+  options: {
+    tv: { type: "boolean", default: false },
+    launch: { type: "string" },
+  },
+});
+const first = launch ?? "fuse-freight";
+assert.ok(
+  partyGame(first)?.counts.includes(2),
+  "Expected a two-player Cup game id",
+);
+const second = first === "fuse-surge" ? "fuse-freight" : "fuse-surge";
+const config: PartyConfig = {
+  shared,
+  homePicks: false,
+  trailingPicks: false,
+  picks: [first, second].map((gameId) => ({
+    ...defaultPick(gameId, 2),
+    rounds: 1,
+    preset: gameId === "fuse-freight" ? "short" : "standard",
+  })),
+};
+const base = new URL(
+  "party/",
+  process.env.ONLINE_URL ?? "http://localhost:8787/",
+);
+const failures: string[] = [];
+const browser = await launchSelected("chromium");
+
+async function open(role: string, phone = false) {
+  const page = await newSmokePage(
+    browser,
+    phone
+      ? {
+          viewport: { width: 390, height: 844 },
+          isMobile: true,
+          hasTouch: true,
+        }
+      : { viewport: { width: 1440, height: 900 } },
+    35_000,
+  );
+  page.on("pageerror", (error) => failures.push(`${role}: ${error.message}`));
+  return page;
+}
+
+async function enter(page: Page, name: string, code?: string) {
+  await page.goto(
+    new URL(code ? `?room=${code}&mute` : "?host=1&mute", base).href,
+  );
+  if (code)
+    assert.equal(await page.locator("[data-party-code]").inputValue(), code);
+  await page.locator("[data-party-name]").fill(name);
+  await page.locator("[data-party-submit]").click();
+  await page.locator(".party-lobby").waitFor();
+}
+
+async function configure(host: Page, endpoint: string, code: string) {
+  // Keep member credentials in the page. A fresh sync avoids sending a stale
+  // edit after the guest or TV has joined.
+  await host.evaluate(
+    async ({ endpoint, code, config }) => {
+      const token = localStorage.getItem(`fuse.party.player.${code}`);
+      if (!token) throw new Error("Host did not retain its party membership");
+      const headers = { "Content-Type": "application/json" };
+      const sync = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          token,
+          code,
+          command: { type: "sync", revision: -1 },
+        }),
+      });
+      if (!sync.ok) throw new Error(`Party sync failed (${sync.status})`);
+      const { revision } = (await sync.json()) as PartySnapshot;
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          token,
+          code,
+          command: { type: "config", config, revision },
+        }),
+      });
+      if (!response.ok)
+        throw new Error(`Party setup failed (${response.status})`);
+    },
+    { endpoint, code, config },
+  );
+}
+
+async function running(page: Page, gameId: string) {
+  const game = page.locator(
+    `body[data-playing="true"] iframe[data-party-game="${gameId}"]`,
+  );
+  await game.waitFor();
+  const src = new URL((await game.getAttribute("src"))!, page.url());
+  assert.equal(src.origin, base.origin);
+  assert.equal(src.searchParams.get("party"), "1");
+  assert.ok(src.searchParams.has("mute"), "Mute must carry across games");
+  assert.ok(!src.searchParams.has("token"), "No credential in the game URL");
+  if (gameId === "fuse-freight" || gameId === "fuse-surge") {
+    const prefix = gameId === "fuse-freight" ? "ff" : "fs";
+    const child = game.contentFrame();
+    await child.locator(`.${prefix}-room[data-stage="running"]`).waitFor();
+    assert.equal(await child.locator(".fui-invite:visible").count(), 0);
+    const controller =
+      shared && !new URL(page.url()).searchParams.has("display");
+    await child
+      .locator(`.${prefix}-${controller ? "controller" : "stage"}`)
+      .waitFor();
+  }
+}
+
+/** Observe what each client actually received from its own request. */
+async function settled(
+  page: Page,
+  endpoint: string,
+  phase: PartySnapshot["phase"],
+) {
+  const response = await page.waitForResponse(
+    async (reply) => {
+      if (
+        reply.url() !== endpoint ||
+        !reply.ok() ||
+        reply.request().method() !== "POST"
+      )
+        return false;
+      const snapshot = (await reply.json().catch(() => undefined)) as
+        PartySnapshot | undefined;
+      return snapshot?.phase === phase;
+    },
+    { timeout: smokeTimeout(130_000) },
+  );
+  const { results, scores, players } = (await response.json()) as PartySnapshot;
+  const table = page.getByRole("table", {
+    name: phase === "finished" ? "Final Cup standings" : "Cup standings",
+    exact: true,
+  });
+  await table.waitFor();
+  for (const { id, name } of players) {
+    const row = table.locator("tbody tr", { hasText: name });
+    assert.equal(
+      await row.locator("td").last().textContent(),
+      String(scores.find((score) => score.id === id)?.points),
+    );
+  }
+  return { results, scores, ids: players.map(({ id }) => id) };
+}
+
+async function usePad(guest: Page, control: string) {
+  const game = guest.frameLocator("iframe[data-party-game]");
+  await game.locator(`[data-phase="play"] ${control}:visible`).tap();
+}
+
+async function checkScores(pages: Page[], endpoint: string, games: string[]) {
+  const phase = games.length === 1 ? "results" : "finished";
+  const [host, ...others] = await Promise.all(
+    pages.map((page) => settled(page, endpoint, phase)),
+  );
+  assert.ok(host);
+  for (const other of others)
+    assert.deepEqual(other, host, "Clients disagree on Cup results");
+  assert.equal(host.ids.length, 2);
+  assert.deepEqual(
+    host.results.map(({ gameId, rounds }) => [gameId, rounds]),
+    games.map((id) => [id, 1]),
+  );
+  assert.deepEqual(host.scores.map((s) => s.id).sort(), [...host.ids].sort());
+  for (const score of host.scores) {
+    const expected: number = host.results.reduce((sum, { standings }) => {
+      const row = standings.find((s) => s.id === score.id);
+      assert.ok(row);
+      return sum + row.points;
+    }, 0);
+    assert.equal(score.points, expected, "Each one-round game must count once");
+  }
+  assert.equal(
+    host.scores.reduce((sum, row) => sum + row.points, 0),
+    2 * games.length,
+  );
+  console.log(`Confirmed ${games.join(" → ")} on ${pages.length} devices`);
+}
+
+try {
+  const host = await open("host", shared);
+  const guest = await open("guest", true);
+  const pages = [host, guest];
+  const [created] = await Promise.all([
+    host.waitForResponse(
+      (response) =>
+        new URL(response.url()).pathname === "/api/party" &&
+        response.request().method() === "POST" &&
+        response.ok(),
+    ),
+    enter(host, "Ada"),
+  ]);
+  const endpoint = created.url();
+  const code = new URL(host.url()).searchParams.get("room");
+  assert.ok(code && /^[A-Z0-9]{6}$/.test(code));
+  await enter(guest, "Bo", code);
+  if (shared) {
+    const tv = await open("TV");
+    await tv.goto(new URL(`?room=${code}&display=1&mute`, base).href);
+    await tv.locator(".party-lobby").waitFor();
+    pages.push(tv);
+  }
+  await configure(host, endpoint, code);
+  for (const page of pages) {
+    await page
+      .locator(".party-lobby .party-lineup-heading h2", {
+        hasText: /^2 games$/i,
+      })
+      .waitFor();
+    await page.locator(`.party-tile[data-game="${first}"]`).waitFor();
+  }
+  await guest.getByRole("button", { name: /^Ready$/i }).click();
+  await host.getByRole("button", { name: /^Start Cup$/i }).click();
+  await Promise.all(pages.map((page) => running(page, first)));
+  console.log(`Started ${first} on ${pages.length} devices`);
+  if (!launch) {
+    await Promise.all([
+      checkScores(pages, endpoint, [first]),
+      usePad(guest, ".ff-pad-left"),
+    ]);
+    await host.locator("[data-party-next]").click();
+    await Promise.all(pages.map((page) => running(page, second)));
+    await Promise.all([
+      checkScores(pages, endpoint, [first, second]),
+      usePad(guest, ".fs-jump"),
+    ]);
+    await host.locator("[data-party-rematch]").click();
+    for (const page of pages) {
+      await page.locator(".party-lobby").waitFor();
+      assert.equal(new URL(page.url()).searchParams.get("room"), code);
+      await page
+        .locator(".party-lobby .party-lineup-heading h2", {
+          hasText: /^2 games$/i,
+        })
+        .waitFor();
+      await page.locator(".fui-roster", { hasText: "Ada" }).waitFor();
+      await page.locator(".fui-roster", { hasText: "Bo" }).waitFor();
+    }
+    await guest.getByRole("button", { name: /^Ready$/i }).waitFor();
+    console.log(
+      "Returned to the same lobby with both players and the two-game playlist",
+    );
+  }
+  assert.deepEqual(failures, []);
+} finally {
+  await browser.close();
+}

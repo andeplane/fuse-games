@@ -2,6 +2,8 @@ import { pathToFileURL } from "node:url";
 import type { AuthClient } from "google-auth-library";
 import { startGcpRoomService } from "fuse-network-be/gcp";
 import { ROOM_LIMITS } from "./room-limits.js";
+import { FirestorePartyDatabase } from "./party-database.js";
+import { partyHttp } from "./party.js";
 import {
   FriendsStore,
   HistoryStore,
@@ -30,7 +32,13 @@ export function startService(authClient?: AuthClient): void {
     ...ROOM_LIMITS,
     gameIds: platform.gameIds,
     ...(authClient ? { authClient } : {}),
-    httpExtension: ({ store, firestore, prefix, projectId }) => {
+    httpExtension: ({
+      store,
+      firestore,
+      prefix,
+      projectId,
+      reservePartyPoll,
+    }) => {
       const history = new FirestoreHistoryDatabase(platform, firestore, prefix);
       const identity = createIdentityVerifier(
         process.env.FIREBASE_PROJECT_ID ?? projectId,
@@ -48,6 +56,12 @@ export function startService(authClient?: AuthClient): void {
         identity,
       });
       return composeHttp(
+        partyHttp(
+          new FirestorePartyDatabase(firestore, prefix),
+          store,
+          Date.now,
+          reservePartyPoll,
+        ),
         elastoLevelTimesHttp(
           new FirestoreTelemetryDatabase(firestore, prefix),
           history,

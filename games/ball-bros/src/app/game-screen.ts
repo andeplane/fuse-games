@@ -60,6 +60,8 @@ export type Client = Pick<
   // Optional: a client without it is drawn a tick behind the clock, blended.
   Partial<Pick<BallRuntime, "lead" | "historyReceipts">>;
 export interface ScreenOptions {
+  /** The Cup owns admission, seats, game selection and rematches. */
+  party?: boolean;
   base?: string;
   search?: string;
   observePlay?: PlayObserver;
@@ -114,19 +116,21 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
   const audio = options.audio;
   const top = el("header", "", "topbar"),
     home = el("a", "All games", "back");
-  home.href = "../";
-  top.append(
-    createAppPortal({
-      document,
-      current: "ball-bros",
-      base: options.base ?? "../",
-      search: options.search,
-    }).element,
-    home,
-  );
+  if (!options.party) {
+    home.href = "../";
+    top.append(
+      createAppPortal({
+        document,
+        current: "ball-bros",
+        base: options.base ?? "../",
+        search: options.search,
+      }).element,
+    );
+  }
+  top.append(home);
 
   const retry = el("button", "RECONNECT", "quiet-button");
-  retry.hidden = !options.online;
+  retry.hidden = !options.online || !!options.party;
   retry.onclick = () => {
     leaving = false;
     cancel();
@@ -153,12 +157,13 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
       );
     else stop();
   };
-  home.onclick = (event) => {
-    event.preventDefault();
-    exit(() => {
-      document.defaultView!.location.href = home.href;
-    });
-  };
+  if (!options.party)
+    home.onclick = (event) => {
+      event.preventDefault();
+      exit(() => {
+        document.defaultView!.location.href = home.href;
+      });
+    };
   // The shared game menu: the host's Back to lobby during a match and everyone's Main menu, as in every game.
   const menu = createGameMenu({
     ...BALL_GUIDE,
@@ -168,7 +173,7 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
   });
   const touch = () =>
     document.defaultView?.matchMedia?.("(pointer: coarse)").matches ?? false;
-  menu.update({ canLobby: false, touch: touch() });
+  menu.update({ canLobby: false, canLeave: !options.party, touch: touch() });
   top.append(retry, menu.element);
   const heading = el("section", "", "heading");
   heading.append(
@@ -250,22 +255,25 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
     lastMatch = "",
     stopped = false,
     joined = false;
-  const panel = options.online
-    ? roomPanel(root, {
-        ...options.online,
-        store: options.store,
-        qr: options.qr,
-        command: (command) => runtime?.command(command) ?? false,
-        status: roomStatus,
-        ...(options.roomFriends ? { friends: options.roomFriends } : {}),
-      })
-    : undefined;
-  if (panel) {
-    panel.element.hidden = true;
+  const panel =
+    options.online && !options.party
+      ? roomPanel(root, {
+          ...options.online,
+          store: options.store,
+          qr: options.qr,
+          command: (command) => runtime?.command(command) ?? false,
+          status: roomStatus,
+          ...(options.roomFriends ? { friends: options.roomFriends } : {}),
+        })
+      : undefined;
+  if (options.online) {
+    if (panel) {
+      panel.element.hidden = true;
+      root.insertBefore(panel.element, layout);
+    }
     layout.hidden = true;
     scoreboard.hidden = true;
     controlsRow.hidden = true;
-    root.insertBefore(panel.element, layout);
     root.insertBefore(status, heading);
     status.classList.add("room-status");
   }
@@ -412,17 +420,18 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
         activeSettings,
         "managerId" in v && typeof v.managerId === "string" ? v.managerId : "",
       );
-      panel!.render(m);
+      panel?.render(m);
       menu.update({
-        canLobby: m.manage && !m.lobby,
+        canLobby: !options.party && m.manage && !m.lobby,
+        canLeave: !options.party,
         touch: touch(),
         spectator: options.online.display,
         display: options.online.display,
       });
-      panel!.element.hidden = !m.lobby || retrying;
+      if (panel) panel.element.hidden = !m.lobby || retrying;
       heading.hidden = m.lobby;
-      status.hidden = m.lobby && !retrying;
-      const remembered = options.store.getItem(NAME_KEY);
+      status.hidden = !!panel && m.lobby && !retrying;
+      const remembered = !options.party && options.store.getItem(NAME_KEY);
       if (m.askName && remembered && !joined && !runtime?.canManage) {
         joined = true;
         runtime?.command({
@@ -463,7 +472,7 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
       !!runtime?.canManage && !options.online?.display,
       touch(),
     );
-    showResult(model?.result);
+    if (!options.party) showResult(model?.result);
     if (!model) return;
     const key = JSON.stringify(model);
     if (key === previousHud) return;

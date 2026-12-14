@@ -30,12 +30,37 @@ import {
   type Room,
 } from "../src/online/game.js";
 import { matchResult, roundResult } from "../src/online/result.js";
+import { partyResult, partySettings } from "../src/app/party.js";
 import { BOT_NAMES, seatName, validMatchId } from "../src/online/names.js";
 import { fuseSurgeRegistration } from "../src/platform.js";
 import { fold, finish, run, seated, started } from "./fixtures/room.js";
 
 const roundTrip = (room: Room): Room | undefined =>
   decode(JSON.parse(JSON.stringify(encode(room))) as unknown[], room.tick);
+
+test("Cup uses a single bounded round and only its active clock, preserving a shared win", () => {
+  const settings = partySettings("chill", true);
+  assert.deepEqual(settings, {
+    ...DEFAULT_SETTINGS,
+    display: true,
+    seconds: 60,
+    target: 1,
+    pace: 0,
+  });
+  assert.equal(partySettings("frantic", false).pace, 2);
+  assert.equal(partySettings("standard", false).pace, 1);
+  const room = started({ ...settings, hits: 1 });
+  assert.equal(partyResult(view(room)), undefined);
+  for (let i = 0; i < 1500 && room.stage === "running"; i++) fold(room);
+  assert.equal(room.stage, "over");
+  assert.deepEqual(partyResult(view(room)), {
+    elapsedMs: Math.round((room.world!.clock * 1000) / T.STEPS_PER_SECOND),
+    places: [
+      { id: "a", place: 1 },
+      { id: "b", place: 1 },
+    ],
+  });
+});
 
 test("settings are exactly their checked fields", () => {
   assert.deepEqual(parseSettings(DEFAULT_SETTINGS), DEFAULT_SETTINGS);

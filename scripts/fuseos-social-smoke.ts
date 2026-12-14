@@ -19,7 +19,7 @@ try {
   const page = await context.newPage();
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(`${origin}/?mute`);
+  await page.goto(`${origin}/desktop/?mute`);
   await page.getByRole("dialog", { name: "Connect To", exact: true }).waitFor();
   for (const title of ["Fusteam", "Fuse Messenger"])
     assert.equal(

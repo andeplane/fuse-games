@@ -12,6 +12,7 @@ import {
 } from "fuse-netcode";
 import { FIRE, LEFT, UP, type TickEvent } from "../src/engine/index.js";
 import { carveCircle, gridHash } from "../src/engine/grid.js";
+import { partySettings, partyResult } from "../src/app/party.js";
 import {
   BETWEEN_TICKS,
   DEFAULT_SETTINGS as SETUP,
@@ -69,6 +70,29 @@ function knockOut(room: Room, survivor: string): void {
 }
 const fired = (events: TickEvent[], castle: number) =>
   events.filter((e) => e.type === "fired" && e.castleId === castle);
+
+test("Cup counts the first decision including a draw and excludes the aftermath", () => {
+  const settings = partySettings(true);
+  assert.deepEqual(settings, { ...SETUP, display: true, wins: 1 });
+  for (const survivor of ["b", "nobody"]) {
+    const room = createRoom("m0", settings);
+    fold(room, { a: joins.slice(0, 2) });
+    fold(room, { a: [[ACTION, "start", "m1"]] });
+    toFlight(room);
+    run(room, 20);
+    knockOut(room, survivor);
+    fold(room);
+    assert.equal(partyResult(view(room)), undefined, "no frozen result yet");
+    run(room, OUTRO_TICKS);
+    assert.deepEqual(partyResult(view(room)), {
+      elapsedMs: 1017,
+      places: [
+        { id: "a", place: survivor === "b" ? 2 : 1 },
+        { id: "b", place: 1 },
+      ],
+    });
+  }
+});
 
 test("entries: play carries direction bits, a press its ordinal and step; bad fields are refused", () => {
   assert.ok(isEntry([1, 5, PLAY, "m1", 1, UP | LEFT]));

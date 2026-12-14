@@ -1,8 +1,8 @@
 # Phone launcher
 
-The root page uses an iPhone-style home screen on narrow viewports (under 900px)
+FuseOS at `/desktop/` uses an iPhone-style home screen on narrow viewports (under 900px)
 or devices with a coarse pointer and no hover, including landscape phones.
-Desktop visitors keep FuseOS. Existing root Riders invite redirects run first.
+Desktop visitors see the Windows desktop. Existing root Riders invite redirects run first.
 
 Home offers game apps, a Games folder with a normally scrolling catalogue, and
 Winamp. The catalogue comes from the same portal metadata as the desktop.

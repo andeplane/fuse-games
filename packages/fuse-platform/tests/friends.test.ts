@@ -1411,6 +1411,40 @@ test("the room's signed-in members are listed with their relation to the caller"
   void alice;
 });
 
+test("party game codes stay out of friend presence and direct invites", async () => {
+  const f = fixture(),
+    code = "CUP123";
+  const alice = await f.sync("alice"),
+    bob = await f.sync("bob");
+  await f.store.add("alice", { publicId: bob.me.publicId });
+  await f.store.add("bob", { publicId: alice.me.publicId });
+  await f.rooms.provisionPartyRoom(
+    code,
+    "a".repeat(32),
+    LEGACY_GAME_ID,
+    token(1),
+    [member(1), member(2)],
+  );
+  await f.rooms.admit(code, token(1), "gateway");
+  await f.sync("alice", {
+    room: {
+      code,
+      token: token(1),
+      memberId: member(1),
+      session: "1".repeat(32),
+    },
+  });
+  await f.sync("alice", { passive: true });
+  await assert.rejects(
+    f.store.invite(code, token(1), "alice", { to: [bob.me.publicId] }),
+    { status: 403 },
+  );
+  const view = await f.sync("bob");
+  assert.equal(view.friends[0]?.online, true);
+  assert.equal(view.friends[0]?.room, undefined);
+  assert.deepEqual(view.invites, []);
+});
+
 test("invites reach accepted friends only, from a live member, and expire", async () => {
   const f = fixture();
   const alice = await f.sync("alice", { name: "Alice" }),

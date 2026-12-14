@@ -1,29 +1,17 @@
-import { legacyRidersLink } from "./routes.js";
+import { homeRedirect } from "./routes.js";
 
-if (legacyRidersLink(location.search)) {
-  location.replace(
-    `${import.meta.env.BASE_URL}fuseriders/${location.search}${location.hash}`,
-  );
+// Preview with ?home until the full party handoff has been verified.
+const homeEnabled = false;
+const base = import.meta.env.BASE_URL;
+const redirect = homeRedirect(
+  base,
+  location.search,
+  location.hash,
+  homeEnabled,
+);
+if (redirect) {
+  location.replace(redirect);
 } else {
-  // A single top-level microphone owner keeps a playtest alive while FuseOS game windows change.
-  // It is tooling: a failed chunk or install must never keep the desktop from mounting.
-  void Promise.all([import("fuse-ui/playtest"), import("fuse-ui/playtest.css")])
-    .then(([{ installBrowserPlaytest }]) =>
-      installBrowserPlaytest({
-        document,
-        window,
-        gameId: "fuseos",
-        recordingOnly: true,
-      }),
-    )
-    .catch(() => undefined);
-  // FuseOS: the Windows 95 desktop that fronts every game (packages/fuseos). It mounts itself into #app.
-  if (
-    matchMedia("(max-width: 899px), (pointer: coarse) and (hover: none)")
-      .matches
-  ) {
-    await import("../packages/fuseos/src/mobile/main.tsx");
-  } else {
-    await import("../packages/fuseos/src/main.tsx");
-  }
+  const { mountHome } = await import("./home-page.js");
+  mountHome(document.getElementById("app")!, base);
 }

@@ -38,8 +38,10 @@ export const sameAttachment = (
 ): boolean =>
   stored?.connectionId === member.connectionId &&
   (stored.resumes ?? 0) === (member.resumes ?? 0);
-export interface RoomRecord {
-  version: 2;
+// Private rooms must fail closed on an older gateway during a rolling deploy.
+// A v2 record with a new optional field would still admit anyone with the code.
+type RoomAccess = { version: 2 } | { version: 3; partyPeerIds: string[] };
+export type RoomRecord = RoomAccess & {
   code: string;
   /** The game this room serves. Absent on rooms created before rooms carried a game: those are `LEGACY_GAME_ID`. */
   gameId?: string;
@@ -50,7 +52,7 @@ export interface RoomRecord {
   revision: number;
   members: Record<string, Member>;
   grant?: AuthorityGrant;
-}
+};
 export interface RoomDatabase {
   read(code: string): Promise<RoomRecord | undefined>;
   transact<T>(
@@ -151,9 +153,27 @@ export const peerId = (token: string): string => digest(token).slice(0, 24);
 export const validToken = (token: string): boolean =>
   /^[a-f0-9]{64}$/.test(token);
 export const validCode = validRoomCode;
+/** Two to five players and at most one display. Only the assigned child identities belong here. */
+function validPartyRoster(
+  ids: unknown,
+  hostId: string,
+  guests: number,
+): ids is string[] {
+  if (
+    !Array.isArray(ids) ||
+    ids.length < 2 ||
+    ids.length > Math.min(6, guests + 1)
+  )
+    return false;
+  for (const id of ids)
+    if (typeof id !== "string" || !/^[a-f0-9]{24}$/.test(id)) return false;
+  return ids.includes(hostId) && new Set(ids).size === ids.length;
+}
 /** The game a stored room serves; a room from before rooms carried a game is a `LEGACY_GAME_ID` room. */
 export const roomGameId = (room: Pick<RoomRecord, "gameId">): string =>
   room.gameId ?? LEGACY_GAME_ID;
+/** Party rooms accept only their assigned peers and have no public invites or rated results. */
+export const isPartyRoom = (room: RoomRecord) => room.version === 3;
 /** Validate configuration once: every id well formed, and at least one. */
 export function roomGameIds(
   gameIds: readonly string[] = [LEGACY_GAME_ID],
@@ -281,18 +301,73 @@ export class RoomStore {
     if (!validCode(code) || !validToken(token))
       throw new RoomError(400, "Invalid room identity");
     const game = this.hostedGame(gameId);
-    const incarnation = this.dependencies.id();
+    return this.reserve(code, token, game, this.dependencies.id(), {
+      version: 2,
+    });
+  }
+  /** Internal only. Multiple party instances may provision the same assignment concurrently. */
+  async provisionPartyRoom(
+    code: string,
+    incarnation: string,
+    gameId: string,
+    hostToken: string,
+    allowedPeerIds: string[],
+  ): Promise<void> {
+    if (
+      typeof code !== "string" ||
+      !validCode(code) ||
+      typeof hostToken !== "string" ||
+      !validToken(hostToken) ||
+      typeof incarnation !== "string" ||
+      !/^[a-f0-9]{32}$/.test(incarnation) ||
+      !validGameId(gameId) ||
+      !validPartyRoster(
+        allowedPeerIds,
+        peerId(hostToken),
+        this.guestLimit(gameId),
+      )
+    )
+      throw new RoomError(400, "Invalid party assignment");
+    return this.reserve(code, hostToken, this.hostedGame(gameId), incarnation, {
+      version: 3,
+      partyPeerIds: [...allowedPeerIds],
+    });
+  }
+  private async reserve(
+    code: string,
+    token: string,
+    gameId: string,
+    incarnation: string,
+    access: RoomAccess,
+  ): Promise<void> {
+    const hostHash = digest(token);
     await this.database.transact(code, (current) => {
       const now = this.dependencies.now();
+      if (
+        access.version === 3 &&
+        current?.version === 3 &&
+        current.incarnation === incarnation
+      ) {
+        if (current.expiresAt <= now)
+          throw new RoomError(410, "Party room ended");
+        if (
+          current.code === code &&
+          current.gameId === gameId &&
+          current.hostHash === hostHash &&
+          current.partyPeerIds.length === access.partyPeerIds.length &&
+          current.partyPeerIds.every((id) => access.partyPeerIds.includes(id))
+        )
+          return { result: undefined };
+      }
       if (current && current.expiresAt > now)
         throw new RoomError(409, "Room exists");
       return {
         room: {
-          version: 2,
+          ...access,
           code,
-          gameId: game,
+          gameId,
           incarnation,
-          hostHash: digest(token),
+          hostHash,
           hostId: peerId(token),
           expiresAt: now + ROOM_TTL_MS,
           revision: 1,
@@ -328,6 +403,8 @@ export class RoomStore {
     return this.database.transact(code, (current) => {
       const now = this.dependencies.now(),
         room = live(current, now);
+      if (room.version === 3 && !room.partyPeerIds.includes(id))
+        throw new RoomError(404, "Room expired or not found");
       if (roomGameId(room) !== game)
         throw new RoomError(404, "Room is for another game");
       prune(room, now);
@@ -495,7 +572,7 @@ export function parseRoomRecord(
   const r = raw as Record<string, unknown>,
     members = r.members;
   if (
-    r.version !== 2 ||
+    (r.version !== 2 && r.version !== 3) ||
     typeof r.code !== "string" ||
     !validCode(r.code) ||
     (r.gameId !== undefined && !validGameId(r.gameId)) ||
@@ -518,6 +595,17 @@ export function parseRoomRecord(
     (r.grant !== undefined && !isAuthorityGrant(r.grant))
   )
     return;
+  if (r.version === 3) {
+    if (
+      !validGameId(r.gameId) ||
+      !/^[a-f0-9]{32}$/.test(r.incarnation) ||
+      r.hostId !== r.hostHash.slice(0, 24) ||
+      !validPartyRoster(r.partyPeerIds, r.hostId, limits(r.gameId))
+    )
+      return;
+    for (const id of Object.keys(members))
+      if (!r.partyPeerIds.includes(id)) return;
+  } else if (r.partyPeerIds !== undefined) return;
   for (const [id, value] of Object.entries(members)) {
     if (!value || typeof value !== "object") return;
     const m = value as Record<string, unknown>;

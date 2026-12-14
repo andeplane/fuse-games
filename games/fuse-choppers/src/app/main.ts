@@ -12,6 +12,8 @@ import {
 import { requestedRoomSlot } from "fuse-ui";
 import { createGameSocial } from "fuse-ui/social";
 import { createResultsHistory } from "fuse-ui/results-history";
+import { createPartyGame, partyGameSession } from "fuse-ui/party-game";
+import { partyResult, partySettings } from "./party.js";
 import { historyReceipts } from "../online/history.js";
 import { AVATAR_ATLAS } from "fuse-ui/assets";
 import { pilotPosition } from "../render/pilots.js";
@@ -105,6 +107,8 @@ import {
  * into held control bits. The decisions live in the presenter, the renderer and the engine.
  */
 const GAME = chopperGame.id;
+const assignment = partyGameSession(GAME);
+const party = createPartyGame(assignment);
 const analytics = startGameAnalytics(GAME);
 const reportPlay = createPlayMetrics(analytics.track, () => performance.now());
 const endpoints = createEndpoints(
@@ -420,6 +424,7 @@ function room(solo: boolean): void {
     now: () => performance.now(),
   });
   const leaveRoom = () => {
+    if (party) return;
     controls.clear();
     history.close(
       () => {
@@ -521,7 +526,7 @@ function room(solo: boolean): void {
         "_blank",
       ),
   });
-  if (!solo) {
+  if (!solo && !party) {
     const invite = createInviteCard({
       code,
       link: endpoints.appUrl(`?room=${code}`),
@@ -768,9 +773,11 @@ function room(solo: boolean): void {
     results.element,
   );
   app.replaceChildren(top, main);
+  if (party) top.remove();
   /** This device's own seat in the lobby, as the last frame had it. */
   let ownSeat: { name: string; slot: number } | undefined;
   createRoomLayout({
+    autoSeat: !party,
     primaryAction: start,
     playerName: () => social.playerName(undefined) ?? undefined,
     background: async (host) =>
@@ -969,6 +976,16 @@ function room(solo: boolean): void {
   const render = (next: Model, view: View) => {
     if (over) return;
     model = next;
+    if (party && (view.stage !== "running" || view.round !== 1)) {
+      stage.hidden = controller.hidden = true;
+      playScreen.update(false);
+      connecting.hidden = false;
+      setText(
+        connecting,
+        view.stage === "lobby" ? "Joining the Cup…" : "Confirming the round…",
+      );
+      return;
+    }
     ownSeat = next.lobby.members.find((member) => member.you);
     avatars = new Map(view.seats.map((seat) => [seat.id, seat.avatarId]));
     connecting.hidden = true;
@@ -984,7 +1001,7 @@ function room(solo: boolean): void {
         (view.stage === "running" || view.stage === "between"),
     );
     controller.hidden = next.screen !== "controller";
-    nameEntry.form.hidden = !next.askName;
+    nameEntry.form.hidden = !!party || !next.askName;
     // Lobby.
     roster.update(
       next.lobby.members.map((member) => ({
@@ -1019,7 +1036,8 @@ function room(solo: boolean): void {
     menu.update({
       controls: guide.controls,
       touchControls: guide.touchControls,
-      canLobby: viewer.host && view.stage !== "lobby" && !display,
+      canLobby: !party && viewer.host && view.stage !== "lobby" && !display,
+      canLeave: !party,
       touch: touchGuide,
       spectator: display || !next.seated,
       display,
@@ -1128,21 +1146,24 @@ function room(solo: boolean): void {
   let joinSent = false;
   const callbacks: ChopperCallbacks = {
     state(frame, roomSettings) {
-      if (!display) {
-        const confirmed = runtime.confirmedFrame();
-        if (confirmed)
-          history.observe(historyReceipts(confirmed), confirmed.logTick);
-      }
+      const confirmed = runtime.confirmedFrame();
+      const cupResult = party && partyResult(confirmed);
+      party?.tick(runtime, cupResult);
+      // A draw may advance the native game while another device is catching up.
+      if (party && frame.round > 1)
+        return render(present(frame, viewer), frame);
+      if (!display && !party && confirmed)
+        history.observe(historyReceipts(confirmed), confirmed.logTick);
       observeConfirmedPlay(
         reportPlay,
         frame,
-        () => runtime.confirmedFrame(),
+        () => confirmed,
         (frame) => ({
           matchId: frame.matchId,
           roundActive: frame.world?.phase === "play",
           roundEnded: frame.stage === "between" || frame.stage === "over",
           active: frame.stage === "running",
-          ended: frame.stage === "over",
+          ended: party ? !!cupResult : frame.stage === "over",
           round: frame.round,
           playerCount: frame.seats.filter((seat) => !seat.watcher).length,
           botCount: frame.seats.filter((seat) => seat.bot).length,
@@ -1156,7 +1177,7 @@ function room(solo: boolean): void {
       const next = present(frame, viewer);
       main.dataset.round = String(frame.round);
       // The host is seated like anyone else who has a name: opening a room is taking its first seat.
-      if (next.askName && remembered && !joinSent) {
+      if (!party && next.askName && remembered && !joinSent) {
         joinSent = true;
         runtime.command({
           type: "join",
@@ -1189,9 +1210,11 @@ function room(solo: boolean): void {
       viewer.host = host;
     },
     kicked() {
+      party?.error("You lost your seat in Fuse Choppers.");
       say("The host removed you from the room", "error");
     },
     ended() {
+      if (party) return party.error("The Fuse Choppers room closed.");
       say("Room ended", "error");
       over = true;
       controls.clear();
@@ -1214,7 +1237,9 @@ function room(solo: boolean): void {
     !solo && role === "host" && store.getItem(names.shared) === "1";
   const runtime = new ChopperRuntime(
     code,
-    { ...devSettings(), display: shared },
+    assignment
+      ? partySettings(assignment.pick.preset, assignment.shared)
+      : { ...devSettings(), display: shared },
     callbacks,
     session.kind === "room"
       ? {
@@ -1302,6 +1327,7 @@ function room(solo: boolean): void {
   runtime.start();
 }
 
-if (query.get("solo") === "1") room(true);
+if (assignment) room(false);
+else if (query.get("solo") === "1") room(true);
 else if (query.has("room")) room(false);
 else landing();

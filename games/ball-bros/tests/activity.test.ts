@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createArena, COUNTDOWN, BALL_SPEED } from "../src/engine/state.js";
 import { activityResult } from "../src/online/activity.js";
+import { partyResult, partySettings } from "../src/app/party.js";
 import {
   ballGame,
   createRoom,
@@ -12,6 +13,34 @@ import {
 } from "../src/online/game.js";
 import { ballBrosRegistration } from "../src/platform.js";
 import { ACTION, World } from "fuse-netcode";
+
+test("the Cup applies its arena and scores all surviving cores equally at timeout", () => {
+  assert.equal(partySettings("classic", false).mapId, "classic");
+  assert.equal(partySettings("ricochet", false).mapId, "ricochet");
+  const room = createRoom("match", partySettings("standard", true));
+  assert.deepEqual(room.settings, { display: true, mapId: "crossfire" });
+  const players = ["a", "b", "c"].map((id, slot) => ({
+    id,
+    slot,
+    name: id,
+    bot: false,
+  }));
+  room.stage = "running";
+  room.arena = createArena(players, room.settings.mapId);
+  assert.equal(partyResult(ballGame.view(room)), undefined);
+  room.arena.tick = COUNTDOWN + 2400;
+  room.arena.bases[1]!.alive = false;
+  room.arena.phase = room.stage = "over";
+  room.finishers = players.map(({ id }) => id);
+  assert.deepEqual(partyResult(ballGame.view(room)), {
+    elapsedMs: 120000,
+    places: [
+      { id: "a", place: 1 },
+      { id: "b", place: 3 },
+      { id: "c", place: 1 },
+    ],
+  });
+});
 
 test("completed arena freezes deciding finishers, names and stats through checkpoint and later seat changes", () => {
   const room = createRoom("match", DEFAULT_SETTINGS);

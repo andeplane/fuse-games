@@ -13,6 +13,8 @@ import {
 } from "fuse-ui/playtest-input";
 import { requestedRoomSlot } from "fuse-ui";
 import { createGameSocial } from "fuse-ui/social";
+import { createPartyGame, partyGameSession } from "fuse-ui/party-game";
+import { partyResult, partySettings } from "./party.js";
 import "fuse-ui/social.css";
 import "@fontsource/press-start-2p/latin.css";
 import "fuse-ui/tokens.css";
@@ -86,6 +88,8 @@ import { playFrame, confirmedPlayFrame } from "./play-metrics.js";
  * session modules, which are unit-tested; this file only puts their answers on the page.
  */
 const GAME = fuseDriversGame.id;
+const assignment = partyGameSession(GAME);
+const party = createPartyGame(assignment);
 const query = new URLSearchParams(location.search);
 /** `?lead=off` draws the old way, between the two newest folded races, to compare the feel against. */
 const drawAhead = query.get("lead") !== "off",
@@ -332,7 +336,7 @@ function room(solo: boolean): void {
     },
   );
   const lobby = el("section", "", "fd-lobby");
-  if (!solo)
+  if (!solo && !party)
     lobby.append(
       createInviteCard({
         code,
@@ -473,7 +477,7 @@ function room(solo: boolean): void {
       location.href = gameLink();
     },
   });
-  gameMenu.update({ canLobby: false });
+  gameMenu.update({ canLobby: false, canLeave: !party });
   const touchDevice = window.matchMedia("(pointer: coarse)");
   race.append(pad.element, roundControls.element);
   // A phone's live race is the whole screen, drawn turned when the phone is upright; the pads move under the thumbs.
@@ -501,10 +505,16 @@ function room(solo: boolean): void {
   );
   // The room's code is on its invitation, and in the lobby its state is at the lobby's foot: the bar holds the
   // state only while a race is on.
-  app.replaceChildren(header([live.element, gameMenu.element]), main);
+  const joining = el("p", "Joining the Cup…", "fd-status");
+  if (party) {
+    lobby.hidden = nameEntry.form.hidden = true;
+    main.append(joining);
+    app.replaceChildren(main);
+  } else app.replaceChildren(header([live.element, gameMenu.element]), main);
   /** This device's own seat in the lobby, as the last frame had it. */
   let ownSeat: { name: string; slot: number } | undefined;
   createRoomLayout({
+    autoSeat: !party,
     // Seated already: any open seat is a move, and the truck's colour follows it.
     ownSlot: () => ownSeat?.slot,
     onMove: (slot) => {
@@ -538,10 +548,19 @@ function room(solo: boolean): void {
   });
 
   const render = (model: TableModel) => {
+    if (party && model.screen !== "race") {
+      race.hidden = true;
+      playScreen.update(false);
+      joining.hidden = false;
+      joining.textContent =
+        model.screen === "lobby" ? "Joining the Cup…" : "Confirming the race…";
+      return;
+    }
+    joining.hidden = true;
     ownSeat = model.lobby.own;
     lobby.hidden = model.screen !== "lobby";
     race.hidden = model.screen === "lobby";
-    nameEntry.form.hidden = !model.askName;
+    nameEntry.form.hidden = !!party || !model.askName;
     canvas.hidden = viewer.shared && !display && !solo;
     arenaBox.hidden = canvas.hidden;
     roster.update(model.lobby.members);
@@ -635,7 +654,8 @@ function room(solo: boolean): void {
     if (roundControls.element.parentElement !== guideParent)
       guideParent.append(roundControls.element);
     gameMenu.update({
-      canLobby: viewer.host && !display && model.screen !== "lobby",
+      canLobby: !party && viewer.host && !display && model.screen !== "lobby",
+      canLeave: !party,
       controls: latest?.race?.battle
         ? battleGuide.controls
         : drivingGuide.controls,
@@ -670,6 +690,7 @@ function room(solo: boolean): void {
   let shownBefore: RaceState | undefined;
   const callbacks: FuseDriversCallbacks = {
     state(frame, settings) {
+      party?.tick(runtime, partyResult(runtime.confirmedFrame()));
       viewer.host = runtime.managing;
       roomSettings = settings;
       // The input log can publish an older frame between two quick edits.
@@ -709,7 +730,11 @@ function room(solo: boolean): void {
       viewer.me = id;
       viewer.host = host;
     },
+    kicked() {
+      party?.error("You lost your seat in Fuse Drivers.");
+    },
     ended() {
+      if (party) return party.error("The Fuse Drivers room closed.");
       say("Room ended", "error");
       playScreen.destroy();
     },
@@ -719,7 +744,13 @@ function room(solo: boolean): void {
     !solo && role === "host" && store.getItem(names.shared) === "1";
   const runtime = new FuseDriversRuntime(
     code,
-    { ...DEFAULT_SETTINGS, display: shared },
+    assignment
+      ? partySettings(
+          assignment.pick.preset,
+          assignment.shared,
+          assignment.round,
+        )
+      : { ...DEFAULT_SETTINGS, display: shared },
     callbacks,
     session.kind === "room"
       ? {
@@ -935,7 +966,7 @@ function room(solo: boolean): void {
       observePlay(playFrame(room, runtime.self, mode), {
         frame: final && confirmedPlayFrame(final, runtime.self, mode),
       });
-      if (final && (session.kind === "room" || social.isSignedIn()))
+      if (!party && final && (session.kind === "room" || social.isSignedIn()))
         reports.tick(
           dueReports(final, runtime.self, final.tick, reports.completed),
         );
@@ -961,6 +992,7 @@ function room(solo: boolean): void {
   runtime.start();
 }
 
-if (query.get("solo") === "1") room(true);
+if (assignment) room(false);
+else if (query.get("solo") === "1") room(true);
 else if (query.has("room")) room(false);
 else landing();
