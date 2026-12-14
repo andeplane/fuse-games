@@ -41,11 +41,11 @@ const transport = browserTransport(
   window,
 );
 const storage = safeStorage(() => localStorage);
-const pending = safeStorage(() => sessionStorage);
+const session = safeStorage(() => sessionStorage);
 const key = (code: string) =>
   "fuse.party." + (display ? "display." : "player.") + code;
 function previous(code: string) {
-  const token = storage.getItem(key(code)) ?? pending.getItem(key(code));
+  const token = session.getItem(key(code)) ?? storage.getItem(key(code));
   return token && /^[0-9a-f]{64}$/.test(token) ? token : undefined;
 }
 const analytics = createBrowserAnalytics("fuseos");
@@ -118,7 +118,7 @@ function submit(name: string, code: string) {
       byte.toString(16).padStart(2, "0"),
     ).join("");
   // A lost reply can leave a seat already occupied. Retry with the same identity.
-  if (code) pending.setItem(key(code), token);
+  if (code) session.setItem(key(code), token);
   let joined = "";
   connection = connectParty(
     transport,
@@ -127,7 +127,8 @@ function submit(name: string, code: string) {
         if (!joined) {
           joined = s.code;
           storage.setItem(key(joined), token);
-          pending.removeItem(key(joined));
+          // A browser can allow sessionStorage while blocking persistent writes.
+          session.setItem(key(joined), token);
           if (!display)
             storage.setItem(
               "fuse.party.name",
@@ -143,7 +144,10 @@ function submit(name: string, code: string) {
       },
       notice: alertUser,
       left() {
-        if (stage === "lobby") storage.removeItem(key(joined));
+        if (stage === "lobby") {
+          storage.removeItem(key(joined));
+          session.removeItem(key(joined));
+        }
         back();
       },
     },

@@ -166,11 +166,11 @@ export function partySlots(
     if (gameId === "killer-fuse") {
       // Keep the pairing, alternating which two players take the Queen roles.
       if (round % 2 === 0) ordered.push(...ordered.splice(0, 2));
-      if (partner === 3) ordered.reverse();
     }
   } else if (gameId === "killer-fuse" && ordered.length > 2) {
-    // Both Queens are human. Rotate roles and the team receiving the extra bot.
-    ordered.push(...ordered.splice(0, (round - 1) % ordered.length));
+    // Move both Queens on each match. For odd groups this covers everyone
+    // in three matches and rotates the side receiving the extra bot.
+    ordered.push(...ordered.splice(0, (2 * (round - 1)) % ordered.length));
   }
   return ordered.map(({ id, name }, slot) => ({ id, name, slot }));
 }

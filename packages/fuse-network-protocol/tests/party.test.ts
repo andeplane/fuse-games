@@ -90,6 +90,20 @@ test("four players each partner every rival and share Queen turns in Killer Fuse
     }
   }
 });
+test("the default Killer Fuse set shares Queen turns as evenly as possible", () => {
+  for (const n of [2, 3, 4, 5]) {
+    const players = group.slice(0, n);
+    const { rounds } = defaultPick("killer-fuse", n);
+    const queens = Array.from({ length: rounds }, (_, i) =>
+      partySlots(players, "killer-fuse", i + 1).slice(0, 2),
+    ).flat();
+    const turns = players.map(
+      ({ id }) => queens.filter((queen) => queen.id === id).length,
+    );
+    assert.ok(Math.min(...turns) >= 1);
+    assert.ok(Math.max(...turns) - Math.min(...turns) <= 1);
+  }
+});
 test("Killer Fuse rotates odd groups and never gives a bot a party seat", () => {
   for (const n of [2, 3, 5]) {
     const seats = Array.from({ length: n }, (_, i) =>

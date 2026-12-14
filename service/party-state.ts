@@ -190,7 +190,13 @@ function adjustDefaults(p: StoredParty, oldCount: number) {
     p.config.picks = next;
   refreshRoster(p);
 }
-function seat(p: StoredParty, id: string, name: string, display: boolean) {
+function seat(
+  p: StoredParty,
+  id: string,
+  name: string,
+  display: boolean,
+  abandoned: boolean,
+) {
   const seated = p.players.some((m) => m.id === id);
   if (seated || p.tvId === id) {
     if (display !== (p.tvId === id))
@@ -206,11 +212,17 @@ function seat(p: StoredParty, id: string, name: string, display: boolean) {
     lobby(p);
     if (!validPlayerName(name))
       throw new RoomError(400, "Choose a player name");
+    const previous = p.players.length;
+    if (abandoned) {
+      for (const player of p.players) delete p.seen[player.id];
+      p.players = [];
+      p.hostId = id;
+    }
     if (p.players.length >= CAPACITY) throw new RoomError(409, "Party full");
     let slot = 0;
     while (p.players.some((m) => m.slot === slot)) slot++;
     p.players.push(member(id, name, slot));
-    adjustDefaults(p, p.players.length - 1);
+    adjustDefaults(p, previous);
   }
   p.revision++;
 }
@@ -388,8 +400,8 @@ function leave(p: StoredParty, id: string, now: number) {
 
 /** Lobby slots are reusable after a grace period. Never silently change the
  * electorate of a playing Cup, even when the last remaining voter is alone. */
-function releaseLobbySlots(p: StoredParty, id: string, now: number) {
-  if (p.phase !== "lobby") return;
+function releaseLobbySlots(p: StoredParty, id: string, now: number): boolean {
+  if (p.phase !== "lobby") return false;
   const stale = (key: string) =>
     key !== id && (p.seen[key] ?? -Infinity) <= now - 120_000;
   const previous = p.players.length;
@@ -406,6 +418,9 @@ function releaseLobbySlots(p: StoredParty, id: string, now: number) {
   }
   for (const key of Object.keys(p.seen))
     if (!isMember(p, key)) delete p.seen[key];
+  // A TV polling alone needs a valid roster. Only a new human joining can
+  // replace the last stale seats and take the host role in the same transaction.
+  return keep.length === 0;
 }
 
 const hostOnly = (p: StoredParty, id: string) => {
@@ -424,11 +439,11 @@ export function updateParty(
   draw: PartyDraw,
   now: number,
 ) {
-  releaseLobbySlots(p, id, now);
+  const abandoned = releaseLobbySlots(p, id, now);
   if (command.type === "join") {
     if (typeof command.display !== "boolean")
       throw new RoomError(400, "Invalid party role");
-    seat(p, id, command.name, command.display);
+    seat(p, id, command.name, command.display, abandoned);
   }
   if (!isMember(p, id)) throw new RoomError(403, "Join the party first");
   // Renew only periodically. A switch or result already wakes all parked requests.

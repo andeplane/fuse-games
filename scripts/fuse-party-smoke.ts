@@ -353,6 +353,23 @@ try {
     console.log(
       `Returned to the same lobby with ${playerCount} players and the two-game playlist`,
     );
+    // Lose persistent browser storage. The tab can still reclaim the same seat.
+    const key = `fuse.party.player.${code}`;
+    await guest.evaluate((key) => localStorage.removeItem(key), key);
+    await guest.reload();
+    await checkLobby(guest, code);
+    await guest
+      .locator(".party-lobby")
+      .getByRole("button", { name: /^Back$/i })
+      .click();
+    await guest.waitForURL(new URL("../?mute", base).href);
+    assert.ok(
+      await guest.evaluate(
+        (key) => !localStorage.getItem(key) && !sessionStorage.getItem(key),
+        key,
+      ),
+    );
+    console.log("Recovered the guest seat on reload and cleared it on leave");
   }
   assert.deepEqual(failures, []);
 } finally {

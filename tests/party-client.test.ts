@@ -17,9 +17,11 @@ function scenario() {
     errors: string[] = [],
     calls: PartyCommand[] = [];
   const replies: Array<(value: unknown) => void> = [];
+  const signals: AbortSignal[] = [];
   const transport: PartyTransport = {
     request(_code, _token, command, signal) {
       calls.push(command);
+      signals.push(signal);
       return new Promise((resolve, reject) => {
         replies.push((value) =>
           value instanceof Error ? reject(value) : resolve(value),
@@ -56,6 +58,7 @@ function scenario() {
     seen,
     errors,
     calls,
+    signals,
     replies,
     session,
     left: () => left,
@@ -113,6 +116,53 @@ test("an explicit leave cancels the outstanding sync, with no new poll", async (
   await leave;
   assert.equal(left(), true);
   assert.equal(calls.length, 3);
+});
+test("leaving stops all other requests and exits locally even if the reply fails", async () => {
+  for (const failure of [
+    new Error("Reply lost"),
+    new DOMException("Timed out", "TimeoutError"),
+    new PartyFailure("Already left", 403),
+    new PartyFailure("Expired", 404),
+    new PartyFailure("Unavailable", 503),
+  ]) {
+    const { calls, signals, replies, errors, session, left, retry } =
+      scenario();
+    const join = session.send({ type: "join", name: "Ada", display: false });
+    replies[0]!(lobby);
+    await join;
+    const ready = session.send({
+      type: "ready",
+      ready: true,
+      lobbyGeneration: lobby.lobbyGeneration,
+    });
+    const leave = session.send({ type: "leave" });
+    assert.equal(signals[1]!.aborted, true);
+    assert.equal(signals[2]!.aborted, true);
+    assert.equal(signals[3]!.aborted, false);
+    await ready;
+    await session.send({ type: "leave" });
+    replies[3]!(failure);
+    await leave;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(left(), true);
+    assert.deepEqual(errors, []);
+    assert.equal(retry(), undefined);
+    assert.deepEqual(
+      calls.map((call) => call.type),
+      ["join", "sync", "ready", "leave"],
+    );
+  }
+});
+test("navigation cancels a pending leave without redirecting again", async () => {
+  const { signals, replies, session, left } = scenario();
+  const join = session.send({ type: "join", name: "Ada", display: false });
+  replies[0]!(lobby);
+  await join;
+  const leave = session.send({ type: "leave" });
+  session.cancel();
+  assert.equal(signals[2]!.aborted, true);
+  await leave;
+  assert.equal(left(), false);
 });
 test("polling retries transient failures only up to the recovery limit", async () => {
   const { calls, replies, errors, session } = scenario();

@@ -413,6 +413,61 @@ test("a lost lobby seat and TV have a grace period and never permanently block t
   await send(third, join("", true));
 });
 
+test("a TV can hold an abandoned full lobby for a returning host or a new player", async () => {
+  for (const returning of [true, false]) {
+    const { send, advance, checkStored, b } = await setup();
+    const newcomer = "1".repeat(64);
+    for (const token of [guest, third, "e".repeat(64), "f".repeat(64)])
+      await send(token, join(token[0]!));
+    await send(display, join("", true));
+    advance(119_999);
+    const tv = await send(display, sync);
+    assert.equal(tv.hostId, peerId(host));
+    assert.ok(tv.players.every((m) => !m.online));
+    await assert.rejects(send(newcomer, join("Fran")), { status: 409 });
+    advance(1);
+    await assert.rejects(send(display, join("TV")), { status: 409 });
+    await assert.rejects(send(newcomer, join("")), { status: 400 });
+    const next = await send(returning ? host : newcomer, join("Fran"), b);
+    assert.equal(next.hostId, next.selfId);
+    assert.equal(next.players.length, 1);
+    assert.equal(next.players[0]!.name, returning ? "Ada" : "Fran");
+    assert.ok(next.players[0]!.ready);
+    assert.ok(next.tvOnline);
+    const stored = (await checkStored())!;
+    assert.equal(stored.tvId, tv.selfId);
+    assert.deepEqual(
+      new Set(Object.keys(stored.seen)),
+      new Set([tv.selfId, next.selfId]),
+    );
+    if (!returning) {
+      const back = await send(host, join("Ada"));
+      assert.equal(back.hostId, next.selfId);
+      assert.ok(!back.players.find((p) => p.id === back.selfId)!.ready);
+    }
+  }
+});
+
+test("a TV cannot open an abandoned playing Cup to new players", async () => {
+  const { send, advance, checkStored, created } = await setup();
+  await send(display, join("", true));
+  const { lobbyGeneration } = await send(guest, join("Ben"));
+  const { revision } = await send(guest, {
+    type: "ready",
+    ready: true,
+    lobbyGeneration,
+  });
+  const started = await send(host, { type: "start", revision });
+  advance(120_000);
+  const tv = await send(display, sync);
+  assert.ok(tv.display);
+  await assert.rejects(send(third, join("Cia")), { status: 409 });
+  const stored = (await checkStored())!;
+  assert.equal(stored.hostId, created.hostId);
+  assert.equal(stored.active?.attempt, started.assignment!.attempt);
+  assert.equal(stored.players.length, 2);
+});
+
 test("the party HTTP route creates, resumes and provisions a real private game room", async () => {
   const now = () => 100_000;
   const service = createDevRoomService({

@@ -26,7 +26,10 @@ export function browserTransport(url: string, view: Window): PartyTransport {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ code, token, command }),
         credentials: "omit",
-        signal: AbortSignal.any([signal, AbortSignal.timeout(22000)]),
+        signal: AbortSignal.any([
+          signal,
+          AbortSignal.timeout(command.type === "leave" ? 2500 : 22000),
+        ]),
       });
       const body = await response.text();
       if (body.length > 32768)
@@ -79,10 +82,10 @@ export function connectParty(
   display: boolean,
 ) {
   const controller = new AbortController();
+  const departure = new AbortController();
   const { signal } = controller;
   let current: PartySnapshot | undefined;
   let code = room;
-  let leaving = false;
   let polling = false;
   let unsent: Extract<PartyCommand, { type: "report" }> | undefined;
   function notice(text: string, retry?: () => void) {
@@ -94,10 +97,13 @@ export function connectParty(
       );
     } else events.notice(text, retry);
   }
-  const cancel = () => controller.abort();
+  const cancel = () => {
+    controller.abort();
+    departure.abort();
+  };
   const request = async (command: PartyCommand) => {
     const response = await transport.request(code, token, command, signal);
-    if (signal.aborted || command.type === "leave" || leaving) return;
+    if (signal.aborted) return;
     if (
       !validPartySnapshot(response) ||
       (code && response.code !== code) ||
@@ -133,8 +139,10 @@ export function connectParty(
       try {
         const revision = current.revision;
         await request({ type: "sync", revision });
+        if (signal.aborted) break;
         // A busy gateway may send a snapshot immediately instead of parking.
         if (current.revision === revision) await transport.delay(1500, signal);
+        if (signal.aborted) break;
         if (failures) notice("");
         failures = 0;
       } catch (error) {
@@ -151,8 +159,19 @@ export function connectParty(
     polling = false;
   }
   async function send(command: PartyCommand) {
-    if (leaving || signal.aborted) return;
-    if (command.type === "leave") leaving = true;
+    if (signal.aborted) return;
+    if (command.type === "leave") {
+      // Stop presence updates before leaving, even if the leave reply is lost.
+      controller.abort();
+      events.notice("");
+      try {
+        await transport.request(code, token, command, departure.signal);
+      } catch {
+        // If the service missed the request, this seat will time out.
+      }
+      if (!departure.signal.aborted) events.left();
+      return;
+    }
     notice("");
     for (let retries = 0; !signal.aborted; retries++) {
       if (
@@ -163,14 +182,10 @@ export function connectParty(
       try {
         await request(command);
         if (signal.aborted) return;
-        if (command.type === "leave") {
-          cancel();
-          events.left();
-        } else if (!polling) void poll();
+        if (!polling) void poll();
         return;
       } catch (error) {
         if (signal.aborted) return;
-        leaving = false;
         if (command.type === "report" && retryable(error)) {
           if (retries < 3) {
             await transport.delay(600 * 2 ** retries, signal);
