@@ -1,7 +1,7 @@
 import { homeRedirect } from "./routes.js";
 
-// Preview with ?home until the full party handoff has been verified.
-const homeEnabled = false;
+// Roll back the front door independently of existing Party invitations.
+const homeEnabled = true;
 const base = import.meta.env.BASE_URL;
 const redirect = homeRedirect(
   base,

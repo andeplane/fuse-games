@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import {
   defaultPick,
   partyGame,
+  validPick,
   type PartyConfig,
   type PartySnapshot,
 } from "fuse-network-protocol";
@@ -10,32 +11,41 @@ import type { Page } from "playwright";
 import { launchSelected, newSmokePage } from "./lib/browser.js";
 import { smokeTimeout } from "./smoke-timeout.js";
 
-// ONLINE_URL=http://localhost:8787/ pnpm exec tsx scripts/fuse-party-smoke.ts [--tv] [--launch game-id]
+// ONLINE_URL=http://localhost:8787/ pnpm exec tsx scripts/fuse-party-smoke.ts [--players 2|3|4|5] [--tv] [--launch game-id]
 // Only playlist setup uses an API command. Players join, ready up, start and
 // advance through the UI. The games must play out and submit their own results.
 const {
-  values: { tv: shared, launch },
+  values: { tv: shared, launch, players },
 } = parseArgs({
   options: {
     tv: { type: "boolean", default: false },
     launch: { type: "string" },
+    players: { type: "string", default: "2" },
   },
 });
+assert.match(players, /^[2-5]$/, "--players must be 2, 3, 4 or 5");
+const playerCount = Number(players);
+const names = ["Ada", "Bo", "Cy", "Dee", "Eli"].slice(0, playerCount);
 const first = launch ?? "fuse-freight";
 assert.ok(
-  partyGame(first)?.counts.includes(2),
-  "Expected a two-player Cup game id",
+  partyGame(first)?.counts.includes(playerCount),
+  `Expected a Cup game id supporting ${playerCount} players`,
 );
 const second = first === "fuse-surge" ? "fuse-freight" : "fuse-surge";
 const config: PartyConfig = {
   shared,
   homePicks: false,
   trailingPicks: false,
-  picks: [first, second].map((gameId) => ({
-    ...defaultPick(gameId, 2),
-    rounds: 1,
-    preset: gameId === "fuse-freight" ? "short" : "standard",
-  })),
+  picks: [first, second].map((gameId) => {
+    const pick = defaultPick(gameId, playerCount);
+    const single = {
+      ...pick,
+      rounds: 1,
+      preset: gameId === "fuse-freight" ? "short" : pick.preset,
+    };
+    // Four-player doubles require a full three-match rotation even for launch checks.
+    return validPick(single, playerCount) ? single : pick;
+  }),
 };
 const base = new URL(
   "party/",
@@ -129,6 +139,25 @@ async function running(page: Page, gameId: string) {
   }
 }
 
+async function checkLobby(page: Page, code: string) {
+  await page
+    .locator(".party-lobby .party-lineup-heading h2", { hasText: /^2 games$/i })
+    .waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("room"), code);
+  for (const { gameId } of config.picks)
+    await page.locator(`.party-tile[data-game="${gameId}"]`).waitFor();
+  const roster = page.locator(
+    ".party-lobby .fui-slot-occupant .fui-roster-name",
+  );
+  await roster.nth(playerCount - 1).waitFor();
+  assert.deepEqual(
+    (await roster.allTextContents()).map((name) =>
+      name.replace(/ \(you\)$/, ""),
+    ),
+    names,
+  );
+}
+
 /** Observe what each client actually received from its own request. */
 async function settled(
   page: Page,
@@ -150,11 +179,16 @@ async function settled(
     { timeout: smokeTimeout(130_000) },
   );
   const { results, scores, players } = (await response.json()) as PartySnapshot;
+  assert.deepEqual(
+    players.map(({ name }) => name),
+    names,
+  );
   const table = page.getByRole("table", {
     name: phase === "finished" ? "Final Cup standings" : "Cup standings",
     exact: true,
   });
   await table.waitFor();
+  assert.equal(await table.locator("tbody tr").count(), playerCount);
   for (const { id, name } of players) {
     const row = table.locator("tbody tr", { hasText: name });
     assert.equal(
@@ -184,31 +218,46 @@ async function checkScores(pages: Page[], endpoint: string, games: string[]) {
   assert.ok(host);
   for (const other of others)
     assert.deepEqual(other, host, "Clients disagree on Cup results");
-  assert.equal(host.ids.length, 2);
+  assert.equal(new Set(host.ids).size, playerCount);
   assert.deepEqual(
     host.results.map(({ gameId, rounds }) => [gameId, rounds]),
     games.map((id) => [id, 1]),
   );
-  assert.deepEqual(host.scores.map((s) => s.id).sort(), [...host.ids].sort());
+  const ids = [...host.ids].sort();
+  assert.deepEqual(host.scores.map((s) => s.id).sort(), ids);
+  for (const { standings } of host.results)
+    assert.deepEqual(standings.map((s) => s.id).sort(), ids);
   for (const score of host.scores) {
     const expected: number = host.results.reduce((sum, { standings }) => {
       const row = standings.find((s) => s.id === score.id);
       assert.ok(row);
-      return sum + row.points;
+      const beaten = standings.filter((s) => s.place > row.place).length;
+      const tied = standings.filter(
+        (s) => s.place === row.place && s.id !== score.id,
+      ).length;
+      const points = 2 * beaten + tied;
+      assert.equal(
+        row.points,
+        points,
+        "A win over a rival earns two points and a tie earns one",
+      );
+      return sum + points;
     }, 0);
     assert.equal(score.points, expected, "Each one-round game must count once");
+    assert.equal(
+      score.place,
+      1 + host.scores.filter((s) => s.points > score.points).length,
+    );
   }
   assert.equal(
     host.scores.reduce((sum, row) => sum + row.points, 0),
-    2 * games.length,
+    playerCount * (playerCount - 1) * games.length,
   );
   console.log(`Confirmed ${games.join(" → ")} on ${pages.length} devices`);
 }
 
 try {
   const host = await open("host", shared);
-  const guest = await open("guest", true);
-  const pages = [host, guest];
   const [created] = await Promise.all([
     host.waitForResponse(
       (response) =>
@@ -216,12 +265,19 @@ try {
         response.request().method() === "POST" &&
         response.ok(),
     ),
-    enter(host, "Ada"),
+    enter(host, names[0]!),
   ]);
   const endpoint = created.url();
   const code = new URL(host.url()).searchParams.get("room");
   assert.ok(code && /^[A-Z0-9]{6}$/.test(code));
-  await enter(guest, "Bo", code);
+  const guests: Page[] = [];
+  for (const name of names.slice(1)) {
+    const player = await open(name, true);
+    await enter(player, name, code);
+    guests.push(player);
+  }
+  const guest = guests[0]!;
+  const pages = [host, ...guests];
   if (shared) {
     const tv = await open("TV");
     await tv.goto(new URL(`?room=${code}&display=1&mute`, base).href);
@@ -229,15 +285,9 @@ try {
     pages.push(tv);
   }
   await configure(host, endpoint, code);
-  for (const page of pages) {
-    await page
-      .locator(".party-lobby .party-lineup-heading h2", {
-        hasText: /^2 games$/i,
-      })
-      .waitFor();
-    await page.locator(`.party-tile[data-game="${first}"]`).waitFor();
-  }
-  await guest.getByRole("button", { name: /^Ready$/i }).click();
+  await Promise.all(pages.map((page) => checkLobby(page, code)));
+  for (const player of guests)
+    await player.getByRole("button", { name: /^Ready$/i }).click();
   await host.getByRole("button", { name: /^Start Cup$/i }).click();
   await Promise.all([
     ...pages.map((page) => running(page, first)),
@@ -254,20 +304,11 @@ try {
       usePad(guest, second, ".fs-jump"),
     ]);
     await host.locator("[data-party-rematch]").click();
-    for (const page of pages) {
-      await page.locator(".party-lobby").waitFor();
-      assert.equal(new URL(page.url()).searchParams.get("room"), code);
-      await page
-        .locator(".party-lobby .party-lineup-heading h2", {
-          hasText: /^2 games$/i,
-        })
-        .waitFor();
-      await page.locator(".fui-roster", { hasText: "Ada" }).waitFor();
-      await page.locator(".fui-roster", { hasText: "Bo" }).waitFor();
-    }
-    await guest.getByRole("button", { name: /^Ready$/i }).waitFor();
+    await Promise.all(pages.map((page) => checkLobby(page, code)));
+    for (const player of guests)
+      await player.getByRole("button", { name: /^Ready$/i }).waitFor();
     console.log(
-      "Returned to the same lobby with both players and the two-game playlist",
+      `Returned to the same lobby with ${playerCount} players and the two-game playlist`,
     );
   }
   assert.deepEqual(failures, []);

@@ -20,7 +20,10 @@ import "./results.css";
 
 const app = document.getElementById("app")!;
 const { search } = location;
-const base = new URL("../", location.href).href;
+const base = new URL(
+  location.pathname.endsWith("/party") ? "./" : "../",
+  location.href,
+).href;
 const query = new URLSearchParams(search);
 const muted = query.has("mute");
 const display = query.get("display") === "1";

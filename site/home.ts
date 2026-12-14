@@ -54,7 +54,8 @@ export function createHome(options: HomeOptions) {
       ],
       rules: [
         "Play on your own screens or use phones as controllers with a shared TV.",
-        "You keep your seat when the game changes. Each game counts equally toward the Cup.",
+        "Keep your seat across games. Reach the round target or finish the round in progress when time runs out.",
+        "Beat a rival for 2 points or tie for 1. Round points decide each game. Game placements award Cup points the same way.",
       ],
     },
   });

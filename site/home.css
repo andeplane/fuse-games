@@ -46,7 +46,7 @@
   pointer-events: auto;
 }
 
-.home-stage .fui-main-menu-title {
+.home-stage .fui-main-menu .fui-main-menu-title {
   width: max-content;
   margin: 0 auto 22px;
   font-size: clamp(1.7rem, 3.65vw, 3.375rem);
@@ -66,13 +66,13 @@
 }
 
 @media (forced-colors: active) {
-  .home-stage .fui-main-menu-title {
+  .home-stage .fui-main-menu .fui-main-menu-title {
     color: CanvasText;
     filter: none;
   }
 }
 
-.home-stage .fui-main-menu-description {
+.home-stage .fui-main-menu .fui-main-menu-description {
   max-width: 33ch;
   text-wrap: balance;
   margin-bottom: 24px;
@@ -192,7 +192,7 @@
   .home-stage .fui-main-menu-nav {
     max-width: 340px;
   }
-  .home-stage .fui-main-menu-title {
+  .home-stage .fui-main-menu .fui-main-menu-title {
     font-size: clamp(1.5rem, 8vw, 3rem);
   }
   .home-stage .fui-main-menu {
@@ -225,7 +225,7 @@
   .home-stage .fui-main-menu {
     min-height: 380px;
   }
-  .home-stage .fui-main-menu-description {
+  .home-stage .fui-main-menu .fui-main-menu-description {
     margin-bottom: 16px;
   }
 }
@@ -244,18 +244,18 @@
   .home-stage .fui-main-menu-home {
     position: static;
   }
-  .home-stage .fui-main-menu-title,
-  .home-stage .fui-main-menu-description {
+  .home-stage .fui-main-menu .fui-main-menu-title,
+  .home-stage .fui-main-menu .fui-main-menu-description {
     position: absolute;
     right: 104%;
     width: 94%;
     margin: 0;
   }
-  .home-stage .fui-main-menu-title {
+  .home-stage .fui-main-menu .fui-main-menu-title {
     font-size: 3.7vw;
     top: 72px;
   }
-  .home-stage .fui-main-menu-description {
+  .home-stage .fui-main-menu .fui-main-menu-description {
     top: calc(88px + 5vw);
   }
   .home-stage .fui-main-menu-nav {
