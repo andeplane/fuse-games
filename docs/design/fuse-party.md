@@ -42,5 +42,7 @@ the other games. Ready the guest, start, check both scores, advance, then
 rematch with the same invite. Try again with Shared TV on a third screen.
 
 Use `ONLINE_URL=http://localhost:8787/ pnpm exec tsx scripts/fuse-party-smoke.ts`
-with the actual dev port for a two-client check. Append `--tv` for the display
-and controllers, or `--launch killer-fuse` to check an individual game start.
+with the actual dev port for a two-client check. It plays one Freight round
+and two Surge rounds, checks that each game counts once, then rematches,
+reloads a guest and leaves. Append `--tv --players 4` for a display and four
+controllers, or `--launch killer-fuse` to check an individual game start.

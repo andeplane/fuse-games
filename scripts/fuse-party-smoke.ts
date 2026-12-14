@@ -38,13 +38,14 @@ const config: PartyConfig = {
   trailingPicks: false,
   picks: [first, second].map((gameId) => {
     const pick = defaultPick(gameId, playerCount);
-    const single = {
+    const short = {
       ...pick,
-      rounds: 1,
+      // Different game lengths must still award one placement apiece.
+      rounds: !launch && gameId === "fuse-surge" ? 2 : 1,
       preset: gameId === "fuse-freight" ? "short" : pick.preset,
     };
     // Four-player doubles require a full three-match rotation even for launch checks.
-    return validPick(single, playerCount) ? single : pick;
+    return validPick(short, playerCount) ? short : pick;
   }),
 };
 const base = new URL(
@@ -264,12 +265,26 @@ async function checkScores(pages: Page[], endpoint: string, games: string[]) {
   assert.equal(new Set(host.ids).size, playerCount);
   assert.deepEqual(
     host.results.map(({ gameId, rounds }) => [gameId, rounds]),
-    games.map((id) => [id, 1]),
+    games.map((id) => [
+      id,
+      config.picks.find((pick) => pick.gameId === id)!.rounds,
+    ]),
   );
   const ids = [...host.ids].sort();
   assert.deepEqual(host.scores.map((s) => s.id).sort(), ids);
-  for (const { standings } of host.results)
+  for (const { standings, rounds } of host.results) {
     assert.deepEqual(standings.map((s) => s.id).sort(), ids);
+    assert.equal(
+      standings.reduce((sum, row) => sum + row.points, 0),
+      playerCount * (playerCount - 1) * rounds,
+      "Every round counts towards the game standings",
+    );
+    for (const row of standings)
+      assert.equal(
+        row.place,
+        1 + standings.filter((s) => s.points > row.points).length,
+      );
+  }
   for (const score of host.scores) {
     const expected: number = host.results.reduce((sum, { standings }) => {
       const row = standings.find((s) => s.id === score.id);
@@ -279,14 +294,9 @@ async function checkScores(pages: Page[], endpoint: string, games: string[]) {
         (s) => s.place === row.place && s.id !== score.id,
       ).length;
       const points = 2 * beaten + tied;
-      assert.equal(
-        row.points,
-        points,
-        "A win over a rival earns two points and a tie earns one",
-      );
       return sum + points;
     }, 0);
-    assert.equal(score.points, expected, "Each one-round game must count once");
+    assert.equal(score.points, expected, "Each game must count once");
     assert.equal(
       score.place,
       1 + host.scores.filter((s) => s.points > score.points).length,
