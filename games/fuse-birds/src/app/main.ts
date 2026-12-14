@@ -26,6 +26,7 @@ import {
 } from "fuse-netcode";
 import {
   button,
+  createHowToPlay,
   createInviteCard,
   createNameEntry,
   createMainMenu,
@@ -88,20 +89,22 @@ import { birdsPlayFrame } from "./play-metrics.js";
 import { canPlayTurn } from "./turn-controls.js";
 import { matchResult, resultBar, resultReport } from "./result-report.js";
 
-const BIRDS_HELP =
-  "Drag your bird backwards to aim, then release to fire. Drag elsewhere to pan. Pinch or scroll to zoom. Keyboard: I/K and J/L aim, Enter fires, Escape cancels. Be the last bird standing.";
-/** What the shared game menu's Controls lists: the same gestures and keys as BIRDS_HELP. */
+/** The landing guide, room settings and game menu use the same gestures and keys. */
 const BIRDS_GUIDE = {
   goal: "Be the last bird standing.",
   controls: [
-    { keys: "Drag your bird back", action: "Aim; release to fire" },
-    { keys: "I / K · J / L", action: "Aim with the keyboard" },
+    { keys: "Drag your bird back", action: "Aim, then release to fire" },
+    {
+      keys: "I / K · J / L",
+      action: "Aim up or down, left or right. Hold Shift for bigger steps",
+    },
     { keys: "Enter", action: "Fire" },
     { keys: "Escape", action: "Cancel the aim" },
-    { keys: "Drag elsewhere · scroll", action: "Pan and zoom the map" },
+    { keys: "Drag elsewhere", action: "Pan the map" },
+    { keys: "Scroll · + / −", action: "Zoom" },
   ],
   touchControls: [
-    { keys: "Drag your bird back", action: "Aim; release to fire" },
+    { keys: "Drag your bird back", action: "Aim, then release to fire" },
     { keys: "Drag elsewhere", action: "Pan the map" },
     { keys: "Pinch", action: "Zoom" },
   ],
@@ -264,7 +267,7 @@ function landing(): void {
       if (message.textContent?.includes("Try again"))
         throw new Error(message.textContent);
     },
-    howToPlay: [el("p", BIRDS_HELP)],
+    howToPlay: BIRDS_GUIDE,
   });
   page.append(header, mainMenu.element);
   app.replaceChildren(page);
@@ -503,7 +506,7 @@ function room(
         "noopener",
       ),
   });
-  const howToPlay = el("p", BIRDS_HELP);
+  const howToPlay = createHowToPlay(BIRDS_GUIDE);
   /** This device's own seat in the lobby, as the last frame had it. */
   let ownSeat: { name: string; slot: number } | undefined;
   const addAI = button("Add AI");
@@ -544,7 +547,7 @@ function room(
     actionsInHeader: true,
     extras: solo ? [] : [sharedTv.element],
     status,
-    heading: solo ? "Your room" : "Room",
+    heading: solo ? "Solo battle" : "Room",
   });
   page.classList.toggle("birds-tv", display);
   const gestures = createGestures({ x: 768, y: 384, zoom: 1 });

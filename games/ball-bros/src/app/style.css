@@ -39,6 +39,10 @@ button:disabled {
   padding: calc(max(12px, env(safe-area-inset-top)) + 60px) 48px 32px;
   margin: auto;
 }
+/* Shared room pages already reserve the top bar's space. */
+#app:has(.fui-room-layout:not([hidden])) {
+  padding-top: 0;
+}
 .back {
   color: #a1b6c9;
   text-decoration: none;

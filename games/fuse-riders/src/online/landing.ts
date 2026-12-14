@@ -8,6 +8,7 @@ import {
   button,
   createAppPortal,
   createDialog,
+  createHowToPlay,
   createJoinByCode,
   createMainMenu,
   createRadioGroup,
@@ -25,6 +26,7 @@ import {
 } from "../engine/room-settings.js";
 import { GAME_ID } from "../shared/game-id.js";
 import { createRiderOptions } from "./player-options.js";
+import { RIDER_GUIDE } from "./round-controls.js";
 import { startAnalytics, track } from "./analytics.js";
 import { FUSE_DIALOG_CLASSES } from "./dialogs/shell.js";
 import { node } from "./dom.js";
@@ -125,9 +127,7 @@ export function showLanding(host: LandingHost): void {
   form.append(node("p", "OR BRING YOUR FRIENDS", "landing-section-label"));
   const hint = node("p", "", "landing-hint");
   hint.append(
-    "Phones are your controllers. A TV can be your arena.",
-    node("br"),
-    "On the same Wi-Fi? Even better.",
+    "For phone controllers, choose Play → Hosting options → Shared TV before hosting a room.",
   );
   const content = node("section", "", "landing-content");
   content.append(eyebrow, headline, intro, soloLink, localLink, form, hint);
@@ -341,7 +341,7 @@ export function showLanding(host: LandingHost): void {
       await create.onclick?.call(create, new PointerEvent("click"));
       if (error.textContent) throw new Error(error.textContent);
     },
-    howToPlay: [hint, guide],
+    howToPlay: [createHowToPlay(RIDER_GUIDE), hint, guide],
     onSettings: openRoomSettings,
   });
   content.replaceWith(mainMenu.element);
@@ -349,12 +349,6 @@ export function showLanding(host: LandingHost): void {
   footerBar.remove();
   arena.remove();
   topEnd.querySelector(".landing-tag")?.remove();
-  mainMenu.help.prepend(
-    node(
-      "p",
-      "A / D or arrow keys steer. Hold Space to charge a bomb, then release to fire. Avoid trails and blasts. The last rider standing wins the round.",
-    ),
-  );
   app.append(friendsPanel.banner);
   window.addEventListener("pagehide", accountPanel.dispose, { once: true });
 }

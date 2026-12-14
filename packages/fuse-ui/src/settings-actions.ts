@@ -1,13 +1,17 @@
 import { button, el } from "./dom.js";
 
-export type SettingsScope = "room" | "player";
+export type SettingsScope = "room" | "match" | "player";
 export const settingsLabel = (scope: SettingsScope): string =>
-  scope === "room" ? "Room settings" : "Player options";
+  scope === "room"
+    ? "Room settings"
+    : scope === "match"
+      ? "Match settings"
+      : "Player options";
 
 /** Shared, decorative line icons; the visible text always names the scope. */
 export function settingsActionMarkup(scope: SettingsScope): string {
   const paths =
-    scope === "room"
+    scope !== "player"
       ? '<path d="M4 7h16M4 17h16M8 4v6M16 14v6"/>'
       : '<circle cx="12" cy="8" r="4"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/>';
   return `<svg class="fui-settings-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true">${paths}</svg><span>${settingsLabel(scope)}</span>`;

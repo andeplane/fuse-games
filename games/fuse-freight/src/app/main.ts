@@ -37,6 +37,7 @@ import {
   button,
   createAppPortal,
   createGameMenu,
+  createHowToPlay,
   createInviteCard,
   createLandingCard,
   createNameEntry,
@@ -107,7 +108,7 @@ const controllerGuide = {
     { keys: "D / →", action: "Hold to steer right" },
     {
       keys: "RELEASE BOTH",
-      action: "Drive straight; your train moves automatically",
+      action: "Your train drives straight on its own",
     },
   ],
   touchControls: [
@@ -117,7 +118,7 @@ const controllerGuide = {
     },
     {
       keys: "RELEASE BOTH",
-      action: "Drive straight; your train moves automatically",
+      action: "Your train drives straight on its own",
     },
   ],
   goal: "Collect loose wagons, steal rivals' tails, and drive into a DELIVER dock to bank them. Deliver the most before the whistle.",
@@ -273,7 +274,6 @@ const RULE_TEXT: Record<Rule, [string, string]> = {
 /** The illustrated rules: four animated panels and the one line that decides the round. */
 function howToPlay(): HTMLElement {
   const section = el("section", "", "ff-howto");
-  section.append(el("h2", "HOW TO PLAY", "ff-howto-title"));
   const grid = el("div", "", "ff-howto-grid");
   RULES.forEach((rule, index) => {
     const card = el("article", "", "ff-rule");
@@ -322,6 +322,7 @@ function landing(): void {
     background: async (host) =>
       (await import("./attract.js")).createAttract(host),
     title: "FUSE FREIGHT",
+    howToPlay: [createHowToPlay(controllerGuide), howToPlay()],
     tagline:
       "Little trains, big plans. Collect loose carts, cut your rivals' tails and deliver before the whistle.",
     soloText: "PLAY SOLO VS BOTS",
@@ -344,7 +345,6 @@ function landing(): void {
       location.href = withFlags(endpoints.appUrl(`?room=${code}`));
     },
   });
-  card.menu.help.append(keyHelp());
   const back = el("a", "All games", "ff-back");
   back.href = import.meta.env.BASE_URL + (muted ? "?mute" : "");
   const front = el("div", "", "ff-splash-front");
@@ -353,7 +353,6 @@ function landing(): void {
   const menu = createGameMenu(controllerGuide);
   menu.update({ canLobby: false, touch: coarse() });
   app.replaceChildren(header([back, menu.element]), splash);
-  card.menu.help.append(howToPlay());
 }
 
 /** A button that holds `bits` while a pointer is down on it. */
@@ -638,6 +637,7 @@ function room(solo: boolean): void {
   lobbySide.append(depotRules);
   lobby.append(lobbyMain, lobbySide);
   const lobbyRules = howToPlay();
+  lobbyRules.prepend(el("h2", "HOW TO PLAY", "ff-howto-title"));
   lobbyRules.classList.add("ff-howto-lobby");
   lobbyRules.hidden = true;
 

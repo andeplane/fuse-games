@@ -522,7 +522,7 @@ canvas:focus-visible {
 }
 /*
  * A phone's live battle (fuse-ui play-screen): the sky is the whole screen, the scoreboard and the turn float over
- * its top beside the menu button, the weapons and PASS over its foot and the camera buttons above them.
+ * its top beside the menu button. Keep the actions and camera at the bottom, clear of the aiming area.
  */
 html[data-fui-play] .birds-board {
   display: block;
@@ -593,19 +593,45 @@ html[data-fui-play] .birds-board .birds-weapon {
   background: #060e20bf;
 }
 html[data-fui-play] .birds-board .birds-turn-actions button {
-  min-height: 40px;
+  min-height: 44px;
 }
 html[data-fui-play] .birds-board .birds-hint {
   display: none;
 }
+/* Shot feedback must never move the buttons under a player's fingers. */
+html[data-fui-play] .birds-board .birds-controls > .birds-notice {
+  position: absolute;
+  bottom: calc(100% + 50px);
+  color: #e7f9ff;
+  text-shadow: 0 1px 3px #030b1d;
+  pointer-events: none;
+}
 html[data-fui-play] .birds-board > .birds-camera {
   right: max(8px, var(--fui-play-right));
-  bottom: calc(max(6px, var(--fui-play-bottom)) + 56px);
-  gap: 4px;
+  bottom: calc(max(6px, var(--fui-play-bottom)) + 50px);
+  gap: 6px;
 }
 html[data-fui-play] .birds-board > .birds-camera button {
-  min-height: 32px;
-  padding: 6px 9px;
-  font-size: 8px;
-  background: #07172bb3;
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 9px;
+  font: 700 12px / 1 var(--fui-font-body);
+  background: #07172bd9;
+}
+html[data-fui-play] .birds-board > .birds-camera button[aria-label] {
+  font-size: 20px;
+}
+@container fui-play (min-width: 760px) {
+  html[data-fui-play] .birds-board > .birds-controls {
+    justify-content: flex-start;
+  }
+  html[data-fui-play] .birds-board > .birds-camera {
+    bottom: max(6px, var(--fui-play-bottom));
+  }
+  html[data-fui-play] .birds-board .birds-controls > .birds-notice {
+    bottom: 100%;
+    left: 0;
+    right: 0;
+    text-align: center;
+  }
 }

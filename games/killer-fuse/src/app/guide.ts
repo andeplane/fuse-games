@@ -20,8 +20,7 @@ export const HOVER_TAPS = HOVER_HZ;
 /** Holes in each hive (every map has the same comb). */
 export const HIVE_HOLES = MAPS[1].holes[0].length;
 
-export const GOAL =
-  "Two teams of three: a Queen and two Workers each. Win a game one of three ways. Bots play every empty seat.";
+export const GOAL = `Kill the rival Queen ${QUEEN_EGGS} times, fill your hive with berries or ride the snail home. Each team starts with a Queen and two Workers. Bots fill empty seats.`;
 export const WINS: readonly { name: string; how: string }[] = [
   { name: "MILITARY", how: `Kill the enemy Queen ${QUEEN_EGGS} times.` },
   {
@@ -117,7 +116,7 @@ export const RULES: readonly GuideSection[] = [
   {
     title: "FLYING",
     lines: [
-      `Queens and Warriors flap once per tap: tap repeatedly to fly. About ${HOVER_TAPS} taps a second hold your height; tap faster to climb, slower to sink. Holding the button does nothing more.`,
+      `Queens and Warriors flap once per tap by default. About ${HOVER_TAPS} taps a second hold your height. Tap faster to climb, slower to sink.`,
       "As the Queen, hold down in the air to dive straight down; release to stop. She can attack-dash out of a dive.",
       "The screen wraps: leave on one side, come back on the other.",
     ],
@@ -187,7 +186,7 @@ export const DEVICE_CONTROLS: Record<Device, readonly ControlHint[]> = {
 /** The "Hold to flap" option, in words. */
 export const HOLD_TO_FLAP = {
   label: "Hold to flap",
-  how: "Off: one flap per tap. On: holding the button flaps 7.5 times a second. The switch is beside HOW TO PLAY on the start page and in the lobby.",
+  how: "Open Game menu → Player options → Hold to flap. By default, each tap gives one flap. With this on, holding the button flaps 7.5 times a second.",
 } as const;
 /** Keyboard and gamepad side by side: the controls every player sees as play starts (unless on touch). */
 export const PLAY_CONTROLS: readonly ControlHint[] = [

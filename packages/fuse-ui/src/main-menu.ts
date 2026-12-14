@@ -55,6 +55,7 @@ export function createMainMenu(options: MainMenuOptions) {
   const doc = options.document ?? options.play.ownerDocument;
   const element = el("section", "", "fui-main-menu", doc);
   const home = el("div", "", "fui-main-menu-home", doc);
+  const actions = el("div", "", "fui-main-menu-actions", doc);
   const title = el("h1", options.title, "fui-main-menu-title", doc);
   const description = el(
     "p",
@@ -65,7 +66,7 @@ export function createMainMenu(options: MainMenuOptions) {
   const navigation = el("nav", "", "fui-main-menu-nav", doc);
   navigation.setAttribute("aria-label", `${options.title} main menu`);
   const resume = options.continuePlay;
-  const play = button("Play", resume ? "" : "fui-menu-primary", doc);
+  const play = button("Play", "fui-menu-primary", doc);
   const how = button("How to play", "", doc);
   const about = button("About", "", doc);
   const scope = options.settingsScope ?? "room";
@@ -190,7 +191,7 @@ export function createMainMenu(options: MainMenuOptions) {
     document: doc,
   });
   // The arrows walk whichever column is showing: the front door's or Play's.
-  const releaseKeys = menuKeys(home, {
+  const releaseKeys = menuKeys(actions, {
     items: () => [
       ...navigation.querySelectorAll<HTMLElement>(":scope > button"),
       ...choices.querySelectorAll<HTMLElement>(":scope > button"),
@@ -294,12 +295,13 @@ export function createMainMenu(options: MainMenuOptions) {
     settingsButton.hidden = !settings.childNodes.length;
   };
   if (options.settings?.length) addSettings(...options.settings);
+  navigation.append(play);
   if (resume) {
-    const continueButton = button(resume.label, "fui-menu-primary", doc);
+    const continueButton = button(resume.label, "", doc);
     continueButton.onclick = () => resume.run();
     navigation.append(continueButton);
   }
-  navigation.append(play, how, about, settingsButton);
+  navigation.append(how, about, settingsButton);
   /** A screen of the game's own on the front door, after Play: `label` is its button, `open` goes there. */
   const addEntry = (label: string, open: () => void) => {
     const entry = button(label, "", doc);
@@ -308,8 +310,9 @@ export function createMainMenu(options: MainMenuOptions) {
     return entry;
   };
   markPrimary();
-  home.append(title, description, navigation, choices, hosting, error);
-  element.append(head.element, home, dialog.dialog, parking);
+  home.append(title, description);
+  actions.append(navigation, choices, hosting, error);
+  element.append(head.element, home, actions, dialog.dialog, parking);
   let backgroundActive = false,
     stopBackground = () => {};
   const startBackground = () => {

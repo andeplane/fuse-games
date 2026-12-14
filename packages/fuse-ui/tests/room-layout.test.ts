@@ -640,7 +640,7 @@ test("a compact room whose seats are roles is marked to show every open seat, an
   assert.equal(build(false).classList.contains("fui-room-every-seat"), false);
 });
 
-test("a compact room is one column: no invitation, the heading beside Back, and the same header actions", () => {
+test("fixed-rule solo puts Start beside Back and omits the multiplayer settings prompt", () => {
   const { document } = page(),
     root = document.createElement("section"),
     start = document.createElement("button");
@@ -665,9 +665,40 @@ test("a compact room is one column: no invitation, the heading beside Back, and 
   );
   assert.deepEqual(
     [...head.querySelectorAll("button")].map((button) => button.textContent),
-    ["Room settings", "Start"],
+    ["Start"],
   );
   assert.equal(head.querySelector(".fui-back")!.textContent, "Back");
+});
+
+test("single-player setup keeps match options and seat moves without room terminology", () => {
+  const { document } = page();
+  const root = document.createElement("main");
+  document.body.append(root);
+  const moves: number[] = [];
+  const rules = document.createElement("select");
+  const layout = createRoomLayout({
+    element: root,
+    roster: createRoster({ document }),
+    compact: true,
+    heading: "Solo race",
+    layout: "configuration",
+    capacity: 3,
+    settings: [rules],
+    ownSlot: () => 0,
+    onMove: (slot) => moves.push(slot),
+  });
+  layout.update(1);
+  const options = root.querySelector<HTMLButtonElement>(".fui-room-configure")!;
+  assert.equal(options.textContent, "Match settings");
+  assert.equal(options.getAttribute("aria-label"), options.textContent);
+  assert.equal(root.querySelector(".fui-invite"), null);
+  const move = root.querySelector<HTMLButtonElement>(
+    '[data-slot="1"] .fui-slot-join',
+  )!;
+  assert.equal(move.textContent, "Move here");
+  move.click();
+  assert.deepEqual(moves, [1]);
+  layout.dispose();
 });
 
 test("a seated viewer is offered every open seat as a move, and a viewer without a seat is offered a join", () => {

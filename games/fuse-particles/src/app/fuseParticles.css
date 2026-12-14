@@ -75,7 +75,6 @@ body:has(.fuseParticles-room[data-phase="running"]) .fui-top-bar-context {
   inset: calc(56px + env(safe-area-inset-top)) 8px auto;
   text-align: center;
 }
-.fp-map-tools,
 .fp-command-sites {
   display: flex;
   flex-wrap: wrap;
@@ -83,12 +82,65 @@ body:has(.fuseParticles-room[data-phase="running"]) .fui-top-bar-context {
   gap: 0.45rem;
 }
 .fp-map-tools {
-  margin-block-end: 0.6rem;
+  container-type: inline-size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--fui-space-3);
 }
 .fp-map-label {
   display: flex;
+  min-width: 0;
   align-items: center;
-  gap: 0.5rem;
+  gap: var(--fui-space-3);
+  font: 700 1.125rem/1.3 var(--fui-font-sans);
+}
+/* New map identifies the row visually. Keep the select's label for assistive technology. */
+@container (max-width: 280px) {
+  .fp-map-label > span {
+    position: absolute;
+    clip-path: inset(50%);
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+  }
+}
+.fui-room-layout .fp-map-tools .fp-map-choice {
+  flex: 1;
+  min-width: 0;
+  height: var(--fui-control-height);
+  padding-block: 0;
+  font: var(--fui-control-font);
+}
+.fui-room-layout .fp-map-tools button.fui-button {
+  height: var(--fui-control-height);
+  padding-block: 0;
+  letter-spacing: var(--fui-control-tracking);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.fuseParticles-room
+  .fui-room-solo
+  > .fui-room-status:has(.fuseParticles-room-status[data-tone="info"]) {
+  display: none;
+}
+.fuseParticles-room .fui-room-configuration-content {
+  gap: var(--fui-space-3);
+}
+.fuseParticles-room .fui-room-configuration-content .fp-arena__field {
+  border-radius: var(--fui-control-radius);
+}
+@media (max-width: 740px) {
+  .fp-map-tools,
+  .fp-map-label {
+    gap: var(--fui-space-2);
+  }
+  .fui-room-layout .fp-map-tools > button.fui-button {
+    padding-inline: var(--fui-space-2);
+  }
+  .fui-room-layout .fp-map-tools .fp-map-choice {
+    padding-inline: var(--fui-space-2);
+  }
 }
 .fp-commands {
   position: absolute;

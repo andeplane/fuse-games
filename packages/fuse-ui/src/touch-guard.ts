@@ -86,28 +86,33 @@ export function installTouchGuard(
     },
     { capture: true },
   );
-  // Full screen on the first tap: a click is what every browser counts as the player's own gesture (a touch that
-  // ended a scroll is not). A refusal asks again on the next one.
-  let asking = false;
+  // A full-page transition into play can end the menu's fullscreen session. Start again only
+  // on a gesture in the new document. After success, respect an exit for the rest of this page.
+  let requested = device.fullscreen();
+  const enter = () => {
+    if (requested || !device.touch() || !device.phone() || device.embedded())
+      return;
+    requested = true;
+    if (!device.fullscreen())
+      device.enterFullscreen().catch(() => {
+        requested = false;
+      });
+  };
+  // A drag or held control can consume the click. A finger release on the live stage
+  // supplies activation even then. Don't intercept input or count a cancelled gesture.
   doc.addEventListener(
-    "click",
-    () => {
+    "pointerup",
+    (event) => {
       if (
-        asking ||
-        !device.touch() ||
-        !device.phone() ||
-        device.embedded() ||
-        device.fullscreen()
+        !requested &&
+        event.isPrimary &&
+        event.pointerType === "touch" &&
+        closest(event.target, ".fui-play-stage") &&
+        !editable(event.target)
       )
-        return;
-      asking = true;
-      device.enterFullscreen().then(
-        () => undefined,
-        () => {
-          asking = false;
-        },
-      );
+        enter();
     },
     { capture: true, passive: true },
   );
+  doc.addEventListener("click", enter, { capture: true, passive: true });
 }

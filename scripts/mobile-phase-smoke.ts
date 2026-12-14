@@ -134,7 +134,7 @@ for (const { name, kind } of BOTH_ENGINES) {
       `${label}: one menu button`,
     );
     // The solo room is full, so its slots offer no Add AI; the shared room layout keeps the rest in reach.
-    for (const name of ["START RACE", "Room settings"])
+    for (const name of ["START RACE", "Match settings"])
       await onScreen(name, label);
   };
   try {

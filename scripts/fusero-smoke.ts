@@ -381,7 +381,7 @@ try {
   await configurationRoom(host, true);
   const ownSlot = (await sample(host)).seats.find((seat) => !seat.bot)!.slot;
   await host
-    .getByRole("button", { name: "Sit here", exact: true })
+    .getByRole("button", { name: "Move here", exact: true })
     .first()
     .click();
   await host.waitForFunction(
@@ -389,7 +389,7 @@ try {
   );
   await host
     .locator(`.fui-room-open-slot[data-slot="${ownSlot}"]`)
-    .getByRole("button", { name: "Sit here", exact: true })
+    .getByRole("button", { name: "Move here", exact: true })
     .click();
   await host.waitForFunction(
     `window.fusero.state().seats.some(s=>!s.bot&&!s.watcher&&s.slot===${ownSlot})`,
@@ -411,7 +411,7 @@ try {
   );
   assert.equal((await sample(host)).stage, "lobby", "solo waits for START");
   await host
-    .getByRole("button", { name: "Room settings", exact: true })
+    .getByRole("button", { name: "Match settings", exact: true })
     .click();
   await host
     .getByRole("combobox", { name: "Weapons", exact: true })

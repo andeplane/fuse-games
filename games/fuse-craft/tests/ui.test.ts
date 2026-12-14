@@ -234,6 +234,11 @@ test("Craft shows touch controls for a touch input surface", async () => {
   const hint = f.root.querySelector(".fui-round-controls")!;
   assert.match(hint.textContent!, /Pinch/);
   assert.doesNotMatch(hint.textContent!, /Arrow keys/);
+  f.click("help");
+  const guide = f.root.querySelector('[role="dialog"] .fui-how-to-play')!;
+  assert.equal(guide.querySelector("h3")?.textContent, "Touch controls");
+  assert.match(guide.querySelector("dd")!.textContent!, /Build → Neuron/);
+  assert.match(guide.textContent!, /Pinch/);
   f.app.dispose();
 });
 
@@ -966,6 +971,11 @@ test("How to play explains the rules and strategies from the menu and during a m
   f.click("help");
   const dialog = f.root.querySelector('[role="dialog"]')!;
   assert.match(dialog.textContent!, /Take over the cortex/);
+  assert.equal(
+    dialog.querySelector(".fui-how-to-play h3")?.textContent,
+    "Controls",
+  );
+  assert.match(dialog.textContent!, /W opens Build/);
   assert.match(dialog.textContent!, /Dominance\. Hold 40% of the map/);
   assert.ok(f.root.querySelector(".game-layout")!.hasAttribute("inert"));
   f.root.querySelector<HTMLElement>('[data-section="strategies"]')!.click();

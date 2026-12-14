@@ -869,14 +869,6 @@ body.fui-app {
   .ff-kit {
     flex: 1 1 100%;
   }
-  .ff-items {
-    justify-content: space-between;
-  }
-  /* The six slots and SHOP share the row, so it never runs off a 390 px screen. */
-  .ff-items > .ff-spell-bay {
-    flex: 1 1 0;
-    min-width: 0;
-  }
   #app .ff-item {
     width: 100%;
   }
@@ -1080,11 +1072,12 @@ body.fui-app {
     display: block;
     order: -1;
     flex: 1 1 100%;
-    min-height: 32px;
+    min-height: 44px;
     padding: 6px;
-    border: 0;
-    background: none;
-    color: var(--ff-muted);
+    border: 1px solid #596574;
+    border-radius: 5px;
+    background: var(--ff-plate);
+    color: #eef1f4;
     font: 700 0.7rem var(--ff-display);
     letter-spacing: 0.1em;
   }
@@ -1108,8 +1101,16 @@ body.fui-app {
     width: 52px;
     height: 52px;
   }
-  #app.ff-in-match .ff-item {
-    height: 34px;
+  #app.ff-in-match :is(.ff-item, .ff-shop-open, .ff-switch) {
+    min-height: 44px;
+  }
+  #app.ff-in-match .ff-panel:not(.ff-open) > .ff-drawer {
+    flex: none;
+    width: auto;
+  }
+  .ff-in-match .ff-panel:not(.ff-open) > .ff-bars {
+    flex: 1 1 0;
+    min-width: 0;
   }
   /* The smaller buttons keep the icon clear of the key and the tag (PASSIVE, LV 6); a tooltip still explains. */
   .ff-in-match .ff-icon svg {
@@ -1120,18 +1121,40 @@ body.fui-app {
     display: none;
   }
 }
-/*
- * A phone on its side (or a window under 500 px tall): the folded panel is one row, the bars (name, gold, hit points
- * and energy) beside the spells and items.
- */
-@media (max-height: 500px) {
+/* Give the six inventory slots a full row. SHOP goes next to the four spells
+   so even a 320px portrait screen has six separate 44px targets. */
+@media (max-width: 720px) {
+  .ff-in-match .ff-panel:not(.ff-open) .ff-head > .ff-note {
+    display: none;
+  }
+  .ff-in-match .ff-kit {
+    display: grid;
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .ff-in-match .ff-spells {
+    grid-column: 1 / 6;
+    gap: 6px;
+  }
+  .ff-in-match .ff-items {
+    display: contents;
+  }
+  #app.ff-in-match .ff-shop-open {
+    grid-area: 1 / 6;
+    width: 100%;
+    height: 52px;
+  }
+}
+/* Wide phones keep the folded controls in a single row when space allows. */
+@media (max-height: 500px) and (min-width: 721px) {
   .ff-in-match .ff-panel:not(.ff-open) {
     flex-wrap: nowrap;
     align-items: center;
+    gap: 6px;
   }
   .ff-in-match .ff-panel:not(.ff-open) > .ff-bars {
-    flex: 0 1 170px;
-    min-width: 120px;
+    flex: 1 0 100px;
+    max-width: 170px;
     grid-template-columns: 18px 1fr 34px;
     gap: 1px 4px;
     font-size: 0.65rem;
@@ -1142,19 +1165,20 @@ body.fui-app {
   .ff-in-match .ff-panel:not(.ff-open) .ff-kit {
     flex: 1 1 auto;
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
+    gap: 6px;
   }
   .ff-in-match .ff-panel:not(.ff-open) .ff-spells {
     flex: 0 0 auto;
+    gap: 4px;
   }
   .ff-in-match .ff-panel:not(.ff-open) .ff-items {
     flex: 1 1 auto;
+    justify-content: space-between;
+    gap: 4px;
   }
-  #app.ff-in-match .ff-panel:not(.ff-open) > .ff-drawer {
-    flex: 0 0 auto;
-    width: auto;
-  }
-  #app.ff-in-match .ff-spell {
+  #app.ff-in-match :is(.ff-spell, .ff-item) {
     width: 44px;
     height: 44px;
   }

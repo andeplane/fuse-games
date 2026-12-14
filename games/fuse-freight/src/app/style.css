@@ -537,15 +537,6 @@ body:has(.ff-lobby:not([hidden])) .ff-live {
   padding: 0.9rem 1.2rem;
   flex: 1;
 }
-@media (max-width: 640px) {
-  /* The long label keeps its own width on a phone, whole; Settings takes what is left of the row. */
-  .ff-lobby.fui-room-actions-top
-    > .fui-room-head
-    > .fui-page-actions
-    > .fui-room-primary-action {
-    flex: 0 0 auto;
-  }
-}
 
 /* ---- the depot screen ---- */
 .ff-stage {

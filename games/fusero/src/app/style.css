@@ -7,6 +7,12 @@ body.liero-page {
 .liero-room {
   padding-top: 76px;
 }
+.liero-room[data-phase="lobby"] {
+  padding-top: 0;
+}
+.liero-room[data-phase="lobby"] .liero-connection {
+  display: none;
+}
 .liero-connection {
   display: flex;
   align-items: center;
@@ -441,7 +447,7 @@ body.liero-page {
 /* A phone's live match (fuse-ui play-screen): the cave fills the screen, the HUD floats over its top, aim and
    movement under the left thumb, fire, jump and rope under the right, the weapon slots between them. */
 html[data-fui-play] .liero-play {
-  --liero-b: min(15cqh, 3.5rem);
+  --liero-b: clamp(44px, 15cqh, 3.5rem);
   --liero-g: 6px;
   --liero-l: max(10px, var(--fui-play-left));
   --liero-r: max(10px, var(--fui-play-right));
@@ -507,7 +513,7 @@ html[data-fui-play] .liero-play .liero-pad button {
   height: var(--liero-b);
   min-height: 0;
   padding: 0;
-  font-size: clamp(6px, 2.2cqh, 8px);
+  font: 700 clamp(10px, 3cqh, 12px) / 1 var(--fui-font-body);
   white-space: nowrap;
   background: #172038a6;
   border-radius: 6px;
@@ -570,16 +576,16 @@ html[data-fui-play] .liero-play .liero-weapon-bar[hidden] {
   display: none;
 }
 html[data-fui-play] .liero-play .liero-weapon-bar button {
-  min-height: 0;
-  height: calc(var(--liero-b) * 0.75);
+  min-height: 44px;
+  grid-template-columns: minmax(0, 1fr);
   padding: 3px 4px;
   gap: 2px;
   background: #172038a6;
-  font-size: clamp(6px, 2.2cqh, 9px);
+  font: 700 clamp(10px, 3cqh, 12px) / 1 var(--fui-font-body);
 }
 html[data-fui-play] .liero-play .liero-weapon-bar button span {
   overflow: hidden;
-  font-size: clamp(6px, 2.2cqh, 9px);
+  font-size: inherit;
   text-overflow: ellipsis;
   white-space: nowrap;
 }

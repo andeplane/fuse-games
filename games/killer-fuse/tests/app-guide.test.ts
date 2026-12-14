@@ -88,6 +88,9 @@ test("the controls name the bindings of controls.ts and no platform drop", () =>
   );
   assert.equal(DEVICE_CONTROLS.pad[1]!.keys, "A / Cross");
   assert.match(HOLD_TO_FLAP.how, /7\.5 times a second/);
+  assert.ok(
+    HOLD_TO_FLAP.how.includes(`Player options → ${HOLD_TO_FLAP.label}`),
+  );
   assert.equal(TOUCH_CONTROLS, DEVICE_CONTROLS.touch);
   assert.deepEqual(Object.keys(DEVICE_KEYS), ["keys", "pad", "touch"]);
 });

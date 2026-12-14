@@ -4,12 +4,18 @@ import "./entrance.css";
 import { createAppPortal } from "fuse-ui/portal";
 import {
   createBackButton,
+  createHowToPlay,
   createPageHeader,
   createTopBar,
   type TopBarSound,
 } from "fuse-ui";
 import { createMainMenu, createQrScanButton } from "fuse-ui";
 import { validRoomCode } from "fuse-network-fe";
+import {
+  HOOK_CONTROLS,
+  HOOK_GOAL,
+  HOOK_TOUCH_CONTROLS,
+} from "./control-guide.js";
 
 interface EntranceOptions {
   sound: TopBarSound;
@@ -39,13 +45,23 @@ export function createEntrance(o: EntranceOptions) {
     <p class="entrance-art-status" role="status"></p><button id="retry-entrance-art" type="button" hidden>Retry illustration</button></div>
     <p class="entrance-footer">JUMP <b>✦</b> HOOK <b>✦</b> OUTPLAY <span>1–5 KEEPERS</span></p>
     <dialog id="entrance-join" aria-labelledby="join-title"><button class="dialog-close" type="button" aria-label="Close join room">×</button><p class="entrance-kicker">ANOTHER LIGHT IN THE BELFRY</p><h2 id="join-title">Join your friends</h2><p>Enter the code your friend shared.</p><form id="menu-join-form"><div data-slot="code"></div><div data-slot="join"></div></form><p class="join-error" role="alert"></p></dialog>
-    <dialog id="entrance-help" aria-labelledby="help-title"><button class="dialog-close" type="button" aria-label="Close how to play">×</button><p class="entrance-kicker">A KEEPER'S FIELD GUIDE</p><h2 id="help-title">Keep your footing.</h2><dl><dt>Move & jump</dt><dd>A / D or arrows to run. Space to jump through ledges; hold for height, press again in the air for a second jump. ↓ + Space drops through one ledge.</dd><dt>Hook & swing</dt><dd>Aim with WASD or the arrows and hold J, or point and hold left click. The rope catches you and reels you in; steer to swing, jump to leap off, release to let go. Its spikes pop orbs anywhere along the rope.</dd><dt>Throw a bomb</dt><dd>Hold K, or right click, to charge; release to throw along your aim. A tap lobs it short, a full charge (0.6 s) throws a third of the arena, and a swing slings it further. After 1.5 s it knocks out every keeper in the red ring, you included. Next bomb in 2.5 s.</dd><dt>Bring a little havoc</dt><dd>Hook rivals to knock them back, bomb them off the map. Try free play, last keeper standing, or timed scoring once inside.</dd><dt>On a phone</dt><dd>Enable Touch controls in Game menu → Player options. Left pad: move, up to jump, down to drop. Right pad: drag to aim and hook, release to let go. Bomb button beside it: hold to charge, release to throw along your last aim.</dd><dt>Try the glowing orbs</dt><dd>Orbs bounce around the arena. Hooks, spikes and blasts split them into smaller ones. Balls do not hurt keepers.</dd></dl><p class="entrance-note">Create a room to explore solo, then share its invite whenever you're ready for company.</p></dialog>`;
+    <dialog id="entrance-help" aria-label="How to play"></dialog>`;
   document.body.prepend(root);
-  const trialHelp = document.createElement("p");
-  trialHelp.className = "entrance-note";
-  trialHelp.textContent =
-    "Controls: Keyboard · J hook / K bomb (standard) aims with WASD / arrows, jumps with Space and drops with ↓ + Space; the mouse still hooks with a left click and bombs with a right click. Mouse aim is the classic scheme where S / ↓ alone drops. Inside the room, the manager can change Jump, Tether and Bombs (off, fuse or impact) for everyone.";
-  root.querySelector("#entrance-help")!.append(trialHelp);
+  root.querySelector("#entrance-help")!.append(
+    createHowToPlay({
+      goal: HOOK_GOAL,
+      controls: HOOK_CONTROLS,
+      touchControls: HOOK_TOUCH_CONTROLS,
+      rules: [
+        "Single player opens a room. Join a seat, add AI if you want company, then press Start.",
+        "In Room settings, choose Free play to explore, Last keeper standing to survive or Hook score to compete for points.",
+        "The hook pulls you in. Steer to swing and jump to leap off. With Double jump on, jump again in the air.",
+        "A longer charge throws a bomb farther. Watch the red ring and get clear before the blast.",
+        "Hit glowing orbs with your hook or a blast to split them. The orbs are harmless.",
+        "Touch controls are on by default on phones. Open Game menu → Player options to change Touch controls, Aim or your keyboard and mouse scheme.",
+      ],
+    }),
+  );
   const home = root.querySelector<HTMLAnchorElement>(".entrance-home")!;
   home.href =
     import.meta.env.BASE_URL +
@@ -100,7 +116,7 @@ export function createEntrance(o: EntranceOptions) {
       title: kind === "join" ? "Join room" : "How to play",
       document,
     });
-    dialog.querySelector(".dialog-close")!.remove();
+    dialog.querySelector(".dialog-close")?.remove();
     dialog.querySelector(".entrance-kicker")?.remove();
     dialog.prepend(head.element);
   }

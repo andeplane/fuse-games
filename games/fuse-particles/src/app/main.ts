@@ -249,20 +249,20 @@ function room(solo: boolean) {
         link: endpoints.appUrl(`?room=${code}`),
         qr: (text) => QRCode.toDataURL(text, { margin: 1, width: 360 }),
       });
-  const mapLabel = el("label", "Map ", "fp-map-label");
-  const mapChoice = el("select", "", "fui-button");
+  const mapLabel = el("label", "", "fp-map-label");
+  const mapChoice = el("select", "", "fp-map-choice");
   for (const map of MAPS) {
     const option = el("option", map[0]!.toUpperCase() + map.slice(1));
     option.value = map;
     mapChoice.append(option);
   }
-  mapLabel.append(mapChoice);
+  mapLabel.append(el("span", "Map"), mapChoice);
   mapChoice.onchange = () =>
     runtime.command({
       type: "settings",
       settings: { ...settings, map: mapChoice.value as MapId },
     });
-  const regenerate = button("Regenerate");
+  const regenerate = button("New map", "fui-button");
   regenerate.onclick = () =>
     runtime.command({
       type: "settings",
@@ -273,7 +273,9 @@ function room(solo: boolean) {
   const mapPreview = createArena();
   const lobbyNote = el(
     "p",
-    "Add AI or invite a friend to start.",
+    solo
+      ? "Add an AI opponent to start."
+      : "Add AI or invite a friend to start.",
     "fui-lobby-note",
   );
   const main = el("main", "", "fuseParticles-room");
@@ -289,6 +291,7 @@ function room(solo: boolean) {
     primaryAction: start,
     heading: solo ? "Solo match" : "Room",
     compact: solo,
+    layout: "configuration",
     configuration: [mapTools, mapPreview.element, lobbyNote],
     actionsInHeader: true,
     mainMenuHref: endpoints.appUrl(),
@@ -392,7 +395,7 @@ function room(solo: boolean) {
             ...seat,
             status: seat.bot ? "AI" : seat.connected ? "READY" : "AWAY",
             color: TEAM_COLORS[seat.slot],
-            host: seat.id === frame.managerId,
+            host: !solo && seat.id === frame.managerId,
           })),
         );
         for (const [id, row] of roster.entries()) {
@@ -402,7 +405,7 @@ function room(solo: boolean) {
             !display &&
             frame.players.some((seat) => seat.id === id && seat.bot);
           if (removable && !remove) {
-            remove = button("Remove AI", "fp-remove");
+            remove = button("Remove AI", "fui-button fp-remove");
             remove.onclick = () =>
               runtime.command({ type: "bot", action: "remove", id });
             row.append(remove);

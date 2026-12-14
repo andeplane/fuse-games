@@ -455,7 +455,7 @@ body.fuseDrivers-display .fuseDrivers-die {
 }
 .fd-race-options .fui-picker-options {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 7rem), 1fr));
   gap: 0.45rem;
 }
 .fd-race-options .fui-picker-option {
@@ -471,7 +471,8 @@ body.fuseDrivers-display .fuseDrivers-die {
   object-fit: cover;
 }
 .fd-race-options .fui-picker-option span {
-  font: 600 0.85rem/1.25 var(--fui-font-body, monospace);
+  font: 600 0.875rem/1.25 var(--fui-font-sans);
+  overflow-wrap: anywhere;
 }
 .fd-race-options .fui-picker-option[aria-pressed="true"] {
   border-color: var(--fui-cyan);
