@@ -721,11 +721,12 @@ function fail(message: string) {
   entrance?.show();
   entrance?.busy(false, graphicsReady);
 }
-// Under the entrance menu or the room the arena cannot be seen, and each draws its own scene: this one rests until
-// play.
+// The Cup handoff also covers the arena. Leave the render loop asleep while
+// peers exchange their first snapshots, without pausing the room clock.
 const restScene = () =>
   scene?.setAwake(
-    !document.body.classList.contains("at-entrance") &&
+    (!party || runtime?.partyStage === "running") &&
+      !document.body.classList.contains("at-entrance") &&
       !document.body.classList.contains("in-room"),
   );
 const entranceWatch = new MutationObserver(restScene);
@@ -901,6 +902,7 @@ const enterRoom = async () => {
         state(frame, settings) {
           const confirmed = runtime?.confirmedFrame();
           if (party && assignment && runtime) {
+            restScene();
             if (missingKeeper(confirmed, assignment.seats))
               party.error(
                 "A keeper missed the start. The host can replay this round.",
