@@ -45,8 +45,18 @@ export async function checkSinglePlayer(page: Page, game: string) {
   const setup = page
     .locator(".fui-main-menu:visible, .fui-room-layout:visible")
     .first();
-  if (["fuse-particles", "fuse-drivers", "fusero", "hook-havok"].includes(game))
-    await page.locator(".fui-room-layout").waitFor();
+  if (
+    [
+      "fuse-axe",
+      "fuse-birds",
+      "fuse-drivers",
+      "fuse-particles",
+      "fusero",
+      "hook-havok",
+      "killer-fuse",
+    ].includes(game)
+  )
+    await page.locator(".fui-room-layout:not([inert])").waitFor();
   if (await setup.isVisible()) {
     assert.ok(
       await scene.evaluate(

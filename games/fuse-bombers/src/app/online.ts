@@ -117,7 +117,7 @@ export function showLanding(
   store: Store,
   error: string,
   audio: GameAudio,
-  startSolo: (landing: HTMLElement) => void,
+  startSolo: (confirm: () => boolean) => void,
 ): void {
   const card = ui.createLandingCard({
     howToPlay: {
@@ -149,9 +149,33 @@ export function showLanding(
       go(`room=${room.code}`);
     },
     onSolo: () => {
-      if (card.solo!.disabled) return;
-      card.solo!.disabled = true;
-      ui.enterSolo(window, link("solo=1"), () => startSolo(landing));
+      const play = card.solo!;
+      if (play.disabled) return;
+      play.disabled = true;
+      const dialog = card.menu.dialog;
+      let cancelled = false;
+      dialog.addEventListener(
+        "close",
+        () => {
+          cancelled = true;
+          play.disabled = false;
+        },
+        { once: true },
+      );
+      startSolo(() => {
+        if (
+          cancelled ||
+          !dialog.open ||
+          !dialog.contains(play) ||
+          !play.isConnected
+        )
+          return false;
+        ui.enterSolo(window, link("solo=1"), () => {
+          landing.remove();
+          card.menu.dispose();
+        });
+        return true;
+      });
     },
     valid: net.validRoomCode,
     onJoin: (code) => go(`room=${code}`),

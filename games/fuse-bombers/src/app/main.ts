@@ -51,13 +51,18 @@ const session = sessionFor(location.search, store, GAME, validRoomCode, () =>
  * Debug flags: `?seed=N` fixes the matches, `?speed=N` runs everything N times as fast, `?touch` forces the touch
  * pads, `?debug` exposes `window.fuseBombers = { game, flow, audio }` for browser tests. `?mute` silences audio.
  */
-async function boot(route = session, landing?: HTMLElement): Promise<void> {
+async function boot(
+  route = session,
+  confirmSolo?: () => boolean,
+): Promise<void> {
   // Phaser rasterises text once, so the pixel font must be ready before the first scene draws.
   try {
     await document.fonts.load('16px "Press Start 2P"');
   } catch {
     // The monospace fallback is still readable; start without the pixel font rather than not at all.
   }
+  // The player can still back out of the picker while the font loads.
+  if (confirmSolo && !confirmSolo()) return;
   const game = new Phaser.Game({
     type: Phaser.AUTO,
     parent: "app",
@@ -72,10 +77,8 @@ async function boot(route = session, landing?: HTMLElement): Promise<void> {
     },
   });
   game.scene.add(RoundScene.KEY, RoundScene);
-  if (route.kind === "room" || route.kind === "solo") {
-    landing?.remove();
+  if (route.kind === "room" || route.kind === "solo")
     return showRoom(route, { store, audio, game });
-  }
   // Every (re)start of the round scene needs the audio attached again; the attract round behind the lobby stays
   // silent so the lobby music plays.
   let detachAudio: (() => void) | undefined;
@@ -242,8 +245,8 @@ if (session.kind === "landing" || session.kind === "invalid")
     store,
     session.kind === "invalid" ? `${session.code} is not a room code` : "",
     audio,
-    (landing) => {
-      void boot({ kind: "solo" }, landing).catch((error: unknown) => {
+    (confirmSolo) => {
+      void boot({ kind: "solo" }, confirmSolo).catch((error: unknown) => {
         analytics.reportBootFailure(error);
         location.reload();
       });
