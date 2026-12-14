@@ -77,7 +77,7 @@ export interface ScreenOptions {
   settings: Settings;
   qr(link: string): Promise<string>;
   audio: Pick<Audio, "muted" | "unlock" | "play" | "destroy">;
-  radio?: Radio;
+  radio?: Pick<Radio, "enable">;
   attachHeader?(
     header: HTMLElement,
     onOpenChange: (open: boolean) => void,
@@ -710,7 +710,6 @@ export function mountGame(root: HTMLElement, options: ScreenOptions) {
     options.cancelFrame(frame);
     renderer.destroy();
     audio.destroy();
-    options.radio?.destroy();
     abort.abort();
     menu.dispose();
   };

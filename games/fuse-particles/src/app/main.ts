@@ -15,10 +15,10 @@ import "fuse-ui/components.css";
 import "fuse-ui/portal.css";
 import "fuse-ui/results.css";
 import "./fuseParticles.css";
-import { createBattle, MAPS, type MapId } from "../game/simulation.js";
 import { createArena, TEAM_COLORS } from "./arena.js";
 import { createBattleCharts } from "./charts.js";
 import { createCommands } from "./commands.js";
+import { createFuseParticlesLobby } from "./lobby.js";
 import QRCode from "qrcode";
 import {
   PeerTransport,
@@ -29,21 +29,17 @@ import {
 } from "fuse-network-fe";
 import { MAX_PACKET_BYTES, uuid } from "fuse-netcode";
 import {
-  button,
   createAppPortal,
   createGameMenu,
   createInviteCard,
   createLandingCard,
-  createRoomLayout,
   createNameEntry,
   createNotice,
   createResultsScreen,
-  createRoster,
-  createSharedTvOption,
   el,
+  enterSolo,
 } from "fuse-ui";
 import {
-  CAPACITY,
   DEFAULT_SETTINGS,
   fuseParticlesGame,
   seatName,
@@ -127,7 +123,7 @@ function landing(): void {
       location.href = endpoints.appUrl(`?room=${room.code}`);
     },
     onSolo: () => {
-      location.href = endpoints.appUrl("?solo=1");
+      enterSolo(window, endpoints.appUrl("?solo=1"), () => room(true));
     },
     valid: validRoomCode,
     onJoin: (code) => {
@@ -180,12 +176,8 @@ function room(solo: boolean) {
       session.role === "host" &&
       store.getItem(names.shared) === "1",
   };
-  let ownSeat: { slot: number; name: string } | undefined;
   let lastFrame: Parameters<FuseParticlesCallbacks["state"]>[0] | undefined;
-  let resultKey = "",
-    mapKey = "";
-  // A newcomer without a name is asked for one on arrival, once: the first open seat's own Join, pressed for them.
-  let invited = solo || display;
+  let resultKey = "";
   const sent = new Set<string>();
   const leave = () => {
     setPhoneGamePlaying(document, false);
@@ -202,16 +194,6 @@ function room(solo: boolean) {
     onLeave: leave,
   });
   const lobby = el("section", "", "fuseParticles-lobby");
-  const roster = createRoster({ emptyText: "Nobody has joined yet" });
-  const addBot = button("Add AI", "fuseParticles-add-bot");
-  addBot.onclick = () =>
-    runtime.command({
-      type: "bot",
-      action: "add",
-      slot: requestedRoomSlot(addBot),
-    });
-  const start = button("Start match", "fui-button-primary fuseParticles-start");
-  start.onclick = () => runtime.command({ type: "action", action: "start" });
   const nameEntry = createNameEntry({
     normalize: (raw) => seatName(raw) ?? "",
     initial: social.playerName(store.getItem(names.name)) ?? "",
@@ -226,22 +208,6 @@ function room(solo: boolean) {
     },
     buttonText: "Join",
   });
-  const sharedTv = createSharedTvOption({
-    onChange: (display) => {
-      const accepted = runtime.command({
-        type: "settings",
-        settings: { ...settings, display },
-      });
-      if (accepted) store.setItem(names.shared, display ? "1" : "0");
-      return accepted;
-    },
-    onOpenScreen: () =>
-      window.open(
-        endpoints.appUrl(`?room=${code}&display=1`),
-        "_blank",
-        "noopener",
-      ),
-  });
   const invite = solo
     ? undefined
     : createInviteCard({
@@ -249,58 +215,42 @@ function room(solo: boolean) {
         link: endpoints.appUrl(`?room=${code}`),
         qr: (text) => QRCode.toDataURL(text, { margin: 1, width: 360 }),
       });
-  const mapLabel = el("label", "Map ", "fp-map-label");
-  const mapChoice = el("select", "", "fui-button");
-  for (const map of MAPS) {
-    const option = el("option", map[0]!.toUpperCase() + map.slice(1));
-    option.value = map;
-    mapChoice.append(option);
-  }
-  mapLabel.append(mapChoice);
-  mapChoice.onchange = () =>
-    runtime.command({
-      type: "settings",
-      settings: { ...settings, map: mapChoice.value as MapId },
-    });
-  const regenerate = button("Regenerate");
-  regenerate.onclick = () =>
-    runtime.command({
-      type: "settings",
-      settings: { ...settings, seed: (settings.seed + 1) >>> 0 },
-    });
-  const mapTools = el("div", "", "fp-map-tools");
-  mapTools.append(mapLabel, regenerate);
   const mapPreview = createArena();
-  const lobbyNote = el(
-    "p",
-    "Add AI or invite a friend to start.",
-    "fui-lobby-note",
-  );
   const main = el("main", "", "fuseParticles-room");
-  main.append(nameEntry.form, lobby);
-  nameEntry.form.hidden = solo || display;
-  createRoomLayout({
+  if (!solo) main.append(nameEntry.form);
+  main.append(lobby);
+  nameEntry.form.hidden = display;
+  const lobbyUi = createFuseParticlesLobby({
     element: lobby,
-    roster,
-    capacity: CAPACITY,
-    join: nameEntry.form,
-    addAI: addBot,
-    ...(invite ? { invite: invite.element } : {}),
-    primaryAction: start,
-    heading: solo ? "Solo match" : "Room",
-    compact: solo,
-    configuration: [mapTools, mapPreview.element, lobbyNote],
-    actionsInHeader: true,
-    mainMenuHref: endpoints.appUrl(),
-    playerName: () => social.playerName(undefined) ?? undefined,
-    ownSlot: () => ownSeat?.slot,
-    onMove: (slot) => {
-      if (ownSeat) runtime.command({ type: "join", name: ownSeat.name, slot });
-    },
-    slotColor: (slot) => TEAM_COLORS[slot]!,
-    friends: social.friends,
+    background: async (host) =>
+      (await import("./attract.js")).createAttract(host),
+    mainMenuHref: endpoints.appUrl(query.has("mute") ? "?mute" : ""),
     status: status.element,
-    ...(solo ? {} : { extras: [sharedTv.element] }),
+    settings,
+    teamColors: TEAM_COLORS,
+    preview: {
+      element: mapPreview.element,
+      render: (battle) => mapPreview.render(battle, []),
+    },
+    command: (command) => runtime.command(command),
+    now: () => performance.now(),
+    ...(invite && {
+      online: {
+        display,
+        join: nameEntry.form,
+        invite: invite.element,
+        playerName: () => social.playerName(undefined) ?? undefined,
+        friends: social.friends,
+        openTv: () =>
+          window.open(
+            endpoints.appUrl(`?room=${code}&display=1`),
+            "_blank",
+            "noopener",
+          ),
+        rememberTv: (enabled) =>
+          store.setItem(names.shared, enabled ? "1" : "0"),
+      },
+    }),
   });
   const battleSection = el("section", "", "fp-match");
   const arena = createArena({ fill: true });
@@ -327,7 +277,8 @@ function room(solo: boolean) {
     },
     status(text) {
       const shown = roomFailure(text);
-      status.show(shown, shown === text ? "info" : "error");
+      if (!solo || shown !== text)
+        status.show(shown, shown === text ? "info" : "error");
       live.show(shown, shown === text ? "info" : "error");
     },
     ended() {
@@ -346,8 +297,7 @@ function room(solo: boolean) {
       const resultConfirmed =
         state?.stage === "over" && state.decidedTick <= confirmedTick;
       const fighter = frame.fighters.findIndex((seat) => seat.id === me);
-      ownSeat = frame.players.find((seat) => seat.id === me);
-      nameEntry.form.hidden = !inLobby || display || Boolean(ownSeat);
+      lobbyUi.update(frame, roomSettings, me, isHost);
       observeConfirmedPlay(
         reportPlay,
         frame,
@@ -373,7 +323,6 @@ function room(solo: boolean) {
         document,
         frame.phase === "running" && Boolean(frame.battle) && !display,
       );
-      lobby.hidden = !inLobby;
       battleSection.hidden = inLobby || frame.phase === "over";
       live.element.hidden = inLobby;
       menu.update({
@@ -383,66 +332,6 @@ function room(solo: boolean) {
         touch: settings.display || matchMedia("(pointer: coarse)").matches,
         spectator: display || fighter < 0,
       });
-      if (inLobby) {
-        const usable = frame.players.filter(
-          (seat) => seat.connected || seat.bot,
-        ).length;
-        roster.update(
-          frame.players.map((seat) => ({
-            ...seat,
-            status: seat.bot ? "AI" : seat.connected ? "READY" : "AWAY",
-            color: TEAM_COLORS[seat.slot],
-            host: seat.id === frame.managerId,
-          })),
-        );
-        for (const [id, row] of roster.entries()) {
-          let remove = row.querySelector<HTMLButtonElement>(".fp-remove");
-          const removable =
-            isHost &&
-            !display &&
-            frame.players.some((seat) => seat.id === id && seat.bot);
-          if (removable && !remove) {
-            remove = button("Remove AI", "fp-remove");
-            remove.onclick = () =>
-              runtime.command({ type: "bot", action: "remove", id });
-            row.append(remove);
-          }
-          if (remove) remove.hidden = !removable;
-        }
-        if (ownSeat) invited = true;
-        else if (!invited && !nameEntry.form.hidden) {
-          const join = lobby.querySelector<HTMLButtonElement>(
-            ".fui-room-open-slot:not(.fui-slot-occupied) .fui-slot-join:not([hidden]):not(:disabled)",
-          );
-          if (join && !document.querySelector("dialog[open]")) {
-            invited = true;
-            join.click();
-          }
-        }
-        addBot.hidden = !isHost || display || frame.players.length >= CAPACITY;
-        start.hidden = !isHost || display;
-        start.disabled =
-          usable < 2 ||
-          !frame.players.some((seat) => !seat.bot && seat.connected);
-        lobbyNote.hidden = usable >= 2;
-        mapChoice.value = settings.map;
-        mapChoice.disabled = !isHost || display;
-        regenerate.hidden = !isHost || display;
-        sharedTv.update(settings.display, isHost && !solo && !display);
-        const count = Math.max(2, usable);
-        const key = [settings.map, settings.seed, count].join(":");
-        if (key !== mapKey) {
-          mapKey = key;
-          mapPreview.render(
-            createBattle(
-              settings.seed,
-              settings.map,
-              Array<boolean>(count).fill(false),
-            ),
-            [],
-          );
-        }
-      }
       if (frame.phase === "running" && frame.battle) {
         arena.render(
           frame.battle,
@@ -561,6 +450,7 @@ function room(solo: boolean) {
     stop: () => runtime.stop(),
     destroy: () => {
       setPhoneGamePlaying(document, false);
+      lobbyUi.dispose();
       menu.dispose();
     },
     reload: () => location.reload(),

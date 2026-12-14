@@ -212,9 +212,12 @@ body:has(.fui-top-bar) .fui-main-menu:has(> .fui-attract) {
   box-sizing: border-box;
   padding-top: 88px;
 }
-body:has(.fui-top-bar) .fui-main-menu > .fui-attract {
+body:has(.fui-top-bar) .fui-main-menu > .fui-attract,
+body:has(.fui-top-bar) .fui-room-layout > .fui-attract {
   position: fixed;
   inset: 0;
+}
+body:has(.fui-top-bar) .fui-main-menu > .fui-attract {
   z-index: 0;
 }
 body:has(.fui-top-bar) .fui-main-menu:has(> .fui-attract)::after {

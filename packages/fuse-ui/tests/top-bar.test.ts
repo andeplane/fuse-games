@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createGameMenu, createTopBar, openTopBarRadio } from "fuse-ui";
+import {
+  createGameMenu,
+  createTopBar,
+  openTopBarRadio,
+  enterSolo,
+  createLandingCard,
+} from "fuse-ui";
 import { event, page } from "./dom-fixture.js";
 import { ALL_SONGS } from "fuse-music";
 import type { MusicPlayer } from "../src/radio.js";
@@ -83,7 +89,7 @@ test("the Radio shortcut opens the shared header and choosing Report dismisses i
   assert.deepEqual(changes, [true, false]);
 });
 
-test("the default radio survives header replacement without constructing a second player", () => {
+test("Play → Single player keeps the unlocked radio and passes through the chosen setup and mute flag", () => {
   const { document, window } = page();
   let creates = 0,
     plays = 0,
@@ -121,8 +127,57 @@ test("the default radio survives header replacement without constructing a secon
   assert.equal(creates, 1);
   assert.equal(plays, 1);
   const second = document.createElement("header");
-  first.replaceWith(second);
-  createTopBar({ element: second, gameId: "test-game", createMusicMedia });
+  let url = "https://game.test/fuseparticles/?mute",
+    reloads = 0;
+  const listeners: (() => void)[] = [];
+  const landing = createLandingCard({
+    document,
+    title: "Test",
+    tagline: "Test game",
+    valid: () => true,
+    onJoin() {},
+    async onCreate() {},
+    onSolo: () =>
+      enterSolo(
+        {
+          location: {
+            href: url,
+            reload() {
+              reloads++;
+            },
+          },
+          history: {
+            pushState(_state, _title, href) {
+              url = href;
+            },
+          },
+          addEventListener(_type, listener) {
+            listeners.push(listener);
+          },
+        },
+        "?solo=1&map=maze",
+        (params) => {
+          second.dataset.map = params.get("map") ?? "";
+          document.body.replaceChildren(second);
+          createTopBar({
+            element: second,
+            gameId: "test-game",
+            createMusicMedia,
+          });
+        },
+      ),
+  });
+  document.body.append(landing.element);
+  landing.menu.play.click();
+  landing.menu.singlePlayer.click();
+  assert.equal(second.dataset.map, "maze");
+  assert.equal(new URL(url).searchParams.get("solo"), "1");
+  assert.ok(new URL(url).searchParams.has("mute"));
+  assert.equal(reloads, 0);
+  assert.equal(plays, 1);
+  assert.equal(paused, false);
+  listeners[0]!();
+  assert.equal(reloads, 1);
   assert.equal(creates, 1);
   assert.equal(document.querySelectorAll(".fui-radio").length, 1);
   assert.equal(

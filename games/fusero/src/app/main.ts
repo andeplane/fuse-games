@@ -23,6 +23,7 @@ import {
   createTopBar,
   el,
   requestedRoomSlot,
+  enterSolo,
 } from "fuse-ui";
 import { createGameSocial } from "fuse-ui/social";
 import {
@@ -294,7 +295,7 @@ function landing() {
     background: attract,
     soloText: "PLAY SOLO VS BOTS",
     onSolo: () => {
-      location.href = url("?solo=1");
+      enterSolo(window, url("?solo=1"), () => room(true));
     },
     async onCreate() {
       const room = await createRoom(endpoints.apiUrl, fetch, GAME);

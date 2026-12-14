@@ -33,7 +33,8 @@ export interface RoomLayoutOptions {
   appearance?: readonly Node[];
   addAI?: HTMLButtonElement;
   settings?: readonly Node[];
-  settingsTrigger?: HTMLButtonElement;
+  /** Use false when every choice is already visible in the room. */
+  settingsTrigger?: HTMLButtonElement | false;
   onSettings?: () => void;
   actions?: readonly Node[];
   /** Main match action stays beside the invitation, before Room settings. */
@@ -64,6 +65,8 @@ export interface RoomLayoutOptions {
    * it uses one column with seats as a strip of who is here and the next open one.
    */
   compact?: boolean;
+  /** Controls that replace the seat list in a compact configuration room. */
+  soloControls?: HTMLElement;
   /**
    * Every seat is a choice of its own (a role, not just a place): a compact room then shows all its open seats, not
    * only the next one.
@@ -154,7 +157,7 @@ export function createRoomLayout(options: RoomLayoutOptions) {
   const settings = createDialog({ title: "Room settings", document: doc });
   settings.dialog.classList.add("fui-menu-dialog");
   const configure =
-    options.settingsTrigger ??
+    options.settingsTrigger ||
     button("Room settings", "fui-room-settings", doc);
   labelSettingsAction(configure, "room");
   configure.setAttribute("aria-label", "Room settings");
@@ -178,7 +181,7 @@ export function createRoomLayout(options: RoomLayoutOptions) {
   primary?.append(options.primaryAction!);
   if (!inHeader) {
     if (primary) left.append(primary);
-    left.append(configure);
+    if (options.settingsTrigger !== false) left.append(configure);
   }
   // The way out is Back, top left, as on every other page: not a button among the room's own.
   const location = doc.defaultView?.location;
@@ -201,7 +204,7 @@ export function createRoomLayout(options: RoomLayoutOptions) {
       ? {
           actions: [
             ...(options.headerActions ?? []),
-            configure,
+            ...(options.settingsTrigger === false ? [] : [configure]),
             ...(primary ? [primary] : []),
           ],
         }
@@ -328,7 +331,8 @@ export function createRoomLayout(options: RoomLayoutOptions) {
   choices?.append(...(options.configuration ?? []));
   if (configuration) {
     const seats = el("section", "", "fui-room-seats", doc);
-    seats.append(heading, roster, slots, joinActions);
+    if (compact && options.soloControls) seats.append(options.soloControls);
+    else seats.append(heading, roster, slots, joinActions);
     left.append(seats);
     right.append(...(choices ? [choices] : []), modes, actions);
   } else
@@ -356,7 +360,7 @@ export function createRoomLayout(options: RoomLayoutOptions) {
     ...(compact && !configuration ? [] : [left]),
     right,
     ...(options.status ? [foot] : []),
-    settings.dialog,
+    ...(options.settingsTrigger === false ? [] : [settings.dialog]),
     admissionDialog.dialog,
     parking,
   );
@@ -506,6 +510,9 @@ export function createRoomLayout(options: RoomLayoutOptions) {
   }
   update(0);
   built = true;
+  // Several games compose the room offscreen and attach it before the first
+  // runtime frame. Claim the landing scene before its next animation frame.
+  if (options.background && !root.isConnected) queueMicrotask(syncBackground);
   const Observer = doc.defaultView?.MutationObserver;
   const observer = Observer
     ? new Observer(() => {
@@ -536,6 +543,7 @@ export function createRoomLayout(options: RoomLayoutOptions) {
       setBackgroundActive(active);
     },
     dispose() {
+      active = false;
       observer?.disconnect();
       stopBackground?.();
     },

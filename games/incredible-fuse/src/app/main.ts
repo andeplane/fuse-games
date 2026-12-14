@@ -31,6 +31,7 @@ import {
   createTopBar,
   el,
   requestedRoomSlot,
+  enterSolo,
 } from "fuse-ui";
 import { gamePagePath } from "fuse-ui/game-path";
 import {
@@ -84,7 +85,7 @@ const social = createGameSocial({
 const store = safeStore(() => localStorage);
 const names = keys(GAME);
 const app = document.querySelector<HTMLElement>("#app")!;
-const query = new URLSearchParams(location.search);
+let query = new URLSearchParams(location.search);
 const colors = ["#5bd7d1", "#ffb365", "#add876", "#ef88aa", "#b59ce3"];
 const roleColor = (slot: number) => colors[slot % colors.length]!;
 const help = {
@@ -201,7 +202,14 @@ function landing() {
     soloText: "Start puzzle",
     soloInBar: true,
     onSolo: () => {
-      location.href = pageUrl({ solo: "1", puzzle: choice.select.value });
+      enterSolo(
+        window,
+        pageUrl({ solo: "1", puzzle: choice.select.value }),
+        (params) => {
+          query = params;
+          workshop();
+        },
+      );
     },
     valid: validRoomCode,
     onJoin: (code) => {
