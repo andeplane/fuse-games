@@ -64,13 +64,18 @@ try {
     const continueButton = name(host, "Continue · Level 2");
     await host.setViewportSize({ width: 844, height: 390 });
     const playBounds = await name(host, "Play").boundingBox();
+    const continueBounds = await continueButton.boundingBox();
     assert.ok(
-      playBounds && playBounds.y + playBounds.height <= 390,
-      "Play fits below Continue in phone landscape",
+      playBounds &&
+        continueBounds &&
+        playBounds.y >= 0 &&
+        playBounds.y + playBounds.height < continueBounds.y &&
+        continueBounds.y + continueBounds.height <= 390,
+      "Play and Continue fit in phone landscape with a gap between them",
     );
     assert.equal(
       await continueButton.evaluate(
-        (button) => button.nextElementSibling?.textContent,
+        (button) => button.previousElementSibling?.textContent,
       ),
       "Play",
     );

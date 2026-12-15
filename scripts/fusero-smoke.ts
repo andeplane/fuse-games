@@ -370,9 +370,12 @@ try {
   );
   await openPlayOptions(host, "single");
   await host.locator('.liero-room[data-phase="lobby"]').waitFor();
-  await host.waitForFunction(`window.fusero?.keyboard().platform === (
-    /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform) ? "mac" : "pc"
-  )`);
+  const applePlatform = await host.evaluate(() =>
+    /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform),
+  );
+  await host.waitForFunction(
+    `window.fusero?.keyboard().platform === "${applePlatform ? "mac" : "pc"}"`,
+  );
   const firstWeapon = host.getByRole("combobox", {
     name: "Weapon slot 1",
     exact: true,
@@ -534,8 +537,8 @@ try {
   const keys = await nativeKeys(host);
   assert.equal(
     keys.mac,
-    false,
-    "new browser sessions use the original PC/web controls",
+    applePlatform,
+    "the match keeps the platform's default controls from the lobby",
   );
   await host.keyboard.down(keys.fire);
   await host.waitForFunction(
