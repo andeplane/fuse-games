@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createGameSocial, friendRoomUrl } from "../src/social.js";
+import type { FriendInvite } from "fuse-platform/friends-api";
 import { SOLO_RATING_PLAYER_ID } from "fuse-platform/rating";
 import type { AccountAuth } from "../src/account.js";
 import { createMemoryStorage } from "../src/safe-storage.js";
@@ -24,6 +25,8 @@ const settle = async () => {
 function fixture(gameId = "fuse-craft", holdHydration = false, query = "mute") {
   const { document } = page();
   const events = new EventTarget();
+  const destinations: string[] = [];
+  const invites: FriendInvite[] = [];
   let reloads = 0;
   const listeners = new Set<(value: { name: string } | undefined) => void>();
   let signedIn = false,
@@ -74,7 +77,7 @@ function fixture(gameId = "fuse-craft", holdHydration = false, query = "mute") {
         friends: [],
         incoming: [],
         outgoing: [],
-        invites: [],
+        invites,
         roomPlayers: [],
       });
     return Response.json({
@@ -93,7 +96,9 @@ function fixture(gameId = "fuse-craft", holdHydration = false, query = "mute") {
       location: {
         href: `https://games.example/arcade/${gameId}/?${query}`,
         origin: "https://games.example",
-        assign() {},
+        assign(url) {
+          destinations.push(url);
+        },
         reload() {
           reloads++;
         },
@@ -125,6 +130,15 @@ function fixture(gameId = "fuse-craft", holdHydration = false, query = "mute") {
     reloads: () => reloads,
     social,
     calls,
+    destinations,
+    invites,
+    async pollFriends() {
+      await settle();
+      const pending = [...timers];
+      timers.clear();
+      for (const fire of pending) fire();
+      await settle();
+    },
     change,
     noToken: () => {
       token = undefined;
@@ -167,6 +181,30 @@ test("cross-game joins use the target game and site base, preserving mute only",
       ),
     /Invalid game origin/,
   );
+});
+
+test("joining a friend's game from a Party display leaves the private room and role behind", async (t) => {
+  const f = fixture(
+    "fuse-freight",
+    false,
+    "mute&party=1&display=1&room=AB12AA",
+  );
+  t.after(f.social.dispose);
+  f.invites.push({
+    id: "invite",
+    at: 99_000,
+    code: "CD34AA",
+    gameId: "fuse-riders",
+    from: { publicId: "b".repeat(20), name: "Ben" },
+  });
+  f.change(true);
+  await f.pollFriends();
+  const banner = f.social.friends.banner;
+  assert.match(banner.textContent!, /Ben.*CD34AA/);
+  banner.querySelector("button")!.click();
+  assert.deepEqual(f.destinations, [
+    "https://games.example/arcade/fuse-riders/?room=CD34AA&mute=",
+  ]);
 });
 
 test("all games read accounts from the same backend and show the same controls", async () => {
@@ -315,7 +353,7 @@ test("returning through the browser cache restarts the disposed social client", 
   assert.equal(f.reloads(), 1);
 });
 
-test("presence starts at admission, follows replacement membership and clears on transport close", () => {
+test("presence starts at admission, follows replacement membership and clears on transport close", async () => {
   const f = fixture();
   let callbacks: TransportEvents | undefined,
     closed = false;
@@ -380,7 +418,8 @@ test("presence starts at admission, follows replacement membership and clears on
   assert.equal(closed, true);
   f.social.dispose();
 
-  const child = fixture("fuse-lane", false, "mute&party=1&room=AB12AA");
+  const child = fixture("fuse-freight", false, "mute&party=1&room=AB12AA");
+  child.change(true);
   const welcome: string[] = [];
   child.social.transport(
     "AB12AA",
@@ -394,5 +433,13 @@ test("presence starts at admission, follows replacement membership and clears on
   );
   assert.deepEqual(welcome, ["child1", "child2"]);
   assert.equal(child.social.friends.client.room(), undefined);
+  await child.pollFriends();
+  const sync = child.calls.find(({ url }) => url.endsWith("/friends/sync"));
+  assert.ok(sync?.body);
+  assert.deepEqual(JSON.parse(sync.body), { name: "Ada" });
+  await assert.rejects(
+    child.social.friends.client.invite(["b".repeat(20)]),
+    /Join a room first/,
+  );
   child.social.dispose();
 });

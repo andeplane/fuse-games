@@ -9,6 +9,7 @@ import {
 } from "fuse-network-protocol";
 import type { Page } from "playwright";
 import { launchSelected, newSmokePage } from "./lib/browser.js";
+import { configureParty, enterParty, hostParty } from "./lib/party-lobby.js";
 import { smokeTimeout } from "./smoke-timeout.js";
 
 // ONLINE_URL=http://localhost:8787/ pnpm exec tsx scripts/fuse-party-smoke.ts [--players 2|3|4|5] [--tv] [--launch game-id]
@@ -69,52 +70,6 @@ async function open(role: string, phone = false) {
   );
   page.on("pageerror", (error) => failures.push(`${role}: ${error.message}`));
   return page;
-}
-
-async function enter(page: Page, name: string, code?: string) {
-  await page.goto(
-    new URL(code ? `?room=${code}&mute` : "?host=1&mute", base).href,
-  );
-  if (code)
-    assert.equal(await page.locator("[data-party-code]").inputValue(), code);
-  await page.locator("[data-party-name]").fill(name);
-  await page.locator("[data-party-submit]").click();
-  await page.locator(".party-lobby").waitFor();
-}
-
-async function configure(host: Page, endpoint: string, code: string) {
-  // Keep member credentials in the page. A fresh sync avoids sending a stale
-  // edit after the guest or TV has joined.
-  await host.evaluate(
-    async ({ endpoint, code, config }) => {
-      const token = localStorage.getItem(`fuse.party.player.${code}`);
-      if (!token) throw new Error("Host did not retain its party membership");
-      const headers = { "Content-Type": "application/json" };
-      const sync = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          token,
-          code,
-          command: { type: "sync", revision: -1 },
-        }),
-      });
-      if (!sync.ok) throw new Error(`Party sync failed (${sync.status})`);
-      const { revision } = (await sync.json()) as PartySnapshot;
-      const response = await fetch(endpoint, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          token,
-          code,
-          command: { type: "config", config, revision },
-        }),
-      });
-      if (!response.ok)
-        throw new Error(`Party setup failed (${response.status})`);
-    },
-    { endpoint, code, config },
-  );
 }
 
 async function running(page: Page, gameId: string) {
@@ -311,22 +266,11 @@ async function checkScores(pages: Page[], endpoint: string, games: string[]) {
 
 try {
   const host = await open("host", shared);
-  const [created] = await Promise.all([
-    host.waitForResponse(
-      (response) =>
-        new URL(response.url()).pathname === "/api/party" &&
-        response.request().method() === "POST" &&
-        response.ok(),
-    ),
-    enter(host, names[0]!),
-  ]);
-  const endpoint = created.url();
-  const code = new URL(host.url()).searchParams.get("room");
-  assert.ok(code && /^[A-Z0-9]{6}$/.test(code));
+  const { endpoint, code } = await hostParty(host, base, names[0]!);
   const guests: Page[] = [];
   for (const name of names.slice(1)) {
     const player = await open(name, true);
-    await enter(player, name, code);
+    await enterParty(player, base, name, code);
     guests.push(player);
   }
   const guest = guests[0]!;
@@ -337,7 +281,7 @@ try {
     await tv.locator(".party-lobby").waitFor();
     pages.push(tv);
   }
-  await configure(host, endpoint, code);
+  await configureParty(host, endpoint, code, config);
   await Promise.all(pages.map((page) => checkLobby(page, code)));
   for (const player of guests)
     await player.getByRole("button", { name: /^Ready$/i }).click();

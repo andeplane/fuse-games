@@ -470,12 +470,20 @@ test("a TV cannot open an abandoned playing Cup to new players", async () => {
 
 test("the party HTTP route creates, resumes and provisions a real private game room", async () => {
   const now = () => 100_000;
+  let onPoll!: () => void;
+  const parked = new Promise<void>((resolve) => {
+    onPoll = resolve;
+  });
   const service = createDevRoomService({
     now,
     gameIds: partyGames.map((g) => g.id),
     log: () => {},
     httpExtension: (store, reservePartyPoll) =>
-      partyHttp(new MemoryPartyDatabase(now), store, now, reservePartyPoll),
+      partyHttp(new MemoryPartyDatabase(now), store, now, () => {
+        const release = reservePartyPoll();
+        if (release) onPoll();
+        return release;
+      }),
   });
   await new Promise<void>((resolve) =>
     service.server.listen(0, "127.0.0.1", resolve),
@@ -503,8 +511,18 @@ test("the party HTTP route creates, resumes and provisions a real private game r
     assert.equal((await fetch(url)).status, 405);
     assert.equal((await post("invalid")).status, 400);
     assert.equal((await post("x".repeat(12_500))).status, 413);
-    const { code } = await issue(host, "", { type: "create", name: "Ada" });
+    const { code, revision } = await issue(host, "", {
+      type: "create",
+      name: "Ada",
+    });
+    const waiting = issue(host, code, { type: "sync", revision });
+    // Ensure the guest joins while the host has an outstanding HTTP poll.
+    assert.equal(await Promise.race([parked, waiting]), undefined);
     const { lobbyGeneration } = await issue(guest, code, join("Ben"));
+    assert.deepEqual(
+      (await waiting).players.map((p) => p.name),
+      ["Ada", "Ben"],
+    );
     const ready = await issue(guest, code, {
       type: "ready",
       ready: true,

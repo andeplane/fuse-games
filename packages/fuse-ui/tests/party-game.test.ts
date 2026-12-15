@@ -51,6 +51,7 @@ function frame(value: unknown, query = search): PartyFrame {
 }
 
 test("only the matching same-origin frame receives the scoped credential", () => {
+  assert.equal(partyGameSession(game), undefined);
   const child = frame(assignment);
   assert.equal(partyGameSession(game, child), assignment);
   assert.equal(partyGameSession("fuse-surge", child), undefined);
@@ -313,6 +314,38 @@ const result = {
     { id: host.peerId, place: 2 },
   ],
 };
+test("swapped TV and player identities cannot claim a seat or score before reconnecting", () => {
+  for (const display of [true, false]) {
+    const { commands, messages, driver, status, runtime } = fixture({
+      ...assignment,
+      shared: true,
+      displayPeerId,
+      display,
+      host: !display,
+    });
+    status.self = display ? host.peerId : displayPeerId;
+    driver.tick(runtime);
+    status.stage = "over";
+    driver.tick(runtime, result);
+    assert.deepEqual(commands, []);
+    assert.deepEqual(messages, [
+      {
+        type: "fuse-party-error",
+        attempt: assignment.attempt,
+        message: "This device is not assigned to the round.",
+      },
+    ]);
+    status.self = display ? displayPeerId : host.peerId;
+    driver.tick(runtime, result);
+    assert.deepEqual(
+      messages.slice(1).map((message) => message.type),
+      display
+        ? ["fuse-party-running"]
+        : ["fuse-party-running", "fuse-party-result"],
+    );
+  }
+});
+
 test("a shared display announces play without joining, starting or voting", () => {
   const { commands, messages, driver, status, runtime } = fixture({
     ...assignment,

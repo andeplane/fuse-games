@@ -1,4 +1,4 @@
-import { Timestamp, type Firestore } from "@google-cloud/firestore";
+import { Timestamp } from "@google-cloud/firestore";
 import { RoomError } from "fuse-network-be";
 import { parseStoredParty, type StoredParty } from "./party-state.js";
 
@@ -54,9 +54,30 @@ export class MemoryPartyDatabase implements PartyDatabase {
   }
 }
 
-export class FirestorePartyDatabase implements PartyDatabase {
+export interface PartyDocument {
+  onSnapshot(
+    update: (snapshot: { data(): unknown }) => void,
+    failed: (error: Error) => void,
+  ): () => void;
+}
+
+/** Transactions and subscriptions must use the same kind of document reference. */
+export interface PartyFirestore<Ref extends PartyDocument> {
+  collection(path: string): { doc(code: string): Ref };
+  runTransaction<T>(
+    operation: (tx: {
+      get(ref: Ref): Promise<{ data(): unknown }>;
+      set(ref: Ref, data: { payload: string; cleanupAt: Timestamp }): void;
+    }) => Promise<T>,
+    options: { maxAttempts: number },
+  ): Promise<T>;
+}
+
+export class FirestorePartyDatabase<
+  Ref extends PartyDocument,
+> implements PartyDatabase {
   constructor(
-    private readonly firestore: Firestore,
+    private readonly firestore: PartyFirestore<Ref>,
     private readonly prefix: string,
   ) {}
   private ref(code: string) {
