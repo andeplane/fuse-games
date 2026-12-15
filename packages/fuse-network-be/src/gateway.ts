@@ -31,6 +31,8 @@ export interface GatewayDependencies {
   log?: (entry: Record<string, unknown>) => void;
   schedule?: (callback: () => void, delayMs: number) => () => void;
 }
+/** Reserve one long-lived request slot. Call the returned function when the poll ends. */
+export type ReservePartyPoll = () => (() => void) | undefined;
 interface Client {
   releaseCapacity: () => void;
   room: string;
@@ -149,6 +151,7 @@ export type GatewayState =
 export class RoomGateway {
   private clients = new Map<string, Client>();
   private capacityUsed = 0;
+  private partyPolls = 0;
   private addresses = new Map<string, number>();
   private views = new Map<string, View>();
   private lifecycle: Promise<void> = Promise.resolve();
@@ -171,10 +174,26 @@ export class RoomGateway {
   get connections(): number {
     return this.clients.size;
   }
+  private get reserved() {
+    return this.capacityUsed + this.partyPolls;
+  }
+  // A parked HTTP request occupies the same Cloud Run concurrency as a WebSocket.
+  // Share their ceiling, leaving separate headroom for upgrades and short requests.
+  readonly reservePartyPoll: ReservePartyPoll = () => {
+    if (this.stopping || this.reserved >= MAX_ADMITTED_SOCKETS) return;
+    this.partyPolls++;
+    let held = true;
+    return () => {
+      if (!held) return;
+      held = false;
+      this.partyPolls--;
+    };
+  };
   get capacity() {
     return {
       admitted: this.connections,
-      reserved: this.capacityUsed,
+      reserved: this.reserved,
+      partyPolls: this.partyPolls,
       limit: MAX_ADMITTED_SOCKETS,
       addresses: this.addresses.size,
       perAddressLimit: MAX_SOCKETS_PER_ADDRESS,
@@ -242,7 +261,7 @@ export class RoomGateway {
     const key = digest(`socket:${address}`);
     const count = this.addresses.get(key) ?? 0;
     if (
-      this.capacityUsed >= MAX_ADMITTED_SOCKETS ||
+      this.reserved >= MAX_ADMITTED_SOCKETS ||
       count >= MAX_SOCKETS_PER_ADDRESS
     )
       throw new RoomError(503, "Socket capacity reached; retry later");

@@ -28,12 +28,14 @@ import { createBrowserInput } from "./input/index.js";
 import { createBombersPlayScreen } from "./play-stage.js";
 import {
   GAME,
+  assignment,
   social,
   analytics,
   reportPlay,
   showLanding,
   showRoom,
 } from "./online.js";
+import { partyRoomSession } from "fuse-ui/party-game";
 import { resultBar, resultReport } from "./result-report.js";
 import { carry, safeStore, sessionFor } from "./session.js";
 import { GOAL, ONLINE_CONTROLS } from "./controls.js";
@@ -42,9 +44,13 @@ const params = new URLSearchParams(window.location.search);
 /** Music and effects; `?mute` disables them for this load. */
 const audio = createAudio();
 const store = safeStore(() => localStorage);
-const session = sessionFor(location.search, store, GAME, validRoomCode, () =>
-  `${uuid()}${uuid()}`.replaceAll("-", ""),
-);
+const session = assignment
+  ? partyRoomSession(assignment)
+  : params.get("party") === "1"
+    ? { kind: "invalid" as const, code: "" }
+    : sessionFor(location.search, store, GAME, validRoomCode, () =>
+        `${uuid()}${uuid()}`.replaceAll("-", ""),
+      );
 
 /**
  * Boots the game: the Phaser round scene fills the window and the match flow's DOM screens sit on top.

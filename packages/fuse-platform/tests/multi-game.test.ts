@@ -587,6 +587,28 @@ test("a room of one game refuses another game's reports and joins", async () => 
   );
 });
 
+test("a party room refuses round and match reports before consuming rating budgets", async () => {
+  const f = await fixture(),
+    code = "CUP123",
+    history = f.store.game("dice");
+  await f.rooms.provisionPartyRoom(code, "a".repeat(32), "dice", token(1), [
+    peerId(token(1)),
+    peerId(token(2)),
+  ]);
+  for (const value of [token(1), token(2)]) {
+    await f.rooms.admit(code, value, "gateway", "dice");
+    for (const round of [false, true])
+      await assert.rejects(history.admit(code, value, "ip", round), {
+        status: 403,
+      });
+  }
+  assert.deepEqual(f.roomDatabase.keys, []);
+  await f.rooms.end(code, token(1));
+  await f.rooms.create(code, token(1), "dice");
+  await f.rooms.admit(code, token(1), "gateway", "dice");
+  assert.ok(await history.admit(code, token(1), "ip", true));
+});
+
 test("rate-limit budgets are per game; the legacy game keeps its keys", async () => {
   const f = await fixture();
   await f.store.game(LEGACY_GAME_ID).profile("alice");

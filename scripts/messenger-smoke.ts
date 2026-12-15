@@ -37,7 +37,7 @@ async function mountMessenger(page: Page, user: string, name: string) {
   // width. A fresh narrow site visit intentionally selects the separate phone launcher.
   const viewport = page.viewportSize();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.goto(`${origin}/?mute`);
+  await page.goto(`${origin}/desktop/?mute`);
   await page.locator('[data-testid="display-surface"]').waitFor();
   if (viewport) await page.setViewportSize(viewport);
   await page.evaluate(

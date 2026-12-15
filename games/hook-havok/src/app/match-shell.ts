@@ -17,6 +17,8 @@ import QRCode from "qrcode";
 
 /** Presentation of replicated facts. All actions reuse the room's existing controls. */
 export function createMatchShell(actions: {
+  /** Cup play uses its own seats, invitation and results. */
+  party?: boolean;
   join(name: string, slot?: number): void;
   addAI(slot?: number): void;
   playerName?(): string | undefined;
@@ -126,6 +128,7 @@ export function createMatchShell(actions: {
     roster: players,
     capacity: 5,
     join: join.form,
+    autoSeat: !actions.party,
     playerName: actions.playerName,
     addAI,
     settings: [experimentSection, rulesSection, workshop],
@@ -227,7 +230,9 @@ export function createMatchShell(actions: {
       const c = view.contest;
       if (round !== lastRound || c.phase !== "over") dismissed = false;
       lastRound = round;
-      const result = matchResult(view, selfId, manager && !display);
+      const result = actions.party
+        ? null
+        : matchResult(view, selfId, manager && !display);
       liveResults.render(result, {
         friends: actions.friends,
         report: (result, friend) =>
@@ -265,7 +270,7 @@ export function createMatchShell(actions: {
       ]);
       if (facts === previous) return;
       previous = facts;
-      if (inviteCode !== code) {
+      if (!actions.party && inviteCode !== code) {
         inviteCode = code;
         inviteCard.replaceChildren(
           createInviteCard({
@@ -339,7 +344,9 @@ export function createMatchShell(actions: {
         : !local?.connected
           ? "Joining keepers…"
           : c.phase === "waiting"
-            ? "Invite a second keeper, or add a bot, to begin"
+            ? actions.party
+              ? "Waiting for the party"
+              : "Invite a second keeper, or add a bot, to begin"
             : c.rules !== "free" && c.phase === "active" && !local.playing
               ? "WATCHING · back next round"
               : `P${local.slot + 1} · ${local.name}`;
@@ -349,7 +356,7 @@ export function createMatchShell(actions: {
       overlay.dataset.phase = c.phase;
       get("countdown-card").hidden = !countdown;
       get("countdown-number").textContent = String(c.seconds);
-      get("show-results").hidden = !over;
+      get("show-results").hidden = !!actions.party || !over;
     },
   };
 }

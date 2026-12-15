@@ -4,7 +4,9 @@ This is the system map for the source tree: what exists on `main` today. Module 
 
 ## One runtime for local and online play
 
-On phones and touch devices, the site root uses an iPhone-style home screen
+The front door (`site/main.ts`) brings up the shared Play menu. Host Party and Join Party open `/party/`. Single Game and All Games use the catalogue from `games/*/portal.json`. The old root shortcuts for riders, desktop apps and demos redirect with their full query and fragment. These redirects run only at the root, so `/party/?room=CODE&display=1` stays a Party display.
+
+On phones and touch devices, `/desktop/` uses an iPhone-style home screen
 (`packages/fuseos/src/mobile/`): game apps, a scrollable Games folder, and a
 full-screen Winamp app. The active game and music stay mounted across app
 switches. Desktop browsers keep the FuseOS experience described below. See
@@ -12,7 +14,7 @@ switches. Desktop browsers keep the FuseOS experience described below. See
 
 Every game's front door and waiting room use the shared `fuse-ui` main-menu and room-layout components. Games supply content and command adapters; the shared components own the layout, credits, dialogs, invitation column and slot presentation. `scripts/game-lobbies-smoke.ts` exercises all game routes in CI. See [shared game menus](design/shared-game-menus.md).
 
-The site root is FuseOS (`site/main.ts`, `packages/fuseos`), a Windows 98 desktop in React: one icon per game, each opening the game's page in an iframe window (`?open=<id>` deep links, window state in `localStorage`), plus Paint, Winamp, a Control Panel and the retro games under Start > Programs > Games. Vite builds its catalog and the in-game launcher from each game's `portal.json`, including its optional `screenshot` path, which the desktop shows behind a game while it loads. Every game has a dedicated page using its ID without dashes, including Fuse Riders at `<base>fuseriders/` and Ball Bros at `<base>ballbros/`. Existing dashed page links redirect while preserving queries and fragments; internal game IDs, API paths and asset directories keep their original names. Root links with `room`, `solo` or `display` parameters still boot Riders for existing invites and bookmarks. The desktop loads no simulation or room connection; the launcher offers an **ALL GAMES** link back to it. [docs/fuseos/README.md](fuseos/README.md) describes the desktop's boot screen, programs and About sheet credits.
+FuseOS at `/desktop/` (`site/desktop.ts`, `packages/fuseos`) is a Windows 98 desktop in React. Each game opens in an iframe window alongside Paint, Winamp, a Control Panel and the retro games under Start > Programs > Games. Deep links use `?open=<id>` and window state lives in `localStorage`. Vite builds its catalogue and the in-game launcher from each game's `portal.json`, including an optional `screenshot` path. Every game has a dedicated page using its ID without dashes, including Fuse Riders at `<base>fuseriders/` and Ball Bros at `<base>ballbros/`. Existing dashed links retain their query and fragment. Root links with `room`, `solo` or `display` still boot Riders. The desktop loads no game simulation or room connection. The portal opens other games within FuseOS, while a Party frame opens them in a new tab to keep the current Cup running. See [FuseOS](fuseos/README.md).
 
 Fusteam's screenshot carousel reads each portal entry's `screenshots`; its Leaderboard opens that game's Hall of Fame. Winamp, Fusteam and MSN Messenger open at startup, with the first completed cosmetic dial-up remembered. Messenger shares Firebase sign-in with the games. A validated same-origin [desktop bridge](fuseos/desktop-bridge.md) lets embedded games open Messenger, report their room and send invitations without exposing room or account credentials.
 

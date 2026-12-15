@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import { siteBase } from "../siteBase";
 
 import type { DiskOverlay } from "./diskOverlay";
 import { IndexedDbDiskOverlay, MemoryDiskOverlay } from "./diskOverlay";
@@ -39,7 +40,7 @@ export function defaultDiskDeps(): DiskDeps {
   production ??= {
     source: new GitHubDiskSource({
       fetch: (input, init) => fetch(input, init),
-      manifestUrl: manifestUrl(import.meta.env.BASE_URL),
+      manifestUrl: manifestUrl(siteBase),
     }),
     overlay:
       typeof indexedDB === "object" && indexedDB !== null

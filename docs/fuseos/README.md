@@ -1,24 +1,23 @@
 # FuseOS
 
-FuseOS is the Windows 98 desktop at the root of the Fuse games site
-(`packages/fuseos`, mounted by `site/main.ts`). Every game listed in
+FuseOS lives at `/desktop/` (`packages/fuseos`, mounted by `site/desktop.ts`).
+The Fuse Games home menu opens it through **FuseOS**. On phones, that same
+address opens the [phone launcher](../design/phone-launcher.md). Every game listed in
 `games/<id>/portal.json` is an icon on the desktop and opens in a window of its
-own; Paint, Winamp, Clippy, a Control Panel and the retro games under
-Start > Programs > Games come along for the ride. It is the games' front door,
-not a product of its own: no accounts, no server, nothing stored beyond the
-browser's `localStorage`.
+own. Paint, Winamp, Clippy, a Control Panel and the retro games under
+Start > Programs > Games come along for the ride.
 
 ## Running it
 
 ```sh
-pnpm exec vite              # the desktop at http://localhost:5173/ (every game page beside it)
+pnpm exec vite              # the desktop at http://localhost:5173/desktop/
 pnpm test:os                # the desktop's unit tests (vitest, happy-dom, Testing Library)
 pnpm test:os:coverage       # the same with the coverage thresholds
 pnpm build                  # typecheck both tsconfigs, then vite build
 pnpm fuseos:sync            # refresh js-dos and Clippy under public/fuseos from node_modules
 ```
 
-Useful URLs: `?open=fuseball` boots straight into a game window
+Old root links with `?open`, `?fold` or `?y2k` still work. `?open=fuseball` boots straight into a game window
 (`?open=fuseball,paint` opens several; also `winamp`, `settings` and the retro
 ids), `?mute` carries into every embedded game (what agents preview with), and
 the state of the desktop lives under the `fuseos.state.v1` key in `localStorage`.

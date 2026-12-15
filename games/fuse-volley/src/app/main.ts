@@ -18,6 +18,8 @@ import {
   startGameAnalytics,
   createPlayMetrics,
 } from "fuse-ui/play-metrics";
+import { createPartyGame, partyGameSession } from "fuse-ui/party-game";
+import { partyResult, partySettings } from "./party.js";
 import "@fontsource/press-start-2p/latin.css";
 import "fuse-ui/tokens.css";
 import "fuse-ui/components.css";
@@ -139,6 +141,8 @@ import {
  * decisions live in the presenter, the renderer and the engine; nothing here changes the match.
  */
 const GAME = GAME_ID;
+const assignment = partyGameSession(GAME);
+const party = createPartyGame(assignment);
 const analytics = startGameAnalytics(GAME);
 const reportPlay = createPlayMetrics(analytics.track, () => performance.now());
 const endpoints = createEndpoints(
@@ -570,7 +574,7 @@ function room(solo: boolean): void {
     if (sent) store.setItem(names.shared, tvToggle.checked ? "1" : "0");
     else tvToggle.checked = settings.display;
   };
-  if (!solo) {
+  if (!solo && !party) {
     const invite = createInviteCard({
       code,
       link: endpoints.appUrl(`?room=${code}`),
@@ -775,9 +779,11 @@ function room(solo: boolean): void {
     guide.dialog,
   );
   app.replaceChildren(top, main);
+  if (party) top.remove();
   /** This device's own seat in the lobby, as the last frame had it. */
   let ownSeat: { name: string; slot: number } | undefined;
   const roomLayout = createRoomLayout({
+    autoSeat: !party,
     primaryAction: start,
     playerName: () => social.playerName(undefined) ?? undefined,
     slotColor: (slot) => sideColor(teamOfSlot(slot, settings.format)),
@@ -950,7 +956,8 @@ function room(solo: boolean): void {
     if (over) return;
     model = next;
     ownSeat = next.lobby.members.find((member) => member.you);
-    connecting.hidden = true;
+    connecting.hidden = !party || view.stage !== "lobby";
+    if (!connecting.hidden) setText(connecting, "Joining the Cup…");
     main.dataset.screen = next.screen;
     main.dataset.stage = view.stage;
     main.dataset.phase = view.world?.phase ?? "";
@@ -964,11 +971,11 @@ function room(solo: boolean): void {
     main.dataset.riding = String(next.riding);
     main.dataset.team = String(view.world?.court.team ?? 1);
     main.dataset.format = view.world?.format ?? view.settings.format;
-    lobby.hidden = next.screen !== "lobby";
+    lobby.hidden = !!party || next.screen !== "lobby";
     if (lobby.hidden && guide.dialog.open) guide.dialog.close();
     stage.hidden = next.screen !== "play";
     controller.hidden = next.screen !== "controller";
-    nameEntry.form.hidden = !next.askName;
+    nameEntry.form.hidden = !!party || !next.askName;
     // Lobby.
     roster.update(
       next.lobby.members.map((member) => ({
@@ -1009,7 +1016,8 @@ function room(solo: boolean): void {
     const touchGuide = coarse() || next.screen === "controller";
     const watching = display || (view.stage !== "lobby" && !next.riding);
     menu.update({
-      canLobby: viewer.host && view.stage !== "lobby" && !display,
+      canLeave: !party,
+      canLobby: !party && viewer.host && view.stage !== "lobby" && !display,
       touch: touchGuide,
       spectator: watching && view.stage === "running",
       display,
@@ -1066,9 +1074,9 @@ function room(solo: boolean): void {
       );
     }
     setText(controllerState, next.status);
-    controllerResult.hidden = !(next.result && next.result.host);
+    controllerResult.hidden = !!party || !(next.result && next.result.host);
     // Result.
-    const result = next.result;
+    const result = party ? undefined : next.result;
     liveResults.render(next.screen === "controller" ? undefined : result, {
       friends: social.friends,
       report: (result, friend) =>
@@ -1128,7 +1136,7 @@ function room(solo: boolean): void {
       settings = roomSettings;
       const next = present(frame, viewer, outcome);
       // The host is seated like anyone else who has a name: opening a room is taking its first seat.
-      if (next.askName && remembered && !joinSent) {
+      if (!party && next.askName && remembered && !joinSent) {
         joinSent = true;
         runtime.command({
           type: "join",
@@ -1142,7 +1150,8 @@ function room(solo: boolean): void {
       if (autopilot)
         controls.hold("autopilot", autopilotBits(state, viewer.me));
       runtime.flush();
-      reportReceipts(state);
+      if (party) party.tick(runtime, partyResult(confirmed));
+      else reportReceipts(state);
     },
     event() {
       // Everything shown comes from the view: a rollback can change an outcome after its event.
@@ -1156,10 +1165,12 @@ function room(solo: boolean): void {
       viewer.host = host;
     },
     kicked() {
+      party?.error("The host removed you from the room");
       say("The host removed you from the room", "error");
     },
     ended() {
       if (guide.dialog.open) guide.dialog.close();
+      if (party) return party.error("The Fuse Volley room closed.");
       say("Room ended", "error");
       over = true;
       controls.clear();
@@ -1182,12 +1193,18 @@ function room(solo: boolean): void {
     !solo && role === "host" && store.getItem(names.shared) === "1";
   const runtime = new FuseVolleyRuntime(
     code,
-    {
-      display: shared,
-      scoring: chosenScoring(),
-      bot: chosenBot(),
-      format: chosenFormat(),
-    },
+    assignment
+      ? partySettings(
+          assignment.seats.length,
+          assignment.pick.preset,
+          assignment.shared,
+        )
+      : {
+          display: shared,
+          scoring: chosenScoring(),
+          bot: chosenBot(),
+          format: chosenFormat(),
+        },
     callbacks,
     session.kind === "room"
       ? {

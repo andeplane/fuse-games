@@ -38,8 +38,11 @@ import {
   stepWorld,
   type Settings,
 } from "../src/engine/index.js";
+import { CAMERA_END, EXIT_X } from "../src/engine/level.js";
+import { px } from "../src/engine/math.js";
 import { LIFT } from "../src/engine/tuning.js";
 import { historyReceipts } from "../src/online/history.js";
+import { partySettings, partyResult } from "../src/app/party.js";
 
 type Bodies = Record<string, readonly unknown[][]>;
 let seq = 0;
@@ -281,6 +284,69 @@ test("a tap shorter than a tick still lifts, on the tick's first step", () => {
     untouched = chopper(control, "b");
   assert.equal(b.vy, untouched.vy - LIFT, "one step of lift, the tick's first");
   assert.equal(tapped.held.b, undefined, "nothing is held after it");
+});
+
+test("Cup flight excludes the countdown and victory lap and preserves a simultaneous crash", () => {
+  const settings = partySettings("no-power-ups", true);
+  assert.deepEqual(settings, { ...QUICK, display: true, powerUps: false });
+  assert.equal(partySettings("standard", false).powerUps, true);
+  for (const survivor of ["b", "nobody"]) {
+    const room = createRoom("m0", settings);
+    fold(room, {
+      a: [
+        [JOIN, "a", "Ada", 0, "chopper", 1],
+        [JOIN, "b", "Bo", 1, "chopper", 1],
+      ],
+    });
+    fold(room, { a: [[ACTION, "start", "m1"]] });
+    run(room, Math.ceil(COUNTDOWN_STEPS / STEPS_PER_TICK) + 1);
+    crashAllBut(room, survivor);
+    const played = room.world!.step - COUNTDOWN_STEPS + 1;
+    fold(room);
+    assert.equal(partyResult(view(room)), undefined, "still in the outro");
+    run(room, Math.ceil(OUTRO_STEPS / STEPS_PER_TICK));
+    const result = partyResult(view(room));
+    assert.equal(result?.elapsedMs, Math.round((played * 1000) / 60));
+    assert.deepEqual(
+      result?.places,
+      survivor === "b"
+        ? [
+            { id: "b", place: 1 },
+            { id: "a", place: 2 },
+          ]
+        : [
+            { id: "a", place: 1 },
+            { id: "b", place: 1 },
+          ],
+    );
+  }
+});
+
+test("Cup keeps the escape winner and shares places for tied exits and surviving pilots", () => {
+  const room = createRoom("m0", partySettings("no-power-ups", false));
+  const ids = ["a", "b", "c", "d", "e"];
+  fold(room, {
+    a: ids.map((id, slot) => [JOIN, id, id, slot, "chopper", 1]),
+  });
+  fold(room, { a: [[ACTION, "start", "m1"]] });
+  run(room, Math.ceil(COUNTDOWN_STEPS / STEPS_PER_TICK));
+  const world = room.world!;
+  world.camX = px(CAMERA_END);
+  world.crushX = world.camX;
+  // Three escape on the same step, with c furthest. The other two stay in the cave.
+  for (const pilot of world.choppers) {
+    pilot.x = px(EXIT_X + [0, 1, 2, -400, -500][pilot.slot]!);
+    pilot.grace = 2;
+  }
+  run(room, Math.ceil(OUTRO_STEPS / STEPS_PER_TICK) + 1);
+  assert.equal(room.winner, "c");
+  assert.deepEqual(partyResult(view(room))?.places, [
+    { id: "c", place: 1 },
+    { id: "a", place: 2 },
+    { id: "b", place: 2 },
+    { id: "d", place: 4 },
+    { id: "e", place: 4 },
+  ]);
 });
 
 test("a round ends, the scoreboard shows, the next round starts, and the crowns decide the match", () => {

@@ -74,6 +74,9 @@ importers:
       fuse-network-be:
         specifier: workspace:*
         version: link:packages/fuse-network-be
+      fuse-network-protocol:
+        specifier: workspace:*
+        version: link:packages/fuse-network-protocol
       fuse-particles:
         specifier: workspace:*
         version: link:games/fuse-particles
@@ -192,9 +195,6 @@ importers:
       fuse-network-fe:
         specifier: workspace:*
         version: link:packages/fuse-network-fe
-      fuse-network-protocol:
-        specifier: workspace:*
-        version: link:packages/fuse-network-protocol
       fuse-ui:
         specifier: workspace:*
         version: link:packages/fuse-ui

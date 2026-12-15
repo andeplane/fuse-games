@@ -24,8 +24,8 @@ export interface MainMenuOptions {
   background?: AttractFactory;
   title: string;
   description?: string;
-  /** Existing create/join/solo/local controls, with their original handlers. */
-  play: HTMLElement;
+  /** A game's lobby form, or an ordered set of Play actions for a launcher. */
+  play: HTMLElement | [HTMLButtonElement, ...HTMLButtonElement[]];
   howToPlay?: readonly Node[] | HowToPlayOptions | (() => HowToPlayOptions);
   settings?: readonly Node[];
   /** Host room invokes the game's existing room-creation command. */
@@ -52,7 +52,9 @@ export interface MainMenuOptions {
 
 /** One front door for every game. Game rules, room creation and attract scenes stay game-owned. */
 export function createMainMenu(options: MainMenuOptions) {
-  const doc = options.document ?? options.play.ownerDocument;
+  const owner = Array.isArray(options.play) ? options.play[0] : options.play;
+  const doc = options.document ?? owner.ownerDocument;
+  const form = Array.isArray(options.play) ? [] : [options.play];
   const element = el("section", "", "fui-main-menu", doc);
   const home = el("div", "", "fui-main-menu-home", doc);
   const title = el("h1", options.title, "fui-main-menu-title", doc);
@@ -78,7 +80,10 @@ export function createMainMenu(options: MainMenuOptions) {
   const hostRoom = button("Host room", "", doc);
   const joinRoom = button("Join room", "", doc);
   const extra = options.extraPlayActions ?? [];
-  choices.append(singlePlayer, hostRoom, joinRoom, ...extra);
+  const actions = Array.isArray(options.play)
+    ? options.play
+    : [singlePlayer, hostRoom, joinRoom];
+  choices.append(...actions, ...extra);
   // Back is the page's top-left control, as in every dialog; its bar keeps its place on the front door, where
   // there is nowhere to go back to, so the menu under it does not move between the two.
   const back = createBackButton({
@@ -130,7 +135,7 @@ export function createMainMenu(options: MainMenuOptions) {
   const parking = el("div", "", "fui-menu-parking", doc);
   parking.hidden = true;
   const owned = new Set<Node>([
-    options.play,
+    ...form,
     help,
     settings,
     ...(typeof options.singlePlayerContent === "function"
@@ -163,8 +168,8 @@ export function createMainMenu(options: MainMenuOptions) {
   let pending = false;
   /** The first choice that can be taken is the page's primary action: it lands where Play was, at Play's size. */
   const markPrimary = () => {
-    const first = singlePlayer.disabled ? hostRoom : singlePlayer;
-    for (const choice of [singlePlayer, hostRoom, joinRoom])
+    const first = actions.find((choice) => !choice.disabled) ?? back;
+    for (const choice of actions)
       choice.classList.toggle("fui-menu-primary", choice === first);
     return first;
   };
@@ -229,7 +234,7 @@ export function createMainMenu(options: MainMenuOptions) {
     returnFocus = hostRoom;
     if (options.onPlay)
       void run(options.onPlay, hostRoom, "Creating room…", "Host room");
-    else open("Host room", [options.play]);
+    else open("Host room", form);
   };
   singlePlayer.disabled =
     !options.onSinglePlayer && !singlePlayerContent().length;
@@ -258,7 +263,7 @@ export function createMainMenu(options: MainMenuOptions) {
     returnFocus = joinRoom;
     if (options.onJoinRoom) options.onJoinRoom();
     else {
-      open("Join room", options.joinContent ?? [options.play]);
+      open("Join room", options.joinContent ?? form);
       // The room code is what this page is for: typing starts at once, with Back still one Tab or Escape away.
       dialog.body
         .querySelector<HTMLElement>("input:not([disabled]):not([type=hidden])")

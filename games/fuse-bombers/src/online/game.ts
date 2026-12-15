@@ -140,9 +140,12 @@ export interface Room extends ManagedRoom<Settings> {
   world: RoundState | null;
 }
 
+type MatchFormat = "match" | "cup";
 /** The most rounds a match plays: past it the leader wins. */
-export const maxRounds = (settings: Settings): number =>
-  settings.wins * CAPACITY + 3;
+export const maxRounds = (
+  settings: Settings,
+  format: MatchFormat = "match",
+): number => (format === "cup" ? 1 : settings.wins * CAPACITY + 3);
 
 const payloads = {
   name: names.validName,
@@ -392,15 +395,18 @@ export function aheadOf(
 }
 
 /** The match winner once its latest round decides it ("" when nobody won a round); undefined while it plays on. */
-function verdict({
-  wins,
-  results,
-  round,
-  play,
-}: Pick<Room, "wins" | "results" | "round" | "play">): string | undefined {
+function verdict(
+  {
+    wins,
+    results,
+    round,
+    play,
+  }: Pick<Room, "wins" | "results" | "round" | "play">,
+  format: MatchFormat,
+): string | undefined {
   const winner = results.at(-1)?.winner ?? "";
   const crowned = winner !== "" && wins[winner]! >= play.wins;
-  if (!crowned && round < maxRounds(play)) return;
+  if (!crowned && round < maxRounds(play, format)) return;
   // Past the round limit: most crowns, then the latest round won (two crowned members never share one), then the id,
   // so the leader never depends on the order the crowns were recorded in.
   const last = (id: string) => results.map((r) => r.winner).lastIndexOf(id);
@@ -411,7 +417,7 @@ function verdict({
   return crowned ? winner : (leader ?? "");
 }
 
-function endRound(room: Room, tick: number): void {
+function endRound(room: Room, tick: number, format: MatchFormat): void {
   const result = room.world!.result!,
     { wins, results } = room;
   const winner = result.winner === null ? "" : room.ships[result.winner]!;
@@ -440,7 +446,7 @@ function endRound(room: Room, tick: number): void {
     winner,
     reason: result.reason,
   });
-  const decided = verdict(room);
+  const decided = verdict(room, format);
   if (decided !== undefined) {
     room.stage = "over";
     room.winner = decided;
@@ -459,6 +465,7 @@ export function foldTick(
   room: Room,
   creatorId: string,
   streams: ReadonlyMap<string, StreamEntries<Entry>>,
+  format: MatchFormat = "match",
 ): TickEvent[] {
   const tick = room.tick + 1;
   applyManagementTick(room, tick, creatorId, streams, lifecycle);
@@ -469,7 +476,7 @@ export function foldTick(
     if (tick >= room.startAt) {
       for (const bits of held) events.push(...step(world, bits));
       if (world.result && !room.endAt) room.endAt = tick + OUTRO_TICKS;
-      else if (room.endAt && tick >= room.endAt) endRound(room, tick);
+      else if (room.endAt && tick >= room.endAt) endRound(room, tick, format);
     }
   } else if (room.stage === "between" && tick >= room.resumeAt)
     startRound(room);
@@ -542,6 +549,7 @@ const decodeSeats = createSeatListDecoder({
 export function decode(
   fields: readonly unknown[],
   tick: number,
+  format: MatchFormat = "match",
 ): Room | undefined {
   if (fields.length !== 13 || !uint32(tick)) return;
   // prettier-ignore
@@ -556,7 +564,7 @@ export function decode(
     !STAGES.includes(stage as Stage) ||
     !settings ||
     !play ||
-    round > maxRounds(play) ||
+    round > maxRounds(play, format) ||
     !uint32(startAt) ||
     !list(rawSeats, CAPACITY + MAX_WATCHERS) ||
     !list(rawResults, round) ||
@@ -632,7 +640,10 @@ export function decode(
     });
     if (winner) wins[winner] = (wins[winner] ?? 0) + 1;
     const latest = i === rawResults.length - 1 && stage !== "running";
-    if (!latest && verdict({ wins, results, round: i + 1, play }) !== undefined)
+    if (
+      !latest &&
+      verdict({ wins, results, round: i + 1, play }, format) !== undefined
+    )
       return;
   }
   // Only the round's gunships hold directions, and only while they hold some.
@@ -690,7 +701,7 @@ export function decode(
   // The round's seed is the match's; its bots play at the match's level, in the seats that are bots.
   const bots = new Set(config.bots.map((b) => b.id));
   const last = results.at(-1),
-    decided = running ? undefined : verdict(room);
+    decided = running ? undefined : verdict(room, format);
   // A round folds three steps a log tick from `startAt` until its aftermath ends (or now, while it runs).
   const stepped = Math.max(0, (running ? tick : endAt) - startAt + 1);
   if (
@@ -810,3 +821,16 @@ export const bombersGame: RollbackGame<Room, Entry, View, TickEvent, Settings> =
     },
     text: defaultText,
   };
+
+/** A Cup room owns precisely one round, including a draw. Keep the first
+ * world's exact decision tick available for late confirmation and recovery. */
+export const cupBombersGame: typeof bombersGame = {
+  ...bombersGame,
+  rules: `${RULES}-cup-1`,
+  createTicker: () => (room, creator, streams) =>
+    foldTick(room, creator, streams, "cup"),
+  checkpoint: {
+    ...checkpoint,
+    decode: (fields, tick) => decode(fields, tick, "cup"),
+  },
+};

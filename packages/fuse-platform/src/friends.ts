@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import {
   RoomError,
   digest,
+  isPartyRoom,
   peerId,
   roomGameId,
   validCode,
@@ -391,6 +392,8 @@ export class FriendsStore {
             roomGameId(currentRoom) !== claimed.gameId
           )
             throw new RoomError(403, "Join the room first");
+          // The party owns its roster and invite. Never publish an internal game code to friends.
+          if (isPartyRoom(currentRoom)) return { result: undefined };
           const owner = publicIdOf(uid),
             previous = seat.presence;
           if (
@@ -417,12 +420,14 @@ export class FriendsStore {
           return { result: currentRoom };
         },
       );
-      room = { ...claimed, incarnation: liveRoom.incarnation, proven: true };
+      if (liveRoom)
+        room = { ...claimed, incarnation: liveRoom.incarnation, proven: true };
     } else if (claimed && passive) {
       try {
         const record = await this.rooms.get(claimed.code);
         const seat = record.members[claimed.memberId];
         if (
+          !isPartyRoom(record) &&
           record.incarnation === stored!.incarnation &&
           roomGameId(record) === claimed.gameId &&
           seat &&
@@ -812,6 +817,8 @@ export class FriendsStore {
       member = room.members[peerId(roomToken)];
     if (!member || member.expiresAt <= this.now())
       throw new RoomError(403, "Join the room first");
+    if (isPartyRoom(room))
+      throw new RoomError(403, "Invite friends from the party instead");
     await this.allow(`invite:${uid}`, INVITES_PER_HOUR);
     const friends = new Map(
       (await this.database.edges(uid, EDGE_LIMIT))

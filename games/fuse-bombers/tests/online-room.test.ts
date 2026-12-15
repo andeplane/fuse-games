@@ -10,8 +10,16 @@ import {
   World,
   type StreamEntries,
 } from "fuse-netcode";
-import { FIRE, LEFT, UP, type TickEvent } from "../src/engine/index.js";
+import {
+  castleCenter,
+  FIRE,
+  LEFT,
+  UP,
+  type TickEvent,
+} from "../src/engine/index.js";
+import { addRocket } from "./engine-helpers.js";
 import { carveCircle, gridHash } from "../src/engine/grid.js";
+import { partySettings, partyResult } from "../src/app/party.js";
 import {
   BETWEEN_TICKS,
   DEFAULT_SETTINGS as SETUP,
@@ -19,6 +27,7 @@ import {
   PLAY,
   PRESS,
   bombersGame as game,
+  cupBombersGame,
   createRoom,
   foldTick,
   hash,
@@ -69,6 +78,69 @@ function knockOut(room: Room, survivor: string): void {
 }
 const fired = (events: TickEvent[], castle: number) =>
   events.filter((e) => e.type === "fired" && e.castleId === castle);
+
+test("Cup counts the first decision including a draw and excludes the aftermath", () => {
+  const settings = partySettings(true);
+  assert.deepEqual(settings, { ...SETUP, display: true, wins: 1 });
+  for (const survivor of ["b", "nobody"]) {
+    const room = createRoom("m0", settings);
+    fold(room, { a: joins.slice(0, 2) });
+    fold(room, { a: [[ACTION, "start", "m1"]] });
+    toFlight(room);
+    run(room, 20);
+    knockOut(room, survivor);
+    fold(room);
+    assert.equal(partyResult(view(room)), undefined, "no frozen result yet");
+    run(room, OUTRO_TICKS);
+    assert.deepEqual(partyResult(view(room)), {
+      elapsedMs: 1017,
+      places: [
+        { id: "a", place: survivor === "b" ? 2 : 1 },
+        { id: "b", place: 1 },
+      ],
+    });
+  }
+});
+
+test("a late Cup checkpoint still contains the draw after standalone play has started round two", () => {
+  const room = createRoom("m0", partySettings(false));
+  fold(room, { a: joins.slice(0, 2) });
+  fold(room, { a: [[ACTION, "start", "m1"]] });
+  toFlight(room);
+  run(room, 20);
+  // Trigger the engine's simultaneous wipeout, including both ghosts, so the
+  // checkpoint is as complete as one sent by a real peer.
+  for (const castle of room.world!.castles) {
+    castle.hp = 1;
+    addRocket(room.world!, { owner: 1 - castle.id, ...castleCenter(castle) });
+  }
+  const standalone = structuredClone(room);
+  const replay = structuredClone(room);
+  const step = cupBombersGame.createTicker();
+  const delayed = OUTRO_TICKS + BETWEEN_TICKS + 2;
+  const advance = (state: Room) => {
+    for (let i = 0; i < delayed; i++) step(state, "a", new Map());
+  };
+  advance(room);
+  advance(replay);
+  assert.equal(hash(replay), hash(room));
+  run(standalone, delayed);
+  assert.equal(standalone.round, 2);
+  assert.equal(room.stage, "over");
+  const { encode, decode } = cupBombersGame.checkpoint;
+  const restored = decode(encode(room), room.tick);
+  assert.ok(restored);
+  assert.equal(hash(restored), hash(room));
+  assert.deepEqual(partyResult(view(restored)), {
+    elapsedMs: 1017,
+    places: [
+      { id: "a", place: 1 },
+      { id: "b", place: 1 },
+    ],
+  });
+  assert.equal(decode(encode(standalone), standalone.tick), undefined);
+  assert.equal(game.checkpoint.decode(encode(room), room.tick), undefined);
+});
 
 test("entries: play carries direction bits, a press its ordinal and step; bad fields are refused", () => {
   assert.ok(isEntry([1, 5, PLAY, "m1", 1, UP | LEFT]));

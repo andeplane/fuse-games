@@ -128,6 +128,8 @@ export interface SeatView {
 }
 /** What the screen renders. Outcomes are read from here, never from events, so a rollback's correction shows. */
 export interface View {
+  /** Active steps at the decision, before the surviving pilot's victory lap. */
+  decidedAfter?: number;
   /** The game clock: simulation steps. */
   tick: number;
   logTick: number;
@@ -593,6 +595,9 @@ export function hash(room: Room): string {
 
 export function view(room: Room): View {
   return {
+    ...(room.world?.phase === "outro"
+      ? { decidedAfter: room.world.phaseAt - COUNTDOWN_STEPS }
+      : {}),
     tick: room.simulationTick,
     logTick: room.tick,
     stage: room.stage,

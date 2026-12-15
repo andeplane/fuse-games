@@ -1,5 +1,16 @@
 import { social } from "./social.js";
 import { createResultsHistory } from "fuse-ui/results-history";
+import {
+  createPartyGame,
+  partyGameSession,
+  partyRoomSession,
+} from "fuse-ui/party-game";
+import {
+  keeperName,
+  missingKeeper,
+  partyResult,
+  partySettings,
+} from "./party.js";
 import { createModalInputGate } from "fuse-ui/modal-input";
 import {
   playtestInputBlocked,
@@ -30,7 +41,11 @@ import {
   memberToken,
   validRoomCode,
 } from "fuse-network-fe";
-import { MAX_PACKET_BYTES, roomManager } from "fuse-netcode";
+import {
+  MAX_PACKET_BYTES,
+  roomManager,
+  type TransportEvents,
+} from "fuse-netcode";
 import { createPicture } from "./forward.js";
 import { HookRuntime } from "../online/runtime.js";
 import {
@@ -245,6 +260,19 @@ const host = el<HTMLDivElement>("scene"),
   retry = el<HTMLButtonElement>("retry");
 const query = new URLSearchParams(location.search),
   muted = query.has("mute");
+const assignment = partyGameSession("hook-havok");
+if (!assignment && query.get("party") === "1") {
+  throw new Error("Open this round from your party.");
+}
+const party = createPartyGame(
+  assignment && {
+    ...assignment,
+    seats: assignment.seats.map((seat) => ({
+      ...seat,
+      name: keeperName(seat.name),
+    })),
+  },
+);
 const store = sessionStore(() => sessionStorage);
 const preferences = sessionStore(() => localStorage);
 const readVolume = (key: string, fallback: number) => {
@@ -254,8 +282,8 @@ const readVolume = (key: string, fallback: number) => {
     ? value
     : fallback;
 };
-let roomCode = query.get("room")?.trim().toUpperCase(),
-  display = query.has("display"),
+let roomCode = assignment?.code ?? query.get("room")?.trim().toUpperCase(),
+  display = assignment?.display ?? query.has("display"),
   selfId = "",
   creatorId = "",
   round = -1,
@@ -313,21 +341,24 @@ musicVolume.addEventListener("input", () =>
 );
 document.addEventListener("pointerdown", () => effects.unlock());
 document.addEventListener("keydown", () => effects.unlock());
-el<HTMLAnchorElement>("home").href =
-  import.meta.env.BASE_URL + (muted ? "?mute" : "");
+if (!party)
+  el<HTMLAnchorElement>("home").href =
+    import.meta.env.BASE_URL + (muted ? "?mute" : "");
 const homeBar = document.createElement("div");
 homeBar.className = "home-bar";
 el("home").before(homeBar);
-homeBar.append(
-  createAppPortal({
-    document,
-    current: "hook-havok",
-    base: import.meta.env.BASE_URL,
-    search: location.search,
-  }).element,
-  el("home"),
-  social.element(),
-);
+if (party) homeBar.append(el("home"));
+else
+  homeBar.append(
+    createAppPortal({
+      document,
+      current: "hook-havok",
+      base: import.meta.env.BASE_URL,
+      search: location.search,
+    }).element,
+    el("home"),
+    social.element(),
+  );
 el<HTMLAnchorElement>("study").href = `?showcase=1${muted ? "&mute" : ""}`;
 el("home").textContent = "HOOK HAVOK";
 const gameHeader = homeBar.closest<HTMLElement>("header")!;
@@ -540,6 +571,7 @@ function touchLayout() {
 }
 const savedTouch = preferences.getItem("hook-havok.touch");
 touchToggle.checked =
+  (!!assignment?.shared && !display) ||
   query.has("touch") ||
   (savedTouch === null
     ? matchMedia("(any-pointer: coarse)").matches
@@ -680,18 +712,20 @@ function closeRoom(next: () => void) {
 }
 function fail(message: string) {
   stopRoom();
+  if (party) return party.error(message);
   status.textContent = message;
   status.dataset.state = "error";
   start.disabled = !graphicsReady;
   start.textContent = "Retry connection";
-  entrance.show();
-  entrance.busy(false, graphicsReady);
+  entrance?.show();
+  entrance?.busy(false, graphicsReady);
 }
-// Under the entrance menu or the room the arena cannot be seen, and each draws its own scene: this one rests until
-// play.
+// The Cup handoff also covers the arena. Leave the render loop asleep while
+// peers exchange their first snapshots, without pausing the room clock.
 const restScene = () =>
   scene?.setAwake(
-    !document.body.classList.contains("at-entrance") &&
+    (!party || runtime?.partyStage === "running") &&
+      !document.body.classList.contains("at-entrance") &&
       !document.body.classList.contains("in-room"),
   );
 const entranceWatch = new MutationObserver(restScene);
@@ -705,8 +739,8 @@ async function graphics() {
   graphicsReady = false;
   start.disabled = true;
   retry.hidden = true;
-  entrance.show();
-  entrance.busy(true, false);
+  entrance?.show();
+  entrance?.busy(true, false);
   const token = ++attempt;
   const deadline = setTimeout(() => {
     if (token === attempt) {
@@ -745,7 +779,7 @@ async function graphics() {
         status.textContent = "Ready when you are.";
         status.dataset.state = "ready";
         start.textContent = roomCode ? "Enter room" : "Create room";
-        entrance.busy(false, true);
+        entrance?.busy(false, true);
         if (autoConnect) {
           autoConnect = false;
           start.click();
@@ -778,8 +812,8 @@ const enterRoom = async () => {
   if (connecting || !graphicsReady || disposed) return;
   stopRoom();
   connecting = true;
-  entrance.show();
-  entrance.busy(true, true);
+  entrance?.show();
+  entrance?.busy(true, true);
   el<HTMLButtonElement>("new-room").disabled = true;
   round = -1;
   contestPhase = "";
@@ -804,52 +838,57 @@ const enterRoom = async () => {
   status.dataset.state = "loading";
   const token = ++roomAttempt;
   try {
-    const room = roomCode
-      ? {
-          code: roomCode,
-          token: sessionToken(store, roomCode, display, memberToken),
-        }
-      : await createRoom(
-          endpoints.apiUrl,
-          (url, init) =>
-            fetch(url, { ...init, signal: AbortSignal.timeout(10000) }),
-          "hook-havok",
-        );
+    const room = assignment
+      ? partyRoomSession(assignment)
+      : roomCode
+        ? {
+            code: roomCode,
+            token: sessionToken(store, roomCode, display, memberToken),
+          }
+        : await createRoom(
+            endpoints.apiUrl,
+            (url, init) =>
+              fetch(url, { ...init, signal: AbortSignal.timeout(10000) }),
+            "hook-havok",
+          );
     if (disposed || token !== roomAttempt || !graphicsReady) return;
-    if (!roomCode) saveCreator(store, room.code, room.token);
-    roomCode = room.code;
-    history.replaceState(
-      null,
-      "",
-      inviteUrl(location.href, room.code, display),
-    );
-    el<HTMLInputElement>("room-code").value = room.code;
-    el<HTMLInputElement>("invite-url").value = inviteUrl(
-      location.href,
-      room.code,
-    );
-    el<HTMLAnchorElement>("display-link").href = inviteUrl(
-      location.href,
-      room.code,
-      true,
-    );
-    el("invitation").hidden = false;
+    if (!party) {
+      if (!roomCode) saveCreator(store, room.code, room.token);
+      roomCode = room.code;
+      history.replaceState(
+        null,
+        "",
+        inviteUrl(location.href, room.code, display),
+      );
+      el<HTMLInputElement>("room-code").value = room.code;
+      el<HTMLInputElement>("invite-url").value = inviteUrl(
+        location.href,
+        room.code,
+      );
+      el<HTMLAnchorElement>("display-link").href = inviteUrl(
+        location.href,
+        room.code,
+        true,
+      );
+      el("invitation").hidden = false;
+    }
     let started = false,
       roomShown = false,
       wasRunning = false,
       restarting = false;
-    resultsHistory = createResultsHistory({
-      fetch: social.reportFetch,
-      apiUrl: endpoints.apiUrl,
-      gameId: "hook-havok",
-      room: { code: room.code, token: room.token },
-      signedIn: social.isSignedIn,
-      playerId: () => (display ? "" : selfId),
-      now: () => performance.now(),
-    });
+    if (!party)
+      resultsHistory = createResultsHistory({
+        fetch: social.reportFetch,
+        apiUrl: endpoints.apiUrl,
+        gameId: "hook-havok",
+        room: { code: room.code, token: room.token },
+        signedIn: social.isSignedIn,
+        playerId: () => (display ? "" : selfId),
+        now: () => performance.now(),
+      });
     runtime = new HookRuntime(
       room.code,
-      DEFAULT_TUNING,
+      assignment ? partySettings(assignment.pick.preset) : DEFAULT_TUNING,
       {
         ready(id) {
           selfId = id;
@@ -861,6 +900,14 @@ const enterRoom = async () => {
         },
         state(frame, settings) {
           const confirmed = runtime?.confirmedFrame();
+          if (party && assignment && runtime) {
+            restScene();
+            if (missingKeeper(confirmed, assignment.seats))
+              party.error(
+                "A keeper missed the start. The host can replay this round.",
+              );
+            else party.tick(runtime, partyResult(confirmed));
+          }
           resultsHistory?.observe(
             (runtime?.historyReceipts() ?? []).flatMap((receipt) => [
               { tick: receipt.tick, result: { ...receipt.result, round: 1 } },
@@ -910,6 +957,7 @@ const enterRoom = async () => {
           }
           const local = frame.seats.find((s) => s.id === selfId),
             manager =
+              !party &&
               !display &&
               (runtime?.creator ||
                 roomManager(frame.seats, creatorId) === selfId);
@@ -953,7 +1001,8 @@ const enterRoom = async () => {
           if (!roomShown) {
             roomShown = true;
             document.body.classList.add("arena-focused");
-            entrance.play(() => matchShell.open(!display));
+            if (entrance) entrance.play(() => matchShell.open(!display));
+            else matchShell.open(false);
           }
           if (restartRequested && frame.stage === "lobby") {
             started = false;
@@ -1081,8 +1130,8 @@ const enterRoom = async () => {
             runtime?.creator ? selfId : roomManager(frame.seats, creatorId),
           );
           menu.update({
-            canLobby: !display,
-            canLeave: true,
+            canLobby: !display && !party,
+            canLeave: !party,
             display,
             touch: touchToggle.checked,
             spectator: display || !local?.connected,
@@ -1114,35 +1163,37 @@ const enterRoom = async () => {
       },
       {
         displayOnly: display,
-        transport: (events) =>
-          social.transport(
-            room.code,
-            room.token,
-            events,
-            (events) =>
-              new PeerTransport(
-                room.code,
-                room.token,
-                {
-                  ...events,
-                  welcome(id, creator) {
-                    creatorId = creator;
-                    events.welcome(id, creator);
-                  },
+        transport: (events) => {
+          const connect = (events: TransportEvents) =>
+            new PeerTransport(
+              room.code,
+              room.token,
+              {
+                ...events,
+                welcome(id, creator) {
+                  creatorId = creator;
+                  events.welcome(id, creator);
                 },
-                {
-                  apiUrl: endpoints.apiUrl,
-                  gameId: "hook-havok",
-                  maxFastBytes: MAX_PACKET_BYTES,
-                },
-              ),
-          ),
+              },
+              {
+                apiUrl: endpoints.apiUrl,
+                gameId: "hook-havok",
+                maxFastBytes: MAX_PACKET_BYTES,
+              },
+            );
+          return party
+            ? connect(events)
+            : social.transport(room.code, room.token, events, connect);
+        },
       },
     );
-    roomDeadline = setTimeout(() => {
-      if (token === roomAttempt)
-        fail("The room could not connect. Try entering again.");
-    }, 15000);
+    // The Cup waits for every player and the TV, and offers its own recovery
+    // after 15 seconds. A slow device must not disconnect everyone else.
+    if (!party)
+      roomDeadline = setTimeout(() => {
+        if (token === roomAttempt)
+          fail("The room could not connect. Try entering again.");
+      }, 15000);
     runtime.start();
     host.focus();
   } catch (error) {
@@ -1165,10 +1216,10 @@ el("join-room").onclick = () => {
   const code = el<HTMLInputElement>("room-code").value.trim().toUpperCase();
   if (!validRoomCode(code)) {
     status.textContent = "Enter a valid room code.";
-    entrance.joinError("Enter a valid room code from your friend's invite.");
+    entrance?.joinError("Enter a valid room code from your friend's invite.");
     return;
   }
-  entrance.joinError("");
+  entrance?.joinError("");
   roomCode = code;
   display = false;
   document.body.classList.remove("display-only");
@@ -1188,12 +1239,13 @@ el("leave-room").onclick = () => {
     location.href = url.href;
   });
 };
-el<HTMLAnchorElement>("home").onclick = (event) => {
-  event.preventDefault();
-  closeRoom(() => {
-    location.href = el<HTMLAnchorElement>("home").href;
-  });
-};
+if (!party)
+  el<HTMLAnchorElement>("home").onclick = (event) => {
+    event.preventDefault();
+    closeRoom(() => {
+      location.href = el<HTMLAnchorElement>("home").href;
+    });
+  };
 el("copy-invite").onclick = async () => {
   const field = el<HTMLInputElement>("invite-url");
   try {
@@ -1460,7 +1512,7 @@ window.addEventListener("pagehide", () => {
   touch?.destroy();
   scene?.destroy();
   entranceWatch.disconnect();
-  entrance.destroy();
+  entrance?.destroy();
   menu.dispose();
 });
 window.addEventListener("pageshow", (e) => {
@@ -1474,6 +1526,7 @@ for (const field of [keyboardMode, touchToggle, aimMode, atmosphere, followCam])
 optionsPanel.append(controlHelp);
 const playerOptions = () => optionsPanel;
 const matchShell = createMatchShell({
+  party: !!party,
   playerName: () => social.playerName(undefined) ?? undefined,
   leave: () => el<HTMLButtonElement>("leave-room").click(),
   start() {
@@ -1541,8 +1594,8 @@ function refreshGuides() {
   // Touch preferences can change between replicated frames.
   if (!graphicsReady) return;
   menu.update({
-    canLobby: !!runtime && !display,
-    canLeave: !!runtime,
+    canLobby: !!runtime && !display && !party,
+    canLeave: !!runtime && !party,
     display,
     touch: touchToggle.checked,
   });
@@ -1566,24 +1619,26 @@ createTopBar({
   playerOptions,
   radioControls: radio.element,
 });
-const entrance = createEntrance({
-  sound,
-  main: document.querySelector("main")!,
-  start,
-  status,
-  retry,
-  name: el<HTMLInputElement>("keeper-name"),
-  code: el<HTMLInputElement>("room-code"),
-  join: el<HTMLButtonElement>("join-room"),
-  radio: radio.element,
-  atmosphere,
-  playerOptions,
-  fresh() {
-    roomCode = undefined;
-    display = false;
-    document.body.classList.remove("display-only");
-    void enterRoom();
-  },
-});
+const entrance = party
+  ? undefined
+  : createEntrance({
+      sound,
+      main: document.querySelector("main")!,
+      start,
+      status,
+      retry,
+      name: el<HTMLInputElement>("keeper-name"),
+      code: el<HTMLInputElement>("room-code"),
+      join: el<HTMLButtonElement>("join-room"),
+      radio: radio.element,
+      atmosphere,
+      playerOptions,
+      fresh() {
+        roomCode = undefined;
+        display = false;
+        document.body.classList.remove("display-only");
+        void enterRoom();
+      },
+    });
 start.textContent = "Create room";
 void graphics();

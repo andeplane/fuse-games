@@ -11,6 +11,8 @@ import {
   registerPlaytestInput,
 } from "fuse-ui/playtest-input";
 import { createGameSocial } from "fuse-ui/social";
+import { createPartyGame, partyGameSession } from "fuse-ui/party-game";
+import { partySettings, tickParty } from "./party.js";
 import { signedInToken } from "fuse-ui/browser-account";
 import "fuse-ui/social.css";
 import {
@@ -123,6 +125,8 @@ import { createLevelRunUploads } from "./level-run-uploads.js";
  * decisions live in the presenter, the renderer and the engine; nothing here changes the race.
  */
 const GAME = GAME_ID;
+const assignment = partyGameSession(GAME);
+const party = createPartyGame(assignment);
 const analytics = startGameAnalytics(GAME);
 const reportPlay = createPlayMetrics(analytics.track, () => performance.now());
 const endpoints = createEndpoints(
@@ -440,6 +444,7 @@ function room(solo: boolean): void {
   const viewer: Viewer = { me: "", host: solo, solo, display };
   const sfx = createSfx(audio);
   const leave = () => {
+    if (party) return;
     runtime.stop();
     location.href = withFlags(endpoints.appUrl());
   };
@@ -518,7 +523,7 @@ function room(solo: boolean): void {
       ),
   });
   let inviteCard: HTMLElement | undefined;
-  if (!solo) {
+  if (!solo && !party) {
     const invite = createInviteCard({
       code,
       link: endpoints.appUrl(`?room=${code}`),
@@ -743,10 +748,12 @@ function room(solo: boolean): void {
     controller,
     results.element,
   );
-  app.replaceChildren(top, main);
+  if (party) app.replaceChildren(main);
+  else app.replaceChildren(top, main);
   /** This device's own seat in the lobby, as the last frame had it. */
   let ownSeat: { name: string; slot: number } | undefined;
   const roomLayout = createRoomLayout({
+    autoSeat: !party,
     primaryAction: start,
     playerName: () => social.playerName(undefined) ?? undefined,
     slotColor,
@@ -796,7 +803,7 @@ function room(solo: boolean): void {
       // On a result, a pad's gas pressed afresh is the main button, as Enter is on the keys, and its restart a retry.
       const fresh = bits & ~padBits & (GAS | RESTART);
       padBits = bits;
-      if (fresh && !model?.riding && model?.result?.host)
+      if (!party && fresh && !model?.riding && model?.result?.host)
         if (fresh & RESTART) rematch();
         else mainAction();
       controls.hold("gamepad", bits);
@@ -939,6 +946,16 @@ function room(solo: boolean): void {
   const render = (next: Model, view: View) => {
     if (over) return;
     model = next;
+    if (party && view.stage !== "running") {
+      stage.hidden = controller.hidden = true;
+      playScreen.update(false);
+      connecting.hidden = false;
+      setText(
+        connecting,
+        view.stage === "lobby" ? "Joining the Cup…" : "Confirming the race…",
+      );
+      return;
+    }
     ownSeat = next.lobby.members.find((member) => member.you);
     connecting.hidden = true;
     main.dataset.screen = next.screen;
@@ -950,7 +967,7 @@ function room(solo: boolean): void {
     lobby.hidden = next.screen !== "lobby";
     stage.hidden = next.screen !== "play";
     controller.hidden = next.screen !== "controller";
-    nameEntry.form.hidden = !next.askName;
+    nameEntry.form.hidden = !!party || !next.askName;
     // Lobby.
     roster.update(
       next.lobby.members.map((member) => ({
@@ -980,7 +997,9 @@ function room(solo: boolean): void {
     const touchGuide = coarse() || next.screen === "controller";
     const watching = display || (view.stage !== "lobby" && !next.riding);
     menu.update({
-      canLobby: viewer.host && view.stage !== "lobby" && !display && !solo,
+      canLobby:
+        !party && viewer.host && view.stage !== "lobby" && !display && !solo,
+      canLeave: !party,
       touch: touchGuide,
       spectator: watching && view.stage === "running",
       display,
@@ -1117,27 +1136,31 @@ function room(solo: boolean): void {
         );
       }
       shownMatch = frame.matchId;
-      const finished = runtime.finishedRun();
-      const signedIn = social.isSignedIn();
-      if (finished) {
-        levelRuns.offer(finished.race, finished.run, signedIn);
-        // A whole local ride is independent of peer timing. Save it before the rider can leave the result.
-        progression.record(finished.run.level);
+      if (party) {
+        tickParty(party, runtime, frame);
       } else {
-        const progressWorld = solo ? world : runtime.confirmedFrame()?.world;
-        const ownRider = progressWorld?.riders.find(
-          (rider) => rider.id === viewer.me,
-        );
-        if (progressWorld && ownRider?.status === "finished")
-          progression.record(progressWorld.level);
+        const finished = runtime.finishedRun();
+        const signedIn = social.isSignedIn();
+        if (finished) {
+          levelRuns.offer(finished.race, finished.run, signedIn);
+          // A whole local ride is independent of peer timing. Save it before the rider can leave the result.
+          progression.record(finished.run.level);
+        } else {
+          const progressWorld = solo ? world : runtime.confirmedFrame()?.world;
+          const ownRider = progressWorld?.riders.find(
+            (rider) => rider.id === viewer.me,
+          );
+          if (progressWorld && ownRider?.status === "finished")
+            progression.record(progressWorld.level);
+        }
+        runtime.shareProgress(unlockedLevel());
+        if (signedIn) levelRuns.signedIn();
       }
-      runtime.shareProgress(unlockedLevel());
-      if (signedIn) levelRuns.signedIn();
       for (const death of deaths(frame, viewer.me))
         analytics.track("Rider Died", { ...death, mode });
       const next = present(frame, viewer, bestBefore);
       // The host is seated like anyone else who has a name: opening a room is taking its first seat.
-      if (next.askName && remembered && !joinSent) {
+      if (!party && next.askName && remembered && !joinSent) {
         joinSent = true;
         runtime.command({
           type: "join",
@@ -1149,7 +1172,7 @@ function room(solo: boolean): void {
       render(next, frame);
       const state = runtime.roomState();
       runtime.flush();
-      reportReceipts(state);
+      if (!party) reportReceipts(state);
     },
     event() {
       // Everything shown comes from the view: a rollback can change an outcome after its event.
@@ -1163,9 +1186,11 @@ function room(solo: boolean): void {
       viewer.host = host;
     },
     kicked() {
+      party?.error("You lost your seat in Elasto Fuse.");
       say("The host removed you from the room", "error");
     },
     ended() {
+      if (party) return party.error("The Elasto Fuse room closed.");
       say("Room ended", "error");
       over = true;
       playScreen.destroy();
@@ -1190,13 +1215,19 @@ function room(solo: boolean): void {
     !solo && role === "host" && store.getItem(names.shared) === "1";
   const runtime = new ElastoFuseRuntime(
     code,
-    {
-      ...DEFAULT_SETTINGS,
-      display: shared,
-      level: solo ? soloLevel() : roomLevel(),
-      count: solo ? 1 : 3,
-      order: solo && query.get("random") === "1" ? "random" : "consecutive",
-    },
+    assignment
+      ? partySettings(
+          assignment.pick.preset,
+          assignment.shared,
+          assignment.round,
+        )
+      : {
+          ...DEFAULT_SETTINGS,
+          display: shared,
+          level: solo ? soloLevel() : roomLevel(),
+          count: solo ? 1 : 3,
+          order: solo && query.get("random") === "1" ? "random" : "consecutive",
+        },
     callbacks,
     session.kind === "room"
       ? {
@@ -1252,6 +1283,7 @@ function room(solo: boolean): void {
     // A result that offers another go takes Enter as its main button and R as a retry, without the mouse.
     // The results screen focuses its main button, so R must work from a button; Enter there is the button's own.
     if (
+      !party &&
       !model?.riding &&
       model?.result?.host &&
       !event.repeat &&
@@ -1301,7 +1333,8 @@ function room(solo: boolean): void {
   runtime.start();
 }
 
-if (query.has("leaderboards")) leaderboards();
+if (assignment) room(false);
+else if (query.has("leaderboards")) leaderboards();
 else if (query.get("solo") === "1") room(true);
 else if (query.has("room")) room(false);
 else landing();

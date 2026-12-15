@@ -44,7 +44,7 @@ may be part of the desktop's boot. The rule is enforced in three places:
   `packages/fuseos/src/main.tsx` and asserts it never reaches `@mlc-ai/web-llm`
   or `llmWorker.ts`; after `pnpm build` it also walks the chunks the page runs
   at boot (the page scripts, their static imports, and the OS chunk
-  `site/main.ts` awaits) and asserts none carries the library's code.
+  `site/desktop.ts` awaits) and asserts none carries the library's code.
 - The Control Panel reads the download state from the Cache API directly.
 
 Run the node test with `pnpm exec tsx --test tests/fuseos-lazy.test.ts`.

@@ -17,6 +17,7 @@ import {
   PICK,
   PLAY,
   READY,
+  unreadyGuests,
   type Entry,
   type FusemaniaGame,
   type Room,
@@ -163,6 +164,42 @@ export class FusemaniaRuntime extends RoomRuntime<
     if (this.hiddenState || room?.stage !== "lobby" || !seat?.connected) return;
     this.append(LOBBY_READY, room.lobbyReady.revision, seat.slot, ready);
     this.sendPackets(this.deps.now());
+  }
+  override partyStatus(displayPeerId?: string) {
+    const status = super.partyStatus(displayPeerId);
+    const ready = this.roomState()?.lobbyReady.ids ?? [];
+    return {
+      ...status,
+      canStart: unreadyGuests(status.seats, ready, this.self).length === 0,
+      displayReady:
+        status.displayReady &&
+        (!displayPeerId ||
+          status.seats.some(
+            (seat) =>
+              seat.id === displayPeerId && seat.watcher && seat.connected,
+          )),
+    };
+  }
+  private nextVote = 0;
+  /** Guests already accepted this song in Party. Its TV joins as a watcher so the audio hold waits on it too. */
+  acceptPartySong(display: boolean): void {
+    const room = this.roomState();
+    if (room?.stage !== "lobby" || this.hiddenState) return;
+    const now = this.deps.now();
+    if (now < this.nextVote) return;
+    if (display) {
+      if (room.seats.has(this.self)) return;
+      this.command({ type: "spectate", name: "TV" });
+    } else {
+      if (
+        this.managing ||
+        !this.player()?.connected ||
+        room.lobbyReady.ids.includes(this.self)
+      )
+        return;
+      this.setLobbyReady(true);
+    }
+    this.nextVote = now + READY_AGAIN_MS;
   }
   /** Whether the started song is waiting for its devices to have the audio. */
   held(): boolean {

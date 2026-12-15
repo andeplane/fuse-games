@@ -26,6 +26,18 @@ test("source server serves canonical pages and preserves legacy invite queries u
     const address = server.httpServer?.address();
     assert.ok(address && typeof address !== "string");
     const origin = `http://127.0.0.1:${address.port}`;
+    for (const [route, script] of [
+      ["", "main"],
+      ["party/?room=ABC123&display=1&mute", "party/main"],
+      ["desktop/?mute", "desktop"],
+    ]) {
+      const page = await fetch(`${origin}/arcade/${route}`);
+      assert.equal(page.status, 200, route);
+      assert.ok(
+        (await page.text()).includes(`/arcade/site/${script}.ts`),
+        route,
+      );
+    }
     for (const id of games) {
       const page = await fetch(`${origin}/arcade/${gamePagePath(id)}?mute`);
       assert.equal(page.status, 200, id);

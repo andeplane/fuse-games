@@ -54,6 +54,8 @@ export interface FunnelDevice {
   confirmedTick: number;
   /** Detached rollback-closed history for irreversible round completion. */
   confirmedRoundFrame?: FunnelView;
+  /** A Cup leaves on the confirmed decision and skips the native recap. */
+  party?: boolean;
   rules: Pick<RoomSettings, "mode" | "match" | "length"> & {
     weights?: RoomSettings["weights"];
   };
@@ -179,10 +181,14 @@ export function createFunnel(
       seatTracked = true;
     }
 
-    // The final-round pause keeps the arena up until `phaseEndsAtTick`; the recap, and this event, come after it.
+    // The Cup advances immediately on confirmation. Ordinary games stay for
+    // the closing pause and record the end on their native recap.
     if (view.phase === "lobby") endedRecap = "";
     const recapReady =
-      view.phase === "matchOver" && view.tick >= (view.phaseEndsAtTick ?? 0);
+      view.phase === "matchOver" &&
+      (device.party
+        ? final?.matchId === view.matchId && final.phase === "matchOver"
+        : view.tick >= (view.phaseEndsAtTick ?? 0));
     if (recapReady && endedRecap !== String(view.phaseEndsAtTick)) {
       const sawStart =
         startedMatch === matchStartKey(view.matchId, "countdown", 1);

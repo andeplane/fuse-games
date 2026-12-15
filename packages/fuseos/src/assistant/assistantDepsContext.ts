@@ -2,6 +2,7 @@ import { createContext } from "react";
 
 import type { ChatHandle, ChatOptions } from "../llm/llmChat";
 import { publicUrl } from "../retro/publicUrl";
+import { siteBase } from "../siteBase";
 
 import { useClippyChat } from "./clippyChat";
 import type { SpriteAgent } from "./spritePlayer";
@@ -31,7 +32,7 @@ export type AssistantDeps = {
 export const CLIPPY_ASSETS = "fuseos/clippy";
 
 function assetUrl(path: string): string {
-  return publicUrl(path, import.meta.env.BASE_URL, document.baseURI);
+  return publicUrl(path, siteBase, document.baseURI);
 }
 
 async function fetchJson(url: string): Promise<unknown> {

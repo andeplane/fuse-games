@@ -33,7 +33,7 @@ export function createFuseGameRegistry(
 ): FuseGameRegistry {
   const games = [...options.games];
   const byId = new Map(games.map((game) => [game.id, game]));
-  // The root page sits beside every game page, so a relative base resolves against the document.
+  // The entry point resolves relative builds against the desktop's parent.
   const base = options.base === "" ? "./" : options.base;
   const query = options.muted ? "?mute" : "";
   return {

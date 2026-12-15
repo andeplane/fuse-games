@@ -7,12 +7,15 @@ import {
   type RoomHttpOptions,
 } from "./http.js";
 import { LocalRoomBus, MemoryRoomDatabase } from "./memory-database.js";
-import { RoomGateway } from "./gateway.js";
+import { RoomGateway, type ReservePartyPoll } from "./gateway.js";
 import { RoomStore } from "./room-store.js";
 import { rateLimitAddress } from "./client-address.js";
 
 export interface DevRoomServiceOptions {
-  httpExtension?: (store: RoomStore) => HttpExtension;
+  httpExtension?: (
+    store: RoomStore,
+    reservePartyPoll: ReservePartyPoll,
+  ) => HttpExtension;
   /** Built frontend to serve beside the room API, e.g. `dist`. */
   staticDirectory?: string;
   /** Extra page origins allowed besides same-origin loopback pages. */
@@ -94,7 +97,7 @@ export function createDevRoomService(
     now,
     ...(options.schedule ? { schedule: options.schedule } : {}),
     ...(options.log ? { log: options.log } : {}),
-    extension: options.httpExtension?.(store),
+    extension: options.httpExtension?.(store, gateway.reservePartyPoll),
     allowOrigin: (origin, req) =>
       extra.has(origin) || sameLoopbackOrigin(origin, req),
     clientAddress: (req) =>

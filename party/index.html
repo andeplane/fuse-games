@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#04091a" />
+    <!-- Added to a home screen, a game opens full screen: no browser bars around the play. -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <link rel="icon" type="image/svg+xml" href="/fuseos/fuseos.svg" />
+    <meta
+      name="description"
+      content="Compete with friends across games in one room. Join on your device or play together on a shared TV."
+    />
+    <title>Fuse Party</title>
+  </head>
+  <body class="fui-app" style="margin: 0; background-color: #04091a">
+    <div id="app"></div>
+    <script type="module" src="/site/party/main.ts"></script>
+  </body>
+</html>

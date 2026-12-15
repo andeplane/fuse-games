@@ -45,6 +45,7 @@ import {
   type Settings,
 } from "../src/online/game.js";
 import { matchResult } from "../src/online/result.js";
+import { partyResult, partySettings } from "../src/app/party.js";
 import { validFuseballField } from "../src/platform.js";
 import { MAP_ORDER, present } from "../src/app/presenter.js";
 import { MIN_RIDER_CSS, cameraFor } from "../src/render/scene.js";
@@ -495,6 +496,53 @@ test("a duel with more than two seated plays the two lowest seats; the rest watc
   assert.equal(model.riding, false);
   assert.equal(model.localIndex, -1);
   assert.equal(model.note, "You ride in the next match");
+});
+
+test("party doubles score both teammates once after the final goal", () => {
+  assert.equal(
+    parseSettings(partySettings(2, "standard", false))?.mapId,
+    "gridlock",
+  );
+  assert.equal(
+    parseSettings(partySettings(2, "alternate", false))?.mapId,
+    "downlink",
+  );
+  assert.deepEqual(parseSettings(partySettings(4, "standard", false)), TEAMS);
+  const settings = partySettings(4, "alternate", true);
+  assert.deepEqual(parseSettings(settings), {
+    ...TEAMS,
+    display: true,
+    mapId: "backbone",
+  });
+  const room = createRoom("m0", settings);
+  fold(room, {
+    a: [
+      [JOIN, "a", "Ada", 0, "robot", 1],
+      [JOIN, "b", "Bo", 1, "cat", 1],
+      [JOIN, "c", "Cy", 2, "robot", 1],
+      [JOIN, "d", "Di", 3, "cat", 1],
+      [ACTION, "start", "m1"],
+    ],
+  });
+  assert.equal(room.stage, "running");
+  for (let point = 0; point < TARGET; point++) {
+    while (room.world!.phase !== "play") fold(room);
+    assert.equal(partyResult(view(room)), undefined);
+    ballInGoal(room.world!, 1);
+    fold(room);
+  }
+  while (room.stage === "running") fold(room);
+  const result = partyResult(view(room))!;
+  assert.deepEqual(result.places, [
+    { id: "a", place: 3 },
+    { id: "b", place: 1 },
+    { id: "c", place: 3 },
+    { id: "d", place: 1 },
+  ]);
+  assert.ok(
+    result.elapsedMs > 0 && result.elapsedMs < 1000,
+    "exclude countdowns and goal pauses",
+  );
 });
 
 test("a team result places each side as one, and the service's field check accepts it", () => {

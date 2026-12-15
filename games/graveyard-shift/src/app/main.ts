@@ -87,6 +87,8 @@ import {
   createPlayMetrics,
   startGameAnalytics,
 } from "fuse-ui/play-metrics";
+import { createPartyGame, partyGameSession } from "fuse-ui/party-game";
+import { partyResult } from "./party.js";
 const GAME = "graveyard-shift",
   app = document.querySelector<HTMLElement>("#app")!,
   store = safeStore(() => localStorage),
@@ -96,6 +98,8 @@ const GAME = "graveyard-shift",
 const drawAhead = query.get("lead") !== "off",
   /** `?probe` publishes where this device's hunter was last drawn, for `scripts/lead-press-latency.ts`. */
   probe = query.has("probe");
+const assignment = partyGameSession(GAME);
+const party = createPartyGame(assignment);
 const analytics = startGameAnalytics(GAME);
 const observePlay = createPlayMetrics(analytics.track, () => performance.now());
 const social = createGameSocial({
@@ -313,6 +317,7 @@ function room() {
     now: () => performance.now(),
   });
   const leave = () => {
+    if (party) return;
     const leavingRuntime = runtime;
     history.close(
       () => readShiftHistory(leavingRuntime),
@@ -355,10 +360,10 @@ function room() {
     retry = button("RECONNECT", "retry"),
     menu = el("div", "", "gs-menu");
   const coarse = () => matchMedia("(pointer: coarse)").matches;
-  gameMenu.update({ canLobby: false, touch: coarse() });
+  gameMenu.update({ canLobby: false, canLeave: !party, touch: coarse() });
   retry.onclick = () => location.reload();
   menu.append(gameMenu.element, retry);
-  app.append(header([live.element, menu], leave));
+  if (!party) app.append(header([live.element, menu], leave));
   const main = el("main", "", "room"),
     lobby = el("section", "", "lobby"),
     roster = createRoster({ emptyText: "Waiting for the night crew" }),
@@ -392,7 +397,7 @@ function room() {
       slot: requestedRoomSlot(add),
     });
   ready.onclick = () => runtime?.readyUp();
-  if (!solo) {
+  if (!solo && !party) {
     const invite = createInviteCard({
       code,
       link: url(`?room=${code}`),
@@ -566,10 +571,12 @@ function room() {
   add.hidden = true;
   play.hidden = true;
   name.form.hidden = true;
+  lobby.hidden = !!party;
   app.append(main);
   /** This device's own seat in the lobby, as the last frame had it. */
   let ownSeat: { name: string; slot: number } | undefined;
   createRoomLayout({
+    autoSeat: !party,
     // Seated already: any open seat is a move, and the hunter's colour follows it.
     ownSlot: () => ownSeat?.slot,
     onMove: (slot) => {
@@ -598,10 +605,11 @@ function room() {
     code,
     {
       display:
-        !solo &&
-        session.kind === "room" &&
-        session.role === "host" &&
-        store.getItem(names.shared) === "1",
+        assignment?.shared ??
+        (!solo &&
+          session.kind === "room" &&
+          session.role === "host" &&
+          store.getItem(names.shared) === "1"),
     },
     {
       state(frame, settings) {
@@ -609,7 +617,9 @@ function room() {
         host = solo || frame.managerId === self;
         shared = settings.display;
         runtime?.flush();
-        if (!display) {
+        if (party && runtime)
+          party.tick(runtime, partyResult(runtime.confirmedFrame()));
+        else if (!party && !display) {
           const snapshot = readShiftHistory(runtime);
           history.observe(snapshot.receipts, snapshot.confirmedTick);
         }
@@ -639,8 +649,8 @@ function room() {
         main.dataset.tick = String(frame.tick);
         main.dataset.layout =
           shared && !display && !!mine ? "controller" : "arena";
-        name.form.hidden = solo || display || !!mine;
-        lobby.hidden = frame.stage !== "lobby";
+        name.form.hidden = !!party || solo || display || !!mine;
+        lobby.hidden = !!party || frame.stage !== "lobby";
         play.hidden = frame.stage === "lobby";
         pad.hidden = display || !mine || frame.stage !== "running";
         // Only the shift itself: the lobby and the results are tapped, and a shared screen's phone is its own pad.
@@ -655,7 +665,9 @@ function room() {
           host && !display && !solo && frame.stage === "lobby",
         );
         gameMenu.update({
-          canLobby: host && !display && !solo && frame.stage !== "lobby",
+          canLeave: !party,
+          canLobby:
+            !party && host && !display && !solo && frame.stage !== "lobby",
           touch: coarse() || (shared && !!mine),
           spectator: display,
           display,
@@ -664,7 +676,7 @@ function room() {
         ready.textContent = frame.ready[self] ? "WAITING FOR CREW…" : "READY";
         // A newcomer without a seat still needs the name form, which the screen would cover.
         const result =
-          !mine && !display && !solo
+          party || (!mine && !display && !solo)
             ? undefined
             : shiftResult(frame, { self, host, solo });
         if (!result) {
@@ -697,7 +709,7 @@ function room() {
               .querySelector<HTMLButtonElement>("button.is-primary")
               ?.focus();
         }
-        if (!display && !host) admission.observe(!!mine);
+        if (!party && !display && !host) admission.observe(!!mine);
         roster.update(
           frame.seats
             .filter((s) => !s.watcher)
@@ -784,6 +796,7 @@ function room() {
         host = isHost;
       },
       ended() {
+        if (party) return party.error("The Graveyard Shift room closed.");
         playScreen.destroy();
         say(
           "Room ended. Return to the menu to create a new shift.",

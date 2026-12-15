@@ -10,6 +10,7 @@ import {
   type StreamEntries,
 } from "fuse-netcode";
 import { matchResult } from "../src/online/result.js";
+import { partyResult, partySettings } from "../src/app/party.js";
 import { validFuseVolleyField } from "../src/platform.js";
 import {
   DEFAULT_SETTINGS,
@@ -49,6 +50,41 @@ import {
   finish,
   type Bodies,
 } from "./fixtures/room.js";
+
+test("party matches keep both teammates together and score the whole match", () => {
+  assert.deepEqual(
+    parseSettings(partySettings(2, "standard", false)),
+    DEFAULT_SETTINGS,
+  );
+  for (const preset of ["standard", "classic"]) {
+    const settings = partySettings(4, preset, true);
+    assert.deepEqual(parseSettings(settings), {
+      ...DEFAULT_SETTINGS,
+      format: "2v2",
+      display: true,
+      scoring: preset === "classic" ? "classic" : "rally",
+    });
+    const room = seated(settings);
+    fold(room, {
+      a: [
+        [JOIN, "c", "Cy", 2, "robot", 1],
+        [JOIN, "d", "Di", 3, "cat", 1],
+        [ACTION, "start", "m1"],
+      ],
+    });
+    assert.equal(room.stage, "running");
+    assert.equal(partyResult(view(room)), undefined);
+    finish(room, 1);
+    const result = partyResult(view(room))!;
+    assert.deepEqual(result.places, [
+      { id: "a", place: 1 },
+      { id: "b", place: 3 },
+      { id: "c", place: 1 },
+      { id: "d", place: 3 },
+    ]);
+    assert.ok(result.elapsedMs > 0);
+  }
+});
 
 test("settings are exactly a display flag, a scoring rule, a bot level and the format", () => {
   assert.deepEqual(parseSettings(DEFAULT_SETTINGS), DEFAULT_SETTINGS);

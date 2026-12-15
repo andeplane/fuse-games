@@ -141,6 +141,8 @@ test("DOM components stay self-contained; browser adapters use explicit shared b
         "results-history.ts": ["fuse-platform/history-api"],
         "receipt-reporting.ts": ["fuse-platform/history-api"],
         "social.ts": ["fuse-network-fe", "fuse-platform/rating"],
+        // The same-origin Party frame adapter validates room credentials and seat names.
+        "party-game.ts": ["fuse-network-fe", "fuse-platform/player-name"],
         "analytics.ts": ["fuse-network-fe"],
         "analytics-client.ts": ["fuse-telemetry/contracts"],
         "playtest.ts": ["fuse-network-fe", "fuse-telemetry/contracts"],

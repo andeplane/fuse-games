@@ -1,4 +1,5 @@
 import { createContext } from "react";
+import { siteBase } from "../siteBase";
 
 import type { MediaErrorInfo } from "./mediaErrorReporting";
 import { subscribeMediaErrors } from "./mediaErrorReporting";
@@ -20,7 +21,7 @@ export type WinampDeps = {
 export const defaultWinampDeps: WinampDeps = {
   createPlayer: undefined,
   subscribeMediaErrors,
-  base: import.meta.env.BASE_URL,
+  base: siteBase,
 };
 
 export const WinampDepsContext = createContext<WinampDeps>(defaultWinampDeps);

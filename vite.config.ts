@@ -16,7 +16,7 @@ import { chartLabNotes } from "./scripts/lib/chart-lab-notes.ts";
 import { gamePagePath } from "./packages/fuse-ui/src/game-path.ts";
 
 const root = fileURLToPath(new URL(".", import.meta.url));
-/** Every game with a page of its own (`games/<id>/index.html`); the root is the gallery. */
+/** Every game with a page of its own (`games/<id>/index.html`). */
 const games = readdirSync(new URL("games/", import.meta.url), {
   withFileTypes: true,
 })
@@ -29,6 +29,10 @@ const games = readdirSync(new URL("games/", import.meta.url), {
   .sort();
 if (new Set(games.map(gamePagePath)).size !== games.length)
   throw new Error("Game page paths collide after removing dashes");
+if (
+  games.some((id) => ["desktop/", "party/", "dev/"].includes(gamePagePath(id)))
+)
+  throw new Error("A game page path collides with a reserved site page");
 /** A game's other built pages (`games/<id>/<page>.html`, served at `<base><id>/<page>.html`): developer tools. */
 const extraPages = ["fusemania/chart-lab.html"];
 
@@ -213,6 +217,8 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: `${root}index.html`,
+        desktop: `${root}desktop/index.html`,
+        party: `${root}party/index.html`,
         dev: `${root}dev/index.html`,
         ...Object.fromEntries(
           games.map((id) => [id, `${root}games/${id}/index.html`]),
@@ -228,7 +234,7 @@ export default defineConfig({
   },
   define: { __FUSE_PORTAL_GAMES__: JSON.stringify(portalGames()) },
   // `gamePublic` first: its dev middleware must see a public URL before `gamePages` rewrites it. React and Tailwind
-  // serve FuseOS (packages/fuseos), the root page; the games are plain TypeScript and their CSS is untouched.
+  // serve FuseOS (packages/fuseos) at /desktop/. The games are plain TypeScript and their CSS is untouched.
   plugins: [
     gamePublic(),
     gamePages(),

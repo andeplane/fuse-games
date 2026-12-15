@@ -60,10 +60,10 @@ import { defaultWindowsDeps } from "./windows/windowsDepsContext";
 import { createBrowserY2kDeps, Y2kDepsContext } from "./y2k/y2kDeps";
 import { browserMircDeps, MircDepsContext } from "./mirc/mircDeps";
 
+import { siteBase } from "./siteBase";
 import "./styles.css";
 
-/** The site base the OS is served from ("/" or "/fuse-riders/"; "./" in a static preview). */
-const base = import.meta.env.BASE_URL;
+const base = siteBase;
 const search = window.location.search;
 // Read once: `?mute` carries over to every game the desktop embeds (AGENTS.md asks previews to open muted).
 const muted = new URLSearchParams(search).has("mute");

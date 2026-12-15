@@ -8,6 +8,8 @@ import {
   BETWEEN_TICKS,
   createRoom,
   foldTick,
+  parseSettings,
+  view,
   type Entry,
   type Room,
 } from "../src/online/game.js";
@@ -20,6 +22,7 @@ import {
   type KillerFuseStats,
 } from "../src/platform.js";
 import { ID, decide, join } from "./fixtures/room.js";
+import { partyResult, partySettings } from "../src/app/party.js";
 
 const ACCOUNT: AccountRules = {
   validName: (value): value is string =>
@@ -63,6 +66,33 @@ function set(people: number, wins = 2): Room {
   fold(room, [[ACTION, "start", "set-1"]]);
   return room;
 }
+
+test("party rounds rotate arenas across rooms and rank human pilots only", () => {
+  assert.deepEqual(
+    [1, 2, 3, 4].map((round) => partySettings(round, "standard", false).map),
+    [1, 2, 3, 1],
+  );
+  const settings = partySettings(1, "night", true);
+  assert.deepEqual(parseSettings(settings), {
+    ...DEFAULT_SETTINGS,
+    map: 3,
+    display: true,
+    wins: 1,
+  });
+  const room = set(3, settings.wins);
+  assert.equal(partyResult(view(room)), undefined);
+  win(room, 0);
+  const result = partyResult(view(room))!;
+  assert.deepEqual(result.places, [
+    { id: ID.a, place: 1 },
+    { id: ID.b, place: 3 },
+    { id: ID.c, place: 1 },
+  ]);
+  assert.ok(
+    result.elapsedMs > 0 && result.elapsedMs < 1000,
+    "exclude intro and outro",
+  );
+});
 
 test("a game of the set is a rating receipt the platform takes: winners first, losers behind them", () => {
   const room = set(3);

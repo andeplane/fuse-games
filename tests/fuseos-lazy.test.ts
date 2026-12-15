@@ -132,11 +132,11 @@ function staticClosure(roots: readonly string[]): Set<string> {
 
 /**
  * The chunks a built page runs before the desktop shows: the page's module scripts with their static imports, and
- * the chunks those scripts import dynamically at once (site/main.ts awaits the OS entry), with theirs. A chunk the OS
+ * the chunks those scripts import dynamically at once (site/desktop.ts awaits the OS entry), with theirs. A chunk the OS
  * itself imports dynamically (Webamp, the model) is a later load and stays out.
  */
 function bootChunks(dist: string): string[] {
-  const html = readFileSync(path.join(dist, "index.html"), "utf8");
+  const html = readFileSync(path.join(dist, "desktop", "index.html"), "utf8");
   // The src carries the build's base (`/assets/...`, `/fuse-games/assets/...` or `./assets/...`); the file is under dist/assets either way.
   const scripts = [...html.matchAll(/<script[^>]+src="([^"]+)"/g)].map(
     (match) => {
