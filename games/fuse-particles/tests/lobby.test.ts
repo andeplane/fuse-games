@@ -45,7 +45,7 @@ function screen(
     start: element.querySelector<HTMLButtonElement>(".fuseParticles-start")!,
     choice: element.querySelector<HTMLSelectElement>(".fp-map-label select")!,
     regenerate: [...element.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent === "Regenerate",
+      (button) => button.textContent === "New map",
     )!,
   };
 }

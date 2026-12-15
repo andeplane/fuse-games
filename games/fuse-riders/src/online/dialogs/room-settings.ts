@@ -1,3 +1,4 @@
+import { settingsLabel } from "fuse-ui";
 import { showRoomSettings } from "../room-settings-menu.js";
 import type { PickupType } from "../../engine/game.js";
 import type { RoomSettings } from "../../engine/room-settings.js";
@@ -21,10 +22,8 @@ export function createRoomSettingsDialog(
   dialogs: DialogRegistry<RoomDialogId>,
   options: RoomSettingsDialogOptions,
 ) {
-  const shell = createDialogShell({
-    title: "Room settings",
-    label: "Room settings",
-  });
+  const title = settingsLabel(options.solo ? "match" : "room");
+  const shell = createDialogShell({ title, label: title });
   dialogs.add("roomSettings", shell.dialog);
   return {
     element: shell.dialog,
@@ -36,6 +35,7 @@ export function createRoomSettingsDialog(
         options.labels,
         options.save,
         start,
+        title,
       );
       dialogs.open("roomSettings");
     },

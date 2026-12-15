@@ -25,6 +25,7 @@ export function showRoomSettings(
   labels: Record<PickupType, string>,
   save: (draft: RoomSettings) => boolean,
   start: "main" | "powerups" = "main",
+  title = "Room settings",
 ): void {
   const draft = structuredClone(settings);
   // Typed aim text outlives submenu rebuilds so an off-grid value is still rejected on the next change instead of being silently rounded.
@@ -90,7 +91,8 @@ export function showRoomSettings(
     return group;
   };
   const main = () => {
-    body.replaceChildren(element("h2", "Room settings"));
+    // The dialog bar already names the settings page.
+    body.replaceChildren();
     const error = element("p");
     error.setAttribute("role", "alert");
     commit = () => publish(error);
@@ -246,8 +248,8 @@ export function showRoomSettings(
     powerupError.setAttribute("role", "alert");
     // Ctrl+P opens this page directly (#168), so it publishes here too, through the same validate() as the main page.
     commit = () =>
-      publish(powerupError, " Go back to room settings to fix it.");
-    const back = createBackButton({ label: "Room settings", onBack: main });
+      publish(powerupError, ` Go back to ${title.toLowerCase()} to fix it.`);
+    const back = createBackButton({ label: title, onBack: main });
     body.append(
       back,
       element(

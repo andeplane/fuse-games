@@ -370,9 +370,12 @@ try {
   );
   await openPlayOptions(host, "single");
   await host.locator('.liero-room[data-phase="lobby"]').waitFor();
-  await host.waitForFunction(`window.fusero?.keyboard().platform === (
-    /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform) ? "mac" : "pc"
-  )`);
+  const applePlatform = await host.evaluate(() =>
+    /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform),
+  );
+  await host.waitForFunction(
+    `window.fusero?.keyboard().platform === "${applePlatform ? "mac" : "pc"}"`,
+  );
   const firstWeapon = host.getByRole("combobox", {
     name: "Weapon slot 1",
     exact: true,
@@ -381,7 +384,7 @@ try {
   await configurationRoom(host, true);
   const ownSlot = (await sample(host)).seats.find((seat) => !seat.bot)!.slot;
   await host
-    .getByRole("button", { name: "Sit here", exact: true })
+    .getByRole("button", { name: "Move here", exact: true })
     .first()
     .click();
   await host.waitForFunction(
@@ -389,7 +392,7 @@ try {
   );
   await host
     .locator(`.fui-room-open-slot[data-slot="${ownSlot}"]`)
-    .getByRole("button", { name: "Sit here", exact: true })
+    .getByRole("button", { name: "Move here", exact: true })
     .click();
   await host.waitForFunction(
     `window.fusero.state().seats.some(s=>!s.bot&&!s.watcher&&s.slot===${ownSlot})`,
@@ -411,7 +414,7 @@ try {
   );
   assert.equal((await sample(host)).stage, "lobby", "solo waits for START");
   await host
-    .getByRole("button", { name: "Room settings", exact: true })
+    .getByRole("button", { name: "Match settings", exact: true })
     .click();
   await host
     .getByRole("combobox", { name: "Weapons", exact: true })
@@ -534,8 +537,8 @@ try {
   const keys = await nativeKeys(host);
   assert.equal(
     keys.mac,
-    false,
-    "new browser sessions use the original PC/web controls",
+    applePlatform,
+    "the match keeps the platform's default controls from the lobby",
   );
   await host.keyboard.down(keys.fire);
   await host.waitForFunction(

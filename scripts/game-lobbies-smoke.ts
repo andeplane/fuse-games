@@ -7,6 +7,146 @@ import { checkSinglePlayer } from "./lib/check-single-player.js";
 import { topMenuToggle } from "./lib/top-menu.js";
 import type { Page } from "playwright";
 
+/** Check before clicking. Playwright would otherwise scroll the missing action into view. */
+async function checkMenuLayout(page: Page, choices: boolean) {
+  const state = await page.locator(".fui-main-menu").evaluate((root) => {
+    const nav = root.querySelector(".fui-main-menu-nav:not([hidden])")!;
+    const bounds = nav.getBoundingClientRect();
+    const pause = root
+      .querySelector(".fui-attract-toggle")!
+      .getBoundingClientRect();
+    const buttons = [...nav.querySelectorAll("button:not([hidden])")];
+    const first = buttons[0]!.getBoundingClientRect();
+    const back = root.querySelector(".fui-page-head:not([hidden]) .fui-back");
+    const required = back
+      ? [back, ...buttons.slice(0, 3)]
+      : buttons.slice(0, 1);
+    return {
+      primary: [first.x, first.y, first.width, first.height],
+      labels: required.map((button) => button.textContent),
+      obscured: required
+        .filter((button) => {
+          const rect = button.getBoundingClientRect();
+          const hit = document.elementFromPoint(
+            rect.x + rect.width / 2,
+            rect.y + rect.height / 2,
+          );
+          return (
+            rect.top < 0 ||
+            rect.left < 0 ||
+            rect.bottom > innerHeight ||
+            rect.right > innerWidth ||
+            !button.contains(hit)
+          );
+        })
+        .map((button) => button.textContent),
+      overlap:
+        pause.left < bounds.right &&
+        pause.right > bounds.left &&
+        pause.top < bounds.bottom &&
+        pause.bottom > bounds.top,
+      overflow:
+        root.scrollWidth > root.clientWidth + 1 ||
+        document.documentElement.scrollWidth > innerWidth + 1,
+    };
+  });
+  assert.deepEqual(
+    state.labels,
+    choices ? ["Back", "Single player", "Host room", "Join room"] : ["Play"],
+  );
+  assert.deepEqual(
+    state.obscured,
+    [],
+    "first-view menu controls must be fully visible and clickable",
+  );
+  assert.equal(state.overlap, false, "background toggle overlaps menu actions");
+  assert.equal(state.overflow, false, "menu overflows horizontally");
+  return state.primary;
+}
+
+/** Solo uses an opponent picker. Keep it clear of the map controls and preview. */
+async function checkParticlesSetup(page: Page) {
+  const menu = page.locator(".fui-main-menu");
+  await menu.getByRole("button", { name: "Play", exact: true }).click();
+  await menu
+    .getByRole("button", { name: "Single player", exact: true })
+    .click();
+  const room = page.locator(".fui-room-layout");
+  const opponents = room.locator(".fp-solo-setup fieldset");
+  await opponents.getByRole("button", { name: "2", exact: true }).click();
+  await room.locator(".fp-solo-cores li:visible").nth(2).waitFor();
+  await room.locator(".fp-map-choice").selectOption("hourglass");
+  await page.evaluate(() => document.fonts.ready);
+  for (const [width, height] of [
+    [320, 700],
+    [360, 800],
+    [641, 800],
+    [800, 360],
+    [1440, 1000],
+  ] as const) {
+    await page.setViewportSize({ width, height });
+    const geometry = await room.evaluate((root) => {
+      const map = root.querySelector(".fp-map-tools")!.getBoundingClientRect();
+      const players = root
+        .querySelector(".fp-solo-setup fieldset")!
+        .getBoundingClientRect();
+      const preview = root
+        .querySelector(".fp-map-panel")!
+        .getBoundingClientRect();
+      const select = root.querySelector("select.fp-map-choice")!;
+      const choice = select.getBoundingClientRect();
+      const refresh = root
+        .querySelector(".fp-map-tools button")!
+        .getBoundingClientRect();
+      const style = getComputedStyle(select);
+      const context = document.createElement("canvas").getContext("2d")!;
+      context.font = style.font;
+      const labelWidth =
+        context.measureText("Hourglass").width +
+        parseFloat(style.paddingLeft) +
+        parseFloat(style.paddingRight) +
+        18;
+      const controls = [
+        ...root.querySelectorAll("button, .fui-slot-label, .fui-page-title"),
+      ].filter((node) => node.getBoundingClientRect().width);
+      return {
+        gap: map.top - players.bottom,
+        previewGap:
+          innerWidth <= 640
+            ? preview.top - map.bottom
+            : preview.left - map.right,
+        alignment: Math.abs(players.top - preview.top),
+        top: Math.abs(choice.top - refresh.top),
+        fits: choice.width >= labelWidth,
+        height: [choice.height, refresh.height],
+        clipped: controls
+          .filter(
+            (node) =>
+              node.scrollWidth > node.clientWidth + 1 ||
+              node.scrollHeight > node.clientHeight + 1,
+          )
+          .map((node) => node.textContent),
+        horizontalScroll: root.scrollWidth > root.clientWidth + 1,
+      };
+    });
+    assert.ok(geometry.gap >= 12, "leave space between the players and map");
+    assert.ok(geometry.previewGap >= 12, "leave space before the preview");
+    if (width > 640)
+      assert.ok(
+        geometry.alignment < 1,
+        "the opponent picker aligns with the preview",
+      );
+    assert.ok(geometry.top < 1, "the map controls stay on one line");
+    assert.ok(geometry.fits, `Hourglass fits at ${width}px`);
+    assert.deepEqual(geometry.height, [44, 44]);
+    assert.deepEqual(geometry.clipped, []);
+    assert.equal(geometry.horizontalScroll, false);
+  }
+  await room.getByRole("button", { name: "New map", exact: true }).click();
+  await room.getByRole("button", { name: /^start match$/i }).click();
+  await page.locator('.fuseParticles-room[data-phase="running"]').waitFor();
+}
+
 async function openCraftMotionPreference(page: Page) {
   await (await topMenuToggle(page)).click();
   await page.getByRole("button", { name: /^player options$/i }).click();
@@ -46,6 +186,44 @@ const browser = await launchSelected("chrome", {
 });
 const results: { game: string; error?: string; ai?: string }[] = [];
 try {
+  // The Cup launcher shares the menu but has its own columns and featured games.
+  const home = await browser.newPage();
+  await home.goto(new URL("?home&mute", base).href);
+  const front = home.locator(".home-stage");
+  const play = front.getByRole("button", { name: "Play", exact: true });
+  await play.waitFor();
+  await home.evaluate(() => document.fonts.ready);
+  for (const viewport of [
+    { width: 360, height: 800 },
+    { width: 800, height: 360 },
+    { width: 1440, height: 900 },
+  ]) {
+    await home.setViewportSize(viewport);
+    const title = await front.locator("h1").boundingBox();
+    assert.ok(title && title.x >= 0 && title.x + title.width <= viewport.width);
+    const position = await play.boundingBox();
+    assert.ok(position && position.y + position.height <= viewport.height);
+    if (viewport.width === 360) {
+      const nav = await front
+        .locator(".fui-main-menu-nav:visible")
+        .boundingBox();
+      const games = await front.locator(".home-featured").boundingBox();
+      assert.ok(nav && games && games.y >= nav.y + nav.height);
+    }
+    await play.click();
+    const host = front.getByRole("button", { name: "Host Party" });
+    assert.deepEqual(await host.boundingBox(), position);
+    await front
+      .getByRole("button", { name: "Join Party" })
+      .click({ trial: true });
+    await front.getByRole("button", { name: "Single Game" }).click();
+    await home.locator(".home-catalogue").waitFor();
+    await home.keyboard.press("Escape");
+    await host.waitFor();
+    await front.getByRole("button", { name: "Back", exact: true }).click();
+    await play.waitFor();
+  }
+  await home.close();
   for (const game of games) {
     if (
       process.env.SMOKE_GAMES &&
@@ -64,6 +242,40 @@ try {
     page.on("pageerror", (error) => errors.push(error.message));
     try {
       await page.goto(new URL(`${game}/?mute`, base).href);
+      if (game === "fuse-volley") {
+        step = "solo team choices";
+        await page.goto(new URL("fusevolley/?mute&solo=1&mode=2v2", base).href);
+        await page.locator(".fv-stage").waitFor();
+        await (await topMenuToggle(page)).click();
+        await page.getByRole("button", { name: /^back to lobby$/i }).click();
+        const seats = page.locator(".fui-room-solo .fui-room-open-slot");
+        for (const slot of [1, 2]) {
+          await seats
+            .nth(slot)
+            .getByRole("button", { name: /^remove (bot|ai)$/i })
+            .click();
+        }
+        for (const slot of [1, 2]) {
+          await seats
+            .nth(slot)
+            .getByRole("button", { name: /^move here$/i })
+            .waitFor();
+          assert.ok(
+            await seats
+              .nth(slot)
+              .getByRole("button", { name: /^add ai$/i })
+              .isVisible(),
+          );
+        }
+        await page.goto(new URL(`${game}/?mute`, base).href);
+        step = "menu";
+      }
+      if (game === "fuse-particles") {
+        step = "solo setup";
+        await checkParticlesSetup(page);
+        await page.goto(new URL(`${game}/?mute`, base).href);
+        step = "menu";
+      }
       const menu = page.locator(".fui-main-menu");
       await page.waitForFunction(
         () =>
@@ -119,15 +331,23 @@ try {
         );
         await page.keyboard.press("Escape");
       }
-      await page.setViewportSize({ width: 390, height: 844 });
-      assert.ok(
-        await page.evaluate(
-          () => document.documentElement.scrollWidth <= innerWidth + 1,
-        ),
-        "phone menu overflows horizontally",
-      );
-      await page.setViewportSize({ width: 1440, height: 1000 });
-      await page.getByRole("button", { name: "Play", exact: true }).click();
+      for (const viewport of [
+        { width: 360, height: 800 },
+        { width: 800, height: 360 },
+        { width: 1440, height: 1000 },
+      ]) {
+        step = `title and Play menu at ${viewport.width}×${viewport.height}`;
+        await page.setViewportSize(viewport);
+        const play = await checkMenuLayout(page, false);
+        await menu.getByRole("button", { name: "Play", exact: true }).click();
+        assert.deepEqual(
+          await checkMenuLayout(page, true),
+          play,
+          "Single player takes Play’s place",
+        );
+        if (viewport.width !== 1440)
+          await menu.getByRole("button", { name: "Back", exact: true }).click();
+      }
       step = "single player continuity";
       await checkSinglePlayer(page, game);
       // Solo can remember a player name. Hosting tests start with no identity

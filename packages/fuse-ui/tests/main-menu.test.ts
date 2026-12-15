@@ -38,7 +38,7 @@ test("a replaced menu releases its document keyboard shortcuts", async () => {
   assert.equal(landing.menu.singlePlayer.closest("[hidden]"), null);
 });
 
-test("Continue precedes Play and starts the saved game directly", () => {
+test("Play stays first with a saved game and Continue still starts it directly", () => {
   const { document } = page();
   let resumed = 0;
   const landing = createLandingCard({
@@ -56,7 +56,9 @@ test("Continue precedes Play and starts the saved game directly", () => {
     onJoin() {},
   });
   document.body.append(landing.element);
-  const resume = landing.menu.play.previousElementSibling as HTMLButtonElement;
+  assert.equal(landing.menu.play.previousElementSibling, null);
+  assert.equal(landing.menu.play.className, "fui-menu-primary");
+  const resume = landing.menu.play.nextElementSibling as HTMLButtonElement;
   assert.equal(resume.textContent, "Continue · Level 2");
   resume.click();
   assert.equal(resumed, 1);

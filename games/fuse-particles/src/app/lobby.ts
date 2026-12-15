@@ -115,8 +115,8 @@ export function createFuseParticlesLobby(options: LobbyOptions) {
       },
       onOpenScreen: online.openTv,
     });
-  const mapLabel = el("label", "Map", "fp-map-label");
-  const mapChoice = el("select", "", "fui-button");
+  const mapLabel = el("label", "", "fp-map-label");
+  const mapChoice = el("select", "", "fp-map-choice");
   const mapOptions = new Map(
     MAPS.map((map) => {
       const option = el("option", map[0]!.toUpperCase() + map.slice(1));
@@ -126,12 +126,12 @@ export function createFuseParticlesLobby(options: LobbyOptions) {
     }),
   );
   mapChoice.disabled = true;
-  mapLabel.append(mapChoice);
+  mapLabel.append(el("span", "Map"), mapChoice);
   mapChoice.onchange = () => {
     const map = MAPS.find((id) => id === mapChoice.value);
     if (map && !sendSettings({ map })) renderPreview();
   };
-  const regenerate = button("Regenerate", "fui-button", doc);
+  const regenerate = button("New map", "fui-button", doc);
   regenerate.hidden = true;
   regenerate.onclick = () => {
     const { seed } = pendingSettings.with(settings, {});
@@ -267,7 +267,7 @@ export function createFuseParticlesLobby(options: LobbyOptions) {
           const removable =
             canConfigure && players.some((seat) => seat.id === id && seat.bot);
           if (removable && !remove) {
-            remove = button("Remove AI", "fp-remove", doc);
+            remove = button("Remove AI", "fui-button fp-remove", doc);
             remove.onclick = () =>
               command({ type: "bot", action: "remove", id });
             row.append(remove);

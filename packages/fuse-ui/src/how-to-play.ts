@@ -1,4 +1,5 @@
 import { el } from "./dom.js";
+import { browserTouchDevice } from "./touch-guard.js";
 
 export interface ControlHint {
   keys: string;
@@ -12,6 +13,8 @@ export interface HowToPlayOptions {
   goal: string;
   controls: readonly ControlHint[];
   touchControls?: readonly ControlHint[];
+  /** Put touch first on a coarse primary pointer unless a game knows the input in use. */
+  touchFirst?: boolean;
   rules?: readonly string[];
   document?: Document;
 }
@@ -38,15 +41,25 @@ export function createHowToPlay(options: HowToPlayOptions): HTMLElement {
   const root = el("section", "", "fui-how-to-play", doc);
   if (options.goal)
     root.append(el("p", options.goal, "fui-controls-goal", doc));
-  root.append(
-    el("h3", options.controlsTitle ?? "Controls", "", doc),
-    createControlList(options.controls, doc, options.keycaps ?? true),
-  );
-  if (options.touchControls?.length)
-    root.append(
-      el("h3", "Touch controls", "", doc),
-      createControlList(options.touchControls, doc, false),
-    );
+  // Put the relevant instructions first in the reading order, including for screen readers.
+  const touchFirst =
+    options.touchFirst ??
+    (doc.defaultView && browserTouchDevice(doc.defaultView).touch());
+  const groups = [
+    {
+      title: options.controlsTitle ?? "Controls",
+      rows: options.controls,
+      keycaps: options.keycaps ?? true,
+    },
+    { title: "Touch controls", rows: options.touchControls, keycaps: false },
+  ];
+  if (touchFirst) groups.reverse();
+  for (const { title, rows, keycaps } of groups)
+    if (rows?.length)
+      root.append(
+        el("h3", title, "", doc),
+        createControlList(rows, doc, keycaps),
+      );
   if (options.rules?.length) {
     const list = el("ul", "", "", doc);
     for (const rule of options.rules) list.append(el("li", rule, "", doc));

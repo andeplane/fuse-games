@@ -23,7 +23,7 @@
   z-index: 30;
   overflow: auto;
   box-sizing: border-box;
-  padding: calc(max(12px, env(safe-area-inset-top)) + 60px) 24px 32px;
+  padding: 0 0 32px;
   background: radial-gradient(ellipse at 50% 0, #26253c, #111520 65%);
 }
 #room-lounge[hidden] {
@@ -31,9 +31,6 @@
 }
 .in-room {
   overflow: hidden;
-}
-#room-lounge .fui-room-head button {
-  white-space: nowrap;
 }
 #development-workshop summary {
   cursor: pointer;

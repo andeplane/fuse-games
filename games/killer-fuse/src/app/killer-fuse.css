@@ -218,10 +218,6 @@ body:has(.kf-lobby:not([hidden])) .kf-live {
   padding-left: 1.1rem;
   color: var(--fui-text-muted);
 }
-.kf-how-devices {
-  display: grid;
-  gap: var(--fui-space-3);
-}
 .kf-how-list {
   display: grid;
   grid-template-columns: minmax(6rem, auto) minmax(0, 1fr);
@@ -254,18 +250,20 @@ body:has(.kf-lobby:not([hidden])) .kf-live {
 .kf-lobby {
   min-width: 0;
 }
-.kf-lobby .fui-slot-label {
-  /* The label carries the role and what it does, so it wraps rather than running out of its slot. */
-  text-wrap: pretty;
-  overflow-wrap: anywhere;
+.kf-lobby.fui-room-layout .fui-room-open-slot > .fui-slot-label {
+  white-space: normal;
+  font: 600 0.8125rem/1.25 var(--fui-font-sans);
+  text-wrap: balance;
 }
-@media (max-width: 1100px) {
-  /* Alone with the bots the six roles are short tiles: where a tile is narrow enough for the label to take three
-     lines, it is set a size down to stay inside. */
-  .kf-lobby.fui-room-compact .fui-slot-label {
-    font-size: 0.8125rem;
-    line-height: 1.2;
-  }
+/* The role and its hint may take two lines. Reserve both before a player joins. */
+.kf-lobby.fui-room-layout.fui-room-layout
+  .fui-room-open-slot:not(.fui-slot-idle) {
+  grid-template-rows: 34px var(--fui-control-height);
+  height: 104px;
+  min-height: 104px;
+  max-height: 104px;
+  row-gap: 6px;
+  padding-block: 9px;
 }
 @media (max-width: 640px) {
   /* A seat nobody here can take folds to a line on a phone; this game's label can run to two, so the line grows. */

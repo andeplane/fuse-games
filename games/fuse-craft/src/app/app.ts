@@ -28,6 +28,7 @@ import {
 } from "../engine/index.js";
 import { updateContent } from "./dom-update.js";
 import {
+  createHowToPlay,
   createMainMenu,
   createQrScanButton,
   escapeIsTaken,
@@ -150,15 +151,15 @@ const CRAFT_CONTROLS = [
   {
     keys: "Click / tap",
     action:
-      "Select your brain or a neuron, choose Build, then place on open ground",
+      "Select your brain, choose Build → Neuron, then select an open hex next to your network",
   },
   {
     keys: "Q W E / A S D",
-    action: "Use the commands shown in the command dock",
+    action: "Use the command dock. W opens Build from the main commands",
   },
   {
     keys: "Arrow keys · drag · minimap",
-    action: "Move around the battlefield; scroll to zoom",
+    action: "Move around the battlefield. Scroll to zoom",
   },
   { keys: "Shift + click", action: "Queue more buildings" },
   { keys: "Esc", action: "Cancel placement or close a command panel" },
@@ -338,7 +339,7 @@ export function mountFuseCraft(
       {
         keys: "Tap",
         action:
-          "Select your brain or a neuron, choose Build, then tap open ground",
+          "Tap your brain, choose Build → Neuron, then tap an open hex next to your network",
       },
       {
         keys: "Command dock",
@@ -688,13 +689,24 @@ export function mountFuseCraft(
     return session?.view() ?? null;
   }
 
+  function guideContent(): string {
+    const quickStart =
+      guideSection === "goal"
+        ? createHowToPlay({
+            ...controlsOptions,
+            touchFirst: dependencies.touch,
+          })
+        : undefined;
+    return guideMarkup(guideSection, quickStart);
+  }
+
   function guideScreenMarkup(): string {
-    return `${header("How to play")}<main class="nd-panel guide-panel">${guideMarkup(guideSection)}</main>`;
+    return `${header("How to play")}<main class="nd-panel guide-panel">${guideContent()}</main>`;
   }
 
   function modal(): string {
     if (!pending && helpOpen)
-      return `<div class="nd-modal-backdrop"><section class="nd-modal guide-modal" role="dialog" aria-modal="true" aria-labelledby="help-title"><div class="guide-modal-head"><h2 id="help-title">How to play</h2><button data-action="close-help" class="secondary">Close</button></div>${guideMarkup(guideSection)}</section></div>`;
+      return `<div class="nd-modal-backdrop"><section class="nd-modal guide-modal" role="dialog" aria-modal="true" aria-labelledby="help-title"><div class="guide-modal-head"><h2 id="help-title">How to play</h2><button data-action="close-help" class="secondary">Back</button></div>${guideContent()}</section></div>`;
     if (!pending) return "";
     const world = gameWorld();
     const watching = !!session && !!world && !participant(world);

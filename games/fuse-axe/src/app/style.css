@@ -188,6 +188,9 @@ body.fa-phone .fa-live {
   min-height: 0;
 }
 
+.fa-room:has(.fa-lobby:not([hidden])) {
+  padding: 0;
+}
 .fa-room > .fui-name-entry {
   width: min(100%, 520px);
   margin: 0 auto;

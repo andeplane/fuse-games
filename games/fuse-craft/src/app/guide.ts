@@ -20,6 +20,7 @@ import { BUILD_PRESENTATION, RESEARCH_PRESENTATION } from "./command-card.js";
  */
 export const GUIDE_SECTIONS = [
   { id: "goal", label: "Goal" },
+  { id: "controls", label: "Controls" },
   { id: "network", label: "Network" },
   { id: "economy", label: "Economy" },
   { id: "structures", label: "Structures" },
@@ -27,7 +28,6 @@ export const GUIDE_SECTIONS = [
   { id: "combat", label: "Combat" },
   { id: "powerups", label: "Powerups" },
   { id: "strategies", label: "Strategies" },
-  { id: "controls", label: "Controls" },
 ] as const;
 export type GuideSection = (typeof GUIDE_SECTIONS)[number]["id"];
 export const isGuideSection = (value: unknown): value is GuideSection =>
@@ -104,18 +104,24 @@ export const OPENINGS: Readonly<
 const pct = (value: number) => `${Math.round(value * 100)}%`;
 const bio = (milli: number) => `${milli / 1000}`;
 
-export function guideMarkup(section: GuideSection): string {
+export function guideMarkup(
+  section: GuideSection,
+  quickStart?: HTMLElement,
+): string {
   const nav = GUIDE_SECTIONS.map(
     (s) =>
       `<button role="tab" data-action="guide-section" data-section="${s.id}" aria-selected="${s.id === section}" class="guide-tab${s.id === section ? " active" : ""}">${s.label}</button>`,
   ).join("");
-  return `<div class="guide"><nav class="guide-tabs" role="tablist" aria-label="How to play">${nav}</nav><article class="guide-body" role="tabpanel">${sectionMarkup(section)}</article></div>`;
+  return `<div class="guide"><nav class="guide-tabs" role="tablist" aria-label="How to play">${nav}</nav><article class="guide-body" role="tabpanel">${sectionMarkup(section, quickStart)}</article></div>`;
 }
 
-function sectionMarkup(section: GuideSection): string {
+function sectionMarkup(
+  section: GuideSection,
+  quickStart?: HTMLElement,
+): string {
   switch (section) {
     case "goal":
-      return `<h2>Take over the cortex</h2><p>You are a brain. Grow a network of neurons across the map, feed it from deposits, arm it with towers and push back every rival network.</p><h3>Two ways to win</h3><ul><li><strong>Elimination.</strong> Destroy every rival brain. A brain is a structure like any other; guard it.</li><li><strong>Dominance.</strong> Hold ${pct(dominanceShare(2))} of the map in a duel (less in larger rooms: ${pct(dominanceShare(4))} with four players, ${pct(dominanceShare(6))} with six) for ${TERRITORY.dominanceTicks / RULES.ticksPerSecond} seconds, while holding at least ${DOMINANCE_LEAD} times as much as any rival. The top bar counts your territory and shows a countdown while someone dominates.</li></ul><p>Contested cells, touched by two networks, count for nobody: to dominate you must push rivals back, not only outgrow them.</p>`;
+      return `<h2>Take over the cortex</h2>${quickStart?.outerHTML ?? ""}<h3>Two ways to win</h3><ul><li><strong>Elimination.</strong> Destroy every rival brain. A brain is a structure like any other; guard it.</li><li><strong>Dominance.</strong> Hold ${pct(dominanceShare(2))} of the map in a duel (less in larger rooms: ${pct(dominanceShare(4))} with four players, ${pct(dominanceShare(6))} with six) for ${TERRITORY.dominanceTicks / RULES.ticksPerSecond} seconds, while holding at least ${DOMINANCE_LEAD} times as much as any rival. The top bar counts your territory and shows a countdown while someone dominates.</li></ul><p>Contested cells, touched by two networks, count for nobody: to dominate you must push rivals back, not only outgrow them.</p>`;
     case "network":
       return `<h2>Your network</h2><p>Everything grows from the brain. A structure is <em>connected</em> while a chain of your structures links it to the brain; disconnected structures stop mining, claiming and firing until you reconnect them.</p><h3>Neurons sprout</h3><p>Neurons carry no weapon: they claim ground, mine deposits and carry supply, and every tower is built on one. Queue a Neuron and it grows by itself, like creep. Choose a distant hex and the shortest open path of connecting neurons is queued first, reusing your supported plans. Rocks and deposits are routed around. The placement preview shows the added path; every neuron costs biomass and uses a queue slot. If the whole path cannot fit or no open route exists, choose another hex. Shift-click to keep placing. Each neuron grows once the one before it has. You grow one sprout at a time at first and one more for every ${SPROUT.cellsPerSlot} territory cells, up to ${SPROUT.maxSlots}. Expansion snowballs: the more map you hold, the faster you take more.</p><h3>The builder</h3><p>Your builder walks out along the network to raise towers and other upgrades on existing neurons. Cut a route it is travelling and it retreats to the brain.</p><h3>Auto expand</h3><p>Select your brain and switch on Auto expand to fill free sprout slots automatically. Your own orders always come first.</p>`;
     case "economy":

@@ -7,7 +7,7 @@ import { launchSelected } from "./lib/browser.js";
 const base = process.env.ONLINE_URL ?? "http://127.0.0.1:8787/";
 const output = process.env.SMOKE_SHOTS ?? "artifacts/lobby-slot-geometry";
 const games = (
-  process.env.SMOKE_GAMES ?? "fuse-volley,fuse-riders,fuse-craft"
+  process.env.SMOKE_GAMES ?? "fuse-volley,fuse-riders,fuse-craft,fuse-particles"
 ).split(",");
 await mkdir(output, { recursive: true });
 const browser = await launchSelected("chrome", {
@@ -55,6 +55,13 @@ try {
         if (await host.isVisible()) await host.click();
         const room = page.locator(".fui-room-layout");
         await room.waitFor();
+        if (game === "fuse-particles") {
+          const admission = room.locator(".fui-slot-admission[open]");
+          await admission
+            .getByRole("button", { name: "Back", exact: true })
+            .click();
+          await admission.waitFor({ state: "hidden" });
+        }
         await page.evaluate(() => document.fonts.ready);
         const modes = room.locator(".fui-room-modes button");
         if (await modes.count()) {
@@ -72,7 +79,23 @@ try {
         );
         const first = room.locator('.fui-room-open-slot[data-slot="0"]');
         const ai = first.getByRole("button", { name: "Add AI", exact: true });
-        await ai.scrollIntoViewIfNeeded();
+        // Choosing a mode can leave the first seat behind the sticky header. A raw mouse
+        // press needs a hit test, since the viewport alone includes the covered area.
+        await ai.evaluate((button) =>
+          button.scrollIntoView({ block: "center", behavior: "instant" }),
+        );
+        assert.ok(
+          await ai.evaluate((button) => {
+            const box = button.getBoundingClientRect();
+            return button.contains(
+              document.elementFromPoint(
+                box.x + box.width / 2,
+                box.y + box.height / 2,
+              ),
+            );
+          }),
+          "the pressed button is clear of the top bar and sticky header",
+        );
         const buttonBefore = await ai.boundingBox();
         assert.ok(buttonBefore);
         await page.mouse.move(
@@ -115,19 +138,24 @@ try {
             box.y >= 0 && box.y + box.height <= viewport.height,
             "main action is reachable before the slot list without scrolling",
           );
-          // Settings sits beside the main action: before it in the room's header, after it under the invitation.
-          assert.match(
-            (await primary.evaluate((node) => {
-              const beside = node.closest(".fui-room-head")
-                ? node.previousElementSibling
-                : node.nextElementSibling;
-              return (
-                beside?.getAttribute("aria-label") ??
-                beside?.textContent?.trim()
-              );
-            })) ?? "",
-            /^Room settings$/,
-          );
+          if (game === "fuse-particles") {
+            assert.equal(await room.locator(".fui-room-configure").count(), 0);
+            assert.ok(await room.locator(".fp-map-tools select").isVisible());
+          } else {
+            // Settings sits beside the main action: before it in the room's header, after it under the invitation.
+            assert.match(
+              (await primary.evaluate((node) => {
+                const beside = node.closest(".fui-room-head")
+                  ? node.previousElementSibling
+                  : node.nextElementSibling;
+                return (
+                  beside?.getAttribute("aria-label") ??
+                  beside?.textContent?.trim()
+                );
+              })) ?? "",
+              /^Room settings$/,
+            );
+          }
         }
         await first.getByRole("button").click();
         await first

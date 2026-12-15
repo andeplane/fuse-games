@@ -11,22 +11,23 @@ export interface RiderRoundControlsState {
   ended: boolean;
 }
 
+export const RIDER_GUIDE = {
+  controls: [
+    { keys: "← / A", action: "Steer left" },
+    { keys: "→ / D", action: "Steer right" },
+    { keys: "Space", action: "Hold to charge, release to fire" },
+  ],
+  touchControls: [
+    { keys: "◀ zone", action: "Hold to steer left" },
+    { keys: "▶ zone", action: "Hold to steer right" },
+    { keys: "Fire zone", action: "Hold to charge, release to fire" },
+  ],
+  goal: "Keep moving. Avoid trails and blasts to be the last rider alive.",
+} as const;
+
 /** Guidance follows the shared countdown on desktop, TV and controller phones. */
 export function createRiderRoundControls(document?: Document) {
-  const controls = createRoundControls({
-    document,
-    controls: [
-      { keys: "← / A", action: "Steer left" },
-      { keys: "→ / D", action: "Steer right" },
-      { keys: "Space", action: "Hold to charge, release to fire" },
-    ],
-    touchControls: [
-      { keys: "◀ zone", action: "Hold to steer left" },
-      { keys: "▶ zone", action: "Hold to steer right" },
-      { keys: "Fire zone", action: "Hold to charge, release to fire" },
-    ],
-    goal: "Keep moving. Avoid trails and blasts to be the last rider alive.",
-  });
+  const controls = createRoundControls({ ...RIDER_GUIDE, document });
   controls.element.classList.add("rider-round-controls");
   return {
     element: controls.element,

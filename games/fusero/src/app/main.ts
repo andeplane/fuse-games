@@ -693,6 +693,7 @@ function room(solo: boolean) {
     },
   );
   const connection = el("div", "", "liero-connection");
+  const lobbyStatus = el("div", "");
   connection.append(el("strong", code, "liero-code"), status.element);
   play.append(hud, score, arenaWrap, weaponBar, hints, pad);
   play.hidden = true;
@@ -742,7 +743,8 @@ function room(solo: boolean) {
     addAI: addBot,
     primaryAction: start,
     actionsInHeader: true,
-    heading: solo ? "Your room" : "Room",
+    heading: solo ? "Solo match" : "Room",
+    status: lobbyStatus,
     layout: "configuration",
     configuration: [loadoutHome],
     actions: [note, tv, start],
@@ -813,6 +815,9 @@ function room(solo: boolean) {
       main.dataset.round = String(frame.round);
       playScreen.update(frame.stage === "running" && !display && !!own);
       lobby.hidden = !inLobby;
+      const statusHome = inLobby ? lobbyStatus : connection;
+      if (status.element.parentElement !== statusHome)
+        statusHome.append(status.element);
       play.hidden = inLobby;
       if (
         previousStage !== "running" &&

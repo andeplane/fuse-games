@@ -2,6 +2,7 @@
  * Screenshots real play at 390×844 and 844×390. Each phone case fails if its
  * field does not cover the viewport edge to edge, the page scrolls, a visible
  * primary control is clipped, or the game or capture raises an error.
+ * The report also identifies touch targets below 44 × 44 CSS pixels.
  *
  *   pnpm build && pnpm exec tsx scripts/phone-play-audit.ts
  *   pnpm exec tsx scripts/phone-play-audit.ts fuseball ball-bros
@@ -49,6 +50,7 @@ interface CaseResult {
   scrolls?: boolean;
   controlsObserved?: number;
   clippedControls?: string[];
+  smallTouchTargets?: string[];
   failures: string[];
 }
 
@@ -118,7 +120,7 @@ try {
               const measure = await field.evaluate(
                 async (
                   node,
-                  { boardSelector, controls, tolerance, expected },
+                  { boardSelector, controls, tolerance, expected, phone },
                 ) => {
                   const board = boardSelector
                     ? document.querySelector(boardSelector)
@@ -223,6 +225,7 @@ try {
                       boardEntry.intersectionRect.height >=
                         boardEntry.boundingClientRect.height - tolerance);
                   const clippedControls: string[] = [];
+                  const smallTouchTargets: string[] = [];
                   const observedControls: Element[] = [];
                   for (const entry of entries.values()) {
                     const {
@@ -240,11 +243,14 @@ try {
                       rect.bottom > viewport.height + tolerance ||
                       intersectionRect.width < rect.width - tolerance ||
                       intersectionRect.height < rect.height - tolerance;
-                    if (clipped)
-                      clippedControls.push(
-                        control.getAttribute("aria-label") ??
-                          control.textContent?.trim() ??
-                          control.tagName,
+                    const label =
+                      control.getAttribute("aria-label") ??
+                      control.textContent?.trim() ??
+                      control.tagName;
+                    if (clipped) clippedControls.push(label);
+                    if (phone && (rect.width < 44 || rect.height < 44))
+                      smallTouchTargets.push(
+                        `${label.slice(0, 48)} (${Math.floor(rect.width)}×${Math.floor(rect.height)})`,
                       );
                   }
                   return {
@@ -264,6 +270,7 @@ try {
                         ),
                     ),
                     clippedControls,
+                    ...(smallTouchTargets.length ? { smallTouchTargets } : {}),
                     fieldFits,
                     expectedViewport,
                   };
@@ -273,6 +280,7 @@ try {
                   controls: surface.controls,
                   tolerance: TOLERANCE,
                   expected: viewport,
+                  phone,
                 },
               );
               const {

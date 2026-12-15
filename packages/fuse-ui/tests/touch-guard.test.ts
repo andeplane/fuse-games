@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { installTouchGuard, type TouchGuardDevice } from "fuse-ui";
+import {
+  createPlayScreen,
+  installTouchGuard,
+  type TouchGuardDevice,
+} from "fuse-ui";
 import { event, page } from "./dom-fixture.js";
 
 function build(device: Partial<TouchGuardDevice> = {}) {
@@ -21,8 +25,12 @@ function build(device: Partial<TouchGuardDevice> = {}) {
   label.textContent = "GAS";
   const field = document.createElement("input");
   document.body.append(label, field);
-  const fire = (target: Element, type: string) => {
-    const sent = event(window, type);
+  const fire = (
+    target: Element,
+    type: string,
+    fields: Partial<PointerEvent> = {},
+  ) => {
+    const sent = event(window, type, fields);
     target.dispatchEvent(sent);
     return sent.defaultPrevented;
   };
@@ -61,6 +69,46 @@ test("the first tap on a phone asks for full screen, once while it is pending", 
   fire(label, "click");
   fire(label, "click");
   assert.equal(asked(), 1);
+});
+
+test("a gameplay gesture without a click can restore full screen after navigating into play", async () => {
+  const { document, label, field, fire, asked } = build();
+  const stage = document.createElement("section");
+  stage.append(label, field);
+  document.body.append(stage);
+  const screen = createPlayScreen({
+    stage,
+    wide: true,
+    device: {
+      touch: () => true,
+      size: () => ({ width: 360, height: 800 }),
+      onResize: () => () => {},
+    },
+  });
+  const finger = { pointerType: "touch", isPrimary: true };
+  fire(label, "pointerup", finger);
+  screen.update(true);
+  fire(label, "pointercancel", finger);
+  fire(label, "pointerup", { ...finger, pointerType: "mouse" });
+  fire(label, "pointerup", { ...finger, isPrimary: false });
+  fire(field, "pointerup", finger);
+  fire(label, "pointerdown", finger);
+  assert.equal(asked(), 0);
+  assert.equal(fire(label, "pointerup", finger), false);
+  assert.equal(asked(), 1);
+  fire(label, "click");
+  await Promise.resolve();
+  fire(label, "pointerup", finger);
+  assert.equal(asked(), 1, "a later gesture respects a fullscreen exit");
+  screen.destroy();
+});
+
+test("a player who exits an existing fullscreen session stays in the tab", () => {
+  let fullscreen = true;
+  const { label, fire, asked } = build({ fullscreen: () => fullscreen });
+  fullscreen = false;
+  fire(label, "click");
+  assert.equal(asked(), 0);
 });
 
 test("a framed page, a desktop or a page already full screen is not asked", () => {

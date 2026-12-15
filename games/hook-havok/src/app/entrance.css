@@ -243,8 +243,7 @@
   font-weight: 400;
   margin: 0 0 20px;
 }
-:where(#entrance) dialog p,
-:where(#entrance) dialog dd {
+:where(#entrance) dialog > p {
   font:
     13px/1.6 system-ui,
     sans-serif;
@@ -258,14 +257,6 @@
     calc(-1 * var(--entrance-dialog-inline)) 24px;
   padding: 12px;
   background: #202637;
-}
-:where(#entrance) dialog dt {
-  color: #e2c58b;
-  margin-top: 20px;
-  font-size: 17px;
-}
-:where(#entrance) dialog dd {
-  margin: 6px 0;
 }
 #menu-join-form {
   display: grid;
@@ -288,12 +279,6 @@
   flex-wrap: wrap;
   gap: 14px;
   margin-top: 22px;
-}
-:where(#entrance) dialog .entrance-note {
-  border-top: 1px solid #76674b66;
-  margin-top: 25px;
-  padding-top: 18px;
-  font-size: 12px;
 }
 .entrance-motes i {
   position: absolute;

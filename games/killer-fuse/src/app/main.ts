@@ -37,7 +37,9 @@ import {
   button,
   createAppPortal,
   createBackButton,
+  createControlList,
   createGameMenu,
+  createHowToPlay,
   createInviteCard,
   createLandingCard,
   createNameEntry,
@@ -309,7 +311,7 @@ function preferences(onEffectsChange?: (on: boolean) => void): HTMLElement {
 }
 
 /**
- * The whole guide, as fresh nodes: the goal, the three ways to win, the units, the rules and the controls. The
+ * The whole guide, as fresh nodes: the goal, controls, ways to win, units and rules. The
  * lobby's own dialog and the shared main menu's How to play each show their own copy. The unit pictures are painted
  * as soon as the art manifest is in.
  */
@@ -335,22 +337,22 @@ function guideNodes(): HTMLElement[] {
     units.append(row);
     icons.push({ art: unit.art, slot: icon });
   }
-  const controls = el("div", "", "kf-how-devices");
-  for (const device of ["keys", "pad", "touch"] as const) {
-    const group = el("div");
-    const rows = el("dl", "", "kf-how-list kf-how-controls");
-    for (const hint of DEVICE_CONTROLS[device])
-      rows.append(el("dt", hint.keys), el("dd", hint.action));
-    group.append(el("h4", DEVICE_NAMES[device]), rows);
-    controls.append(group);
-  }
   void loadManifest().then((art) => {
     const drawn = unitIcons(art, ART_URL, 0, 48);
     for (const { art: name, slot } of icons)
       if (!slot.style.backgroundImage) paint(slot, drawn[name]);
   });
   return [
-    el("p", GOAL, "kf-how-goal"),
+    createHowToPlay({
+      goal: GOAL,
+      controlsTitle: DEVICE_NAMES.keys,
+      controls: DEVICE_CONTROLS.keys,
+      touchControls: TOUCH_CONTROLS,
+    }),
+    el("h3", DEVICE_NAMES.pad),
+    createControlList(DEVICE_CONTROLS.pad, document),
+    el("h3", HOLD_TO_FLAP.label),
+    el("p", HOLD_TO_FLAP.how, "kf-how-goal"),
     el("h3", "THREE WAYS TO WIN"),
     list(WINS),
     el("h3", "THE UNITS"),
@@ -360,10 +362,6 @@ function guideNodes(): HTMLElement[] {
       lines.append(...section.lines.map((line) => el("li", line)));
       return [el("h3", section.title), lines];
     }),
-    el("h3", "CONTROLS"),
-    controls,
-    el("h4", HOLD_TO_FLAP.label.toUpperCase()),
-    el("p", HOLD_TO_FLAP.how, "kf-how-goal"),
   ];
 } /**
  * How to play: a button for the lobby that opens the whole guide in a dialog (Escape or Back shuts it).

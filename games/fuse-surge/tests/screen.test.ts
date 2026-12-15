@@ -230,6 +230,10 @@ test("the lobby offers the match's choices, and says who can start", () => {
   assert.equal(alone.screen, "lobby");
   assert.equal(alone.lobby.canStart, false);
   assert.match(alone.lobby.note, /needs two riders/);
+  assert.equal(
+    present(view(one), { ...host, solo: true }).lobby.note,
+    "Add an AI opponent to start.",
+  );
   assert.equal(alone.lobby.canAddBot, true);
   const room = seated();
   const mine = present(view(room), host);

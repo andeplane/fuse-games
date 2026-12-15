@@ -258,7 +258,9 @@ export function present(view: View, viewer: Viewer): Model {
     ? "Pick a name to take a seat"
     : viewer.host
       ? seats.length < MIN_RIDERS
-        ? "A match needs two riders: invite a friend or add a bot."
+        ? viewer.solo
+          ? "Add an AI opponent to start."
+          : "A match needs two riders. Invite a friend or add AI."
         : view.settings.display
           ? "Shared screen: open the TV screen, then every rider uses a phone"
           : ""

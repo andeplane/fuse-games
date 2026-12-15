@@ -68,8 +68,7 @@ export interface RoomLayoutOptions {
   /** Controls that replace the seat list in a compact configuration room. */
   soloControls?: HTMLElement;
   /**
-   * Every seat is a choice of its own (a role, not just a place): a compact room then shows all its open seats, not
-   * only the next one.
+   * Show every open seat when players choose a role or team. Defaults to true for named seats.
    */
   compactShowsEverySeat?: boolean;
   /** Beside Back, in the header. */
@@ -154,16 +153,25 @@ export function createRoomLayout(options: RoomLayoutOptions) {
       el("p", "Play together on this device.", "", doc),
     );
   invitationContent.append(...(options.extras ?? []));
-  const settings = createDialog({ title: "Room settings", document: doc });
+  // In single player the fixed-rules dialog would only tell the player to invite friends.
+  const offerSettings =
+    options.settingsTrigger !== false &&
+    (!compact ||
+      Boolean(
+        options.settings?.length ||
+        options.onSettings ||
+        options.settingsTrigger,
+      ));
+  const settingsTitle = compact ? "Match settings" : "Room settings";
+  const settings = createDialog({ title: settingsTitle, document: doc });
   settings.dialog.classList.add("fui-menu-dialog");
   const configure =
     options.settingsTrigger ||
     button("Room settings", "fui-room-settings", doc);
-  labelSettingsAction(configure, "room");
-  configure.setAttribute("aria-label", "Room settings");
+  labelSettingsAction(configure, compact ? "match" : "room");
   configure.classList.add("fui-room-configure");
   configure.onclick =
-    options.onSettings ?? (() => settings.show({ title: "Room settings" }));
+    options.onSettings ?? (() => settings.show({ title: settingsTitle }));
   if (options.settings?.length) {
     settings.body.append(...options.settings);
   } else
@@ -181,7 +189,7 @@ export function createRoomLayout(options: RoomLayoutOptions) {
   primary?.append(options.primaryAction!);
   if (!inHeader) {
     if (primary) left.append(primary);
-    if (options.settingsTrigger !== false) left.append(configure);
+    if (offerSettings) left.append(configure);
   }
   // The way out is Back, top left, as on every other page: not a button among the room's own.
   const location = doc.defaultView?.location;
@@ -204,7 +212,7 @@ export function createRoomLayout(options: RoomLayoutOptions) {
       ? {
           actions: [
             ...(options.headerActions ?? []),
-            ...(options.settingsTrigger === false ? [] : [configure]),
+            ...(offerSettings ? [configure] : []),
             ...(primary ? [primary] : []),
           ],
         }
@@ -347,10 +355,11 @@ export function createRoomLayout(options: RoomLayoutOptions) {
     );
   root.classList.add("fui-room-layout");
   root.classList.toggle("fui-room-configuration", configuration);
+  root.classList.toggle("fui-room-solo", compact);
   root.classList.toggle("fui-room-compact", compact && !configuration);
   root.classList.toggle(
     "fui-room-every-seat",
-    compact && !configuration && options.compactShowsEverySeat === true,
+    compact && (options.compactShowsEverySeat ?? !!options.slotLabel),
   );
   root.classList.toggle("fui-room-actions-top", inHeader);
   const foot = el("div", "", "fui-room-status", doc);
@@ -455,7 +464,7 @@ export function createRoomLayout(options: RoomLayoutOptions) {
       const join = slot.querySelector<HTMLButtonElement>(".fui-slot-join")!,
         ai = slot.querySelector<HTMLButtonElement>(".fui-slot-ai")!;
       const move = moving(),
-        joinText = move ? "Sit here" : "Join";
+        joinText = move ? (compact ? "Move here" : "Sit here") : "Join";
       if (join.textContent !== joinText) join.textContent = joinText;
       join.hidden = !move && (!admission || admission.hidden);
       join.disabled =

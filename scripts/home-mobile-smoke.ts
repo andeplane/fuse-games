@@ -268,8 +268,8 @@ async function checkViewport(
       .getByRole("button", { name: "BACK TO LOBBY", exact: true })
       .click();
     await powerHud.waitFor({ state: "hidden" });
-    for (const name of ["Room settings", "Player options", "AVATAR", "EXIT"]) {
-      // SETTINGS and EXIT are the bar's; on a short viewport the bar is one ☰. ROOM SETTINGS and AVATAR are the
+    for (const name of ["Match settings", "Player options", "AVATAR", "EXIT"]) {
+      // SETTINGS and EXIT are the bar's; on a short viewport the bar is one ☰. MATCH SETTINGS and AVATAR are the
       // lobby's own, and the sheet would cover them, so it stays shut for those.
       if (name === "Player options" || name === "EXIT") await openTopMenu(page);
       await page.getByRole("button", { name, exact: true }).click();
@@ -282,11 +282,11 @@ async function checkViewport(
           .evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
         "dialog body horizontal overflow",
       );
-      if (name === "Room settings") {
+      if (name === "Match settings") {
         assert.equal(
           await dialog.locator("select").count(),
           0,
-          "room settings use styled choices",
+          "match settings use styled choices",
         );
         assert.equal(
           await dialog.getByText("Power", { exact: true }).count(),
@@ -307,7 +307,7 @@ async function checkViewport(
           .locator("input");
         await power.fill("42");
         const roomSettingsBack = dialog.getByRole("button", {
-          name: "Room settings",
+          name: "Match settings",
           exact: true,
         });
         await inside(page, roomSettingsBack);
@@ -328,7 +328,7 @@ async function checkViewport(
         assert.equal(await power.inputValue(), "42");
         await dialog
           .getByRole("button", {
-            name: "Room settings",
+            name: "Match settings",
             exact: true,
           })
           .click();
@@ -390,7 +390,7 @@ async function checkViewport(
         await dialog.getByRole("button", { name: "Back", exact: true }).click();
         await dialog.waitFor({ state: "hidden" });
         await page
-          .getByRole("button", { name: "Room settings", exact: true })
+          .getByRole("button", { name: "Match settings", exact: true })
           .click();
         assert.equal(await page.getByLabel("Match length").inputValue(), "7");
         assert.equal(await aim.inputValue(), "1.2", "saved aim time reopens");

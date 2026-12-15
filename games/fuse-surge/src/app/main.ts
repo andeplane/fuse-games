@@ -527,13 +527,9 @@ function room(solo: boolean): void {
     setLook(nextLook(look));
     lookButton.blur();
   };
+  const roomCode = el("strong", solo ? "SOLO" : code, "fs-code");
   const top = header(
-    [
-      el("strong", solo ? "SOLO" : code, "fs-code"),
-      status.element,
-      lookButton,
-      menu.element,
-    ],
+    [roomCode, status.element, lookButton, menu.element],
     // The bar's own panels take the keyboard: let go of everything held first.
     (open) => {
       if (open) letGoAll();
@@ -722,6 +718,9 @@ function room(solo: boolean): void {
   const roomLayout = createRoomLayout({
     autoSeat: !party,
     primaryAction: start,
+    actionsInHeader: true,
+    heading: solo ? "Solo match" : "Room",
+    compact: solo,
     playerName: () => social.playerName(undefined) ?? undefined,
     slotColor: (slot) => laneColor(slot),
     slotLabel: (slot) => `${laneName(slot)} · Lane ${slot + 1}`,
@@ -838,6 +837,7 @@ function room(solo: boolean): void {
     main.dataset.round = String(view.world?.round ?? 0);
     main.dataset.riding = String(next.riding);
     lobby.hidden = next.screen !== "lobby";
+    roomCode.hidden = !lobby.hidden;
     stage.hidden = next.screen !== "play";
     controller.hidden = next.screen !== "controller";
     nameEntry.form.hidden = !!party || !next.askName;
@@ -847,7 +847,7 @@ function room(solo: boolean): void {
         id: member.id,
         removableBot: next.lobby.removable.includes(member.id),
         slot: member.slot,
-        name: member.you ? `${member.name} (you)` : member.name,
+        name: member.you && !solo ? `${member.name} (you)` : member.name,
         color: laneColor(member.slot),
         status: member.bot
           ? "BOT"

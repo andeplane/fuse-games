@@ -205,12 +205,15 @@ body:has(.fui-top-bar) {
 body:has(.fui-top-bar) .fui-room-layout.fui-room-layout {
   margin-top: calc(88px + env(safe-area-inset-top));
 }
+@media (min-width: 641px) and (max-height: 500px) {
+  body:has(.fui-top-bar) .fui-room-layout.fui-room-layout {
+    margin-top: calc(72px + env(safe-area-inset-top));
+    --fui-room-sticky-top: calc(68px + env(safe-area-inset-top));
+  }
+}
 body:has(.fui-top-bar) .fui-main-menu:has(> .fui-attract) {
   isolation: auto;
   background: transparent;
-  min-height: 100svh;
-  box-sizing: border-box;
-  padding-top: 88px;
 }
 body:has(.fui-top-bar) .fui-main-menu > .fui-attract,
 body:has(.fui-top-bar) .fui-room-layout > .fui-attract {
