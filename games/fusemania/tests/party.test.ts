@@ -9,8 +9,12 @@ import { partySongResult, partySongSettings } from "../src/app/party.js";
 import {
   BATTLE_MODE,
   LEAD_IN_MS,
+  NO_ITEM,
   SCORE_MODE,
   TICK_MS,
+  UP,
+  USE,
+  itemNotes,
 } from "../src/engine/index.js";
 import { LIBRARY } from "../src/songs.js";
 import { Mesh } from "./fixtures/mesh.js";
@@ -130,5 +134,50 @@ test("Party seats and readies the roster, waits for TV audio, then reports one c
         ],
       },
     });
+  }
+});
+
+test("a Cup Battle logs a power-up only after the song starts and both devices see it spent", () => {
+  const settings = partySongSettings(library, {
+    ...assignment,
+    pick: { ...assignment.pick, preset: "battle" },
+  });
+  const mesh = new Mesh("host", settings);
+  const host = mesh.join("host"),
+    guest = mesh.join("guest");
+  mesh.run(300);
+  host.command({ type: "join", name: "Host" });
+  guest.command({ type: "join", name: "Guest" });
+  mesh.run(3_000, () => guest.acceptPartySong(false));
+  assert.ok(host.command({ type: "action", action: "start" }));
+  mesh.run(300);
+  assert.ok(guest.held());
+  assert.deepEqual(guest.scoreInputs(), []);
+  assert.equal(guest.useItem(0), false);
+  mesh.run(600, () => {
+    host.ready();
+    guest.ready();
+  });
+  const steps = library.steps(settings.song, settings.chart)!;
+  const note = steps.notes[[...itemNotes(steps)][0]!]!;
+  mesh.run(note.ms - guest.songMs()!);
+  assert.ok(guest.key(note.column, true, note.ms));
+  mesh.run(200);
+  const player = (device: typeof guest) =>
+    device.roomState()!.world!.players.find((p) => p.id === guest.self)!;
+  assert.notEqual(player(guest).item, NO_ITEM);
+  assert.equal(player(host).item, player(guest).item);
+  const now = guest.songMs()!;
+  assert.equal(guest.useItem(Number.NaN), false);
+  assert.ok(guest.useItem(now));
+  guest.letGo(now);
+  mesh.run(300);
+  assert.equal(
+    guest.scoreInputs()?.filter(({ code }) => code === USE).length,
+    1,
+  );
+  for (const device of [host, guest]) {
+    assert.equal(player(device).item, NO_ITEM);
+    assert.equal(player(device).down[note.column], UP);
   }
 });

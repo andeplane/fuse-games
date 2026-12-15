@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { defaultPick } from "fuse-network-protocol";
 import type { Page } from "playwright";
+import type { TimingScreen } from "./src/app/timing-screen.js";
 import { launchSelected, newSmokePage } from "../../scripts/lib/browser.js";
 import { startGameCoverage } from "../../scripts/lib/game-browser-coverage.js";
 import {
@@ -17,18 +18,46 @@ const base = new URL(
 const browser = await launchSelected("chrome");
 const errors: string[] = [];
 
-async function calibrate(host: Page) {
-  const finish = await startGameCoverage(host, { gameId: "fusemania" });
-  await host.goto(
+type TimingWindow = typeof window & {
+  fusemania: {
+    timing: TimingScreen["snapshot"];
+    timingState: TimingScreen["state"];
+  };
+};
+
+async function calibrate(page: Page, source: "key" | "touch") {
+  const finish = await startGameCoverage(page, { gameId: "fusemania" });
+  await page.goto(
     new URL("../fusemania/?timing&debugtiming&seconds=2&mute", base).href,
   );
-  await host.locator(".fm-ts-eye").click();
-  await host.locator('.fm-ts[data-phase="run"]').waitFor();
-  await host.keyboard.press("ArrowLeft");
-  await host.locator('.fm-ts[data-phase="result"]').waitFor();
-  const input = host.locator(".fm-dt-offset", { hasText: "INPUT" });
+  const input = page.locator(".fm-dt-offset", { hasText: "INPUT" });
+  await page.locator(".fm-dt-click", { hasText: /^2 \/ s$/ }).click();
+  await page.locator(".fm-ts-eye").click();
+  await page.waitForFunction(() => {
+    const state = (window as TimingWindow).fusemania.timingState();
+    return state.bpm === 120 && state.heardMs !== undefined;
+  });
+  if (source === "touch") {
+    await page.locator(".fm-ts-lane").tap();
+    // Stopping calibration must leave the guest on this page with their own settings.
+    await page.keyboard.press("Escape");
+    await page.locator('.fm-ts[data-phase="idle"]').waitFor();
+  } else {
+    await page.keyboard.press("ArrowLeft");
+    await page.locator('.fm-ts[data-phase="result"]').waitFor();
+  }
+  assert.equal(
+    await page.evaluate(
+      () => (window as TimingWindow).fusemania.timing().presses.at(-1)?.source,
+    ),
+    source,
+  );
   await input.getByRole("button", { name: "+5", exact: true }).click();
   await input.locator("output", { hasText: /\+5/ }).waitFor();
+  if (source === "touch") {
+    await input.getByRole("button", { name: "0", exact: true }).click();
+    await input.locator("output", { hasText: /^0 ms$/ }).waitFor();
+  }
   await finish();
 }
 
@@ -63,7 +92,8 @@ try {
   const guest = await newSmokePage(browser, { hasTouch: true }, 45_000);
   for (const page of [host, guest])
     page.on("pageerror", (error) => errors.push(error.message));
-  await calibrate(host);
+  await calibrate(host, "key");
+  await calibrate(guest, "touch");
   const { endpoint, code } = await hostParty(host, base, "Ada");
   await enterParty(guest, base, "Bo", code);
   await configureParty(host, endpoint, code, {

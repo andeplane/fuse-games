@@ -7,7 +7,9 @@ import {
   MISS,
   NO_JUDGMENT,
   LEAD_IN_MS,
+  RELEASE,
   SOLO_LEAD_IN_MS,
+  UP,
   createWorld,
   stepWorld,
   rating,
@@ -118,8 +120,7 @@ const steady = (mesh: Mesh) => {
   mesh.fast = () => ({ delayMs: 15 });
 };
 
-/** Host and guest seated and a match started by the host. */
-function match(): { mesh: Mesh; host: TestRuntime; guest: TestRuntime } {
+function seated() {
   const mesh = new Mesh("host", SETTINGS);
   const host = mesh.join("host"),
     guest = mesh.join("guest");
@@ -128,6 +129,12 @@ function match(): { mesh: Mesh; host: TestRuntime; guest: TestRuntime } {
   guest.command({ type: "join", name: "Guest" });
   mesh.run(3_000);
   assert.equal(host.roomState()!.seats.size, 2);
+  return { mesh, host, guest };
+}
+
+/** Host and guest seated and a match started by the host. */
+function match() {
+  const { mesh, host, guest } = seated();
   guest.setLobbyReady(true);
   mesh.run(300);
   assert.ok(host.command({ type: "action", action: "start" }));
@@ -181,6 +188,52 @@ const silent = {
   status: () => {},
   ready: () => {},
 };
+
+test("hiding a song releases every held column once and allows fresh presses on return", () => {
+  let now = 0;
+  let tick = () => {};
+  let hidden = false;
+  let notify = () => {};
+  const runtime = new FusemaniaRuntime("SOLO", SETTINGS, silent, game, {
+    humanName: "Ada",
+    dependencies: {
+      ...quiet(
+        () => now,
+        (callback) => (tick = callback),
+      ),
+      hidden: () => hidden,
+      onVisibilityChange(callback) {
+        notify = callback;
+        return () => {};
+      },
+    },
+  });
+  runtime.start();
+  runtime.ready();
+  now += 100;
+  tick();
+  const ms = runtime.songMs()!;
+  assert.ok(runtime.key(0, true, ms));
+  assert.ok(runtime.key(3, true, ms));
+  hidden = true;
+  notify();
+  notify();
+  assert.deepEqual(
+    runtime.scoreInputs()?.map(({ code }) => code),
+    [0, 3, RELEASE, RELEASE + 3],
+  );
+  assert.deepEqual(runtime.roomState()!.world!.players[0]!.down, [
+    UP,
+    UP,
+    UP,
+    UP,
+  ]);
+  hidden = false;
+  notify();
+  assert.equal(runtime.key(3, false, ms), false);
+  assert.ok(runtime.key(3, true, ms));
+  runtime.stop();
+});
 
 test("solo is one player on the chosen song and chart, with AI rivals when it is a battle", () => {
   const runtime = new FusemaniaRuntime(
@@ -369,13 +422,7 @@ test("a press keeps its own song time while it is inside its tick's bounds, howe
 });
 
 test("a song waits for a device that is still getting it, and starts for both when it has it", () => {
-  const mesh = new Mesh("host", SETTINGS);
-  const host = mesh.join("host"),
-    guest = mesh.join("guest");
-  mesh.run(300);
-  host.command({ type: "join", name: "Host" });
-  guest.command({ type: "join", name: "Guest" });
-  mesh.run(3_000);
+  const { mesh, host, guest } = seated();
   guest.setLobbyReady(true);
   mesh.run(300);
   assert.ok(host.command({ type: "action", action: "start" }));
@@ -401,6 +448,28 @@ test("a song waits for a device that is still getting it, and starts for both wh
   assert.equal(game.hash(host.roomState()!), game.hash(guest.roomState()!));
   // Said once it was heard: the log holds one word from each, not one a frame.
   assert.equal(host.metrics().mismatches, 0);
+});
+
+test("a guest changing chart must ready up again and leaves the host on Easy", () => {
+  const { mesh, host, guest } = seated();
+  guest.setLobbyReady(true);
+  mesh.run(300);
+  assert.equal(host.partyStatus().canStart, true);
+  guest.pick(1);
+  mesh.run(300);
+  assert.equal(host.partyStatus().canStart, false);
+  guest.setLobbyReady(true);
+  mesh.run(300);
+  assert.ok(host.command({ type: "action", action: "start" }));
+  mesh.run(300);
+  for (const device of [host, guest])
+    assert.deepEqual(
+      device.roomState()!.roster.map(({ id, chart }) => [id, chart]),
+      [
+        ["host", 0],
+        ["guest", 1],
+      ],
+    );
 });
 
 test("a lobby seat is a choice: a guest joins the seat it asks for, host and guest move to any free one, and a taken one is refused", () => {
