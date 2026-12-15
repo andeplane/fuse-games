@@ -1,5 +1,6 @@
 import test from "node:test";
 import { historyReceipts } from "../src/online/history.js";
+import { partyResult, partySettings } from "../src/app/party.js";
 import assert from "node:assert/strict";
 import {
   ACTION,
@@ -89,6 +90,37 @@ function finish(room: Room, scores: Record<string, number>): void {
   for (let i = 0; i < OUTRO_TICKS + 5 && room.stage === "running"; i++)
     fold(room);
 }
+
+test("Cup rounds use the assigned clock and keep the first draw through a native restart", () => {
+  assert.deepEqual(partySettings("standard", true), {
+    seconds: 75,
+    wins: 1,
+    display: true,
+  });
+  assert.equal(partySettings("long", false).seconds, 90);
+  const room = createRoom("m0", partySettings("short", false));
+  fold(room, {
+    a: [
+      [JOIN, "a", "Ada", 0, "train", 1],
+      [JOIN, "b", "Bo", 1, "train", 1],
+    ],
+  });
+  fold(room, { a: [[ACTION, "start", "m1"]] });
+  assert.equal(partyResult(view(room)), undefined);
+  finish(room, {});
+  assert.equal(room.stage, "between");
+  const result = {
+    elapsedMs: 60_000,
+    places: [
+      { id: "a", place: 1 },
+      { id: "b", place: 1 },
+    ],
+  };
+  assert.deepEqual(partyResult(view(room)), result);
+  run(room, BETWEEN_TICKS);
+  finish(room, { b: 2 });
+  assert.deepEqual(partyResult(view(room)), result);
+});
 
 test("entries: play entries name a match and round and carry steering bits; management uses the shared kinds", () => {
   assert.ok(isEntry([1, 5, PLAY, "m1", 1, LEFT]));

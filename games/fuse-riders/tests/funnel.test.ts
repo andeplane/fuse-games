@@ -342,6 +342,26 @@ test("a match end fires once per recap, only after the closing pause, with a dur
   assert.equal("durationSeconds" in sent[2]!.properties!, false);
 });
 
+test("a Cup reports its match end on confirmation, before the native recap", () => {
+  const { funnel, names } = harness();
+  const over = view({
+    phase: "matchOver",
+    round: 1,
+    tick: 200,
+    phaseEndsAtTick: 320,
+  });
+  const party = device({ party: true, playerId: "" });
+  funnel.onFrame(over, party);
+  funnel.onFrame(over, {
+    ...party,
+    confirmedRoundFrame: view({ phase: "playing" }),
+  });
+  assert.deepEqual(names(), []);
+  for (const tick of [201, 202, 320])
+    funnel.onFrame({ ...over, tick }, { ...party, confirmedRoundFrame: over });
+  assert.deepEqual(names(), ["Match Ended"]);
+});
+
 test("a rematch that skips the lobby is a new recap because its pause ends at a different tick", () => {
   const { funnel, names } = harness();
   const spectator = device({ playerId: "" });

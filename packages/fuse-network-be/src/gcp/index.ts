@@ -4,7 +4,7 @@ import { Firestore } from "@google-cloud/firestore";
 import { PubSub } from "@google-cloud/pubsub";
 import type { AuthClient } from "google-auth-library";
 import { RoomStore, roomGuestLimits } from "../room-store.js";
-import { RoomGateway } from "../gateway.js";
+import { RoomGateway, type ReservePartyPoll } from "../gateway.js";
 import { createRoomServer, type HttpExtension } from "../http.js";
 import { rateLimitAddress } from "../client-address.js";
 import { FirestoreRoomDatabase } from "./firestore-store.js";
@@ -15,6 +15,7 @@ export { PubSubRoomBus } from "./pubsub-bus.js";
 export interface GcpRoomServiceOptions {
   httpExtension?: (context: {
     store: RoomStore;
+    reservePartyPoll: ReservePartyPoll;
     firestore: Firestore;
     prefix: string;
     projectId: string;
@@ -97,7 +98,13 @@ export function startGcpRoomService(options: GcpRoomServiceOptions): Server {
   const server = createRoomServer({
     store,
     gateway,
-    extension: options.httpExtension?.({ store, firestore, prefix, projectId }),
+    extension: options.httpExtension?.({
+      store,
+      firestore,
+      prefix,
+      projectId,
+      reservePartyPoll: gateway.reservePartyPoll,
+    }),
     allowOrigin: (origin) => origins.has(origin),
     ...(/^[a-f0-9]{40}$/.test(process.env.BUILD_REVISION ?? "")
       ? { revision: process.env.BUILD_REVISION }

@@ -17,13 +17,15 @@ export const BOOT_HOLD_MS = 1500;
 
 /**
  * `?mute` carries into every game the desktop embeds (AGENTS.md: previews open muted). `?open=` names the
- * windows to open on boot. The base must be the page the OS is served at, with or without a trailing slash.
+ * windows to open on boot. Accept the site base or the desktop's own URL.
  */
 export function osUrl(
   base: string,
   params: { mute?: boolean; open?: readonly string[] } = {},
 ): string {
   const url = new URL(base);
+  if (!/\/desktop\/?$/.test(url.pathname))
+    url.pathname = `${url.pathname.replace(/\/?$/, "/")}desktop/`;
   if (params.open && params.open.length > 0)
     url.searchParams.set("open", params.open.join(","));
   if (params.mute !== false) url.searchParams.append("mute", "");

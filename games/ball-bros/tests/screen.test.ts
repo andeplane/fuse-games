@@ -267,12 +267,14 @@ function screen(
   fail = "",
   closeHistory?: ScreenOptions["closeHistory"],
   awaitAdmission = false,
+  party?: { manager: boolean },
 ) {
   const { root, document, window } = dom();
   const inputs: [Steering, Steering, boolean][] = [],
     commands: RoomCommand<Settings>[] = [];
   const metrics: PlayFrame[] = [];
   const unavailableRooms: string[] = [];
+  const partyErrors: string[] = [];
   let callbacks!: Callbacks<RoomView, Impact, Settings>,
     paint!: (now: number) => void;
   let current = frame(),
@@ -296,7 +298,7 @@ function screen(
     });
   const client: Client = {
     self: display ? "tv" : "b",
-    canManage: true,
+    canManage: party?.manager ?? true,
     start() {
       starts++;
       if (awaitAdmission) return;
@@ -322,6 +324,7 @@ function screen(
     historyReceipts: () => current.history,
   };
   const options: ScreenOptions = {
+    party: party && { error: (message) => partyErrors.push(message) },
     ...(closeHistory ? { closeHistory } : {}),
     observePlay: (observed) => metrics.push(observed),
     online: online
@@ -355,21 +358,24 @@ function screen(
         disposed++;
       },
     },
-    renderer: () => ({
-      ready: readyFails
-        ? Promise.reject(new Error("load failed"))
-        : Promise.resolve(),
-      paint() {
-        if (renderFails) throw new Error();
-        paints++;
-      },
-      impact() {
-        impacts++;
-      },
-      destroy() {
-        disposed++;
-      },
-    }),
+    renderer() {
+      if (fail === "create") throw new Error("canvas unavailable");
+      return {
+        ready: readyFails
+          ? Promise.reject(new Error("load failed"))
+          : Promise.resolve(),
+        paint() {
+          if (renderFails) throw new Error();
+          paints++;
+        },
+        impact() {
+          impacts++;
+        },
+        destroy() {
+          disposed++;
+        },
+      };
+    },
     runtime(c) {
       callbacks = c;
       return client;
@@ -407,6 +413,7 @@ function screen(
     commands,
     metrics,
     unavailableRooms,
+    partyErrors,
     radioStates,
     events,
     store,
@@ -743,6 +750,56 @@ test("shared phones show a controller, displays never play, and eliminated playe
     "Waiting for the host",
   );
   tv.destroy();
+});
+
+test("Cup admission bypasses remembered seats and native results but retains play controls", async () => {
+  for (const [display, shared, manager] of [
+    [false, false, true],
+    [false, false, false],
+    [false, true, false],
+    [true, true, false],
+  ] as const) {
+    const s = screen(true, display, shared, "", undefined, false, { manager });
+    await flush();
+    s.store.setItem(NAME_KEY, "Old name");
+    const empty = frame();
+    empty.players = [];
+    s.update(empty);
+    assert.equal(s.root.querySelector(".fui-name-entry"), null);
+    assert.equal(s.root.textContent?.includes("AB42AA"), false);
+    s.update(frame("running"));
+    s.key("KeyD");
+    if (display) assert.equal(s.inputs.length, 0);
+    else assert.deepEqual(s.inputs.at(-1), [1, 0, false]);
+    s.update(frame("over"));
+    assert.equal(
+      s.root.querySelector<HTMLElement>(".fui-results")!.hidden,
+      true,
+    );
+    assert.deepEqual(s.commands, []);
+    s.destroy();
+  }
+});
+
+test("a failed Cup arena offers recovery through the parent at startup and during play", async () => {
+  for (const fault of ["create", "ready", "paint"]) {
+    const s = screen(true, false, false, fault, undefined, false, {
+      manager: false,
+    });
+    await flush();
+    if (fault === "paint") {
+      s.update(frame("running"));
+      s.draw();
+      s.draw();
+      assert.equal(s.counters().stopped, 1);
+    } else assert.equal(s.counters().starts, 0);
+    assert.deepEqual(s.partyErrors, [
+      fault !== "paint"
+        ? "Ball Bros could not start its arena."
+        : "The Ball Bros arena stopped rendering.",
+    ]);
+    s.destroy();
+  }
 });
 
 test("name entry, remembered lobby rejoin, renderer failures and solo restart remain usable", async () => {

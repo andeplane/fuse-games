@@ -186,6 +186,44 @@ const browser = await launchSelected("chrome", {
 });
 const results: { game: string; error?: string; ai?: string }[] = [];
 try {
+  // The Cup launcher shares the menu but has its own columns and featured games.
+  const home = await browser.newPage();
+  await home.goto(new URL("?home&mute", base).href);
+  const front = home.locator(".home-stage");
+  const play = front.getByRole("button", { name: "Play", exact: true });
+  await play.waitFor();
+  await home.evaluate(() => document.fonts.ready);
+  for (const viewport of [
+    { width: 360, height: 800 },
+    { width: 800, height: 360 },
+    { width: 1440, height: 900 },
+  ]) {
+    await home.setViewportSize(viewport);
+    const title = await front.locator("h1").boundingBox();
+    assert.ok(title && title.x >= 0 && title.x + title.width <= viewport.width);
+    const position = await play.boundingBox();
+    assert.ok(position && position.y + position.height <= viewport.height);
+    if (viewport.width === 360) {
+      const nav = await front
+        .locator(".fui-main-menu-nav:visible")
+        .boundingBox();
+      const games = await front.locator(".home-featured").boundingBox();
+      assert.ok(nav && games && games.y >= nav.y + nav.height);
+    }
+    await play.click();
+    const host = front.getByRole("button", { name: "Host Party" });
+    assert.deepEqual(await host.boundingBox(), position);
+    await front
+      .getByRole("button", { name: "Join Party" })
+      .click({ trial: true });
+    await front.getByRole("button", { name: "Single Game" }).click();
+    await home.locator(".home-catalogue").waitFor();
+    await home.keyboard.press("Escape");
+    await host.waitFor();
+    await front.getByRole("button", { name: "Back", exact: true }).click();
+    await play.waitFor();
+  }
+  await home.close();
   for (const game of games) {
     if (
       process.env.SMOKE_GAMES &&

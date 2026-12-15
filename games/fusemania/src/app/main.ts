@@ -4,6 +4,7 @@ import {
   registerPlaytestInput,
 } from "fuse-ui/playtest-input";
 import { createGameSocial } from "fuse-ui/social";
+import { createPartyGame, partyGameSession } from "fuse-ui/party-game";
 import { createResultsHistory } from "fuse-ui/results-history";
 import { identityToken } from "fuse-ui/browser-account";
 import "fuse-ui/social.css";
@@ -91,6 +92,7 @@ import { createScene } from "../render/scene.js";
 import { LIBRARY, SONGS_DATA } from "../songs.js";
 import { browserCanvas } from "./attract.js";
 import { createSfx, cuesBetween } from "./audio.js";
+import { partySongResult, partySongSettings } from "./party.js";
 import { songShape } from "./song-fx.js";
 import {
   COLUMN_ACTIONS,
@@ -914,7 +916,18 @@ function enterRoom(
     display = role === "display";
   document.body.classList.toggle("fm-display", display);
   const viewer: Viewer = { me: "", host: solo, solo, display };
-  const choice = first ?? chosen(library);
+  const assignment = !solo ? partyGameSession(GAME) : undefined;
+  const party = createPartyGame(assignment);
+  const storedSongs = Number(store.getItem(names.songs));
+  const choice: Settings = assignment
+    ? partySongSettings(library, assignment)
+    : {
+        display:
+          !solo && role === "host" && store.getItem(names.shared) === "1",
+        songs: !solo && SESSION_LENGTHS.includes(storedSongs) ? storedSongs : 1,
+        random: !solo && store.getItem(names.order) === "random",
+        ...(first ?? chosen(library)),
+      };
   const leave = () => {
     history.close(historySnapshot, () => {
       runtime.stop();
@@ -962,24 +975,19 @@ function enterRoom(
   });
   const roundControls = createRoundControls(quickGuide());
   // The room's code is on its invitation and its state at the lobby's foot: the bar holds neither.
-  const top = header([menu.element], () => panel);
-  createTopBar({
-    music: false,
-    element: top,
-    onOpenChange: menuMoved,
-  });
+  const top = party ? undefined : header([menu.element], () => panel);
+  if (top)
+    createTopBar({
+      music: false,
+      element: top,
+      onOpenChange: menuMoved,
+    });
   const modalOpen = () =>
     playtestInputBlocked(document) ||
     Boolean(document.querySelector("dialog[open]"));
 
   // Lobby: the invitation and the players on one side, the song select and START on the other.
-  // A host's rooms start with the session it set last; a solo run is one song.
-  const storedSongs = Number(store.getItem(names.songs));
-  const sessionChoice = {
-    songs: !solo && SESSION_LENGTHS.includes(storedSongs) ? storedSongs : 1,
-    random: !solo && store.getItem(names.order) === "random",
-  };
-  let settings: Settings = { display: false, ...sessionChoice, ...choice };
+  let settings = choice;
   const lobby = el("section", "", "fm-lobby"),
     lobbyMain = el("div", "", "fm-panel"),
     roster = createRoster({
@@ -1012,7 +1020,7 @@ function enterRoom(
     else tvToggle.checked = settings.display;
   };
   let inviteCard: HTMLElement | undefined;
-  if (!solo) {
+  if (!solo && !party) {
     const invite = createInviteCard({
       code,
       link: endpoints.appUrl(`?room=${code}`),
@@ -1347,7 +1355,7 @@ function enterRoom(
   stage.append(screen, note, touch.row);
   // A phone's live song is the whole screen, the lanes reflowing to whichever way it is held.
   const playScreen = createPlayScreen({ stage, onChange: () => letGoAll() });
-  const menuButton = top.querySelector(".fui-top-bar-toggle");
+  const menuButton = top?.querySelector(".fui-top-bar-toggle");
   const touchLandscape = matchMedia("(orientation: landscape)");
   let sideInset = 0;
   let topInset = 0;
@@ -1425,11 +1433,13 @@ function enterRoom(
     controller,
     results.element,
   );
-  app.replaceChildren(top, main);
+  if (top) app.replaceChildren(top, main);
+  else app.replaceChildren(main);
   /** This device's own seat in the lobby, as the last frame had it. */
   let ownSeat: { name: string; slot: number } | undefined;
   const roomLayout = createRoomLayout({
     layout: "configuration",
+    autoSeat: !party,
     primaryAction: lobbyAction.element,
     playerName: () => social.playerName(undefined) ?? undefined,
     slotColor,
@@ -1585,7 +1595,11 @@ function enterRoom(
     solo && !!model?.playing && runtime.songMs() !== undefined;
   /** A room's song has a menu, not a pause: the song is everybody's and goes on behind it. */
   const menuable = () =>
-    !solo && !display && model?.screen === "play" && lastStage === "running";
+    !party &&
+    !solo &&
+    !display &&
+    model?.screen === "play" &&
+    lastStage === "running";
   /** Whether the open room menu is the host's: the room can change hands under it. */
   let menuHost = false;
   const openRoomMenu = () => {
@@ -1942,6 +1956,11 @@ function enterRoom(
     if (over) return;
     model = next;
     ownSeat = view.seats.find((seat) => seat.id === viewer.me && !seat.watcher);
+    if (party && next.screen === "lobby") {
+      connecting.hidden = false;
+      stage.hidden = controller.hidden = true;
+      return;
+    }
     connecting.hidden = true;
     main.dataset.screen = next.screen;
     main.dataset.stage = view.stage;
@@ -1961,7 +1980,12 @@ function enterRoom(
       sfx.fanfare(
         !next.result.rows.some((row) => row.you && /^[CD]$/.test(row.grade)),
       );
-    if (view.stage === "over" && lastStage === "running" && view.world) {
+    if (
+      !party &&
+      view.stage === "over" &&
+      lastStage === "running" &&
+      view.world
+    ) {
       judgeTiming(view.world.song);
       reportDue = true;
     } else if (view.stage !== "over") {
@@ -2022,9 +2046,9 @@ function enterRoom(
       setText(controllerName, next.names[next.localSlot] ?? "");
     }
     setText(controllerState, next.status);
-    controllerResult.hidden = !(next.result && next.result.host);
-    // The result.
-    const result = next.result;
+    // Party owns the standings and the next song.
+    const result = party ? undefined : next.result;
+    controllerResult.hidden = !result?.host;
     if (!result || next.screen === "controller") {
       if (results.open) results.hide();
       shownResult = "";
@@ -2106,7 +2130,7 @@ function enterRoom(
     const state = runtime.roomState();
     return {
       receipts:
-        !display && state && library === LIBRARY
+        !party && !display && state && library === LIBRARY
           ? historyReceipts(library, state)
           : [],
       confirmedTick: runtime.confirmedFrame()?.logTick ?? -1,
@@ -2116,7 +2140,8 @@ function enterRoom(
     store,
     viewer,
     bundledLibrary: library === LIBRARY,
-    bestKey: (song, chart) => bestKey(library, song, chart),
+    bestKey: (song, chart) =>
+      party ? undefined : bestKey(library, song, chart),
     progress: () => {
       const state = runtime.roomState();
       const decided = state?.decided?.clock;
@@ -2127,6 +2152,7 @@ function enterRoom(
       };
     },
     observeRanked(observation) {
+      if (party) return;
       rankedRun.observe(observation);
       refreshRankedStatus();
     },
@@ -2161,6 +2187,12 @@ function enterRoom(
       );
       settings = roomSettings;
       const next = present(library, frame, viewer, observeScores(frame, mode));
+      if (party) {
+        runtime.acceptPartySong(display);
+        party.tick(runtime, partySongResult(runtime));
+        render(next, frame);
+        return;
+      }
       // The host is seated like anyone else who has a name: opening a room is taking its first seat.
       if (next.askName && remembered && !joinSent) {
         joinSent = true;
@@ -2192,6 +2224,7 @@ function enterRoom(
       viewer.host = host;
     },
     kicked() {
+      party?.error("Your seat was removed from the song.");
       say("The host removed you from the room", "error");
     },
     ended() {
@@ -2203,6 +2236,7 @@ function enterRoom(
       preview.stop();
       for (const part of [connecting, nameEntry.form, lobby, stage, controller])
         part.hidden = true;
+      if (party) return party.error("The song room closed.");
       closed.hidden = false;
       void fetch(endpoints.apiUrl(`/api/games/${GAME}/leaderboard`))
         .then(async (response) => {
@@ -2215,11 +2249,9 @@ function enterRoom(
         });
     },
   };
-  const shared =
-    !solo && role === "host" && store.getItem(names.shared) === "1";
   const runtime = new FusemaniaRuntime(
     code,
-    { display: shared, ...sessionChoice, ...choice },
+    choice,
     callbacks,
     // A solo battle needs someone to throw things at: three AI rivals.
     createFusemaniaGame(library, solo && choice.mode === BATTLE_MODE ? 3 : 0),
@@ -2237,7 +2269,7 @@ function enterRoom(
                   maxFastBytes: MAX_PACKET_BYTES,
                 }),
             ),
-          displayOnly: display,
+          displayOnly: display && !party,
         }
       : {
           humanName: social.playerName(store.getItem(names.name)) ?? undefined,
@@ -2302,7 +2334,7 @@ function enterRoom(
     // A paused song takes no steps, nor does one under its menu; the buttons keep Enter, Space and Tab.
     if (pauseClock.paused || playMenu.isOpen) return;
     if (!model?.playing) {
-      if (event.repeat) return;
+      if (party || event.repeat) return;
       // A result that offers another go takes Enter as its main button, without the mouse.
       if (
         model?.result?.host &&

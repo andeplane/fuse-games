@@ -116,19 +116,18 @@ export interface AppPortalOptions {
   search?: string;
   games?: readonly PortalGame[];
   /**
-   * The page runs in a FuseOS desktop window (`window.self !== window.top`, read from the document's window
-   * when not given). Every link then targets the top page — the desktop — and a game tile asks the desktop to
-   * open that game (`<base>?open=<id>`) rather than navigating the frame to a page without a desktop around it.
+   * The page runs inside another page. FuseOS embeds open games in the desktop.
+   * Party embeds leave the Cup running and open standalone links in a new tab.
    */
   embedded?: boolean;
 }
 
-/** The query that asks the desktop (the root page) to open a game in a window: `?open=<id>`, `&mute` when muted. */
+/** The query that asks the desktop to open a game in a window. */
 export function desktopOpenQuery(gameId: string, muted: boolean): string {
   return `?${OPEN_PARAM}=${encodeURIComponent(gameId)}${muted ? "&mute" : ""}`;
 }
 
-/** The root page's query parameter for opening windows on boot; the desktop reads the same name. */
+/** Legacy root links and the desktop read the same parameter. */
 export const OPEN_PARAM = "open";
 
 export interface AppPortal {
@@ -144,12 +143,23 @@ export interface AppPortal {
  */
 export function createAppPortal(options: AppPortalOptions): AppPortal {
   const { document, current } = options;
-  // Every game page lives one level below the desktop, including static --base ./ builds.
+  // Every game page lives one level below the site root, including static --base ./ builds.
   const base =
     options.base === "./" || options.base === "" ? "../" : options.base;
   const games = options.games ?? PORTAL_GAMES;
-  const muted = new URLSearchParams(options.search ?? "").has("mute");
+  const query = new URLSearchParams(
+    options.search ?? document.defaultView?.location?.search ?? "",
+  );
+  const muted = query.has("mute");
   const embedded = options.embedded ?? isEmbeddedPage(document.defaultView);
+  const party = embedded && query.get("party") === "1";
+  const suffix = muted ? "?mute" : "";
+  const target = (link: HTMLAnchorElement) => {
+    if (party) {
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+    } else if (embedded) link.target = "_top";
+  };
   const element = document.createElement("div");
   element.className = "fui-portal";
   const toggle = document.createElement("button");
@@ -173,20 +183,25 @@ export function createAppPortal(options: AppPortalOptions): AppPortal {
   toggle.setAttribute("aria-controls", panel.id);
   const heading = document.createElement("a");
   heading.className = "fui-portal-heading";
-  heading.textContent = "ALL GAMES ↗";
-  heading.href = `${base}${muted ? "?mute" : ""}`;
-  if (embedded) heading.target = "_top";
+  heading.textContent = party ? "FUSE PARTY ↗" : "ALL GAMES ↗";
+  heading.href = party
+    ? `${base}party/${suffix}`
+    : embedded
+      ? `${base}desktop/${suffix}`
+      : `${base}${suffix}#games`;
+  target(heading);
+  heading.addEventListener("click", () => close());
   const grid = document.createElement("ul");
   grid.className = "fui-portal-grid";
   for (const game of games) {
     const item = document.createElement("li");
     const link = document.createElement("a");
     link.className = "fui-portal-game";
-    if (embedded) {
-      // Inside a desktop window the frame stays put: the desktop opens the game in a window of its own.
-      link.href = `${base}${desktopOpenQuery(game.id, muted)}`;
-      link.target = "_top";
-    } else link.href = `${base}${game.path}${muted ? "?mute" : ""}`;
+    link.href =
+      embedded && !party
+        ? `${base}desktop/${desktopOpenQuery(game.id, muted)}`
+        : `${base}${game.path}${suffix}`;
+    target(link);
     link.style.setProperty("--fui-portal-accent", game.accent);
     if (game.id === current) link.setAttribute("aria-current", "page");
     const mark = document.createElement("span");

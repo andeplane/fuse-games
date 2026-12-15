@@ -11,6 +11,7 @@ import {
   STEPS_PER_TICK,
   aheadOf,
   bombersGame,
+  cupBombersGame,
   type Ahead,
   type Entry,
   type Room,
@@ -43,9 +44,15 @@ export class BombersRuntime extends RoomRuntime<
     code: string,
     settings: Settings,
     callbacks: BombersCallbacks,
-    options: RuntimeOptions = {},
+    options: RuntimeOptions & { cup?: boolean } = {},
   ) {
-    super(bombersGame, code, settings, callbacks, options);
+    super(
+      options.cup ? cupBombersGame : bombersGame,
+      code,
+      settings,
+      callbacks,
+      options,
+    );
   }
   /** The room, while this device flies a gunship in its current round. */
   private flying(): Room | undefined {

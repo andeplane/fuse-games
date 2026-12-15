@@ -394,6 +394,44 @@ export class RoomRuntime<
   get managing(): boolean {
     return this.management.managing;
   }
+  /** Check for a rolled-back start without rebuilding the seat list every frame. */
+  get partyStage() {
+    const room = this.world?.state;
+    return room ? this.game.stage(room) : "waiting";
+  }
+  /** Read the applied seats, never pending joins, before an embedded room can start. */
+  partyStatus(displayPeerId?: string) {
+    const room = this.world?.state;
+    const display = displayPeerId && this.members.get(displayPeerId);
+    return {
+      self: this.id,
+      tick: this.tick,
+      stage: this.partyStage,
+      seats: room
+        ? [...this.game.members(room)].map(
+            ({ id, slot, connected, bot, watcher }) => ({
+              id,
+              slot,
+              connected,
+              bot,
+              watcher,
+            }),
+          )
+        : [],
+      displayReady:
+        !displayPeerId ||
+        displayPeerId === this.id ||
+        !!(
+          display &&
+          display.helloed &&
+          !display.refused &&
+          !display.hidden &&
+          display.clockTick !== undefined &&
+          this.deps.now() - display.lastPacketAt < 2000 &&
+          this.transport?.linked(displayPeerId)
+        ),
+    };
+  }
   /** Where a joiner sends its join: the creator, or whoever manages while the creator is absent. */
   private managerId(): string {
     return this.management.managerId();

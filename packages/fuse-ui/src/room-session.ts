@@ -1,4 +1,9 @@
 import {
+  partyGameSession,
+  partyRoomSession,
+  type PartyFrame,
+} from "./party-game.js";
+import {
   createMemoryStorage,
   safeStorage,
   type SafeStorage as Store,
@@ -38,6 +43,7 @@ export function sessionFor(
   game: string | { id: string; displayValue: "1" },
   valid: (code: string) => boolean,
   secret: () => string,
+  frame?: PartyFrame,
 ): Session {
   const query = new URLSearchParams(search);
   if (query.get("solo") === "1") return { kind: "solo" };
@@ -47,6 +53,14 @@ export function sessionFor(
   if (!valid(code)) return { kind: "invalid", code };
   const { id, displayValue } =
     typeof game === "string" ? { id: game, displayValue: undefined } : game;
+  // A child gets one private credential per attempt. Never persist it or fall
+  // back to a previously stored identity when its parent is gone.
+  if (query.get("party") === "1") {
+    const assignment = partyGameSession(id, frame);
+    return assignment?.code === code
+      ? partyRoomSession(assignment)
+      : { kind: "invalid", code };
+  }
   const display =
     displayValue === undefined
       ? query.has("display")

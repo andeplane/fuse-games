@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import type { Browser } from "playwright";
+import { osUrl } from "./fuseos-desktop.js";
 
 /** Real phone launcher, arena, Home and lobby. The live iframe must survive a visit to Home. */
 export async function checkPhoneShellPlay(browser: Browser, base: string) {
@@ -11,9 +12,7 @@ export async function checkPhoneShellPlay(browser: Browser, base: string) {
   });
   try {
     const page = await context.newPage();
-    const landing = new URL(base);
-    landing.searchParams.set("mute", "");
-    await page.goto(landing.href);
+    await page.goto(osUrl(base));
     await page.getByRole("button", { name: "Skip", exact: true }).tap();
     await page.getByRole("button", { name: "Games", exact: true }).tap();
     await page

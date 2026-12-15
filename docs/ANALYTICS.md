@@ -172,7 +172,8 @@ ended: `reason`, `won`, `riders`, `seconds` with 0 for an endless round, `hits`)
 Riders weapon credit follows the authoritative decided shot log, not speculative
 rendered explosions; the shooter reports its own shots and bots have no user identity.
 
-FuseOS uses `gameId:fuseos` for its own `App Opened` and `Game Launched`.
+The home menu and FuseOS use `gameId:fuseos` for `App Opened` and `Game Launched`.
+The `role` property distinguishes the home menu (`home`), Party (`party`), desktop (`desktop`) and phone launcher (`phone`).
 The launched game's portal id travels in `game`, preserving the event's owning
 `gameId`. Refocusing an already open window is not another launch.
 

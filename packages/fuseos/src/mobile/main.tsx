@@ -1,6 +1,7 @@
 import ReactDOM from "react-dom/client";
 import { PORTAL_GAMES } from "fuse-ui/portal";
 import { createBrowserAnalytics } from "fuse-ui/analytics";
+import { siteBase } from "../siteBase";
 import { WEBAMP_OPTIONS } from "../winamp/webampLayout";
 import { Phone } from "./Phone";
 import { phoneHomeEdge } from "./phoneOrientation";
@@ -29,7 +30,7 @@ if (container) {
   ReactDOM.createRoot(container).render(
     <Phone
       games={PORTAL_GAMES}
-      base={import.meta.env.BASE_URL}
+      base={siteBase}
       search={location.search}
       navigation={browserPhoneNavigation(window)}
       welcomePreference={browserWelcomePreference(window)}

@@ -10,6 +10,8 @@ import {
   createPlayMetrics,
   observeConfirmedPlay,
 } from "fuse-ui/play-metrics";
+import { createPartyGame, partyGameSession } from "fuse-ui/party-game";
+import { partyResult, partySettings } from "./party.js";
 import "@fontsource/press-start-2p/latin.css";
 import "fuse-ui/tokens.css";
 import "fuse-ui/components.css";
@@ -173,6 +175,8 @@ declare global {
  * unit-tested; this file only connects them to the browser.
  */
 const GAME = killerFuseGame.id;
+const assignment = partyGameSession(GAME);
+const party = createPartyGame(assignment);
 const analytics = startGameAnalytics(GAME);
 const reportPlay = createPlayMetrics(analytics.track, () => performance.now());
 const reportGame = createGameMetrics(analytics.track);
@@ -638,7 +642,7 @@ function room(solo: boolean): void {
     // What each role does, beside the slots a player is choosing between.
     roleLegend = el("ul", "", "kf-roles");
   roleLegend.append(...ROLE_LEGEND.map((line) => el("li", line)));
-  if (!solo)
+  if (!solo && !party)
     lobby.append(
       createInviteCard({
         code,
@@ -824,9 +828,11 @@ function room(solo: boolean): void {
   main.tabIndex = -1;
   main.append(problem.element, nameEntry.form, lobby, arena, results.element);
   app.replaceChildren(top, main);
+  if (party) top.remove();
   // The shared room: the invitation and the game settings on the left, the six numbered seats on the right. The
   // layout moves the page's own controls; the commands, permissions and validation stay here.
   const roomLayout = createRoomLayout({
+    autoSeat: !party,
     primaryAction: start,
     element: lobby,
     title: "PLAYERS",
@@ -856,6 +862,7 @@ function room(solo: boolean): void {
   });
   arena.hidden = true;
   nameEntry.form.hidden = true;
+  lobby.hidden = !!party;
 
   // Drawing: the newest folded round played forward to the clock, once per animation frame (`forward.ts`).
   const forward = createForward(),
@@ -970,14 +977,16 @@ function room(solo: boolean): void {
     model = next;
     main.dataset.layout = next.layout;
     main.dataset.screen = next.screen;
-    lobby.hidden = next.screen !== "lobby";
+    lobby.hidden = !!party || next.screen !== "lobby";
     arena.hidden = next.screen !== "arena";
     // The form is the slots' Join: a device without a seat joins through it, and one that holds a seat uses the same
     // action to move to another open slot while the room waits in the lobby.
-    nameEntry.form.hidden = !(
-      next.askName ||
-      (next.screen === "lobby" && (next.seated || next.watching))
-    );
+    nameEntry.form.hidden =
+      !!party ||
+      !(
+        next.askName ||
+        (next.screen === "lobby" && (next.seated || next.watching))
+      );
     nameEntry.submit.hidden = !next.canJoin;
     // Lobby: one row per person, in the numbered slot they hold.
     seatRows = roomSeatRows(next);
@@ -1118,7 +1127,7 @@ function room(solo: boolean): void {
     );
     // Result.
     // A lesson ends on its own bar under the arena (the time, the next lesson): the screen would cover it.
-    const result = lesson ? undefined : next.result;
+    const result = party || lesson ? undefined : next.result;
     liveResults.render(result, {
       friends: social.friends,
       report: (result, friend) =>
@@ -1195,7 +1204,8 @@ function room(solo: boolean): void {
       if (!opening) reportGame(frame, viewer.me, runtime.confirmedTick(), mode);
       const spectator = display || !next.seated;
       menu.update({
-        canLobby: next.host && frame.stage !== "lobby",
+        canLeave: !party,
+        canLobby: !party && next.host && frame.stage !== "lobby",
         display,
         touch: coarse || roomSettings.display,
         spectator,
@@ -1207,7 +1217,7 @@ function room(solo: boolean): void {
       // A page that loads into a room with a name remembered from before (a reload frees a lobby seat) joins under
       // it once; a name typed on this page joins only through JOIN. The host is seated the same way, in the first
       // free seat: opening a room is taking a seat, and SIT HERE moves anyone to another.
-      if (next.askName && next.canJoin && remembered && !joinSent) {
+      if (!party && next.askName && next.canJoin && remembered && !joinSent) {
         joinSent = true;
         runtime.command({ type: "join", name: remembered });
       }
@@ -1336,7 +1346,8 @@ function room(solo: boolean): void {
       });
       driver.feed(frame, next.layout === "arena");
       const state = runtime.roomState();
-      reportReceipts(state);
+      if (party) party.tick(runtime, partyResult(runtime.confirmedFrame()));
+      else reportReceipts(state);
     },
     event(event, matchId, round, tick) {
       // Every tick's events reach the arena this way, folded-together and rolled-back ticks included; the arena
@@ -1351,6 +1362,7 @@ function room(solo: boolean): void {
       viewer.me = id;
     },
     ended() {
+      if (party) return party.error("The Killer Fuse room closed.");
       say("Room ended", "error");
       playScreen.destroy();
       // A service that does not host this game closes the socket the same way: its game routes say which it was.
@@ -1369,7 +1381,13 @@ function room(solo: boolean): void {
     !solo && role === "host" && store.getItem(names.shared) === "1";
   const runtime = new KillerFuseRuntime(
     code,
-    { ...DEFAULT_SETTINGS, display: shared },
+    assignment
+      ? partySettings(
+          assignment.round,
+          assignment.pick.preset,
+          assignment.shared,
+        )
+      : { ...DEFAULT_SETTINGS, display: shared },
     callbacks,
     session.kind === "room"
       ? {

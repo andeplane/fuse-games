@@ -262,9 +262,10 @@ export async function captureScreenshots(
     phone.setDefaultTimeout(20_000);
     try {
       await phone.goto(osUrl(args.url, { mute: true }));
-      await taskbar(phone).waitFor({ timeout: 60_000 });
-      await bootScreen(phone).waitFor({ state: "detached", timeout: 10_000 });
-      await phone.waitForTimeout(2_000);
+      await phone.getByRole("button", { name: "Skip", exact: true }).tap();
+      await phone
+        .getByRole("heading", { name: "Fuse Games", exact: true })
+        .waitFor();
       const file = await shots.save(phone, "mobile");
       outcomes.push({ name: "mobile", file });
       log(`shot mobile: ${file}`);

@@ -154,6 +154,20 @@ test("over the wire: creation names a hosted game, and a socket for another game
       },
     );
   try {
+    await service.gateway.store.provisionPartyRoom(
+      "CUP123",
+      "a".repeat(32),
+      "dice",
+      token(1),
+      [peerId(token(1)), peerId(token(2))],
+    );
+    assert.deepEqual(await open("CUP123", token(2), "dice"), {
+      welcomed: true,
+    });
+    const missing = await open("ABSENT", token(3), "dice");
+    assert.equal(missing.code, CLOSE_ROOM_ENDED);
+    assert.deepEqual(await open("CUP123", token(3), "dice"), missing);
+    assert.deepEqual(await open("CUP123", token(3)), missing);
     assert.equal((await create("?gameId=chess")).status, 400);
     assert.equal((await create("?gameId=NOT%20A%20GAME")).status, 400);
     const dice = await create("?gameId=dice"),

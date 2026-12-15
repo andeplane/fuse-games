@@ -1,5 +1,7 @@
 import { requestedRoomSlot } from "fuse-ui";
 import { createGameSocial } from "fuse-ui/social";
+import { createPartyGame, partyGameSession } from "fuse-ui/party-game";
+import { partyResult, partySettings } from "./party.js";
 import { createResultsHistory } from "fuse-ui/results-history";
 import { historyReceipts } from "../online/history.js";
 import "fuse-ui/social.css";
@@ -57,6 +59,7 @@ import { GOAL, ONLINE_CONTROLS, TOUCH_CONTROLS } from "./controls.js";
  */
 const { el, button } = ui;
 export const GAME = bombersGame.id;
+export const assignment = partyGameSession(GAME);
 export const analytics = startGameAnalytics(GAME);
 export const reportPlay = createPlayMetrics(analytics.track, () =>
   performance.now(),
@@ -195,6 +198,7 @@ export function showRoom(
 ): void {
   const solo = session.kind === "solo",
     code = solo ? "SOLO" : session.code;
+  const party = createPartyGame(assignment);
   const input = createBrowserInput(window, {
     forceTouch: flags.has("touch"),
     singleKeyboard: true,
@@ -213,6 +217,7 @@ export function showRoom(
     now: () => performance.now(),
   });
   const leaveRoom = () => {
+    if (party) return;
     runtime.input(0);
     history.close(
       () => {
@@ -250,6 +255,7 @@ export function showRoom(
     cardText = el("p", "Connecting to the room…"),
     back = button("BACK", "fui-button-primary");
   leave.onclick = back.onclick = leaveRoom;
+  back.hidden = !!party;
   card.append(cardTitle, cardText, back);
   const nameEntry = ui.createNameEntry({
     normalize: (raw) => seatName(raw) ?? "",
@@ -300,7 +306,7 @@ export function showRoom(
     onOpenScreen: () =>
       window.open(link(`room=${code}&display=1`), "_blank", "noopener"),
   });
-  if (!solo)
+  if (!solo && !party)
     lobby.append(
       ui.createInviteCard({
         code,
@@ -311,6 +317,7 @@ export function showRoom(
   /** This device's own seat in the lobby, as the last frame had it. */
   let ownSeat: { name: string; slot: number } | undefined;
   ui.createRoomLayout({
+    autoSeat: !party,
     // Seated already: any open seat is a move, and the gunship's colour follows it.
     ownSlot: () => ownSeat?.slot,
     onMove: (slot) => {
@@ -392,6 +399,7 @@ export function showRoom(
   roundControls.element.classList.add("fb-round-controls");
   document.body.append(roundControls.element);
   const root = bar.parentElement!;
+  if (party) bar.remove();
   root.dataset.screen = "card";
   // The finished match: the shared results screen over the page. A phone controller keeps its own two buttons.
   const results = ui.createResultsScreen({
@@ -426,6 +434,7 @@ export function showRoom(
   /** A dead end: the card says why, with BACK to the landing. The first one stands. */
   const deadEnd = (title: string, text: string) => {
     if (dead) return;
+    party?.error(text);
     dead = true;
     playScreen.destroy();
     menu.close();
@@ -498,8 +507,23 @@ export function showRoom(
     ownSeat = next.own;
     showStatus();
     const controller = next.controller;
+    if (party && frame && (frame.stage !== "running" || frame.round !== 1)) {
+      root.dataset.screen = "card";
+      root.classList.remove("fb-match");
+      overlay.hidden = pad.hidden = true;
+      playScreen.update(false);
+      roundControls.update({ round: shown, visible: false });
+      if (shownPads) input.setTouchPads([]);
+      shownPads = "";
+      cardTitle.textContent = "FUSE BOMBERS";
+      cardText.textContent =
+        frame.stage === "lobby" ? "Joining the Cup…" : "Confirming the round…";
+      card.hidden = false;
+      return;
+    }
     menu.update({
-      canLobby: next.host && next.screen !== "lobby",
+      canLobby: !party && next.host && next.screen !== "lobby",
+      canLeave: !party,
       touch,
       display,
       spectator: display || next.follow === undefined,
@@ -527,7 +551,7 @@ export function showRoom(
           next.screen === "playing" ||
           next.screen === "between"),
     );
-    nameEntry.form.hidden = !next.askName;
+    nameEntry.form.hidden = !!party || !next.askName;
     lobby.hidden = next.screen !== "lobby";
     overlay.hidden = next.screen === "lobby" || !!controller;
     pad.hidden = !controller;
@@ -549,7 +573,7 @@ export function showRoom(
           ? ""
           : `${state === "ghost" ? "GHOST · BOMB" : "LAUNCHER"} ${loaded ? "LOADED" : "RELOADING"}`;
       padLine.textContent = controller.line;
-      padActions.hidden = !controller.actions;
+      padActions.hidden = !!party || !controller.actions;
     }
     // A controller draws nothing: the TV shows the arena and plays its sounds. The round scene sleeps and the game
     // stops drawing frames (no scene is no work, but still a canvas redrawn sixty times a second on a phone's
@@ -572,7 +596,7 @@ export function showRoom(
       settings.display,
       next.host && !display && !solo && next.screen === "lobby",
     );
-    const result = controller ? null : next.result;
+    const result = controller || party ? null : next.result;
     // Keep a held Space on play input when the results open.
     liveResults.render(result, {
       friends: social.friends,
@@ -637,15 +661,15 @@ export function showRoom(
   const callbacks: BombersCallbacks = {
     state(next, roomSettings) {
       if (dead) return;
-      if (!display) {
-        const confirmed = runtime.confirmedFrame();
-        if (confirmed)
-          history.observe(historyReceipts(confirmed), confirmed.logTick);
-      }
+      const confirmed = runtime.confirmedFrame();
+      const cupResult = party && partyResult(confirmed);
+      party?.tick(runtime, cupResult);
+      if (!display && !party && confirmed)
+        history.observe(historyReceipts(confirmed), confirmed.logTick);
       observeConfirmedPlay(
         reportPlay,
         next,
-        () => runtime.confirmedFrame(),
+        () => confirmed,
         (next) => ({
           matchId: next.matchId,
           roundActive:
@@ -654,7 +678,7 @@ export function showRoom(
             next.world?.phase !== "over",
           roundEnded: next.stage === "between" || next.stage === "over",
           active: next.stage === "running",
-          ended: next.stage === "over",
+          ended: party ? !!cupResult : next.stage === "over",
           round: next.round,
           playerCount: next.seats.filter((seat) => !seat.watcher).length,
           botCount: next.seats.filter((seat) => seat.bot).length,
@@ -749,11 +773,14 @@ export function showRoom(
     store.getItem(names.sharedRoom(code)) === "1";
   const runtime = new BombersRuntime(
     code,
-    { ...DEFAULT_SETTINGS, display: shared },
+    assignment
+      ? partySettings(assignment.shared)
+      : { ...DEFAULT_SETTINGS, display: shared },
     callbacks,
     session.kind === "solo"
       ? { humanName: social.playerName(store.getItem(names.name)) ?? undefined }
       : {
+          cup: !!assignment,
           transport: (events) =>
             social.transport(
               code,

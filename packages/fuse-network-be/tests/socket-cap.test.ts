@@ -82,7 +82,18 @@ test("F-01 caps each address and the instance, releases capacity, and keeps HTTP
       ],
       [MAX_ADMITTED_SOCKETS, MAX_ADMITTED_SOCKETS, MAX_SOCKETS_PER_ADDRESS],
     );
+    const reservePoll = gateway.reservePartyPoll;
+    assert.equal(reservePoll(), undefined, "no spare slot for a long poll");
     await gateway.disconnect(ids[0]!);
+    const release = reservePoll();
+    assert.ok(release);
+    assert.equal(gateway.capacity.partyPolls, 1);
+    assert.equal(gateway.capacity.admitted, MAX_ADMITTED_SOCKETS - 1);
+    assert.equal(gateway.capacity.reserved, MAX_ADMITTED_SOCKETS);
+    await assert.rejects(connect("shared"), /Socket capacity reached/);
+    release();
+    release();
+    assert.equal(gateway.capacity.partyPolls, 0);
     await connect("shared");
     assert.equal(gateway.capacity.reserved, MAX_ADMITTED_SOCKETS);
     await gateway.disconnect(ids[1]!);
@@ -103,6 +114,11 @@ test("F-01 caps each address and the instance, releases capacity, and keeps HTTP
       server.close((error) => (error ? reject(error) : resolve())),
     );
   }
+  assert.equal(
+    gateway.reservePartyPoll(),
+    undefined,
+    "the gateway is stopping",
+  );
 });
 
 test("F-01 a socket rejected at address capacity receives retryable close 1013", async () => {
