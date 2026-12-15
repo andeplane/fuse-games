@@ -3,6 +3,7 @@ import {
   createPlayScreen,
   createTopBar,
   localPoint,
+  enterSolo,
 } from "fuse-ui";
 import {
   playtestInputBlocked,
@@ -162,7 +163,7 @@ const names = keys(GAME);
 const mapKey = `${GAME}-map`;
 const seedKey = `${GAME}-seed`;
 const sizeKey = `${GAME}-size`;
-const query = new URLSearchParams(location.search);
+let query = new URLSearchParams(location.search);
 const muted = query.has("mute");
 /** `?lead=off` draws the old way, a tick behind the clock and blended, to compare the feel against. */
 const drawAhead = query.get("lead") !== "off";
@@ -572,7 +573,11 @@ function landing(): void {
       location.href = withFlags(endpoints.appUrl(`?room=${room.code}`));
     },
     onSolo: () => {
-      location.href = solo();
+      menu.dispose();
+      enterSolo(window, solo(), (params) => {
+        query = params;
+        room(true);
+      });
     },
     valid: validRoomCode,
     onJoin: (code) => {

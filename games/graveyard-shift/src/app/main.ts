@@ -4,6 +4,7 @@ import {
   createHowToPlay,
   createPlayScreen,
   type HowToPlayOptions,
+  enterSolo,
 } from "fuse-ui";
 import {
   playtestInputBlocked,
@@ -272,7 +273,11 @@ function landing() {
       store.setItem(names.host(r.code), r.token);
       navigate(`?room=${r.code}`);
     },
-    onSolo: () => navigate("?solo=1"),
+    onSolo: () =>
+      enterSolo(window, url("?solo=1"), () => {
+        app.replaceChildren();
+        room();
+      }),
     valid: validRoomCode,
     onJoin: (code) => navigate(`?room=${code}`),
   });

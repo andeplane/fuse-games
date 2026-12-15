@@ -57,6 +57,7 @@ import {
   createPlayScreen,
   createSharedTvOption,
   el,
+  enterSolo,
 } from "fuse-ui";
 import {
   DEFAULT_SETTINGS,
@@ -114,6 +115,11 @@ const endpoints = createEndpoints(
   location.origin,
 );
 const store = safeStore(() => localStorage);
+const previewTheme = query.get("theme");
+let stadiumTheme =
+  previewTheme === "classic" || previewTheme === "fuse"
+    ? previewTheme
+    : readStadiumTheme(store);
 const audio = createGameAudio(browserAudioDependencies(store), {
   forceMute: query.has("mute"),
 });
@@ -192,7 +198,11 @@ function landing(): void {
         " In Battle, drop a timed firebomb or activate a shield. Drive through an item crate to refill.",
     },
     background: async (host, signal) =>
-      (await import("./attract.js")).createAttract(host, signal),
+      (await import("./attract.js")).createAttract(
+        host,
+        signal,
+        () => stadiumTheme,
+      ),
     title: "FUSE DRIVERS",
     tagline:
       "Choose your course and race a series against computer drivers or friends. Up to five drivers share the grid.",
@@ -209,7 +219,7 @@ function landing(): void {
       location.href = gameLink(`?room=${room.code}`);
     },
     onSolo: () => {
-      location.href = gameLink("?solo=1");
+      enterSolo(window, gameLink("?solo=1"), () => room(true));
     },
     valid: validRoomCode,
     onJoin: (code) => {
@@ -322,11 +332,6 @@ function room(solo: boolean): void {
     raceOptions.update(next, true);
     return true;
   }
-  const previewTheme = query.get("theme");
-  let stadiumTheme =
-    previewTheme === "classic" || previewTheme === "fuse"
-      ? previewTheme
-      : readStadiumTheme(store);
   const raceOptions = createRaceOptions(
     changeSettings,
     stadiumTheme,

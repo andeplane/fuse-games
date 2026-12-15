@@ -658,7 +658,6 @@ function stopRoom() {
   document.body.classList.remove("arena-focused");
   playScreen.update(false);
   effects.pause();
-  radio.pause();
   scene?.resetFeedback();
   roomAttempt++;
   clearTimeout(roomDeadline);
@@ -989,7 +988,6 @@ const enterRoom = async () => {
               matchShell.arenaVisible(),
           );
           paintBombButton(frame);
-          if (frame.stage === "lobby") entrance?.play();
           // The manager's START takes the room through its lobby and back: a seated keeper still on the room page
           // is taken into the arena with it. A changed setting restarts the round too, and leaves the room alone.
           if (frame.stage === "lobby" && wasRunning) restarting = true;
@@ -1003,7 +1001,8 @@ const enterRoom = async () => {
           if (!roomShown) {
             roomShown = true;
             document.body.classList.add("arena-focused");
-            matchShell.open(!display && !party);
+            if (entrance) entrance.play(() => matchShell.open(!display));
+            else matchShell.open(false);
           }
           if (restartRequested && frame.stage === "lobby") {
             started = false;
@@ -1030,7 +1029,6 @@ const enterRoom = async () => {
           }
           if (frame.stage === "running") {
             connecting = false;
-            entrance?.play();
             el<HTMLButtonElement>("new-room").disabled = false;
             el<HTMLButtonElement>("join-room").disabled = false;
             clearTimeout(roomDeadline);

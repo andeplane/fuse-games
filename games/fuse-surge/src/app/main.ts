@@ -6,6 +6,7 @@ import {
   createResultsScreen,
   createTopBar,
   requestedRoomSlot,
+  enterSolo,
 } from "fuse-ui";
 import { createGameSocial } from "fuse-ui/social";
 import { createPartyGame, partyGameSession } from "fuse-ui/party-game";
@@ -436,8 +437,11 @@ function landing(): void {
       location.href = withFlags(endpoints.appUrl(`?room=${room.code}`));
     },
     onSolo: () => {
-      location.href = withFlags(
-        endpoints.appUrl(`?solo=1&${settingsQuery(chosen)}`),
+      menu.dispose();
+      enterSolo(
+        window,
+        withFlags(endpoints.appUrl(`?solo=1&${settingsQuery(chosen)}`)),
+        () => room(true),
       );
     },
     valid: validRoomCode,

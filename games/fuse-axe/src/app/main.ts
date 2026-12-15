@@ -4,6 +4,7 @@ import {
   createTopBar,
   fitPlayViewport,
   localPoint,
+  enterSolo,
 } from "fuse-ui";
 import {
   playtestInputBlocked,
@@ -245,7 +246,10 @@ function landing(): void {
       location.href = withFlags(endpoints.appUrl(`?room=${room.code}`));
     },
     onSolo: () => {
-      location.href = withFlags(endpoints.appUrl("?solo=1"));
+      menu.dispose();
+      enterSolo(window, withFlags(endpoints.appUrl("?solo=1")), () =>
+        room(true),
+      );
     },
     valid: validRoomCode,
     onJoin: (code) => {
@@ -603,14 +607,13 @@ function room(solo: boolean): void {
     status: status.element,
     ...(solo ? { compact: true, heading: "Solo run" } : { heading: "Room" }),
   });
-  for (const part of [
-    closed,
-    nameEntry.form,
-    lobby,
-    stage,
-    controller,
-    tvInvite,
-  ])
+  // SoloOpening holds the first few frames. Keep the transferred scene
+  // visible while waiting for the hero picker, with its controls inactive.
+  lobby.hidden = !solo;
+  lobby.inert = solo;
+  connecting.hidden = solo;
+  start.hidden = true;
+  for (const part of [closed, nameEntry.form, stage, controller, tvInvite])
     part.hidden = true;
   // A gamepad has no events: the frame loop polls it, and the pad in use holds its bits like a key.
   const gamepads = new GamepadInput(
@@ -832,6 +835,7 @@ function room(solo: boolean): void {
     model = next;
     tick = view.logTick;
     connecting.hidden = true;
+    lobby.inert = false;
     main.dataset.screen = next.screen;
     main.dataset.stage = view.stage;
     main.dataset.hero = next.hero ?? "";

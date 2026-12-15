@@ -38,6 +38,7 @@ import {
   createRoster,
   createSharedTvOption,
   el,
+  enterSolo,
 } from "fuse-ui";
 import {
   DEFAULT_SETTINGS,
@@ -92,7 +93,7 @@ const names = keys(GAME);
 const secret = () => uuid().replaceAll("-", "") + uuid().replaceAll("-", "");
 const COLORS = ["#9ad551", "#67c3ee"];
 const app = document.querySelector<HTMLElement>("#app")!;
-const query = new URLSearchParams(location.search);
+let query = new URLSearchParams(location.search);
 const sound = createSounds(store, query.has("mute"), () => new Audio());
 window.addEventListener("pagehide", () => sound.stop());
 const saveKey = "fuseheads-ruler-save-v1";
@@ -103,11 +104,6 @@ function readSave() {
     return undefined;
   }
 }
-const resume =
-  query.get("solo") === "1" && query.has("continue") ? readSave() : undefined;
-const localPair =
-  query.get("solo") === "1" &&
-  (resume ? resume.players.length === 2 : query.get("players") === "2");
 const link = (params: Record<string, string> = {}) => {
   const search = new URLSearchParams(params);
   if (query.has("mute")) search.set("mute", "");
@@ -157,7 +153,10 @@ function landing(): void {
     saved ? "Continue · Level " + saved.nextLevel : "Continue",
   );
   loadButton.onclick = () => {
-    location.href = link({ solo: "1", continue: "1" });
+    enterSolo(window, link({ solo: "1", continue: "1" }), (params) => {
+      query = params;
+      room(true);
+    });
   };
   const card = createLandingCard({
     howToPlay: () => ({
@@ -184,11 +183,18 @@ function landing(): void {
       location.href = link({ room: room.code });
     },
     onSolo: () => {
-      location.href = link({
-        solo: "1",
-        pack: pack.select.value,
-        players: players.value,
-      });
+      enterSolo(
+        window,
+        link({
+          solo: "1",
+          pack: pack.select.value,
+          players: players.value,
+        }),
+        (params) => {
+          query = params;
+          room(true);
+        },
+      );
     },
     valid: validRoomCode,
     onJoin: (code) => {
@@ -202,6 +208,10 @@ function landing(): void {
 }
 
 function room(solo: boolean): void {
+  const resume = solo && query.has("continue") ? readSave() : undefined;
+  const localPair =
+    solo &&
+    (resume ? resume.players.length === 2 : query.get("players") === "2");
   const session = solo
     ? ({ kind: "solo" } as const)
     : sessionFor(location.search, store, GAME, validRoomCode, secret);

@@ -4,6 +4,7 @@ import {
   createPlayScreen,
   requestedRoomSlot,
   stageBox,
+  enterSolo,
 } from "fuse-ui";
 import {
   playtestInputBlocked,
@@ -150,7 +151,7 @@ const progression = createProgression(store, names);
 const unlockedLevel = () => progression.next ?? LEVEL_COUNT - 1;
 /** The level a room's lobby last chose. */
 const roomLevelKey = `${GAME}-room-level`;
-const query = new URLSearchParams(location.search);
+let query = new URLSearchParams(location.search);
 const muted = query.has("mute");
 const app = document.querySelector<HTMLElement>("#app")!;
 /** One sound bus for the page: the header's button, `M` and the remembered volumes are the shared module's. */
@@ -325,7 +326,11 @@ function landing(): void {
         ? {
             label: `Continue · Level ${next + 1}`,
             run: () => {
-              location.href = soloUrl(next);
+              menu.dispose();
+              enterSolo(window, soloUrl(next), (params) => {
+                query = params;
+                room(true);
+              });
             },
           }
         : undefined,
@@ -342,7 +347,11 @@ function landing(): void {
     },
     onSolo: () => {
       if (level !== "random") store.setItem(names.level, String(level));
-      location.href = soloUrl(level);
+      menu.dispose();
+      enterSolo(window, soloUrl(level), (params) => {
+        query = params;
+        room(true);
+      });
     },
     valid: validRoomCode,
     onJoin: (code) => {

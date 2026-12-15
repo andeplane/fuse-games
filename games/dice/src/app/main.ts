@@ -40,6 +40,7 @@ import {
   createRoundControls,
   createPlayScreen,
   el,
+  enterSolo,
 } from "fuse-ui";
 import {
   DEFAULT_SETTINGS,
@@ -146,7 +147,7 @@ function landing(): void {
       location.href = endpoints.appUrl(`?room=${room.code}`);
     },
     onSolo: () => {
-      location.href = endpoints.appUrl("?solo=1");
+      enterSolo(window, endpoints.appUrl("?solo=1"), () => room(true));
     },
     valid: validRoomCode,
     onJoin: (code) => {

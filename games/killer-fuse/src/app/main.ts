@@ -49,6 +49,7 @@ import {
   createRoster,
   el,
   requestedRoomSlot,
+  enterSolo,
 } from "fuse-ui";
 import { MAPS } from "../engine/index.js";
 import {
@@ -450,7 +451,9 @@ function landing(): void {
       location.href = withFlags(endpoints.appUrl(`?room=${room.code}`));
     },
     onSolo: () => {
-      location.href = withFlags(endpoints.appUrl("?solo=1"));
+      enterSolo(window, withFlags(endpoints.appUrl("?solo=1")), () =>
+        room(true),
+      );
     },
     valid: validRoomCode,
     onJoin: (code) => {

@@ -4,6 +4,7 @@ import {
   createTopBar,
   fitPlayViewport,
   openTopBarRadio,
+  enterSolo,
 } from "fuse-ui";
 import {
   playtestInputBlocked,
@@ -349,7 +350,10 @@ function landing(): void {
       location.href = withFlags(endpoints.appUrl(`?room=${room.code}`));
     },
     onSolo: () => {
-      location.href = withFlags(endpoints.appUrl("?solo=1"));
+      menu.dispose();
+      enterSolo(window, withFlags(endpoints.appUrl("?solo=1")), () =>
+        room(true),
+      );
     },
     valid: validRoomCode,
     onJoin: (code) => {

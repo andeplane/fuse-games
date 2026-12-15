@@ -98,15 +98,21 @@ function render(unavailableRoom?: string) {
   }
   const party = createPartyGame(assignment);
   activeAudio = undefined;
-  const radio = createRadio(
+  const mode = assignment
+    ? {
+        ...partyRoomSession(assignment),
+        display: assignment.display,
+        shared: assignment.shared,
+      }
+    : session(location.search, store, memberToken);
+  const radio = (activeRadio ??= createRadio(
     document,
     import.meta.env.BASE_URL,
     new window.Audio(),
     { store, preview: muted, playOnUnlock: true },
-  );
-  activeRadio = radio;
+  ));
   radio.setMuted(!soundEnabled);
-  destroy = radio.destroy;
+  radio.enable(mode.kind !== "room" || !mode.shared || mode.display);
   root.replaceChildren();
   root.className = "";
   delete root.dataset.phase;
@@ -131,13 +137,6 @@ function render(unavailableRoom?: string) {
       sound,
     });
   };
-  const mode = assignment
-    ? {
-        ...partyRoomSession(assignment),
-        display: assignment.display,
-        shared: assignment.shared,
-      }
-    : session(location.search, store, memberToken);
   if (mode.kind === "landing" || mode.kind === "invalid") {
     const screen = landing(root, {
       base: import.meta.env.BASE_URL,
@@ -148,10 +147,7 @@ function render(unavailableRoom?: string) {
       active: () => generation === mounted,
       unavailableRoom,
     });
-    destroy = () => {
-      screen.menu.dispose();
-      radio.destroy();
-    };
+    destroy = screen.menu.dispose;
     const top = root.querySelector<HTMLElement>("header");
     if (top) attachHeader(top);
     if (mode.kind === "invalid")
@@ -191,7 +187,7 @@ function render(unavailableRoom?: string) {
       settings,
       qr: (text) => QRCode.toDataURL(text, { margin: 1, width: 240 }),
       audio: (activeAudio = new Audio(!soundEnabled)),
-      radio: activeRadio,
+      radio,
       renderer: (parent) => createRenderer(parent, import.meta.env.BASE_URL),
       runtime: (callbacks) => {
         const runtime: BallRuntime = new BallRuntime(
@@ -266,7 +262,6 @@ function render(unavailableRoom?: string) {
       stop();
       history?.dispose();
     };
-    activeRadio?.setMuted(!soundEnabled);
   }
 }
 window.addEventListener("popstate", () => render());
@@ -278,6 +273,9 @@ installLifecycle(window, {
   dispose: () => {
     generation++;
     destroy();
+    destroy = () => {};
+    activeRadio?.destroy();
+    activeRadio = undefined;
   },
   restore: render,
 });
