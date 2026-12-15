@@ -15,6 +15,29 @@ function dialogs(dialog: HTMLDialogElement, window: { Event: typeof Event }) {
 
 const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+test("a replaced menu releases its document keyboard shortcuts", async () => {
+  const { document, window } = page();
+  const landing = createLandingCard({
+    title: "Fuse",
+    document,
+    onCreate() {},
+    onSolo: () => landing.element.remove(),
+    valid: () => false,
+    onJoin() {},
+  });
+  document.body.append(landing.element);
+  landing.menu.play.click();
+  landing.menu.singlePlayer.click();
+  await settle();
+  assert.equal(landing.element.isConnected, false);
+  // Reattach the old markup to distinguish cleanup from a connectivity guard.
+  document.body.append(landing.element);
+  const escape = event(window, "keydown", { key: "Escape" });
+  document.dispatchEvent(escape);
+  assert.equal(escape.defaultPrevented, false);
+  assert.equal(landing.menu.singlePlayer.closest("[hidden]"), null);
+});
+
 test("Continue precedes Play and starts the saved game directly", () => {
   const { document } = page();
   let resumed = 0;

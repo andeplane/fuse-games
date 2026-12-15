@@ -113,7 +113,12 @@ function page(
 }
 
 /** The first screen: create or join a room, play against bots, or everyone at this screen (the local lobby). */
-export function showLanding(store: Store, error = "", audio?: GameAudio): void {
+export function showLanding(
+  store: Store,
+  error: string,
+  audio: GameAudio,
+  startSolo: (confirm: () => boolean) => void,
+): void {
   const card = ui.createLandingCard({
     howToPlay: {
       goal: GOAL,
@@ -143,7 +148,35 @@ export function showLanding(store: Store, error = "", audio?: GameAudio): void {
       );
       go(`room=${room.code}`);
     },
-    onSolo: () => go("solo=1"),
+    onSolo: () => {
+      const play = card.solo!;
+      if (play.disabled) return;
+      play.disabled = true;
+      const dialog = card.menu.dialog;
+      let cancelled = false;
+      dialog.addEventListener(
+        "close",
+        () => {
+          cancelled = true;
+          play.disabled = false;
+        },
+        { once: true },
+      );
+      startSolo(() => {
+        if (
+          cancelled ||
+          !dialog.open ||
+          !dialog.contains(play) ||
+          !play.isConnected
+        )
+          return false;
+        ui.enterSolo(window, link("solo=1"), () => {
+          landing.remove();
+          card.menu.dispose();
+        });
+        return true;
+      });
+    },
     valid: net.validRoomCode,
     onJoin: (code) => go(`room=${code}`),
   });
@@ -151,7 +184,7 @@ export function showLanding(store: Store, error = "", audio?: GameAudio): void {
   local.onclick = () => go("local");
   card.solo?.after(local);
   card.error.textContent = error;
-  page(audio, card.element);
+  const landing = page(audio, card.element).parentElement!;
 }
 
 /** A room, as its creator, a joiner or the shared TV, or a match against bots (`solo`), drawn by `game`'s round scene;

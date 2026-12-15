@@ -43,6 +43,7 @@ import {
   type ResultsReport,
   type ResultsBar,
   el,
+  enterSolo,
 } from "fuse-ui";
 import {
   DEFAULT_SETTINGS,
@@ -133,7 +134,7 @@ function landing(): void {
       location.href = localUrl(`?room=${room.code}`);
     },
     onSolo: () => {
-      location.href = localUrl("?solo=1");
+      enterSolo(window, localUrl("?solo=1"), () => room(true));
     },
     valid: validRoomCode,
     onJoin: (code) => {

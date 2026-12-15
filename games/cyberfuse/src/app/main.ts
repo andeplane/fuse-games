@@ -32,6 +32,7 @@ import {
   createRoster,
   createSharedTvOption,
   requestedRoomSlot,
+  enterSolo,
 } from "fuse-ui";
 import {
   registerPlaytestInput,
@@ -94,7 +95,7 @@ const social = createGameSocial({
 });
 const store = safeStore(() => localStorage),
   names = keys(GAME);
-const query = new URLSearchParams(location.search);
+let query = new URLSearchParams(location.search);
 const audio = createGameAudio(
   browserAudioDependencies(safeStorage(() => localStorage)),
   { forceMute: query.has("mute") },
@@ -191,7 +192,10 @@ function landing() {
       if (couch.checked) params.set("local", "2");
       if (choice.loadout?.length)
         params.set("loadout", choice.loadout.join(","));
-      location.href = home("?" + params);
+      enterSolo(window, home("?" + params), (params) => {
+        query = params;
+        room();
+      });
     },
     valid: validRoomCode,
     onJoin: (code) => {

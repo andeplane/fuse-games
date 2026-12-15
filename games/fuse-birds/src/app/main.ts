@@ -255,7 +255,12 @@ function landing(): void {
     description: intro.textContent ?? "",
     play: card,
     onSinglePlayer: () => {
-      location.href = endpoints.appUrl(`?solo=1${muted ? "&mute" : ""}`);
+      history.pushState(
+        null,
+        "",
+        endpoints.appUrl(`?solo=1${muted ? "&mute" : ""}`),
+      );
+      room("SOLO", false, false, true);
     },
     extraPlayActions: [practice],
     joinContent: [joinForm, message],

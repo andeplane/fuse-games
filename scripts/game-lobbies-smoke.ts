@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readdir, writeFile, mkdir } from "node:fs/promises";
 import { launchSelected } from "./lib/browser.js";
 import { checkGameMenu } from "./lib/check-game-menu.js";
+import { checkSinglePlayer } from "./lib/check-single-player.js";
 import { topMenuToggle } from "./lib/top-menu.js";
 import type { Page } from "playwright";
 
@@ -51,10 +52,12 @@ try {
       !process.env.SMOKE_GAMES.split(",").includes(game)
     )
       continue;
-    const context = await browser.newContext({
-      viewport: { width: 1440, height: 1000 },
-    });
-    const page = await context.newPage();
+    const newContext = () =>
+      browser.newContext({
+        viewport: { width: 1440, height: 1000 },
+      });
+    let context = await newContext();
+    let page = await context.newPage();
     page.setDefaultTimeout(15000);
     const errors: string[] = [];
     let step = "menu";
@@ -125,6 +128,18 @@ try {
       );
       await page.setViewportSize({ width: 1440, height: 1000 });
       await page.getByRole("button", { name: "Play", exact: true }).click();
+      step = "single player continuity";
+      await checkSinglePlayer(page, game);
+      // Solo can remember a player name. Hosting tests start with no identity
+      // so the first seat stays open until we exercise the admission form.
+      await context.close();
+      context = await newContext();
+      page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto(new URL(`${game}/?mute`, base).href);
+      await page.getByRole("button", { name: "Play", exact: true }).click();
+      step = "host room";
       await page
         .getByRole("button", { name: "Host room", exact: true })
         .click();
@@ -144,6 +159,7 @@ try {
       const configurationRoom = [
         "cyberfuse",
         "fuse-drivers",
+        "fuse-particles",
         "fusemania",
         "elasto-fuse",
         "fuse-front",
@@ -270,7 +286,9 @@ try {
       if (game === "fuse-particles") {
         // This configuration room previews the host's actual map in its
         // canvas. A settings change must repaint that preview.
-        const preview = room.locator(".fp-arena[data-shape] canvas");
+        const preview = room.locator(
+          ".fp-map-panel .fp-arena[data-shape] canvas",
+        );
         const before = await preview.evaluate((canvas) =>
           canvas instanceof HTMLCanvasElement ? canvas.toDataURL() : "",
         );
@@ -280,7 +298,7 @@ try {
           .selectOption("maze");
         await page.waitForFunction((previous) => {
           const canvas = document.querySelector<HTMLCanvasElement>(
-            ".fui-room-layout .fp-arena[data-shape] canvas",
+            ".fp-map-panel .fp-arena[data-shape] canvas",
           );
           return canvas !== null && canvas.toDataURL() !== previous;
         }, before);

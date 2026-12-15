@@ -325,6 +325,11 @@ export function createMainMenu(options: MainMenuOptions) {
     releaseEscape();
     releaseKeys();
   };
+  // Solo and Continue can replace this page from a button handler. Let
+  // rooms composed offscreen claim the scene before releasing its old owner.
+  element.addEventListener("click", () => {
+    if (!element.isConnected) queueMicrotask(dispose);
+  });
   startBackground();
   return {
     element,

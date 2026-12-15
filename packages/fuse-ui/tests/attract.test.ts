@@ -209,6 +209,84 @@ test("leaving cancels an asset load and releases its allocated renderer", async 
   assert.equal(destroyed, 2);
 });
 
+test("the solo room takes over the menu's canvas, ongoing ticks and user pause", async () => {
+  const { document } = page();
+  const time = clock(),
+    { calls, driver } = demo();
+  const menu = document.createElement("section");
+  menu.className = "fui-main-menu";
+  const room = document.createElement("section");
+  room.className = "fui-room-layout";
+  document.body.append(menu);
+  const stopMenu = mountAttract(
+    menu,
+    (host) => {
+      demoCanvas(host);
+      return driver;
+    },
+    time.environment,
+  );
+  await settle();
+  time.frame(100);
+  time.frame(150);
+  const canvas = menu.querySelector("canvas")!;
+  const toggle = menu.querySelector("button")!;
+  toggle.click();
+  time.frame(200);
+  menu.replaceWith(room);
+  const stopRoom = mountAttract(
+    room,
+    () => assert.fail("second scene"),
+    time.environment,
+  );
+  stopMenu();
+  time.frame(250);
+  assert.equal(room.querySelector("canvas"), canvas);
+  assert.equal(room.dataset.attractState, "paused");
+  assert.equal(room.dataset.attractTick, "1");
+  assert.equal(calls.disposed, 0);
+  toggle.click();
+  time.frame(300);
+  assert.equal(room.dataset.attractTick, "2");
+  room.hidden = true;
+  time.frame(350);
+  stopRoom();
+  assert.equal(calls.disposed, 1);
+  assert.equal(time.listeners(), 0);
+  assert.equal(time.pending(), 0);
+});
+
+test("a menu still loading during solo entry finishes in the room", async () => {
+  const { document } = page(),
+    time = clock(),
+    { driver, calls } = demo();
+  const menu = document.createElement("section"),
+    room = document.createElement("main");
+  menu.className = "fui-main-menu";
+  room.className = "fui-room-layout";
+  document.body.append(menu, room);
+  mountAttract(
+    menu,
+    async (host) => {
+      demoCanvas(host);
+      return driver;
+    },
+    time.environment,
+  );
+  menu.hidden = true;
+  const stop = mountAttract(
+    room,
+    () => assert.fail("second scene"),
+    time.environment,
+  );
+  await settle();
+  time.frame(100);
+  assert.ok(room.querySelector("canvas"));
+  assert.equal(room.dataset.attractState, "running");
+  stop();
+  assert.equal(calls.disposed, 1);
+});
+
 test("a background whose frames are slow to draw leaves the page most of the main thread", async () => {
   const { document } = page(),
     root = document.createElement("section"),
