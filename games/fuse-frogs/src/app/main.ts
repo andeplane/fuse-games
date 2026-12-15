@@ -49,6 +49,7 @@ import {
   createPlayScreen,
   el,
   type HowToPlayOptions,
+  enterSolo,
 } from "fuse-ui";
 import {
   DEFAULT_SETTINGS,
@@ -212,7 +213,7 @@ function landing(): void {
       location.href = withFlags(`?room=${room.code}`);
     },
     onSolo: () => {
-      location.href = withFlags("?solo=1");
+      enterSolo(window, withFlags("?solo=1"), () => room(true));
     },
     valid: validRoomCode,
     onJoin: (code) => {

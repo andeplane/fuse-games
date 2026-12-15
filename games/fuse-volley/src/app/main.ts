@@ -4,6 +4,7 @@ import {
   createPlayScreen,
   createTopBar,
   localPoint,
+  enterSolo,
 } from "fuse-ui";
 import {
   playtestInputBlocked,
@@ -163,7 +164,7 @@ const scoringKey = `${GAME}-scoring`,
   formatKey = `${GAME}-format`,
   teamKey = `${GAME}-team`,
   doublesKey = `${GAME}-doubles`;
-const query = new URLSearchParams(location.search);
+let query = new URLSearchParams(location.search);
 const muted = query.has("mute");
 /** One sound bus for the page: the mute and volumes are remembered across games, `?mute` keeps a preview silent. */
 const audio = createGameAudio(
@@ -394,7 +395,11 @@ function landing(): void {
       location.href = withFlags(endpoints.appUrl(`?room=${room.code}`));
     },
     onSolo: () => {
-      location.href = solo();
+      menu.dispose();
+      enterSolo(window, solo(), (params) => {
+        query = params;
+        room(true);
+      });
     },
     valid: validRoomCode,
     onJoin: (code) => {

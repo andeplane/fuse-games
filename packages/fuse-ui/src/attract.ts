@@ -52,14 +52,30 @@ export function demoCanvas(host: HTMLElement, width = 960, height = 600) {
 const SLOW_FRAME_MS = 50;
 /** The longest a rationed background waits: one stall must not stop it for the rest of the visit. */
 const SLOWEST_FRAME_MS = 2000;
+
+// A game has one front door per document. When its room replaces it in the
+// same turn, move the running driver, including a pending load or manual pause.
+const menuScenes = new WeakMap<
+  Document,
+  { owner: HTMLElement; moveTo(room: HTMLElement): () => void }
+>();
+
 /** Shared silent lifecycle: fixed ticks, capped drawing, reduced motion and teardown on leaving. */
 export function mountAttract(
-  root: HTMLElement,
+  initialRoot: HTMLElement,
   create: AttractFactory,
   supplied?: AttractEnvironment,
 ) {
+  let root = initialRoot;
   const doc = root.ownerDocument,
     win = doc.defaultView;
+  const previousMenu = menuScenes.get(doc);
+  if (
+    root.classList.contains("fui-room-layout") &&
+    previousMenu &&
+    (!previousMenu.owner.isConnected || previousMenu.owner.closest("[hidden]"))
+  )
+    return previousMenu.moveTo(root);
   const host = el("div", "", "fui-attract", doc);
   host.setAttribute("aria-hidden", "true");
   const toggle = button("Pause background", "fui-attract-toggle", doc);
@@ -118,6 +134,7 @@ export function mountAttract(
   const dispose = () => {
     if (disposed) return;
     disposed = true;
+    if (menuScenes.get(doc)?.owner === root) menuScenes.delete(doc);
     cancellation.abort();
     environment.cancelFrame(frame);
     driver?.dispose();
@@ -126,6 +143,23 @@ export function mountAttract(
     toggle.onclick = null;
   };
   root.dataset.attractState = "loading";
+  if (root.classList.contains("fui-main-menu"))
+    menuScenes.set(doc, {
+      owner: root,
+      moveTo(room) {
+        menuScenes.delete(doc);
+        room.dataset.attractState = root.dataset.attractState;
+        if (root.dataset.attractTick !== undefined)
+          room.dataset.attractTick = root.dataset.attractTick;
+        delete root.dataset.attractState;
+        delete root.dataset.attractTick;
+        root = room;
+        room.prepend(host);
+        room.append(toggle);
+        dirty = true;
+        return dispose;
+      },
+    });
   const fail = (error?: unknown) => {
     root.dataset.attractState = "failed";
     root.dataset.attractError =
@@ -195,7 +229,10 @@ export function mountAttract(
       ready.pause?.(paused || environment.hidden());
     })
     .catch(fail);
-  return dispose;
+  return () => {
+    // A late dispose from the old menu no longer owns the scene.
+    if (root === initialRoot) dispose();
+  };
 }
 
 function browserEnvironment(doc: Document): AttractEnvironment {

@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { readdir, writeFile, mkdir } from "node:fs/promises";
 import { launchSelected } from "./lib/browser.js";
 import { checkGameMenu } from "./lib/check-game-menu.js";
+import { checkSinglePlayer } from "./lib/check-single-player.js";
 import { topMenuToggle } from "./lib/top-menu.js";
 import type { Page } from "playwright";
 
@@ -63,7 +64,7 @@ async function checkMenuLayout(page: Page, choices: boolean) {
   return state.primary;
 }
 
-/** The solo roster has different actions from an online room. Exercise both sides of the map row. */
+/** Solo uses an opponent picker. Keep it clear of the map controls and preview. */
 async function checkParticlesSetup(page: Page) {
   const menu = page.locator(".fui-main-menu");
   await menu.getByRole("button", { name: "Play", exact: true }).click();
@@ -71,8 +72,9 @@ async function checkParticlesSetup(page: Page) {
     .getByRole("button", { name: "Single player", exact: true })
     .click();
   const room = page.locator(".fui-room-layout");
-  const remove = room.getByRole("button", { name: /^remove ai$/i });
-  await remove.waitFor();
+  const opponents = room.locator(".fp-solo-setup fieldset");
+  await opponents.getByRole("button", { name: "2", exact: true }).click();
+  await room.locator(".fp-solo-cores li:visible").nth(2).waitFor();
   await room.locator(".fp-map-choice").selectOption("hourglass");
   await page.evaluate(() => document.fonts.ready);
   for (const [width, height] of [
@@ -86,13 +88,10 @@ async function checkParticlesSetup(page: Page) {
     const geometry = await room.evaluate((root) => {
       const map = root.querySelector(".fp-map-tools")!.getBoundingClientRect();
       const players = root
-        .querySelector(".fui-room-seats")!
+        .querySelector(".fp-solo-setup fieldset")!
         .getBoundingClientRect();
       const preview = root
-        .querySelector(".fp-arena__field")!
-        .getBoundingClientRect();
-      const player = root
-        .querySelector(".fui-room-open-slot")!
+        .querySelector(".fp-map-panel")!
         .getBoundingClientRect();
       const select = root.querySelector("select.fp-map-choice")!;
       const choice = select.getBoundingClientRect();
@@ -111,11 +110,12 @@ async function checkParticlesSetup(page: Page) {
         ...root.querySelectorAll("button, .fui-slot-label, .fui-page-title"),
       ].filter((node) => node.getBoundingClientRect().width);
       return {
-        gap:
+        gap: map.top - players.bottom,
+        previewGap:
           innerWidth <= 640
-            ? map.top - players.bottom
-            : map.left - players.right,
-        alignment: Math.abs(player.top - preview.top),
+            ? preview.top - map.bottom
+            : preview.left - map.right,
+        alignment: Math.abs(players.top - preview.top),
         top: Math.abs(choice.top - refresh.top),
         fits: choice.width >= labelWidth,
         height: [choice.height, refresh.height],
@@ -130,10 +130,11 @@ async function checkParticlesSetup(page: Page) {
       };
     });
     assert.ok(geometry.gap >= 12, "leave space between the players and map");
+    assert.ok(geometry.previewGap >= 12, "leave space before the preview");
     if (width > 640)
       assert.ok(
         geometry.alignment < 1,
-        "the first player aligns with the preview",
+        "the opponent picker aligns with the preview",
       );
     assert.ok(geometry.top < 1, "the map controls stay on one line");
     assert.ok(geometry.fits, `Hourglass fits at ${width}px`);
@@ -141,12 +142,7 @@ async function checkParticlesSetup(page: Page) {
     assert.deepEqual(geometry.clipped, []);
     assert.equal(geometry.horizontalScroll, false);
   }
-  await remove.click();
-  await room.locator(".fuseParticles-start:disabled").waitFor();
-  await room
-    .getByRole("button", { name: /^add ai$/i })
-    .first()
-    .click();
+  await room.getByRole("button", { name: "New map", exact: true }).click();
   await room.getByRole("button", { name: /^start match$/i }).click();
   await page.locator('.fuseParticles-room[data-phase="running"]').waitFor();
 }
@@ -196,10 +192,12 @@ try {
       !process.env.SMOKE_GAMES.split(",").includes(game)
     )
       continue;
-    const context = await browser.newContext({
-      viewport: { width: 1440, height: 1000 },
-    });
-    const page = await context.newPage();
+    const newContext = () =>
+      browser.newContext({
+        viewport: { width: 1440, height: 1000 },
+      });
+    let context = await newContext();
+    let page = await context.newPage();
     page.setDefaultTimeout(15000);
     const errors: string[] = [];
     let step = "menu";
@@ -312,6 +310,18 @@ try {
         if (viewport.width !== 1440)
           await menu.getByRole("button", { name: "Back", exact: true }).click();
       }
+      step = "single player continuity";
+      await checkSinglePlayer(page, game);
+      // Solo can remember a player name. Hosting tests start with no identity
+      // so the first seat stays open until we exercise the admission form.
+      await context.close();
+      context = await newContext();
+      page = await context.newPage();
+      page.setDefaultTimeout(15000);
+      page.on("pageerror", (error) => errors.push(error.message));
+      await page.goto(new URL(`${game}/?mute`, base).href);
+      await page.getByRole("button", { name: "Play", exact: true }).click();
+      step = "host room";
       await page
         .getByRole("button", { name: "Host room", exact: true })
         .click();
@@ -330,8 +340,8 @@ try {
       await checkGameMenu(page, game);
       const configurationRoom = [
         "cyberfuse",
-        "fuse-particles",
         "fuse-drivers",
+        "fuse-particles",
         "fusemania",
         "elasto-fuse",
         "fuse-front",
@@ -458,7 +468,9 @@ try {
       if (game === "fuse-particles") {
         // This configuration room previews the host's actual map in its
         // canvas. A settings change must repaint that preview.
-        const preview = room.locator(".fp-arena[data-shape] canvas");
+        const preview = room.locator(
+          ".fp-map-panel .fp-arena[data-shape] canvas",
+        );
         const before = await preview.evaluate((canvas) =>
           canvas instanceof HTMLCanvasElement ? canvas.toDataURL() : "",
         );
@@ -468,7 +480,7 @@ try {
           .selectOption("maze");
         await page.waitForFunction((previous) => {
           const canvas = document.querySelector<HTMLCanvasElement>(
-            ".fui-room-layout .fp-arena[data-shape] canvas",
+            ".fp-map-panel .fp-arena[data-shape] canvas",
           );
           return canvas !== null && canvas.toDataURL() !== previous;
         }, before);

@@ -138,19 +138,24 @@ try {
             box.y >= 0 && box.y + box.height <= viewport.height,
             "main action is reachable before the slot list without scrolling",
           );
-          // Settings sits beside the main action: before it in the room's header, after it under the invitation.
-          assert.match(
-            (await primary.evaluate((node) => {
-              const beside = node.closest(".fui-room-head")
-                ? node.previousElementSibling
-                : node.nextElementSibling;
-              return (
-                beside?.getAttribute("aria-label") ??
-                beside?.textContent?.trim()
-              );
-            })) ?? "",
-            /^Room settings$/,
-          );
+          if (game === "fuse-particles") {
+            assert.equal(await room.locator(".fui-room-configure").count(), 0);
+            assert.ok(await room.locator(".fp-map-tools select").isVisible());
+          } else {
+            // Settings sits beside the main action: before it in the room's header, after it under the invitation.
+            assert.match(
+              (await primary.evaluate((node) => {
+                const beside = node.closest(".fui-room-head")
+                  ? node.previousElementSibling
+                  : node.nextElementSibling;
+                return (
+                  beside?.getAttribute("aria-label") ??
+                  beside?.textContent?.trim()
+                );
+              })) ?? "",
+              /^Room settings$/,
+            );
+          }
         }
         await first.getByRole("button").click();
         await first

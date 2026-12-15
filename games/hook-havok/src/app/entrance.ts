@@ -241,9 +241,8 @@ export function createEntrance(o: EntranceOptions) {
     joinError(message: string) {
       root.querySelector<HTMLElement>(".join-error")!.textContent = message;
     },
-    play() {
-      if (root.hidden) return;
-      menu.dispose();
+    play(openRoom: () => void) {
+      if (root.hidden) return openRoom();
       close();
       placements.forEach((p) => p.marker.after(p.node));
       roomSocialParent?.append(social.element());
@@ -265,6 +264,9 @@ export function createEntrance(o: EntranceOptions) {
       o.name.disabled = o.code.disabled = false;
       window.dispatchEvent(new Event("resize"));
       document.getElementById("scene")?.focus({ preventScroll: true });
+      // The room can adopt the running background after the entrance is hidden.
+      openRoom();
+      menu.dispose();
     },
     destroy() {
       menu.dispose();

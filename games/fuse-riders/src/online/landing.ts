@@ -236,7 +236,10 @@ export function showLanding(host: LandingHost): void {
     window.addEventListener("popstate", () => location.reload(), {
       once: true,
     });
-    history.pushState(null, "", appUrl(query));
+    const target = new URL(appUrl(query), location.href);
+    if (new URLSearchParams(location.search).has("mute"))
+      target.searchParams.set("mute", "");
+    history.pushState(null, "", target.href);
     host.startRoom();
   };
   window.addEventListener(

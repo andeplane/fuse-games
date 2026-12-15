@@ -33,7 +33,8 @@ export interface RoomLayoutOptions {
   appearance?: readonly Node[];
   addAI?: HTMLButtonElement;
   settings?: readonly Node[];
-  settingsTrigger?: HTMLButtonElement;
+  /** Use false when every choice is already visible in the room. */
+  settingsTrigger?: HTMLButtonElement | false;
   onSettings?: () => void;
   actions?: readonly Node[];
   /** Main match action stays beside the invitation, before Room settings. */
@@ -64,6 +65,8 @@ export interface RoomLayoutOptions {
    * it uses one column with seats as a strip of who is here and the next open one.
    */
   compact?: boolean;
+  /** Controls that replace the seat list in a compact configuration room. */
+  soloControls?: HTMLElement;
   /**
    * Show every open seat when players choose a role or team. Defaults to true for named seats.
    */
@@ -152,15 +155,18 @@ export function createRoomLayout(options: RoomLayoutOptions) {
   invitationContent.append(...(options.extras ?? []));
   // In single player the fixed-rules dialog would only tell the player to invite friends.
   const offerSettings =
-    !compact ||
-    Boolean(
-      options.settings?.length || options.onSettings || options.settingsTrigger,
-    );
+    options.settingsTrigger !== false &&
+    (!compact ||
+      Boolean(
+        options.settings?.length ||
+        options.onSettings ||
+        options.settingsTrigger,
+      ));
   const settingsTitle = compact ? "Match settings" : "Room settings";
   const settings = createDialog({ title: settingsTitle, document: doc });
   settings.dialog.classList.add("fui-menu-dialog");
   const configure =
-    options.settingsTrigger ??
+    options.settingsTrigger ||
     button("Room settings", "fui-room-settings", doc);
   labelSettingsAction(configure, compact ? "match" : "room");
   configure.classList.add("fui-room-configure");
@@ -183,7 +189,7 @@ export function createRoomLayout(options: RoomLayoutOptions) {
   primary?.append(options.primaryAction!);
   if (!inHeader) {
     if (primary) left.append(primary);
-    left.append(configure);
+    if (offerSettings) left.append(configure);
   }
   // The way out is Back, top left, as on every other page: not a button among the room's own.
   const location = doc.defaultView?.location;
@@ -333,7 +339,8 @@ export function createRoomLayout(options: RoomLayoutOptions) {
   choices?.append(...(options.configuration ?? []));
   if (configuration) {
     const seats = el("section", "", "fui-room-seats", doc);
-    seats.append(heading, roster, slots, joinActions);
+    if (compact && options.soloControls) seats.append(options.soloControls);
+    else seats.append(heading, roster, slots, joinActions);
     left.append(seats);
     right.append(...(choices ? [choices] : []), modes, actions);
   } else
@@ -362,7 +369,7 @@ export function createRoomLayout(options: RoomLayoutOptions) {
     ...(compact && !configuration ? [] : [left]),
     right,
     ...(options.status ? [foot] : []),
-    settings.dialog,
+    ...(options.settingsTrigger === false ? [] : [settings.dialog]),
     admissionDialog.dialog,
     parking,
   );
@@ -512,6 +519,9 @@ export function createRoomLayout(options: RoomLayoutOptions) {
   }
   update(0);
   built = true;
+  // Several games compose the room offscreen and attach it before the first
+  // runtime frame. Claim the landing scene before its next animation frame.
+  if (options.background && !root.isConnected) queueMicrotask(syncBackground);
   const Observer = doc.defaultView?.MutationObserver;
   const observer = Observer
     ? new Observer(() => {
@@ -542,6 +552,7 @@ export function createRoomLayout(options: RoomLayoutOptions) {
       setBackgroundActive(active);
     },
     dispose() {
+      active = false;
       observer?.disconnect();
       stopBackground?.();
     },

@@ -285,6 +285,11 @@ function screen(
     impacts = 0;
   let renderFails = fail === "paint",
     readyFails = fail === "ready";
+  const radioStates: boolean[] = [];
+  const radio = {
+    enable: (enabled: boolean) => radioStates.push(enabled),
+    destroy: () => assert.fail("only the page owns the radio"),
+  };
   const events = new EventTarget(),
     store = safeStore(() => {
       throw new Error();
@@ -341,6 +346,7 @@ function screen(
       },
     },
     events,
+    radio,
     audio: {
       muted: true,
       unlock() {},
@@ -401,6 +407,7 @@ function screen(
     commands,
     metrics,
     unavailableRooms,
+    radioStates,
     events,
     store,
     destroy,
@@ -701,6 +708,7 @@ test("shared phones show a controller, displays never play, and eliminated playe
   await flush();
   phone.update(frame("running"));
   assert.ok(phone.root.classList.contains("controller-mode"));
+  assert.equal(phone.radioStates.at(-1), false);
   phone.draw();
   assert.equal(phone.counters().paints, 0);
   const dead = frame("running");
@@ -714,6 +722,7 @@ test("shared phones show a controller, displays never play, and eliminated playe
   const tv = screen(true, true, true);
   await flush();
   tv.update(frame("running"));
+  assert.equal(tv.radioStates.at(-1), true);
   tv.key("KeyA");
   assert.equal(
     tv.root.querySelector<HTMLElement>(".touch-controls")!.hidden,
