@@ -35,6 +35,67 @@ class Mesh {
   private at(delay: number, run: () => void) {
     this.queue.push({ at: this.now + delay, order: this.order++, run });
   }
+  private connect(id: string, events: TransportEvents) {
+    this.online.add(id);
+    this.at(0, () => {
+      events.welcome(id, "a");
+      for (const other of this.online)
+        if (other !== id) {
+          events.peer(other, true);
+          this.events.get(other)!.peer(id, true);
+          events.link(other, true);
+          this.events.get(other)!.link(id, true);
+        }
+    });
+  }
+  private send(id: string, to: string, data: unknown) {
+    if (!this.online.has(id) || !this.online.has(to)) return false;
+    const copy: unknown = structuredClone(data);
+    if (
+      copy &&
+      typeof copy === "object" &&
+      "type" in copy &&
+      copy.type === "snapshot"
+    ) {
+      this.snapshots++;
+      if (this.corrupt && "data" in copy) copy.data = "!corrupt";
+    }
+    const receiver = this.events.get(to)!;
+    this.at(15, () => {
+      if (this.online.has(to) && this.events.get(to) === receiver)
+        receiver.message(id, copy);
+    });
+    return true;
+  }
+  private sendFast(id: string, to: string, bytes: Uint8Array) {
+    if (!this.online.has(id) || !this.online.has(to)) return false;
+    const packet = ++this.packets,
+      receiver = this.events.get(to)!,
+      copy = bytes.slice();
+    if (this.impair && packet % 5 === 0) return true;
+    const deliver = () => {
+      if (this.online.has(to) && this.events.get(to) === receiver)
+        receiver.fast(id, copy);
+    };
+    this.at(this.impair ? 20 + (packet % 4) * 40 : 20, deliver);
+    if (this.impair && packet % 3 === 0) this.at(80, deliver);
+    return true;
+  }
+  private transport(id: string, events: TransportEvents): RoomTransport {
+    this.events.set(id, events);
+    return {
+      id,
+      hostId: "a",
+      sentBytes: 0,
+      connect: () => this.connect(id, events),
+      close: () => this.leave(id),
+      linked: (to) => this.online.has(id) && this.online.has(to),
+      explain: () => "test direct link",
+      stats: async () => ({ direct: 1, relayed: 0, buffered: 0 }),
+      send: (to, data) => this.send(id, to, data),
+      sendFast: (to, bytes) => this.sendFast(id, to, bytes),
+    };
+  }
   join(id: string, displayOnly = false): TestRuntime {
     const generation = (this.generations.get(id) ?? 0) + 1;
     this.generations.set(id, generation);
@@ -66,65 +127,7 @@ class Mesh {
       {
         dependencies,
         displayOnly,
-        transport: (events) => {
-          this.events.set(id, events);
-          const transport: RoomTransport = {
-            id,
-            hostId: "a",
-            sentBytes: 0,
-            connect: () => {
-              this.online.add(id);
-              this.at(0, () => {
-                events.welcome(id, "a");
-                for (const other of this.online)
-                  if (other !== id) {
-                    events.peer(other, true);
-                    this.events.get(other)!.peer(id, true);
-                    events.link(other, true);
-                    this.events.get(other)!.link(id, true);
-                  }
-              });
-            },
-            close: () => this.leave(id),
-            linked: (to) => this.online.has(id) && this.online.has(to),
-            explain: () => "test direct link",
-            stats: async () => ({ direct: 1, relayed: 0, buffered: 0 }),
-            send: (to, data) => {
-              if (!this.online.has(id) || !this.online.has(to)) return false;
-              const copy: unknown = structuredClone(data);
-              if (
-                copy &&
-                typeof copy === "object" &&
-                "type" in copy &&
-                copy.type === "snapshot"
-              ) {
-                this.snapshots++;
-                if (this.corrupt && "data" in copy) copy.data = "!corrupt";
-              }
-              const receiver = this.events.get(to)!;
-              this.at(15, () => {
-                if (this.online.has(to) && this.events.get(to) === receiver)
-                  receiver.message(id, copy);
-              });
-              return true;
-            },
-            sendFast: (to, bytes) => {
-              if (!this.online.has(id) || !this.online.has(to)) return false;
-              const packet = ++this.packets,
-                receiver = this.events.get(to)!,
-                copy = bytes.slice();
-              if (this.impair && packet % 5 === 0) return true;
-              const deliver = () => {
-                if (this.online.has(to) && this.events.get(to) === receiver)
-                  receiver.fast(id, copy);
-              };
-              this.at(this.impair ? 20 + (packet % 4) * 40 : 20, deliver);
-              if (this.impair && packet % 3 === 0) this.at(80, deliver);
-              return true;
-            },
-          };
-          return transport;
-        },
+        transport: (events) => this.transport(id, events),
       },
       "AB42AA",
       { display: true, mapId: "classic" },
