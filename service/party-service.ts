@@ -292,20 +292,25 @@ export class PartyService {
     });
   }
 
-  private async update(input: PartyUpdate) {
-    const { key, address } = input;
+  private update(input: PartyUpdate) {
+    // A known member must be able to park its sync request immediately after
+    // the transaction resolves, before the next revision can be published.
     const known =
-      (this.recentlyAdmitted.get(key) ?? -Infinity) > this.env.now();
+      (this.recentlyAdmitted.get(input.key) ?? -Infinity) > this.env.now();
+    return known ? this.transact(input, this.env.draw()) : this.admit(input);
+  }
+
+  private async admit(input: PartyUpdate) {
+    const { address } = input;
     const admission = digest("party-admission:" + address);
     if (
-      !known &&
-      (!this.newAdmissions.take(address) ||
-        !(await this.rooms.database.allowance(
-          admission,
-          this.env.now(),
-          FAILED_JOIN_LIMIT,
-          CHECK_WITHOUT_CHARGING,
-        )))
+      !this.newAdmissions.take(address) ||
+      !(await this.rooms.database.allowance(
+        admission,
+        this.env.now(),
+        FAILED_JOIN_LIMIT,
+        CHECK_WITHOUT_CHARGING,
+      ))
     )
       throw new RoomError(
         status.rateLimited,
@@ -318,7 +323,6 @@ export class PartyService {
       return await this.transact(input, draw);
     } catch (error) {
       if (
-        !known &&
         error instanceof RoomError &&
         (error.status === status.notFound || error.status === status.forbidden)
       )
