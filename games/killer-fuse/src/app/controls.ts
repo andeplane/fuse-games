@@ -269,6 +269,40 @@ export function readPads(source: PadSource): readonly (PadLike | null)[] {
   }
 }
 
+function padDirections(
+  pad: PadLike,
+  standard: boolean,
+  on: (button: number) => boolean,
+): number {
+  const x = axisValue(pad.axes[0]),
+    y = axisValue(pad.axes[1]);
+  let bits = 0;
+  if (x < -STICK_DEAD || (standard && on(DPAD_LEFT))) bits |= INPUT_LEFT;
+  if (x > STICK_DEAD || (standard && on(DPAD_RIGHT))) bits |= INPUT_RIGHT;
+  if (y > STICK_DIVE || (standard && on(DPAD_DOWN))) bits |= INPUT_DOWN;
+
+  return bits;
+}
+/** Read once. Neutral detection and press edges must refer to the same sample. */
+function padSample(pad: PadLike) {
+  const standard = pad.mapping === "standard",
+    on = (button: number): boolean => {
+      const key = pad.buttons[button];
+      return (
+        key !== undefined && (key.pressed || (key.value ?? 0) > TRIGGER_PULL)
+      );
+    };
+  let bits = padDirections(pad, standard, on);
+  const now = new Set<number>();
+  if (on(FLAP_BUTTON)) {
+    bits |= INPUT_HELD;
+    now.add(FLAP_BUTTON);
+  }
+  for (const button of standard ? ATTACK_STANDARD : ATTACK_BASIC)
+    if (on(button)) now.add(button);
+
+  return { bits, now };
+}
 /**
  * Gamepads: the left stick or the d-pad to move and dive, A / Cross to jump and flap, B / Circle, X / Square, a bumper
  * or a trigger to attack; up does nothing. Polled every frame, which is how a pad plugged in mid-match is noticed: the
@@ -302,26 +336,8 @@ export class Pads {
       this.slot = slot;
       this.was = new Set();
     }
-    const standard = pad.mapping === "standard",
-      on = (button: number): boolean => {
-        const key = pad.buttons[button];
-        return (
-          key !== undefined && (key.pressed || (key.value ?? 0) > TRIGGER_PULL)
-        );
-      },
-      x = axisValue(pad.axes[0]),
-      y = axisValue(pad.axes[1]);
-    let bits = 0;
-    if (x < -STICK_DEAD || (standard && on(DPAD_LEFT))) bits |= INPUT_LEFT;
-    if (x > STICK_DEAD || (standard && on(DPAD_RIGHT))) bits |= INPUT_RIGHT;
-    if (y > STICK_DIVE || (standard && on(DPAD_DOWN))) bits |= INPUT_DOWN;
-    const now = new Set<number>();
-    if (on(FLAP_BUTTON)) {
-      bits |= INPUT_HELD;
-      now.add(FLAP_BUTTON);
-    }
-    for (const button of standard ? ATTACK_STANDARD : ATTACK_BASIC)
-      if (on(button)) now.add(button);
+
+    const { bits, now } = padSample(pad);
     if (this.needNeutral) {
       this.controls.set("pad", 0);
       this.was.clear();

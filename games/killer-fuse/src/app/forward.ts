@@ -150,6 +150,47 @@ export interface Smoother {
   apply(picture: Picture, marks: Marks, nowMs: number, local: number): Picture;
 }
 
+function withOffsets(
+  picture: Picture,
+  shift: readonly ({ dx: number; dy: number } | undefined)[],
+): Picture {
+  const { previous, current, alpha } = picture;
+  const shifted = (view: RoundView): RoundView => ({
+    ...view,
+    units: view.units.map((unit, slot) => {
+      const by = shift[slot];
+      return by
+        ? { ...unit, x: wrap(unit.x + by.dx), y: unit.y + by.dy }
+        : unit;
+    }),
+  });
+  return previous === current
+    ? ((view) => ({ previous: view, current: view, alpha }))(shifted(current))
+    : { previous: shifted(previous), current: shifted(current), alpha };
+}
+function smoothPicture(
+  picture: Picture,
+  smoother: CorrectionSmoother,
+  local: number,
+  correct: (slot: number) => boolean,
+): Picture {
+  const { previous, current, alpha } = picture;
+  let moved = false;
+  const shift = current.units.map((unit, slot) => {
+    if (slot === local || unit.dead || unit.riding || unit.eaten)
+      return undefined;
+    const raw = interpolateUnit(previous.units[slot], unit, alpha),
+      at = smoother.place(`unit:${slot}`, raw, correct(slot)),
+      dx = at.x - raw.x,
+      dy = at.y - raw.y;
+    if (dx === 0 && dy === 0) return undefined;
+    moved = true;
+    return { dx, dy };
+  });
+  if (!moved) return picture;
+
+  return withOffsets(picture, shift);
+}
 /**
  * Hides what the forward run got wrong. The other units are drawn where the room's newest inputs put them; when a
  * rollback moves one, or a new tick shows its pilot did something else than the run was drawn on, the screen keeps
@@ -184,34 +225,13 @@ export function createSmoother(
       tick = marks.tick;
       for (const at of drawn.keys()) if (at <= tick) drawn.delete(at);
       marks.next.forEach((slots, index) => drawn.set(tick + 1 + index, slots));
-      const { previous, current, alpha } = picture;
-      let moved = false;
-      const shift = current.units.map((unit, slot) => {
-        if (slot === local || unit.dead || unit.riding || unit.eaten)
-          return undefined;
-        const raw = interpolateUnit(previous.units[slot], unit, alpha),
-          at = smoother.place(`unit:${slot}`, raw, rolled || changed(slot)),
-          dx = at.x - raw.x,
-          dy = at.y - raw.y;
-        if (dx === 0 && dy === 0) return undefined;
-        moved = true;
-        return { dx, dy };
-      });
-      if (!moved) return picture;
-      const shifted = (view: RoundView): RoundView => ({
-        ...view,
-        units: view.units.map((unit, slot) => {
-          const by = shift[slot];
-          return by
-            ? { ...unit, x: wrap(unit.x + by.dx), y: unit.y + by.dy }
-            : unit;
-        }),
-      });
-      return previous === current
-        ? ((view) => ({ previous: view, current: view, alpha }))(
-            shifted(current),
-          )
-        : { previous: shifted(previous), current: shifted(current), alpha };
+
+      return smoothPicture(
+        picture,
+        smoother,
+        local,
+        (slot) => rolled || changed(slot),
+      );
     },
   };
 }
