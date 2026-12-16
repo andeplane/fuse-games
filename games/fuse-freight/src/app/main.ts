@@ -913,6 +913,40 @@ function room(solo: boolean): void {
 
   // ---- the HUD ----
   const cards = new Map<string, Record<string, HTMLElement>>();
+  function cardForDriver(c: Card) {
+    let card = cards.get(c.id);
+    if (!card) {
+      const root = el("article", "", "ff-card");
+      card = {
+        root,
+        icon: icon(c.slot),
+        tag: el("b", "", "ff-card-tag"),
+        name: el("span", "", "ff-card-name"),
+        score: el("b", "", "ff-card-score"),
+        carry: el("span", "", "ff-card-carry"),
+        wins: el("span", "", "ff-card-wins"),
+      };
+      const label = el("span", "", "ff-card-label");
+      label.append(card.tag!, card.name!);
+      const numbers = el("span", "", "ff-card-numbers");
+      numbers.append(card.score!, card.carry!);
+      root.append(card.icon!, label, numbers, card.wins!);
+      cards.set(c.id, card);
+    }
+    return card;
+  }
+
+  function trackCargo(c: Card, root: HTMLElement) {
+    // Wagons gone without a delivery were stolen: the card flashes, so the victim notices from anywhere.
+    const was = pulled.get(c.id);
+    if (was && c.carrying < was.carrying && c.score === was.score) {
+      root.classList.remove("robbed");
+      void root.offsetWidth;
+      root.classList.add("robbed");
+    }
+    pulled.set(c.id, { carrying: c.carrying, score: c.score });
+  }
+
   const renderCards = (list: Card[]) => {
     for (const [id, card] of cards)
       if (!list.some((c) => c.id === id)) {
@@ -920,25 +954,7 @@ function room(solo: boolean): void {
         cards.delete(id);
       }
     list.forEach((c, index) => {
-      let card = cards.get(c.id);
-      if (!card) {
-        const root = el("article", "", "ff-card");
-        card = {
-          root,
-          icon: icon(c.slot),
-          tag: el("b", "", "ff-card-tag"),
-          name: el("span", "", "ff-card-name"),
-          score: el("b", "", "ff-card-score"),
-          carry: el("span", "", "ff-card-carry"),
-          wins: el("span", "", "ff-card-wins"),
-        };
-        const label = el("span", "", "ff-card-label");
-        label.append(card.tag!, card.name!);
-        const numbers = el("span", "", "ff-card-numbers");
-        numbers.append(card.score!, card.carry!);
-        root.append(card.icon!, label, numbers, card.wins!);
-        cards.set(c.id, card);
-      }
+      const card = cardForDriver(c);
       const root = card.root!;
       // Up to three cards on each side of the clock, in seat order.
       const side = index < Math.ceil(list.length / 2) ? cardsLeft : cardsRight;
@@ -958,32 +974,13 @@ function room(solo: boolean): void {
         c.full ? "FULL" : c.carrying ? `+${c.carrying}` : "",
       );
       setText(card.wins!, c.wins ? "♛".repeat(Math.min(3, c.wins)) : "");
-      // Wagons gone without a delivery were stolen: the card flashes, so the victim notices from anywhere.
-      const was = pulled.get(c.id);
-      if (was && c.carrying < was.carrying && c.score === was.score) {
-        root.classList.remove("robbed");
-        void root.offsetWidth;
-        root.classList.add("robbed");
-      }
-      pulled.set(c.id, { carrying: c.carrying, score: c.score });
+      trackCargo(c, root);
     });
   };
   const pulled = new Map<string, { carrying: number; score: number }>();
   let cardRound = "";
 
-  const render = (next: Model, view: View) => {
-    if (over) return;
-    model = next;
-    if (party && (view.stage !== "running" || view.round !== 1)) {
-      stage.hidden = controller.hidden = true;
-      playScreen.update(false);
-      connecting.hidden = false;
-      setText(
-        connecting,
-        view.stage === "lobby" ? "Joining the Cup…" : "Confirming the round…",
-      );
-      return;
-    }
+  function showRoomScreen(next: Model, view: View) {
     ownSeat = next.lobby.members.find((member) => member.you);
     connecting.hidden = true;
     main.dataset.screen = next.screen;
@@ -1000,6 +997,9 @@ function room(solo: boolean): void {
     );
     controller.hidden = next.screen !== "controller";
     nameEntry.form.hidden = !!party || !next.askName;
+  }
+
+  function showLobbySettings(next: Model, view: View) {
     // Lobby.
     roster.update(
       next.lobby.members.map((member) => ({
@@ -1028,6 +1028,9 @@ function room(solo: boolean): void {
     sharedTv.update(view.settings.display, viewer.host && !display && !solo);
     showWins(view.settings.wins, next.lobby.editable);
     showSeconds(view.settings.seconds, next.lobby.editable);
+  }
+
+  function syncControlsGuide(next: Model, view: View) {
     const touchGuide = coarse() || next.screen === "controller";
     menu.update({
       canLobby: !party && viewer.host && view.stage !== "lobby" && !display,
@@ -1047,6 +1050,9 @@ function room(solo: boolean): void {
     if (roundControls.element.parentElement !== guideParent)
       guideParent.append(roundControls.element);
     if (view.stage === "lobby" && lobbyConfirm.open) lobbyConfirm.close();
+  }
+
+  function showTrainHud(next: Model, view: View) {
     // HUD.
     // A new round empties every train: that is not a theft.
     const round = `${view.matchId}:${view.round}:${view.world?.seed ?? ""}`;
@@ -1065,6 +1071,9 @@ function room(solo: boolean): void {
       bannerDetail.hidden = !next.banner.detail;
       banner.dataset.tone = next.banner.tone;
     }
+  }
+
+  function showScoreboard(next: Model) {
     board.hidden = !next.board;
     if (next.board) {
       setText(boardTitle, next.board.title);
@@ -1088,12 +1097,18 @@ function room(solo: boolean): void {
         );
       }
     }
+  }
+
+  function showSteeringControls(next: Model, view: View) {
     setText(note, next.note);
     note.hidden = !next.note;
     hint.hidden =
       !(next.driving || view.world?.phase === "countdown") || display;
     // Touch buttons: on touch screens, while this device drives.
     touch.hidden = !(coarse() && next.driving && !display);
+  }
+
+  function showPhoneController(next: Model) {
     // The phone controller.
     const mine = next.cards.find((c) => c.you);
     if (mine) {
@@ -1121,6 +1136,9 @@ function room(solo: boolean): void {
       controllerResultWaiting.hidden = !next.result.waiting;
       controllerResultActions.hidden = !next.result.host;
     }
+  }
+
+  function showRoundResults(next: Model) {
     // Result.
     const result = next.result;
     liveResults.render(next.screen === "controller" ? undefined : result, {
@@ -1129,7 +1147,30 @@ function room(solo: boolean): void {
         resultReport(result, { color: seatColor, friend }),
       bar: resultBar,
     });
-  };
+  }
+
+  function render(next: Model, view: View) {
+    if (over) return;
+    model = next;
+    if (party && (view.stage !== "running" || view.round !== 1)) {
+      stage.hidden = controller.hidden = true;
+      playScreen.update(false);
+      connecting.hidden = false;
+      setText(
+        connecting,
+        view.stage === "lobby" ? "Joining the Cup…" : "Confirming the round…",
+      );
+      return;
+    }
+    showRoomScreen(next, view);
+    showLobbySettings(next, view);
+    syncControlsGuide(next, view);
+    showTrainHud(next, view);
+    showScoreboard(next);
+    showSteeringControls(next, view);
+    showPhoneController(next);
+    showRoundResults(next);
+  }
 
   // ---- sounds ----
   const heard = new Set<string>();
@@ -1138,7 +1179,7 @@ function room(solo: boolean): void {
     lastFull = false,
     lastPhase = "",
     first = true;
-  const listen = (view: View, next: Model) => {
+  function syncArrival(view: View, next: Model) {
     // A page that arrives mid-round (a reload, a late join) starts from what it sees, without a fanfare for it.
     const arriving = first;
     first = false;
@@ -1149,6 +1190,9 @@ function room(solo: boolean): void {
       lastBanner = next.banner?.title ?? "";
       lastFull = next.cards.find((c) => c.you)?.full ?? false;
     }
+  }
+
+  function syncRoundMusic(view: View, next: Model) {
     const mood: Mood =
       view.stage === "running" && view.world?.phase === "play"
         ? next.urgent
@@ -1156,8 +1200,9 @@ function room(solo: boolean): void {
           : "round"
         : "menu";
     audio.mood(mood);
-    const world = view.world;
-    if (!world) return;
+  }
+
+  function playTrainEffects(world: NonNullable<View["world"]>) {
     if (world.seed !== lastSeed) {
       lastSeed = world.seed;
       heard.clear();
@@ -1177,6 +1222,13 @@ function room(solo: boolean): void {
         audio.play(fx.kind as Cue);
       }
     if (heard.size > 2000) heard.clear();
+  }
+
+  function playRoundCues(
+    world: NonNullable<View["world"]>,
+    view: View,
+    next: Model,
+  ) {
     const full = next.cards.find((c) => c.you)?.full ?? false;
     if (full && !lastFull) audio.play("full");
     lastFull = full;
@@ -1194,13 +1246,44 @@ function room(solo: boolean): void {
         audio.play("win");
       lastBanner = title;
     }
-  };
+  }
+
+  function listen(view: View, next: Model) {
+    syncArrival(view, next);
+    syncRoundMusic(view, next);
+    const world = view.world;
+    if (!world) return;
+    playTrainEffects(world);
+    playRoundCues(world, view, next);
+  }
 
   // ---- the runtime ----
   const remembered = seatName(
     social.playerName(store.getItem(names.name)) ?? "",
   );
   let joinSent = false;
+  function joinRememberedSeat(next: Model) {
+    // The host is seated like anyone else who has a name: opening a room is taking its first seat.
+    if (!party && next.askName && remembered && !joinSent) {
+      joinSent = true;
+      runtime.command({
+        type: "join",
+        slot: requestedRoomSlot(nameEntry.form),
+        name: remembered,
+      });
+    }
+    if (next.seated) joinSent = false;
+  }
+
+  function driveAutopilot() {
+    // For smokes and demos: `?autopilot` drives this device's train with the AI's answer, through the same
+    // held-controls path a player's keys take.
+    const room = autopilot ? runtime.roomState() : undefined,
+      mine = room?.world?.trains.find((t) => t.id === viewer.me);
+    if (room?.world && mine && room.stage === "running")
+      controls.hold("autopilot", botInput(room.world, mine));
+  }
+
   const callbacks: FreightCallbacks = {
     state(frame, roomSettings) {
       const confirmed = runtime.confirmedFrame();
@@ -1233,24 +1316,10 @@ function room(solo: boolean): void {
       settings = roomSettings;
       const next = present(frame, viewer);
       main.dataset.round = String(frame.round);
-      // The host is seated like anyone else who has a name: opening a room is taking its first seat.
-      if (!party && next.askName && remembered && !joinSent) {
-        joinSent = true;
-        runtime.command({
-          type: "join",
-          slot: requestedRoomSlot(nameEntry.form),
-          name: remembered,
-        });
-      }
-      if (next.seated) joinSent = false;
+      joinRememberedSeat(next);
       render(next, frame);
       listen(frame, next);
-      // For smokes and demos: `?autopilot` drives this device's train with the AI's answer, through the same
-      // held-controls path a player's keys take.
-      const room = autopilot ? runtime.roomState() : undefined,
-        mine = room?.world?.trains.find((t) => t.id === viewer.me);
-      if (room?.world && mine && room.stage === "running")
-        controls.hold("autopilot", botInput(room.world, mine));
+      driveAutopilot();
       runtime.flush();
       main.dataset.driving = String(next.driving);
       main.dataset.phase = frame.world?.phase ?? "";

@@ -552,15 +552,7 @@ function room(solo: boolean): void {
     ...(solo ? { compact: true, heading: "Solo race" } : { heading: "Room" }),
   });
 
-  const render = (model: TableModel) => {
-    if (party && model.screen !== "race") {
-      race.hidden = true;
-      playScreen.update(false);
-      joining.hidden = false;
-      joining.textContent =
-        model.screen === "lobby" ? "Joining the Cup…" : "Confirming the race…";
-      return;
-    }
+  function showRoomScreen(model: TableModel) {
     joining.hidden = true;
     ownSeat = model.lobby.own;
     lobby.hidden = model.screen !== "lobby";
@@ -568,6 +560,9 @@ function room(solo: boolean): void {
     nameEntry.form.hidden = !!party || !model.askName;
     canvas.hidden = viewer.shared && !display && !solo;
     arenaBox.hidden = canvas.hidden;
+  }
+
+  function showLobbySettings(model: TableModel) {
     roster.update(model.lobby.members);
     addAI.hidden = !viewer.host || display || model.lobby.members.length >= 5;
     if (model.screen === "lobby") {
@@ -601,6 +596,9 @@ function room(solo: boolean): void {
       requestedSettings?.display ?? viewer.shared,
       viewer.host && !display && !solo && model.screen === "lobby",
     );
+  }
+
+  function showRaceHud(model: TableModel) {
     if (model.race) {
       const mine = model.race.drivers.find((driver) => driver.you);
       const lap = `LAP ${model.race.lap}/${model.race.laps}`;
@@ -618,7 +616,9 @@ function room(solo: boolean): void {
       if (mine && battle)
         hud.textContent += "   ITEM " + (held?.toUpperCase() ?? "EMPTY");
     }
-    const result = model.results;
+  }
+
+  function showGarageResults(model: TableModel, result: TableModel["results"]) {
     const seat =
       (result || model.screen === "lobby") && !display
         ? latest?.drivers.find(
@@ -650,6 +650,12 @@ function room(solo: boolean): void {
         }),
       bar: (result) => resultBar(result, !!wallet),
     });
+  }
+
+  function showDrivingControls(
+    model: TableModel,
+    result: TableModel["results"],
+  ) {
     // A phone that is only a controller has no room for the arena.
     const driving = model.screen === "race" && !!model.lobby.own && !display;
     pad.element.hidden = !driving || !touchDevice.matches;
@@ -658,6 +664,9 @@ function room(solo: boolean): void {
       !canvas.hidden && !display && !touchDevice.matches ? arenaBox : race;
     if (roundControls.element.parentElement !== guideParent)
       guideParent.append(roundControls.element);
+  }
+
+  function showDrivingGuide(model: TableModel) {
     gameMenu.update({
       canLobby: !party && viewer.host && !display && model.screen !== "lobby",
       canLeave: !party,
@@ -684,7 +693,25 @@ function room(solo: boolean): void {
       spectator: !model.lobby.own,
       display,
     });
-  };
+  }
+
+  function render(model: TableModel) {
+    if (party && model.screen !== "race") {
+      race.hidden = true;
+      playScreen.update(false);
+      joining.hidden = false;
+      joining.textContent =
+        model.screen === "lobby" ? "Joining the Cup…" : "Confirming the race…";
+      return;
+    }
+    showRoomScreen(model);
+    showLobbySettings(model);
+    showRaceHud(model);
+    const result = model.results;
+    showGarageResults(model, result);
+    showDrivingControls(model, result);
+    showDrivingGuide(model);
+  }
 
   start.onclick = () => runtime.command({ type: "action", action: "start" });
 
@@ -872,11 +899,7 @@ function room(solo: boolean): void {
   // ---- drawing: the newest folded race played forward to the clock, once per animation frame ----
   const smoother = createSmoother(),
     leadClock = createLeadClock();
-  const frame = () => {
-    if (stopped) return;
-    requestAnimationFrame(frame);
-    if (!latest) return;
-    const drawArena = !viewer.shared || display || solo;
+  function ensureArena(drawArena: boolean) {
     if (!arena && drawArena)
       arena = mountArena(canvas, {
         theme: () => stadiumTheme,
@@ -890,9 +913,13 @@ function room(solo: boolean): void {
           say("The arena could not start", "error");
         },
       });
-    drive();
-    const room = runtime.roomState();
-    const timing = runtime.frameTiming();
+  }
+
+  function syncRaceAudio(
+    room: ReturnType<typeof runtime.roomState>,
+    timing: ReturnType<typeof runtime.frameTiming>,
+    drawArena: boolean,
+  ) {
     if (room && drawArena && !document.hidden) {
       const own = room.grid.indexOf(runtime.self);
       raceAudio.observe(
@@ -904,78 +931,96 @@ function room(solo: boolean): void {
     } else {
       raceAudio.stop();
     }
-    if (drawArena) {
-      const now = performance.now(),
-        lead =
-          drawAhead &&
-          timing &&
-          room?.stage === "running" &&
-          room.race &&
-          room.race === latest.race
-            ? forward(
-                room,
-                leadClock(ticksAhead(timing), timing.newer.logTick, now),
-                runtime.self,
-                runtime.heldNow,
-              )
-            : undefined;
-      if (lead && room) {
-        const own = room.grid.indexOf(runtime.self);
-        smoother.begin(
-          `${room.matchId}:${room.round}`,
-          timing?.revision ?? 0,
-          room.tick,
-          room.grid.map((id) => room.controls[id] ?? 0),
-          now,
-        );
-        if (probe) {
-          const pose = renderSnapshot(lead.previous, lead.race, lead.alpha)[
-            own
-          ];
-          Reflect.set(window, "__leadProbe", {
-            at: now,
-            x: pose?.heading,
-            y: 0,
-          });
-        }
-        arena?.render(latest, lead.alpha, display ? undefined : runtime.self, {
-          previous: lead.previous,
-          current: lead.race,
-          place: (slot, pose) =>
-            slot === own ? pose : smoother.place(slot, pose),
+  }
+
+  function drawRace(
+    room: ReturnType<typeof runtime.roomState>,
+    timing: ReturnType<typeof runtime.frameTiming>,
+    latest: Parameters<FuseDriversCallbacks["state"]>[0],
+  ) {
+    const now = performance.now(),
+      lead =
+        drawAhead &&
+        timing &&
+        room?.stage === "running" &&
+        room.race &&
+        room.race === latest.race
+          ? forward(
+              room,
+              leadClock(ticksAhead(timing), timing.newer.logTick, now),
+              runtime.self,
+              runtime.heldNow,
+            )
+          : undefined;
+    if (lead && room) {
+      const own = room.grid.indexOf(runtime.self);
+      smoother.begin(
+        `${room.matchId}:${room.round}`,
+        timing?.revision ?? 0,
+        room.tick,
+        room.grid.map((id) => room.controls[id] ?? 0),
+        now,
+      );
+      if (probe) {
+        const pose = renderSnapshot(lead.previous, lead.race, lead.alpha)[own];
+        Reflect.set(window, "__leadProbe", {
+          at: now,
+          x: pose?.heading,
+          y: 0,
         });
-      } else {
-        // Views arrive one log tick apart; alpha is how far into that gap this frame falls.
-        const alpha = Math.min(1, Math.max(0, (now - viewAt) / TICK_MS));
-        if (probe && latest.race) {
-          const slot = room?.grid.indexOf(runtime.self) ?? -1,
-            pose = renderSnapshot(shownBefore, latest.race, alpha)[slot];
-          Reflect.set(window, "__leadProbe", {
-            at: now,
-            x: pose?.heading,
-            y: 0,
-          });
-        }
-        arena?.render(latest, alpha, display ? undefined : runtime.self);
       }
-    }
-    if (room) {
-      const final = runtime.confirmedFrame();
-      const mode = solo
-        ? "solo"
-        : display
-          ? "display"
-          : viewer.shared
-            ? "controller"
-            : "online";
-      observePlay(playFrame(room, runtime.self, mode), {
-        frame: final && confirmedPlayFrame(final, runtime.self, mode),
+      arena?.render(latest, lead.alpha, display ? undefined : runtime.self, {
+        previous: lead.previous,
+        current: lead.race,
+        place: (slot, pose) =>
+          slot === own ? pose : smoother.place(slot, pose),
       });
-      if (!party && final && (session.kind === "room" || social.isSignedIn()))
-        reports.tick(
-          dueReports(final, runtime.self, final.tick, reports.completed),
-        );
+    } else {
+      // Views arrive one log tick apart; alpha is how far into that gap this frame falls.
+      const alpha = Math.min(1, Math.max(0, (now - viewAt) / TICK_MS));
+      if (probe && latest.race) {
+        const slot = room?.grid.indexOf(runtime.self) ?? -1,
+          pose = renderSnapshot(shownBefore, latest.race, alpha)[slot];
+        Reflect.set(window, "__leadProbe", {
+          at: now,
+          x: pose?.heading,
+          y: 0,
+        });
+      }
+      arena?.render(latest, alpha, display ? undefined : runtime.self);
     }
+  }
+
+  function reportRace(room: NonNullable<ReturnType<typeof runtime.roomState>>) {
+    const final = runtime.confirmedFrame();
+    const mode = solo
+      ? "solo"
+      : display
+        ? "display"
+        : viewer.shared
+          ? "controller"
+          : "online";
+    observePlay(playFrame(room, runtime.self, mode), {
+      frame: final && confirmedPlayFrame(final, runtime.self, mode),
+    });
+    if (!party && final && (session.kind === "room" || social.isSignedIn()))
+      reports.tick(
+        dueReports(final, runtime.self, final.tick, reports.completed),
+      );
+  }
+
+  const frame = () => {
+    if (stopped) return;
+    requestAnimationFrame(frame);
+    if (!latest) return;
+    const drawArena = !viewer.shared || display || solo;
+    ensureArena(drawArena);
+    drive();
+    const room = runtime.roomState();
+    const timing = runtime.frameTiming();
+    syncRaceAudio(room, timing, drawArena);
+    if (drawArena) drawRace(room, timing, latest);
+    if (room) reportRace(room);
   };
   requestAnimationFrame(frame);
 

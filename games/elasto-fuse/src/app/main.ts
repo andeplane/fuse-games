@@ -888,6 +888,17 @@ function room(solo: boolean): void {
   /** A phone controller draws nothing, but still hears and feels its own bike: the cues read off its own views. */
   let felt: WorldView | undefined;
   const heard = cueGate();
+  function playRiderCues(cues: readonly Cue[], local: number) {
+    for (const cue of cues) {
+      // A rider hears its own apples and crashes; a shared screen and a watcher hear everyone's.
+      const mine = !("slot" in cue) || local === -1 || cue.slot === local;
+      if (!mine) continue;
+      sfx.play(cue);
+      if (cue.kind === "crash" && local !== -1) navigator.vibrate?.(40);
+      if (cue.kind === "apple" && local !== -1) navigator.vibrate?.(10);
+    }
+  }
+
   const frame = (now: number) => {
     // Asked first, so one bad frame cannot stop the drawing for good.
     if (!over) requestAnimationFrame(frame);
@@ -921,14 +932,7 @@ function room(solo: boolean): void {
           !modalOpen(),
       );
     }
-    for (const cue of cues) {
-      // A rider hears its own apples and crashes; a shared screen and a watcher hear everyone's.
-      const mine = !("slot" in cue) || local === -1 || cue.slot === local;
-      if (!mine) continue;
-      sfx.play(cue);
-      if (cue.kind === "crash" && local !== -1) navigator.vibrate?.(40);
-      if (cue.kind === "apple" && local !== -1) navigator.vibrate?.(10);
-    }
+    playRiderCues(cues, local);
   };
   requestAnimationFrame(frame);
 
@@ -943,19 +947,7 @@ function room(solo: boolean): void {
     );
     return node;
   };
-  const render = (next: Model, view: View) => {
-    if (over) return;
-    model = next;
-    if (party && view.stage !== "running") {
-      stage.hidden = controller.hidden = true;
-      playScreen.update(false);
-      connecting.hidden = false;
-      setText(
-        connecting,
-        view.stage === "lobby" ? "Joining the Cup…" : "Confirming the race…",
-      );
-      return;
-    }
+  function showRoomScreen(next: Model, view: View) {
     ownSeat = next.lobby.members.find((member) => member.you);
     connecting.hidden = true;
     main.dataset.screen = next.screen;
@@ -968,6 +960,9 @@ function room(solo: boolean): void {
     stage.hidden = next.screen !== "play";
     controller.hidden = next.screen !== "controller";
     nameEntry.form.hidden = !!party || !next.askName;
+  }
+
+  function showLobbySettings(next: Model, view: View) {
     // Lobby.
     roster.update(
       next.lobby.members.map((member) => ({
@@ -994,6 +989,9 @@ function room(solo: boolean): void {
     orderPicker.value = view.settings.order;
     countPicker.disabled = orderPicker.disabled = !next.lobby.editable;
     roomLayout.update(next.lobby.members.length, CAPACITY);
+  }
+
+  function syncControlsGuide(next: Model, view: View) {
     const touchGuide = coarse() || next.screen === "controller";
     const watching = display || (view.stage !== "lobby" && !next.riding);
     menu.update({
@@ -1014,6 +1012,9 @@ function room(solo: boolean): void {
     const guideParent = next.screen === "controller" ? controller : screen;
     if (roundControls.element.parentElement !== guideParent)
       guideParent.append(roundControls.element);
+  }
+
+  function showRaceControls(next: Model, view: View) {
     // The race.
     setText(note, next.note);
     note.hidden = !next.note;
@@ -1027,6 +1028,9 @@ function room(solo: boolean): void {
     controllerPads.set.show(!controller.hidden);
     scene.resize();
     measureCovered();
+  }
+
+  function showPhoneController(next: Model) {
     // The phone controller.
     if (next.localSlot !== -1) {
       controller.style.setProperty("--c", slotColor(next.localSlot));
@@ -1037,6 +1041,9 @@ function room(solo: boolean): void {
     }
     setText(controllerState, next.status);
     controllerResult.hidden = !(next.result && next.result.host);
+  }
+
+  function showRaceStandings(next: Model) {
     // The card: the table between two races.
     const table = next.screen === "controller" ? null : next.table;
     card.hidden = !table;
@@ -1049,6 +1056,9 @@ function room(solo: boolean): void {
       }
       setText(cardFoot, table.next);
     }
+  }
+
+  function showRaceResults(next: Model, view: View) {
     // The result.
     const result = next.screen === "controller" ? null : next.result;
     liveResults.render(result, {
@@ -1071,7 +1081,29 @@ function room(solo: boolean): void {
         };
       },
     });
-  };
+  }
+
+  function render(next: Model, view: View) {
+    if (over) return;
+    model = next;
+    if (party && view.stage !== "running") {
+      stage.hidden = controller.hidden = true;
+      playScreen.update(false);
+      connecting.hidden = false;
+      setText(
+        connecting,
+        view.stage === "lobby" ? "Joining the Cup…" : "Confirming the race…",
+      );
+      return;
+    }
+    showRoomScreen(next, view);
+    showLobbySettings(next, view);
+    syncControlsGuide(next, view);
+    showRaceControls(next, view);
+    showPhoneController(next);
+    showRaceStandings(next);
+    showRaceResults(next, view);
+  }
 
   // ---- the runtime ----
   const reportReceipts = createReceiptReporter({
@@ -1094,6 +1126,38 @@ function room(solo: boolean): void {
     social.playerName(store.getItem(names.name)) ?? "",
   );
   let joinSent = false;
+  function saveProgress(world: View["world"]) {
+    const finished = runtime.finishedRun();
+    const signedIn = social.isSignedIn();
+    if (finished) {
+      levelRuns.offer(finished.race, finished.run, signedIn);
+      // A whole local ride is independent of peer timing. Save it before the rider can leave the result.
+      progression.record(finished.run.level);
+    } else {
+      const progressWorld = solo ? world : runtime.confirmedFrame()?.world;
+      const ownRider = progressWorld?.riders.find(
+        (rider) => rider.id === viewer.me,
+      );
+      if (progressWorld && ownRider?.status === "finished")
+        progression.record(progressWorld.level);
+    }
+    runtime.shareProgress(unlockedLevel());
+    if (signedIn) levelRuns.signedIn();
+  }
+
+  function joinRememberedSeat(next: Model) {
+    // The host is seated like anyone else who has a name: opening a room is taking its first seat.
+    if (!party && next.askName && remembered && !joinSent) {
+      joinSent = true;
+      runtime.command({
+        type: "join",
+        slot: requestedRoomSlot(nameEntry.form),
+        name: remembered,
+      });
+    }
+    if (next.seated) joinSent = false;
+  }
+
   const callbacks: ElastoFuseCallbacks = {
     state(frame, roomSettings) {
       const mode = solo ? "solo" : roomSettings.display ? "shared" : "online";
@@ -1139,36 +1203,12 @@ function room(solo: boolean): void {
       if (party) {
         tickParty(party, runtime, frame);
       } else {
-        const finished = runtime.finishedRun();
-        const signedIn = social.isSignedIn();
-        if (finished) {
-          levelRuns.offer(finished.race, finished.run, signedIn);
-          // A whole local ride is independent of peer timing. Save it before the rider can leave the result.
-          progression.record(finished.run.level);
-        } else {
-          const progressWorld = solo ? world : runtime.confirmedFrame()?.world;
-          const ownRider = progressWorld?.riders.find(
-            (rider) => rider.id === viewer.me,
-          );
-          if (progressWorld && ownRider?.status === "finished")
-            progression.record(progressWorld.level);
-        }
-        runtime.shareProgress(unlockedLevel());
-        if (signedIn) levelRuns.signedIn();
+        saveProgress(world);
       }
       for (const death of deaths(frame, viewer.me))
         analytics.track("Rider Died", { ...death, mode });
       const next = present(frame, viewer, bestBefore);
-      // The host is seated like anyone else who has a name: opening a room is taking its first seat.
-      if (!party && next.askName && remembered && !joinSent) {
-        joinSent = true;
-        runtime.command({
-          type: "join",
-          slot: requestedRoomSlot(nameEntry.form),
-          name: remembered,
-        });
-      }
-      if (next.seated) joinSent = false;
+      joinRememberedSeat(next);
       render(next, frame);
       const state = runtime.roomState();
       runtime.flush();
@@ -1269,16 +1309,7 @@ function room(solo: boolean): void {
     target instanceof HTMLSelectElement ||
     target instanceof HTMLTextAreaElement;
   const captured = new Set<string>();
-  document.addEventListener("keydown", (event) => {
-    if (
-      menu.isOpen() ||
-      modalOpen() ||
-      field(event.target) ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey
-    )
-      return;
+  function handleResultKey(event: KeyboardEvent) {
     const onButton = event.target instanceof HTMLButtonElement;
     // A result that offers another go takes Enter as its main button and R as a retry, without the mouse.
     // The results screen focuses its main button, so R must work from a button; Enter there is the button's own.
@@ -1292,8 +1323,22 @@ function room(solo: boolean): void {
       event.preventDefault();
       if (event.code === "KeyR") rematch();
       else mainAction();
-      return;
+      return true;
     }
+    return false;
+  }
+
+  document.addEventListener("keydown", (event) => {
+    if (
+      menu.isOpen() ||
+      modalOpen() ||
+      field(event.target) ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey
+    )
+      return;
+    if (handleResultKey(event)) return;
     // Only a race swallows keys: in the lobby Space and the arrows scroll and press as usual.
     if (!model?.riding) return;
     // A repeat presses nothing new, but a held game key must stay swallowed

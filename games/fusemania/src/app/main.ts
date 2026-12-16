@@ -1683,29 +1683,14 @@ function enterRoom(
     // Refused itself (this is no longer the host), nothing is waited for.
     restarting = runtime.command({ type: "action", action: "lobby" });
   };
-  const frame = (now: number) => {
-    // Asked first, so one bad frame cannot stop the drawing for good.
-    if (!over) requestAnimationFrame(frame);
-    const began = performance.now();
-    probe.frameStart(now, began);
-    frameLead.frame(now);
+  function sampleSongClock() {
     songClock.sample();
     const mapping = songClock.mapping();
     if (mapping) probe.clock(mapping.reading, mapping.smoothed);
     if (mapping?.pairedMs !== undefined) probe.pair(mapping.pairedMs);
-    const state = runtime.roomState();
-    const roomMs = runtime.songMs();
-    const world = state?.world;
-    // A phone that is a controller makes no music: the shared screen does.
-    const song =
-      world && roomMs !== undefined && model?.screen === "play"
-        ? songOf(world.song)
-        : undefined;
-    // A started song waits for every device's audio: this one says when it is done getting it, or needs none (a
-    // phone that is a pad makes no music).
-    const held = runtime.held();
-    if (held && world && model && model.screen !== "lobby")
-      if (model.screen !== "play" || songs.settled(world.song)) runtime.ready();
+  }
+
+  function syncPauseMenu(now: number) {
     const paused = pauseClock.paused;
     if (paused && !pausable()) unpause();
     else if (paused && resumeAt) {
@@ -1720,11 +1705,9 @@ function enterRoom(
       openRoomMenu();
     }
     flash.frame(performance.now());
-    // A paused song is silent and stays where it stood: it is not followed until the clock runs again.
-    if (leavingSong && state?.stage !== "running") leavingSong = false;
-    const still = pauseClock.paused || leavingSong;
-    // Held, the song is silent at its first moment; it starts when the room lets it go.
-    if (!still) songClock.follow(roomMs, held ? undefined : song);
+  }
+
+  function syncRestart(state: ReturnType<typeof runtime.roomState>) {
     pauseButton.hidden =
       playMenu.isOpen || !(pausable() || menuable()) || !coarse() || display;
     if (restarting && state?.stage === "lobby") {
@@ -1733,20 +1716,23 @@ function enterRoom(
       lobby.hidden = model?.screen !== "lobby";
       runtime.command({ type: "action", action: "start" });
     }
-    if (!model || model.screen === "lobby" || !world) {
-      before = undefined;
-      unlock.hidden = loadFailed.hidden = holdNote.hidden = true;
-      return;
-    }
-    const waiting = held;
+  }
+
+  function showSongHold(model: Model, waiting: boolean, songId: string) {
     holdNote.hidden = !waiting || model.screen !== "play";
     if (waiting && !holdNote.hidden)
       songHold.update(
         model.waiting,
-        songs.settled(world.song),
-        songs.progress(world.song),
+        songs.settled(songId),
+        songs.progress(songId),
       );
-    const running = roomMs !== undefined;
+  }
+
+  function showAudioAvailability(
+    model: Model,
+    playback: { waiting: boolean; running: boolean },
+  ) {
+    const { waiting, running } = playback;
     const silent =
       running &&
       model.screen === "play" &&
@@ -1756,26 +1742,29 @@ function enterRoom(
     unlock.hidden = !silent || !!waiting;
     loadFailed.hidden =
       silent || !running || !!waiting || songs.failures() < SONG_LOAD_TRIES;
-    // Sound that has been heard in this match and stops for a moment (a tab left and returned to) restarts nothing.
-    const epoch = state?.epoch ?? -1;
+    return silent;
+  }
+
+  function syncSilentStart(playback: {
+    silent: boolean;
+    running: boolean;
+    epoch: number;
+    worldMs: number;
+  }) {
+    const { silent, running, epoch, worldMs } = playback;
     if (!silent && running && audio.clock()?.running) heardEpoch = epoch;
     if (silent && solo && heardEpoch !== epoch) startedSilent = true;
     else if (startedSilent && running) {
       startedSilent = false;
-      if (world.ms < 30000) {
+      if (worldMs < 30000) {
         // START is refused while the match runs: it is sent once the room is back at the song select.
         runtime.command({ type: "action", action: "lobby" });
         restarting = true;
       }
     }
-    const heard = !running
-      ? world.ms
-      : still
-        ? pausedMs
-        : songClock.songMs(now);
-    const view = runtime.picture(heard - prefs.offsetMs);
-    if (!view) return;
-    const local = model.localSlot;
+  }
+
+  function playStepCues(view: WorldView, local: number) {
     for (const player of local === -1 ? view.players : [view.players[local]!]) {
       for (const cue of cuesBetween(before?.players[player.slot], player)) {
         sfx.play(cue);
@@ -1784,27 +1773,85 @@ function enterRoom(
       }
     }
     before = view;
+  }
+
+  function recordLocalRun(
+    mine: WorldView["players"][number],
+    sample: {
+      running: boolean;
+      epoch: number;
+      heard: number;
+      endMs: number;
+      finished: boolean;
+    },
+  ) {
+    const { running, epoch, heard, finished, endMs } = sample;
+    if (running && songClock.audible)
+      collector.observe(mine, `${epoch}:${prefs.offsetMs}`);
+    runLogger.observe(mine, String(epoch), heard - prefs.offsetMs);
+    // The frame after the song ended has its last steps in it: that is the run the result graphs.
+    if (reportDue && finished) {
+      reportDue = false;
+      const log = runLogger.log();
+      showReport(
+        {
+          steps: [...log.steps],
+          misses: [...log.misses],
+          combo: [...log.combo],
+          unplaced: log.unplaced,
+        },
+        endMs,
+      );
+    }
+  }
+
+  function syncPlayback(now: number) {
+    const state = runtime.roomState();
+    const roomMs = runtime.songMs();
+    const world = state?.world;
+    // A phone that is a controller makes no music: the shared screen does.
+    const song =
+      world && roomMs !== undefined && model?.screen === "play"
+        ? songOf(world.song)
+        : undefined;
+    // A started song waits for every device's audio: this one says when it is done getting it, or needs none (a
+    // phone that is a pad makes no music).
+    const held = runtime.held();
+    if (held && world && model && model.screen !== "lobby")
+      if (model.screen !== "play" || songs.settled(world.song)) runtime.ready();
+    syncPauseMenu(now);
+    // A paused song is silent and stays where it stood: it is not followed until the clock runs again.
+    if (leavingSong && state?.stage !== "running") leavingSong = false;
+    const still = pauseClock.paused || leavingSong;
+    // Held, the song is silent at its first moment; it starts when the room lets it go.
+    if (!still) songClock.follow(roomMs, held ? undefined : song);
+    syncRestart(state);
+    return { state, roomMs, world, song, held, still };
+  }
+
+  function samplePerformance(
+    view: WorldView,
+    sample: {
+      local: number;
+      running: boolean;
+      epoch: number;
+      heard: number;
+      state: ReturnType<typeof runtime.roomState>;
+      song: ClockedSong | undefined;
+    },
+  ) {
+    const { local, running, epoch, heard, state, song } = sample;
+    playStepCues(view, local);
     // Only what was played by ear counts: a silent page or a phone used as a pad plays to another clock.
     const mine = local === -1 ? undefined : view.players[local];
-    if (mine && !mine.bot && running && songClock.audible)
-      collector.observe(mine, `${epoch}:${prefs.offsetMs}`);
-    if (mine && !mine.bot) {
-      runLogger.observe(mine, String(epoch), heard - prefs.offsetMs);
-      // The frame after the song ended has its last steps in it: that is the run the result graphs.
-      if (reportDue && state?.stage === "over") {
-        reportDue = false;
-        const log = runLogger.log();
-        showReport(
-          {
-            steps: [...log.steps],
-            misses: [...log.misses],
-            combo: [...log.combo],
-            unplaced: log.unplaced,
-          },
-          view.endMs,
-        );
-      }
-    }
+    if (mine && !mine.bot)
+      recordLocalRun(mine, {
+        running,
+        epoch,
+        heard,
+        endMs: view.endMs,
+        finished: state?.stage === "over",
+      });
     const timing = library.timing(view.song);
     // Fade and Ping-pong change this device's own song, for the rider playing on it. A shared screen plays one song
     // for everybody in the room, so there it is left alone.
@@ -1814,6 +1861,44 @@ function enterRoom(
         : undefined;
       song.shape(shape?.level ?? 1, shape?.pan ?? 0);
     }
+    return { mine, timing };
+  }
+
+  function frame(now: number) {
+    // Asked first, so one bad frame cannot stop the drawing for good.
+    if (!over) requestAnimationFrame(frame);
+    const began = performance.now();
+    probe.frameStart(now, began);
+    frameLead.frame(now);
+    sampleSongClock();
+    const { state, roomMs, world, song, held, still } = syncPlayback(now);
+    if (!model || model.screen === "lobby" || !world) {
+      before = undefined;
+      unlock.hidden = loadFailed.hidden = holdNote.hidden = true;
+      return;
+    }
+    showSongHold(model, held, world.song);
+    const running = roomMs !== undefined;
+    const silent = showAudioAvailability(model, { waiting: held, running });
+    // Sound that has been heard in this match and stops for a moment (a tab left and returned to) restarts nothing.
+    const epoch = state?.epoch ?? -1;
+    syncSilentStart({ silent, running, epoch, worldMs: world.ms });
+    const heard = !running
+      ? world.ms
+      : still
+        ? pausedMs
+        : songClock.songMs(now);
+    const view = runtime.picture(heard - prefs.offsetMs);
+    if (!view) return;
+    const local = model.localSlot;
+    const { mine, timing } = samplePerformance(view, {
+      local,
+      running,
+      epoch,
+      heard,
+      state,
+      song,
+    });
     if (stage.hidden) return;
     // The frame is seen a refresh after it starts: the arrows are drawn where the sound will be then.
     const drawn = heard + frameLead.ms + prefs.visualMs;
@@ -1850,7 +1935,7 @@ function enterRoom(
       latencyShown = done;
       latencyBox.textContent = latencyText(probe.report(), latencyContext());
     }
-  };
+  }
   requestAnimationFrame(frame);
   if (debugTiming)
     void import("./timing-lab.js").then(({ createTimingLab }) => {
@@ -1952,15 +2037,34 @@ function enterRoom(
   /** What the results screen last showed: it is rebuilt only when the result itself changed. */
   let shownResult = "";
   let lastStage = "";
-  const render = (next: Model, view: View) => {
-    if (over) return;
-    model = next;
-    ownSeat = view.seats.find((seat) => seat.id === viewer.me && !seat.watcher);
-    if (party && next.screen === "lobby") {
-      connecting.hidden = false;
-      stage.hidden = controller.hidden = true;
-      return;
+  function showJudgmentBars(result: NonNullable<Model["result"]>) {
+    const counts = JSON.stringify(result.counts);
+    if (cardCounts.dataset.counts !== counts) {
+      cardCounts.dataset.counts = counts;
+      // The six judgments share one scale: each bar is its share of the steps.
+      const steps = result.counts
+        .slice(0, 6)
+        .reduce((sum, [, value]) => sum + (Number(value) || 0), 0);
+      cardCounts.replaceChildren(
+        ...result.counts.map(([label, value], index) => {
+          const row = el("div", "", "fm-count-row"),
+            bar = el("i", "", "fm-count-bar"),
+            kind = `fm-count-${label.toLowerCase().split(" ")[0]}`;
+          // A judgment's bar is its share of the steps; the holds' bar is how many were kept.
+          const [kept = 0, all = 0] = value.split(" / ").map(Number);
+          const share =
+            index < 6 ? (steps ? kept / steps : 0) : all ? kept / all : 0;
+          bar.style.setProperty("--share", share.toFixed(4));
+          bar.classList.add(kind);
+          row.append(el("dt", label, kind), bar, el("dd", value));
+          return row;
+        }),
+      );
     }
+    cardCounts.hidden = !result.counts.length;
+  }
+
+  function showRoomScreen(next: Model, view: View) {
     connecting.hidden = true;
     main.dataset.screen = next.screen;
     main.dataset.stage = view.stage;
@@ -1972,6 +2076,9 @@ function enterRoom(
     stage.hidden = next.screen !== "play";
     controller.hidden = next.screen !== "controller";
     nameEntry.form.hidden = !next.askName;
+  }
+
+  function syncSongPreview(next: Model, view: View) {
     // The song select's music plays in the lobby only; a match's song is the audio clock's.
     if (next.screen === "lobby" && !display && !restarting) {
       preview.show(view.settings.song);
@@ -1980,6 +2087,9 @@ function enterRoom(
       sfx.fanfare(
         !next.result.rows.some((row) => row.you && /^[CD]$/.test(row.grade)),
       );
+  }
+
+  function syncTimingReport(view: View) {
     if (
       !party &&
       view.stage === "over" &&
@@ -1997,6 +2107,9 @@ function enterRoom(
       reportDue = false;
       if (report) showReport(undefined, 0);
     }
+  }
+
+  function syncStage(next: Model, view: View) {
     // A calibration or a key capture left open takes every key: it ends when the room moves on.
     if (view.stage !== lastStage) panel.cancel();
     lastStage = view.stage;
@@ -2006,6 +2119,9 @@ function enterRoom(
       flash.show(hostDid, performance.now());
     // A restart still prepares the lobby, in case the next start is refused.
     if (next.screen === "lobby") renderLobby(next, view);
+  }
+
+  function syncControlsGuide(next: Model, view: View) {
     const touchGuide = coarse() || next.screen === "controller";
     const watching = display || (view.stage !== "lobby" && !next.playing);
     menu.update({
@@ -2026,6 +2142,9 @@ function enterRoom(
     const guideParent = next.screen === "controller" ? controller : screen;
     if (roundControls.element.parentElement !== guideParent)
       guideParent.append(roundControls.element);
+  }
+
+  function showSongControls(next: Model, view: View) {
     // The song.
     setText(note, next.note);
     note.hidden = !next.note;
@@ -2040,12 +2159,18 @@ function enterRoom(
     main.dataset.touch = String(touchOn);
     measurePlayHud();
     scene.resize();
+  }
+
+  function showPhoneController(next: Model) {
     // The phone controller.
     if (next.localSlot !== -1) {
       controller.style.setProperty("--c", slotColor(next.localSlot));
       setText(controllerName, next.names[next.localSlot] ?? "");
     }
     setText(controllerState, next.status);
+  }
+
+  function showSongResults(next: Model) {
     // Party owns the standings and the next song.
     const result = party ? undefined : next.result;
     controllerResult.hidden = !result?.host;
@@ -2053,30 +2178,7 @@ function enterRoom(
       if (results.open) results.hide();
       shownResult = "";
     } else {
-      const counts = JSON.stringify(result.counts);
-      if (cardCounts.dataset.counts !== counts) {
-        cardCounts.dataset.counts = counts;
-        // The six judgments share one scale: each bar is its share of the steps.
-        const steps = result.counts
-          .slice(0, 6)
-          .reduce((sum, [, value]) => sum + (Number(value) || 0), 0);
-        cardCounts.replaceChildren(
-          ...result.counts.map(([label, value], index) => {
-            const row = el("div", "", "fm-count-row"),
-              bar = el("i", "", "fm-count-bar"),
-              kind = `fm-count-${label.toLowerCase().split(" ")[0]}`;
-            // A judgment's bar is its share of the steps; the holds' bar is how many were kept.
-            const [kept = 0, all = 0] = value.split(" / ").map(Number);
-            const share =
-              index < 6 ? (steps ? kept / steps : 0) : all ? kept / all : 0;
-            bar.style.setProperty("--share", share.toFixed(4));
-            bar.classList.add(kind);
-            row.append(el("dt", label, kind), bar, el("dd", value));
-            return row;
-          }),
-        );
-      }
-      cardCounts.hidden = !result.counts.length;
+      showJudgmentBars(result);
       // The friend buttons are part of what is shown: an account that turns up after the song gets its button.
       const friend = (id: string) => {
         const publicId = social.friends.publicIdOfMember(id);
@@ -2112,7 +2214,26 @@ function enterRoom(
       controllerLobby.hidden = !result.secondary;
       if (result.secondary) setText(controllerLobby, result.secondary.text);
     }
-  };
+  }
+
+  function render(next: Model, view: View) {
+    if (over) return;
+    model = next;
+    ownSeat = view.seats.find((seat) => seat.id === viewer.me && !seat.watcher);
+    if (party && next.screen === "lobby") {
+      connecting.hidden = false;
+      stage.hidden = controller.hidden = true;
+      return;
+    }
+    showRoomScreen(next, view);
+    syncSongPreview(next, view);
+    syncTimingReport(view);
+    syncStage(next, view);
+    syncControlsGuide(next, view);
+    showSongControls(next, view);
+    showPhoneController(next);
+    showSongResults(next);
+  }
 
   // ---- the runtime ----
   const history = createResultsHistory({
@@ -2309,16 +2430,7 @@ function enterRoom(
     target instanceof HTMLTextAreaElement ||
     (target instanceof HTMLButtonElement && !model?.playing);
   const captured = new Set<string>();
-  document.addEventListener("keydown", (event) => {
-    if (
-      menu.isOpen() ||
-      modalOpen() ||
-      panel.busy ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey
-    )
-      return;
+  function handlePauseKey(event: KeyboardEvent) {
     // Escape pauses a solo song and takes the pause away again, and opens and closes a room's menu over its song;
     // the Escape that closed another menu does neither.
     if (
@@ -2326,38 +2438,40 @@ function enterRoom(
       (playMenu.isOpen || pausable() || menuable())
     ) {
       event.preventDefault();
-      if (event.repeat || performance.now() - menuClosedAt < 100) return;
+      if (event.repeat || performance.now() - menuClosedAt < 100) return true;
       if (playMenu.isOpen) resume();
       else openMenu();
-      return;
+      return true;
     }
-    // A paused song takes no steps, nor does one under its menu; the buttons keep Enter, Space and Tab.
-    if (pauseClock.paused || playMenu.isOpen) return;
-    if (!model?.playing) {
-      if (party || event.repeat) return;
-      // A result that offers another go takes Enter as its main button, without the mouse.
-      if (
-        model?.result?.host &&
-        event.code === "Enter" &&
-        !(event.target instanceof HTMLButtonElement)
-      ) {
-        event.preventDefault();
-        resultPrimary();
-      } else if (
-        model?.screen === "lobby" &&
-        // The speeds are open over the select: their keys are not the carousel's.
-        lobbyBar.menu.panel.hidden &&
-        // A cover, an arrow or a chip that was just clicked keeps the focus: the carousel's keys still turn it.
-        (!typing(event.target) ||
-          (event.target instanceof HTMLButtonElement &&
-            picker.element.contains(event.target))) &&
-        picker.element.offsetParent !== null &&
-        !PAGE_KEYS.has(event.code) &&
-        picker.key(event.code)
-      )
-        event.preventDefault();
-      return;
-    }
+    return false;
+  }
+
+  function handleSelectionKey(event: KeyboardEvent) {
+    if (party || event.repeat) return;
+    // A result that offers another go takes Enter as its main button, without the mouse.
+    if (
+      model?.result?.host &&
+      event.code === "Enter" &&
+      !(event.target instanceof HTMLButtonElement)
+    ) {
+      event.preventDefault();
+      resultPrimary();
+    } else if (
+      model?.screen === "lobby" &&
+      // The speeds are open over the select: their keys are not the carousel's.
+      lobbyBar.menu.panel.hidden &&
+      // A cover, an arrow or a chip that was just clicked keeps the focus: the carousel's keys still turn it.
+      (!typing(event.target) ||
+        (event.target instanceof HTMLButtonElement &&
+          picker.element.contains(event.target))) &&
+      picker.element.offsetParent !== null &&
+      !PAGE_KEYS.has(event.code) &&
+      picker.key(event.code)
+    )
+      event.preventDefault();
+  }
+
+  function handleSongKey(event: KeyboardEvent) {
     if (typing(event.target)) return;
     const action = actionOf(prefs, event.code);
     // − and + change this device's speed in the middle of a song, unless the player made them step keys.
@@ -2374,6 +2488,23 @@ function enterRoom(
     if (event.repeat) return;
     if (action === "item") throwItem(event.timeStamp);
     else press(COLUMN_ACTIONS.indexOf(action), event.code, event.timeStamp);
+  }
+
+  document.addEventListener("keydown", (event) => {
+    if (
+      menu.isOpen() ||
+      modalOpen() ||
+      panel.busy ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey
+    )
+      return;
+    if (handlePauseKey(event)) return;
+    // A paused song takes no steps, nor does one under its menu; the buttons keep Enter, Space and Tab.
+    if (pauseClock.paused || playMenu.isOpen) return;
+    if (!model?.playing) return handleSelectionKey(event);
+    handleSongKey(event);
   });
   document.addEventListener("keyup", (event) => {
     for (let column = 0; column < COLUMNS; column++)

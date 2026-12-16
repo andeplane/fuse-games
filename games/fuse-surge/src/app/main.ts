@@ -817,19 +817,7 @@ function room(solo: boolean): void {
   };
   requestAnimationFrame(frame);
 
-  const render = (next: Model, view: View) => {
-    if (over) return;
-    model = next;
-    if (party && view.stage !== "running") {
-      stage.hidden = controller.hidden = true;
-      playScreen.update(false);
-      connecting.hidden = false;
-      setText(
-        connecting,
-        view.stage === "lobby" ? "Joining the Cup…" : "Confirming the round…",
-      );
-      return;
-    }
+  function showRoomScreen(next: Model, view: View) {
     connecting.hidden = true;
     main.dataset.screen = next.screen;
     main.dataset.stage = view.stage;
@@ -841,6 +829,9 @@ function room(solo: boolean): void {
     stage.hidden = next.screen !== "play";
     controller.hidden = next.screen !== "controller";
     nameEntry.form.hidden = !!party || !next.askName;
+  }
+
+  function showLobbySettings(next: Model, view: View) {
     // Lobby.
     roster.update(
       next.lobby.members.map((member) => ({
@@ -870,6 +861,9 @@ function room(solo: boolean): void {
     picker.update(view.settings, next.lobby.editable);
     roomLayout.update(next.lobby.members.length, CAPACITY);
     lobbySide.hidden = display;
+  }
+
+  function syncControlsGuide(next: Model, view: View) {
     const touchGuide = coarse() || next.screen === "controller";
     const watching = display || (view.stage !== "lobby" && !next.riding);
     menu.update({
@@ -889,6 +883,9 @@ function room(solo: boolean): void {
     const guideParent = next.screen === "controller" ? controller : screen;
     if (roundControls.element.parentElement !== guideParent)
       guideParent.append(roundControls.element);
+  }
+
+  function showDeckControls(next: Model, view: View) {
     // The deck.
     setText(note, next.note);
     note.hidden = !next.note;
@@ -900,6 +897,9 @@ function room(solo: boolean): void {
     touchPads.show(!touch.hidden && !stage.hidden);
     controllerPads.set.show(!controller.hidden);
     scene.resize();
+  }
+
+  function showPhoneController(next: Model) {
     // The phone controller.
     const mine = next.riders.find((rider) => rider.you);
     if (mine) {
@@ -908,6 +908,9 @@ function room(solo: boolean): void {
     }
     setText(controllerState, next.status);
     controllerResult.hidden = !(next.result && next.result.host);
+  }
+
+  function showRoundResults(next: Model) {
     // Result: the shared screen, on every device but a phone held as a pad.
     const result = next.result;
     liveResults.render(next.screen === "controller" ? undefined : result, {
@@ -916,7 +919,28 @@ function room(solo: boolean): void {
         resultReport(result, { color: laneColor, friend }),
       bar: resultBar,
     });
-  };
+  }
+
+  function render(next: Model, view: View) {
+    if (over) return;
+    model = next;
+    if (party && view.stage !== "running") {
+      stage.hidden = controller.hidden = true;
+      playScreen.update(false);
+      connecting.hidden = false;
+      setText(
+        connecting,
+        view.stage === "lobby" ? "Joining the Cup…" : "Confirming the round…",
+      );
+      return;
+    }
+    showRoomScreen(next, view);
+    showLobbySettings(next, view);
+    syncControlsGuide(next, view);
+    showDeckControls(next, view);
+    showPhoneController(next);
+    showRoundResults(next);
+  }
 
   // ---- the runtime ----
   const reportReceipts = createReceiptReporter({

@@ -756,6 +756,261 @@ function room(
   toLobby.onclick = () => runtime.command({ type: "action", action: "lobby" });
   const cards = new Map<string, HTMLElement>();
   let shotOutcome: "miss" | "hit" | undefined;
+  function setCurrentFrame(frame: Frame<BirdsView>) {
+    if (
+      currentFrame?.matchId !== frame.matchId ||
+      currentFrame?.world?.round !== frame.world?.round
+    ) {
+      shotFeedback("");
+      shotOutcome = undefined;
+      handoff = undefined;
+      if (solo) {
+        gestures.camera = { x: 768, y: 384, zoom: 1 };
+        preferredZoom = 1;
+        following = true;
+      }
+    }
+    currentFrame = frame;
+    host = frame.managerId === me;
+    view = frame.world;
+    page.dataset.phase = view?.phase ?? frame.stage;
+    page.dataset.turn = String(view?.turn ?? 0);
+    page.dataset.tick = String(frame.tick);
+    page.dataset.match = view?.id ?? "";
+    page.dataset.round = String(view?.round ?? 0);
+  }
+
+  function reportPlayAndHistory(
+    frame: Frame<BirdsView>,
+    settings: BirdsSettings,
+  ) {
+    observeConfirmedPlay(
+      observePlay,
+      frame,
+      () => (solo ? frame : runtime.confirmedFrame?.()),
+      (frame) =>
+        birdsPlayFrame(frame, settings, {
+          memberId: me,
+          displayOnly: display,
+          practice,
+          solo,
+          roomScope: metricsScope,
+        }),
+    );
+    const confirmed = runtime.confirmedFrame?.();
+    if (!display && !practice && confirmed)
+      resultsHistory.observe(confirmed.history, confirmed.logTick);
+  }
+
+  function showGameScreen(
+    frame: Frame<BirdsView>,
+    seat: { inLobby: boolean; seated: boolean },
+  ) {
+    const { inLobby, seated } = seat;
+    ownSeat = frame.seats.find((s) => s.id === me && !s.watcher);
+    gameMenu.update({
+      canLobby: host && !display && !practice && !solo && !inLobby,
+      touch: coarse(),
+      spectator: display,
+      display,
+    });
+    lobby.hidden = !inLobby;
+    board.hidden = inLobby;
+    playScreen.update(
+      !inLobby && !display && frame.stage !== "over" && view?.phase !== "over",
+    );
+    nameEntry.form.hidden = display || seated || !inLobby;
+    page.dataset.screen = inLobby ? "lobby" : "battle";
+  }
+
+  function showRoster(frame: Frame<BirdsView>, inLobby: boolean) {
+    roster.update(
+      frame.seats
+        .filter((s) => !s.watcher)
+        .map((s) => ({
+          id: s.id,
+          slot: s.slot,
+          name:
+            s.id === me && s.name.toLowerCase() !== "you"
+              ? `${s.name} (you)`
+              : s.name,
+          status: s.bot ? "AI" : s.connected ? "READY" : "AWAY",
+          color: COLORS[s.slot]!,
+          host: s.id === frame.managerId,
+        })),
+    );
+    if (solo && inLobby)
+      for (const [id, row] of roster.entries()) {
+        if (
+          !frame.seats.some((s) => s.id === id && s.bot) ||
+          row.querySelector(".birds-remove")
+        )
+          continue;
+        const remove = button("×", "birds-remove");
+        remove.setAttribute("aria-label", "Remove bot");
+        remove.onclick = () =>
+          runtime.command({ type: "bot", action: "remove", id });
+        row.append(remove);
+      }
+  }
+
+  function showLobbyActions(
+    frame: Frame<BirdsView>,
+    settings: BirdsSettings,
+    inLobby: boolean,
+  ) {
+    sharedTv.update(settings.display, host && !display && !practice && inLobby);
+    const present = frame.seats.filter((s) => !s.watcher && s.connected).length;
+    start.hidden = !host;
+    start.disabled = present < 2;
+    lobbyNote.textContent = host
+      ? `${present}/5 birds ready. ${present < 2 ? (solo ? "Add an AI bird to start." : "Invite a friend to start.") : "Start when your flock is ready."}`
+      : "Waiting for the host to start.";
+  }
+
+  function showMatchResults(frame: Frame<BirdsView>) {
+    const result = view
+      ? matchResult(view, {
+          me,
+          host,
+          bots: new Set(frame.seats.filter((s) => s.bot).map((s) => s.id)),
+        })
+      : null;
+    liveResults.render(result, {
+      friends: social.friends,
+      report: (result, friend) =>
+        resultReport(result, {
+          color: (slot) => COLORS[slot] ?? "#ffffff",
+          friend,
+        }),
+      bar: resultBar,
+    });
+  }
+
+  function followSoloTurn(
+    view: WorldView,
+    previousWorld: WorldView | null | undefined,
+    player: WorldView["players"][number],
+  ) {
+    if (
+      solo &&
+      player.id === me &&
+      previousWorld?.id === view.id &&
+      previousWorld.round === view.round &&
+      previousWorld.turn !== view.turn &&
+      !gestures.pointers.size &&
+      performance.now() - lastWheel > 180
+    ) {
+      const to = {
+        x: player.x / UNIT,
+        y: player.y / UNIT,
+        zoom: preferredZoom,
+      };
+      if (reducedMotion)
+        gestures.camera = constrainCamera(to, view, viewport());
+      else handoff = { from: gestures.camera, to, start: performance.now() };
+    }
+  }
+
+  function syncTurn(
+    view: WorldView,
+    previousWorld: WorldView | null | undefined,
+  ) {
+    const player = view.players[view.active]!,
+      key = `${view.id}:${view.round}:${view.turn}`;
+    if (turnKey !== key) {
+      handoff = undefined;
+      cancelAim();
+      followSoloTurn(view, previousWorld, player);
+      if (player.ammo === 0) select("pebble");
+      if (
+        !solo &&
+        !display &&
+        viewport().width < 800 &&
+        (!turnKey || player.id === me)
+      ) {
+        centerBird();
+        following = true;
+      }
+      turnKey = key;
+    }
+    if (!canPlay() || (weapon === "scatter" && player.ammo === 0)) cancelAim();
+  }
+
+  function showScorebar(view: WorldView) {
+    scorebar.replaceChildren(
+      ...view.players.map((p) => {
+        let card = cards.get(p.id);
+        if (!card) {
+          card = el("article", "", "birds-player");
+          cards.set(p.id, card);
+        }
+        card.style.setProperty("--bird", COLORS[p.slot]!);
+        card.dataset.playerId = p.id;
+        card.dataset.appliedOrdinal = String(p.ordinal);
+        card.dataset.ammo = String(p.ammo);
+        card.classList.toggle("current", p.id === player.id);
+        card.classList.toggle("eliminated", p.hp === 0);
+        card.replaceChildren(
+          el(
+            "span",
+            `${p.name}${p.id === me && !practice && p.name.toLowerCase() !== "you" ? " · YOU" : ""}`,
+          ),
+          el("b", p.hp > 0 ? String(p.hp) : "OUT"),
+        );
+        return card;
+      }),
+    );
+  }
+
+  function showTurnActions(view: WorldView) {
+    const player = view.players[view.active]!;
+    turn.textContent = practice
+      ? `SOLO PRACTICE · WIND ${view.wind}`
+      : `${player.id === me ? "YOUR TURN" : `${player.name}'S TURN`}  ·  ${view.phase === "aiming" ? `${Math.ceil(view.timeLeft)}s` : view.phase.toUpperCase()}  ·  WIND ${view.wind < 0 ? "←" : view.wind > 0 ? "→" : "—"} ${Math.abs(view.wind)}`;
+    pebbleCount.textContent = "∞";
+    scatterCount.textContent = `×${player.ammo}`;
+    pebble.setAttribute("aria-label", "Pebble, unlimited ammunition");
+    scatter.setAttribute(
+      "aria-label",
+      `Scatter Bomb, ${player.ammo} shots remaining`,
+    );
+    pebble.disabled = !canPlay();
+    scatter.disabled = !canPlay() || player.ammo === 0;
+    pass.disabled = !canPlay();
+    turnActions.hidden = display;
+    cameraBar.hidden = display;
+  }
+
+  function showTurnHint(view: WorldView) {
+    const player = view.players[view.active]!;
+    hint.textContent = display
+      ? "Scan the room QR on your phone to play."
+      : !battlefieldReady
+        ? "Preparing the battlefield…"
+        : view.phase === "aiming" &&
+            view.players[view.active]?.id === me &&
+            !runtime.admitted
+          ? "Waiting for your seat to reconnect…"
+          : canPlay()
+            ? "Pull your bird backwards to aim. Release to fire. Drag elsewhere to pan."
+            : `Watch ${player.name}. You can still explore the map.`;
+  }
+
+  function showMapOverlay(view: WorldView) {
+    // The battle's result is the results screen's; this card is for a map being made and a round that broke.
+    overlay.hidden = !["preparing", "fault"].includes(view.phase);
+    overlayTitle.textContent =
+      view.phase === "preparing" ? "SHAPING THE ISLANDS" : "ROUND INTERRUPTED";
+    overlayText.textContent =
+      view.phase === "preparing"
+        ? practice
+          ? "Preparing your practice map…"
+          : "Checking that every bird has an opening shot…"
+        : (view.fault ?? "");
+    rematch.hidden = toLobby.hidden = !host || view.phase === "preparing";
+  }
+
   const callbacks: Callbacks<BirdsView, Fact, BirdsSettings> = {
     ready(id, isHost) {
       me = id;
@@ -808,222 +1063,23 @@ function room(
     },
     state(frame, settings) {
       const previousWorld = currentFrame?.world;
-      if (
-        currentFrame?.matchId !== frame.matchId ||
-        currentFrame?.world?.round !== frame.world?.round
-      ) {
-        shotFeedback("");
-        shotOutcome = undefined;
-        handoff = undefined;
-        if (solo) {
-          gestures.camera = { x: 768, y: 384, zoom: 1 };
-          preferredZoom = 1;
-          following = true;
-        }
-      }
-      currentFrame = frame;
-      host = frame.managerId === me;
-      view = frame.world;
-      page.dataset.phase = view?.phase ?? frame.stage;
-      page.dataset.turn = String(view?.turn ?? 0);
-      page.dataset.tick = String(frame.tick);
-      page.dataset.match = view?.id ?? "";
-      page.dataset.round = String(view?.round ?? 0);
+      setCurrentFrame(frame);
       const seated = frame.seats.some((s) => s.id === me && !s.watcher),
         inLobby = frame.stage === "lobby";
-      observeConfirmedPlay(
-        observePlay,
-        frame,
-        () => (solo ? frame : runtime.confirmedFrame?.()),
-        (frame) =>
-          birdsPlayFrame(frame, settings, {
-            memberId: me,
-            displayOnly: display,
-            practice,
-            solo,
-            roomScope: metricsScope,
-          }),
-      );
-      const confirmed = runtime.confirmedFrame?.();
-      if (!display && !practice && confirmed)
-        resultsHistory.observe(confirmed.history, confirmed.logTick);
-      ownSeat = frame.seats.find((s) => s.id === me && !s.watcher);
-      gameMenu.update({
-        canLobby: host && !display && !practice && !solo && !inLobby,
-        touch: coarse(),
-        spectator: display,
-        display,
-      });
-      lobby.hidden = !inLobby;
-      board.hidden = inLobby;
-      playScreen.update(
-        !inLobby &&
-          !display &&
-          frame.stage !== "over" &&
-          view?.phase !== "over",
-      );
-      nameEntry.form.hidden = display || seated || !inLobby;
-      page.dataset.screen = inLobby ? "lobby" : "battle";
-      roster.update(
-        frame.seats
-          .filter((s) => !s.watcher)
-          .map((s) => ({
-            id: s.id,
-            slot: s.slot,
-            name:
-              s.id === me && s.name.toLowerCase() !== "you"
-                ? `${s.name} (you)`
-                : s.name,
-            status: s.bot ? "AI" : s.connected ? "READY" : "AWAY",
-            color: COLORS[s.slot]!,
-            host: s.id === frame.managerId,
-          })),
-      );
-      if (solo && inLobby)
-        for (const [id, row] of roster.entries()) {
-          if (
-            !frame.seats.some((s) => s.id === id && s.bot) ||
-            row.querySelector(".birds-remove")
-          )
-            continue;
-          const remove = button("×", "birds-remove");
-          remove.setAttribute("aria-label", "Remove bot");
-          remove.onclick = () =>
-            runtime.command({ type: "bot", action: "remove", id });
-          row.append(remove);
-        }
-      sharedTv.update(
-        settings.display,
-        host && !display && !practice && inLobby,
-      );
-      const present = frame.seats.filter(
-        (s) => !s.watcher && s.connected,
-      ).length;
-      start.hidden = !host;
-      start.disabled = present < 2;
-      lobbyNote.textContent = host
-        ? `${present}/5 birds ready. ${present < 2 ? (solo ? "Add an AI bird to start." : "Invite a friend to start.") : "Start when your flock is ready."}`
-        : "Waiting for the host to start.";
-      const result = view
-        ? matchResult(view, {
-            me,
-            host,
-            bots: new Set(frame.seats.filter((s) => s.bot).map((s) => s.id)),
-          })
-        : null;
-      liveResults.render(result, {
-        friends: social.friends,
-        report: (result, friend) =>
-          resultReport(result, {
-            color: (slot) => COLORS[slot] ?? "#ffffff",
-            friend,
-          }),
-        bar: resultBar,
-      });
+      reportPlayAndHistory(frame, settings);
+      showGameScreen(frame, { inLobby, seated });
+      showRoster(frame, inLobby);
+      showLobbyActions(frame, settings, inLobby);
+      showMatchResults(frame);
       if (!view) {
         cancel();
         return;
       }
-      const player = view.players[view.active]!,
-        key = `${view.id}:${view.round}:${view.turn}`;
-      if (turnKey !== key) {
-        handoff = undefined;
-        cancelAim();
-        if (
-          solo &&
-          player.id === me &&
-          previousWorld?.id === view.id &&
-          previousWorld.round === view.round &&
-          previousWorld.turn !== view.turn &&
-          !gestures.pointers.size &&
-          performance.now() - lastWheel > 180
-        ) {
-          const to = {
-            x: player.x / UNIT,
-            y: player.y / UNIT,
-            zoom: preferredZoom,
-          };
-          if (reducedMotion)
-            gestures.camera = constrainCamera(to, view, viewport());
-          else
-            handoff = { from: gestures.camera, to, start: performance.now() };
-        }
-        if (player.ammo === 0) select("pebble");
-        if (
-          !solo &&
-          !display &&
-          viewport().width < 800 &&
-          (!turnKey || player.id === me)
-        ) {
-          centerBird();
-          following = true;
-        }
-        turnKey = key;
-      }
-      if (!canPlay() || (weapon === "scatter" && player.ammo === 0))
-        cancelAim();
-      scorebar.replaceChildren(
-        ...view.players.map((p) => {
-          let card = cards.get(p.id);
-          if (!card) {
-            card = el("article", "", "birds-player");
-            cards.set(p.id, card);
-          }
-          card.style.setProperty("--bird", COLORS[p.slot]!);
-          card.dataset.playerId = p.id;
-          card.dataset.appliedOrdinal = String(p.ordinal);
-          card.dataset.ammo = String(p.ammo);
-          card.classList.toggle("current", p.id === player.id);
-          card.classList.toggle("eliminated", p.hp === 0);
-          card.replaceChildren(
-            el(
-              "span",
-              `${p.name}${p.id === me && !practice && p.name.toLowerCase() !== "you" ? " · YOU" : ""}`,
-            ),
-            el("b", p.hp > 0 ? String(p.hp) : "OUT"),
-          );
-          return card;
-        }),
-      );
-      turn.textContent = practice
-        ? `SOLO PRACTICE · WIND ${view.wind}`
-        : `${player.id === me ? "YOUR TURN" : `${player.name}'S TURN`}  ·  ${view.phase === "aiming" ? `${Math.ceil(view.timeLeft)}s` : view.phase.toUpperCase()}  ·  WIND ${view.wind < 0 ? "←" : view.wind > 0 ? "→" : "—"} ${Math.abs(view.wind)}`;
-      pebbleCount.textContent = "∞";
-      scatterCount.textContent = `×${player.ammo}`;
-      pebble.setAttribute("aria-label", "Pebble, unlimited ammunition");
-      scatter.setAttribute(
-        "aria-label",
-        `Scatter Bomb, ${player.ammo} shots remaining`,
-      );
-      pebble.disabled = !canPlay();
-      scatter.disabled = !canPlay() || player.ammo === 0;
-      pass.disabled = !canPlay();
-      turnActions.hidden = display;
-      cameraBar.hidden = display;
-      hint.textContent = display
-        ? "Scan the room QR on your phone to play."
-        : !battlefieldReady
-          ? "Preparing the battlefield…"
-          : view.phase === "aiming" &&
-              view.players[view.active]?.id === me &&
-              !runtime.admitted
-            ? "Waiting for your seat to reconnect…"
-            : canPlay()
-              ? "Pull your bird backwards to aim. Release to fire. Drag elsewhere to pan."
-              : `Watch ${player.name}. You can still explore the map.`;
-      // The battle's result is the results screen's; this card is for a map being made and a round that broke.
-      overlay.hidden = !["preparing", "fault"].includes(view.phase);
-      overlayTitle.textContent =
-        view.phase === "preparing"
-          ? "SHAPING THE ISLANDS"
-          : "ROUND INTERRUPTED";
-      overlayText.textContent =
-        view.phase === "preparing"
-          ? practice
-            ? "Preparing your practice map…"
-            : "Checking that every bird has an opening shot…"
-          : (view.fault ?? "");
-      rematch.hidden = toLobby.hidden = !host || view.phase === "preparing";
+      syncTurn(view, previousWorld);
+      showScorebar(view);
+      showTurnActions(view);
+      showTurnHint(view);
+      showMapOverlay(view);
     },
   };
   const runtime: Session = practice
@@ -1105,40 +1161,38 @@ function room(
   document.addEventListener("visibilitychange", () => {
     if (document.hidden) abandonInput();
   });
-  window.addEventListener("keydown", (e) => {
-    if (modalInput.blocked()) return;
-    if (e.key === "Escape") {
-      // Escape drops an aim in progress; with nothing to drop it opens the menu (the shared top bar).
-      if (keyboardAim !== undefined || gestures.mode !== "idle")
-        e.preventDefault();
-      cancel();
-      return;
-    }
-    if (
-      e.target instanceof HTMLInputElement ||
-      e.target instanceof HTMLButtonElement
-    )
-      return;
+  function cancelKeyboardInput(e: KeyboardEvent) {
+    // Escape drops an aim in progress; with nothing to drop it opens the menu (the shared top bar).
+    if (keyboardAim !== undefined || gestures.mode !== "idle")
+      e.preventDefault();
+    cancel();
+  }
+
+  function adjustKeyboardAim(e: KeyboardEvent, key: string) {
+    handoff = undefined;
+    e.preventDefault();
+    audio.unlock();
+    const bird = view!.players[view!.active]!;
+    const current = keyboardAim ?? {
+      vx: bird.x / UNIT < view!.width / 2 ? 1536 : -1536,
+      vy: -1600,
+    };
+    const step = e.shiftKey ? 128 : 16;
+    const next = quantize(
+      current.vx + (key === "l" ? step : key === "j" ? -step : 0),
+      current.vy + (key === "k" ? step : key === "i" ? -step : 0),
+    );
+    cancelGesture(gestures);
+    if (Math.abs(next.vx) + Math.abs(next.vy) >= 128) keyboardAim = next;
+  }
+
+  function handleBoardKeys(e: KeyboardEvent) {
     const key = e.key.toLowerCase();
     if (!display && (key === "+" || key === "=" || key === "-")) {
       e.preventDefault();
       zoom(key === "-" ? 1 / 1.4 : 1.4);
     } else if (canAim() && ["i", "j", "k", "l"].includes(key)) {
-      handoff = undefined;
-      e.preventDefault();
-      audio.unlock();
-      const bird = view!.players[view!.active]!;
-      const current = keyboardAim ?? {
-        vx: bird.x / UNIT < view!.width / 2 ? 1536 : -1536,
-        vy: -1600,
-      };
-      const step = e.shiftKey ? 128 : 16;
-      const next = quantize(
-        current.vx + (key === "l" ? step : key === "j" ? -step : 0),
-        current.vy + (key === "k" ? step : key === "i" ? -step : 0),
-      );
-      cancelGesture(gestures);
-      if (Math.abs(next.vx) + Math.abs(next.vy) >= 128) keyboardAim = next;
+      adjustKeyboardAim(e, key);
     } else if (canAim() && key === "enter" && keyboardAim && !e.repeat) {
       e.preventDefault();
       const vector = keyboardAim;
@@ -1146,9 +1200,19 @@ function room(
       following = true;
       play({ type: "launch", weapon, ...vector });
     }
+  }
+
+  window.addEventListener("keydown", (e) => {
+    if (modalInput.blocked()) return;
+    if (e.key === "Escape") return cancelKeyboardInput(e);
+    if (
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLButtonElement
+    )
+      return;
+    handleBoardKeys(e);
   });
-  function paint(now: number): void {
-    if (stopped) return;
+  function moveTurnCamera(now: number) {
     if (handoff && view?.phase === "aiming") {
       const next = turnCamera(handoff.from, handoff.to, now - handoff.start);
       gestures.camera = constrainCamera(next, view, viewport());
@@ -1169,6 +1233,11 @@ function room(
         now - previousPaint,
       );
     previousPaint = now;
+  }
+
+  function paint(now: number): void {
+    if (stopped) return;
+    moveTurnCamera(now);
     if (ready && view && !board.hidden && view.phase !== "preparing")
       battlefieldReady = arena.paint(
         {

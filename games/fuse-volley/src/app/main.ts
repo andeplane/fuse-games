@@ -901,6 +901,31 @@ function room(solo: boolean): void {
         ]
       : [];
   };
+  function recordFrameProbe(view: WorldView, local: number, now: number) {
+    if (probe) {
+      const mine = view.blobs[local];
+      Reflect.set(window, "__fuseVolleyProbe", {
+        at: performance.now(),
+        step: view.step,
+        x: mine?.x,
+        y: mine?.y,
+      });
+    }
+    if (trace) {
+      trace.push({
+        t: now,
+        bx: view.ball.x,
+        by: view.ball.y,
+        x0: view.blobs[0]?.x ?? 0,
+        x1: view.blobs[1]?.x ?? 0,
+        y0: view.blobs[0]?.y ?? 0,
+        y1: view.blobs[1]?.y ?? 0,
+        ...traced,
+      });
+      if (trace.length > 1200) trace.splice(0, trace.length - 1200);
+    }
+  }
+
   const frame = (now: number) => {
     // Asked first, so one bad frame cannot stop the drawing for good.
     requestAnimationFrame(frame);
@@ -909,28 +934,7 @@ function room(solo: boolean): void {
       view = drawn && latch(drawn, runtime.frameTiming()?.newer.matchId ?? "");
     if (view) {
       const local = model?.localSlot ?? -1;
-      if (probe) {
-        const mine = view.blobs[local];
-        Reflect.set(window, "__fuseVolleyProbe", {
-          at: performance.now(),
-          step: view.step,
-          x: mine?.x,
-          y: mine?.y,
-        });
-      }
-      if (trace) {
-        trace.push({
-          t: now,
-          bx: view.ball.x,
-          by: view.ball.y,
-          x0: view.blobs[0]?.x ?? 0,
-          x1: view.blobs[1]?.x ?? 0,
-          y0: view.blobs[0]?.y ?? 0,
-          y1: view.blobs[1]?.y ?? 0,
-          ...traced,
-        });
-        if (trace.length > 1200) trace.splice(0, trace.length - 1200);
-      }
+      recordFrameProbe(view, local, now);
       const cues = stage.hidden
         ? feel(view)
         : scene.draw(
@@ -952,9 +956,7 @@ function room(solo: boolean): void {
   };
   requestAnimationFrame(frame);
 
-  const render = (next: Model, view: View) => {
-    if (over) return;
-    model = next;
+  function showRoomScreen(next: Model, view: View) {
     ownSeat = next.lobby.members.find((member) => member.you);
     connecting.hidden = !party || view.stage !== "lobby";
     if (!connecting.hidden) setText(connecting, "Joining the Cup…");
@@ -976,6 +978,9 @@ function room(solo: boolean): void {
     stage.hidden = next.screen !== "play";
     controller.hidden = next.screen !== "controller";
     nameEntry.form.hidden = !!party || !next.askName;
+  }
+
+  function showLobbyRoster(next: Model, view: View) {
     // Lobby.
     roster.update(
       next.lobby.members.map((member) => ({
@@ -999,6 +1004,9 @@ function room(solo: boolean): void {
     start.disabled = !next.lobby.canStart;
     setText(lobbyNote, next.lobby.note);
     lobbyNote.hidden = !next.lobby.note;
+  }
+
+  function showMatchSettings(next: Model, view: View) {
     tvOption.hidden = !(viewer.host && !display && !solo);
     if (tvToggle.checked !== view.settings.display)
       tvToggle.checked = view.settings.display;
@@ -1013,6 +1021,9 @@ function room(solo: boolean): void {
     botTitle.hidden = botPicker.element.hidden =
       !next.lobby.hasBot && !next.lobby.fill;
     lobbySide.hidden = display;
+  }
+
+  function syncControlsGuide(next: Model, view: View) {
     const touchGuide = coarse() || next.screen === "controller";
     const watching = display || (view.stage !== "lobby" && !next.riding);
     menu.update({
@@ -1032,6 +1043,9 @@ function room(solo: boolean): void {
     const guideParent = next.screen === "controller" ? controller : screen;
     if (roundControls.element.parentElement !== guideParent)
       guideParent.append(roundControls.element);
+  }
+
+  function showCourtScore(next: Model) {
     // The court.
     ([0, 1] as const).forEach((team) => {
       const node = sideNodes[team]!;
@@ -1056,6 +1070,9 @@ function room(solo: boolean): void {
     setText(scoringName, "");
     setText(note, next.note);
     note.hidden = !next.note;
+  }
+
+  function showCourtControls(next: Model, view: View) {
     // Only while the rally runs: the results and the lobby are tapped, not steered.
     const playing = view.stage === "running" && !next.result;
     playScreen.update(next.screen === "play" && playing && !display);
@@ -1064,6 +1081,9 @@ function room(solo: boolean): void {
     touchPads.show(!touch.hidden && !stage.hidden);
     controllerPads.set.show(!controller.hidden);
     scene.resize();
+  }
+
+  function showPhoneController(next: Model) {
     // The phone controller.
     const mine = next.sides.find((side) => side.you);
     if (mine) {
@@ -1075,6 +1095,9 @@ function room(solo: boolean): void {
     }
     setText(controllerState, next.status);
     controllerResult.hidden = !!party || !(next.result && next.result.host);
+  }
+
+  function showRoundResults(next: Model) {
     // Result.
     const result = party ? undefined : next.result;
     liveResults.render(next.screen === "controller" ? undefined : result, {
@@ -1083,7 +1106,20 @@ function room(solo: boolean): void {
         resultReport(result, { color: sideColor, friend }),
       bar: resultBar,
     });
-  };
+  }
+
+  function render(next: Model, view: View) {
+    if (over) return;
+    model = next;
+    showRoomScreen(next, view);
+    showLobbyRoster(next, view);
+    showMatchSettings(next, view);
+    syncControlsGuide(next, view);
+    showCourtScore(next);
+    showCourtControls(next, view);
+    showPhoneController(next);
+    showRoundResults(next);
+  }
 
   // ---- the runtime ----
   const reportReceipts = createReceiptReporter({
