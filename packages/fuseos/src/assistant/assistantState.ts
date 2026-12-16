@@ -153,56 +153,62 @@ function play(state: AssistantState, name: string): AssistantState {
   return { ...state, play: { name, seq: (state.play?.seq ?? 0) + 1 } };
 }
 
+function chatToolCall(
+  state: AssistantState,
+  report: ToolCallReport,
+): AssistantState {
+  const turnCalls =
+    report.phase === "started"
+      ? [...state.turnCalls, report]
+      : state.turnCalls.map((call) =>
+          call.name === report.name && call.phase === "started" ? report : call,
+        );
+  const busy =
+    report.phase === "started" ? state.busy + 1 : Math.max(0, state.busy - 1);
+  return report.phase === "started"
+    ? play({ ...state, turnCalls, busy }, workingAnimation(state.busy))
+    : { ...state, turnCalls, busy };
+}
+
+function toolCall(
+  state: AssistantState,
+  report: ToolCallReport,
+): AssistantState {
+  if (isAssistantTool(report.name)) return state;
+  if (report.origin === "chat") return chatToolCall(state, report);
+  if (report.phase === "started") {
+    return speak(
+      { ...state, busy: state.busy + 1 },
+      { kind: "narration", text: report.sentence, mood: "thinking" },
+      workingAnimation(state.busy),
+    );
+  }
+  const busy = Math.max(0, state.busy - 1);
+  if (report.phase === "failed") {
+    return speak(
+      { ...state, busy },
+      {
+        kind: "narration",
+        text: `Hmm, that did not work. ${report.sentence}`,
+        mood: "sorry",
+      },
+    );
+  }
+  // Finished: keep the sentence on screen and let the character explain.
+  return speak(
+    { ...state, busy },
+    { kind: "narration", text: report.sentence, mood: "happy" },
+    "Explain",
+  );
+}
+
 export function assistantReducer(
   state: AssistantState,
   action: AssistantAction,
 ): AssistantState {
   switch (action.type) {
-    case "toolCall": {
-      const { report } = action;
-      if (isAssistantTool(report.name)) return state;
-      if (report.origin === "chat") {
-        const turnCalls =
-          report.phase === "started"
-            ? [...state.turnCalls, report]
-            : state.turnCalls.map((call) =>
-                call.name === report.name && call.phase === "started"
-                  ? report
-                  : call,
-              );
-        const busy =
-          report.phase === "started"
-            ? state.busy + 1
-            : Math.max(0, state.busy - 1);
-        return report.phase === "started"
-          ? play({ ...state, turnCalls, busy }, workingAnimation(state.busy))
-          : { ...state, turnCalls, busy };
-      }
-      if (report.phase === "started") {
-        return speak(
-          { ...state, busy: state.busy + 1 },
-          { kind: "narration", text: report.sentence, mood: "thinking" },
-          workingAnimation(state.busy),
-        );
-      }
-      const busy = Math.max(0, state.busy - 1);
-      if (report.phase === "failed") {
-        return speak(
-          { ...state, busy },
-          {
-            kind: "narration",
-            text: `Hmm, that did not work. ${report.sentence}`,
-            mood: "sorry",
-          },
-        );
-      }
-      // Finished: keep the sentence on screen and let the character explain.
-      return speak(
-        { ...state, busy },
-        { kind: "narration", text: report.sentence, mood: "happy" },
-        "Explain",
-      );
-    }
+    case "toolCall":
+      return toolCall(state, action.report);
     case "say":
       return speak(state, {
         kind: "say",

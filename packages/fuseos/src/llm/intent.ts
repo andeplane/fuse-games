@@ -297,14 +297,7 @@ function diskIntent(normalized: string, text: string): Intent | undefined {
   return action(`Opening ${path}.`, `[explorer_open:${path}]`);
 }
 
-/** One clause as one intent; `subject` is what the clause before it was about, for "maximize it". */
-export function parseIntent(
-  text: string,
-  catalog: IntentCatalog,
-  subject?: string,
-): Intent {
-  const normalized = words(text);
-  if (normalized.trim() === "") return { kind: "unknown" };
+function musicIntent(normalized: string): Intent | undefined {
   if (hasAny(normalized, ["next track", "next song", "skip"]))
     return { kind: "music", action: "next" };
   if (hasAny(normalized, ["previous track", "previous song", "last track"]))
@@ -314,8 +307,15 @@ export function parseIntent(
     return { kind: "music", action: "stop" };
   if (has(normalized, "play") && hasAny(normalized, MUSIC_WORDS))
     return { kind: "music", action: "play" };
+}
+
+function desktopIntent(
+  { normalized, text }: { normalized: string; text: string },
+  catalog: IntentCatalog,
+  subject?: string,
+): Intent | undefined {
   const settings = hasAny(normalized, ["settings", "options", "properties"]);
-  const special =
+  return (
     volumeIntent(normalized) ??
     // Before the windows: "switch to 16 colors" is about the display, not a window called "16 colors".
     (settings ? undefined : displayIntent(normalized)) ??
@@ -328,6 +328,12 @@ export function parseIntent(
       ? action("Starting the screen saver!", "[screensaver_preview:]")
       : undefined) ??
     diskIntent(normalized, text) ??
+    desktopShortcut(normalized)
+  );
+}
+
+function desktopShortcut(normalized: string): Intent | undefined {
+  return (
     (hasAny(normalized, [
       "what is open",
       "what s open",
@@ -340,7 +346,21 @@ export function parseIntent(
       : undefined) ??
     (hasAny(normalized, ["undo"])
       ? action("Undoing the last edit.", "[undo_edit:]")
-      : undefined);
+      : undefined)
+  );
+}
+
+/** One clause as one intent; `subject` is what the clause before it was about, for "maximize it". */
+export function parseIntent(
+  text: string,
+  catalog: IntentCatalog,
+  subject?: string,
+): Intent {
+  const normalized = words(text);
+  if (normalized.trim() === "") return { kind: "unknown" };
+  const special =
+    musicIntent(normalized) ??
+    desktopIntent({ normalized, text }, catalog, subject);
   if (special) return special;
   const target = findTarget(text, catalog.targets);
   if (target) {
