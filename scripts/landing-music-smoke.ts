@@ -1,17 +1,15 @@
 /**
- * Landing-page music smoke: the soundtrack plays on the landing page itself, alt-tabbing away never
- * restarts it, and the top-bar toggle turns it off in a way that survives the page load into a room.
+ * Check the Fuse Riders landing soundtrack across gestures, tab switches and a reload.
+ * The top bar controls both channels. Player options can mute just the music.
+ * Inspect the actual media element to distinguish a playing track from a downloaded one.
  *
- * Music is a plain media element (so a phone's volume keys reach it), so "is it playing" is read off
- * that element rather than inferred from network traffic. The toggle labels the setting, not the speaker:
- * a page the browser has not let play yet still reads ON, because the first gesture anywhere starts it.
- *
- * Run against a dev server: LANDING_URL=http://127.0.0.1:5173/ pnpm exec tsx scripts/landing-music-smoke.ts
+ * Run with LANDING_URL=http://127.0.0.1:5173/ pnpm exec tsx scripts/landing-music-smoke.ts
  */
 import { chromium, type Page } from "playwright";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
 
+import { closeTopMenu, openTopMenu } from "./lib/top-menu.js";
 import { ridersPageUrl } from "./lib/riders-url.js";
 const url = ridersPageUrl(process.env.LANDING_URL ?? "http://127.0.0.1:5173/");
 const KEY = "fuse-riders-audio";
@@ -19,19 +17,20 @@ const KEY = "fuse-riders-audio";
 const binary = process.env.CHROMIUM_PATH
   ? { executablePath: process.env.CHROMIUM_PATH }
   : { channel: "chrome" };
-// Autoplay is blocked deterministically, as on a phone: nothing sounds until a gesture, so the toggle's first click is a real test.
+// Exercise the first real gesture and keep the worker's speakers silent.
 const browser = await chromium.launch({
   headless: true,
   ...binary,
   ignoreDefaultArgs: ["--autoplay-policy=no-user-gesture-required"],
-  args: ["--autoplay-policy=user-gesture-required"],
+  args: ["--autoplay-policy=user-gesture-required", "--mute-audio"],
 });
 const errors: string[] = [];
 
 /** The one <audio> element the page owns, or undefined before music has been asked for. */
 const track = (page: Page) =>
   page.evaluate(() => {
-    const element = document.querySelector("audio") ?? undefined;
+    const element =
+      document.querySelector<HTMLAudioElement>("audio.game-music") ?? undefined;
     return (
       element && {
         src: new URL(element.src, location.href).pathname,
@@ -42,38 +41,87 @@ const track = (page: Page) =>
     );
   });
 
-try {
-  await mkdir("artifacts", { recursive: true });
-  const page = await browser.newPage({
-    viewport: { width: 1440, height: 900 },
-  });
-  page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
-  const settle = () => page.waitForTimeout(700);
-  const label = () => page.locator(".landing-audio").textContent();
-  const stored = async () =>
-    JSON.parse(
-      (await page.evaluate((k) => localStorage.getItem(k), KEY)) ?? "null",
-    );
+const settle = (page: Page) => page.waitForTimeout(700);
+const master = (page: Page) => page.locator(".landing-top .fui-top-bar-sound");
+const stored = async (page: Page) =>
+  JSON.parse(
+    (await page.evaluate((key) => localStorage.getItem(key), KEY)) ?? "null",
+  );
 
-  await page.goto(url);
-  await page.waitForSelector(".landing-audio");
-  await settle();
-  // Whatever this browser's autoplay policy does, music IS on, and the label says so rather than reporting the
-  // browser's silence as a setting the visitor never chose.
+async function checkMaster(page: Page, enabled: boolean) {
+  const button = master(page);
   assert.equal(
-    await label(),
-    "♫ MUSIC ON",
-    "an untapped page reads the setting, which is on",
+    await button.textContent(),
+    enabled ? "🔊 Sound on" : "🔇 Sound off",
   );
   assert.equal(
-    await stored(),
+    await button.getAttribute("aria-label"),
+    enabled ? "Sound on" : "Sound off",
+  );
+  assert.equal(await button.getAttribute("aria-pressed"), String(enabled));
+}
+
+async function openAudio(page: Page) {
+  await openTopMenu(page);
+  await page
+    .getByRole("button", { name: "Player options", exact: true })
+    .click();
+  const dialog = page.getByRole("dialog", {
+    name: "Player options",
+    exact: true,
+  });
+  const music = dialog.getByRole("button", { name: "Mute music", exact: true });
+  const effects = dialog.getByRole("button", {
+    name: "Mute effects",
+    exact: true,
+  });
+  await music.waitFor();
+  return {
+    music,
+    async check(muted: { music: boolean; effects: boolean }) {
+      assert.equal(
+        await music.getAttribute("aria-pressed"),
+        String(muted.music),
+      );
+      assert.equal(
+        await effects.getAttribute("aria-pressed"),
+        String(muted.effects),
+      );
+    },
+    async close() {
+      await dialog.getByRole("button", { name: "Back", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await closeTopMenu(page);
+    },
+  };
+}
+
+async function startMusic(page: Page) {
+  await page.goto(url);
+  await master(page).waitFor();
+  await settle(page);
+  await checkMaster(page, true);
+  assert.equal(
+    await stored(page),
     null,
     "nothing is stored before the visitor chooses",
   );
-  // Any first gesture starts it, toggle or not.
+  // Riders starts its radio paused. An ordinary landing gesture must not start music.
   await page.mouse.click(720, 700);
-  await settle();
-  assert.equal(await label(), "♫ MUSIC ON");
+  await settle(page);
+  await checkMaster(page, true);
+  assert.equal(await track(page), undefined, "the radio waits for Play");
+  await openTopMenu(page);
+  await page.getByRole("button", { name: "Radio", exact: true }).click();
+  const radio = page.getByRole("dialog", { name: "Radio", exact: true });
+  await radio.getByRole("button", { name: "Play", exact: true }).click();
+  await radio.getByRole("button", { name: "Pause", exact: true }).waitFor();
+  await radio.getByRole("button", { name: "Back", exact: true }).click();
+  await closeTopMenu(page);
+  await page.waitForFunction(() => {
+    const audio = document.querySelector<HTMLAudioElement>("audio.game-music");
+    return audio && !audio.paused && audio.currentTime > 0;
+  });
   const playing = await track(page);
   assert.ok(playing, "the landing page owns a music element");
   assert.ok(/^\/music\/.+\.m4a$/.test(playing.src), playing.src);
@@ -86,10 +134,12 @@ try {
     playing.volume > 0 && playing.volume <= 1,
     `music has a real volume, got ${playing.volume}`,
   );
+}
 
+async function checkTopBar(page: Page) {
   // The toggle sits in the landing top bar, on the same side as the room header's SETTINGS button.
   const bar = (await page.locator(".landing-top").boundingBox())!;
-  const button = (await page.locator(".landing-audio").boundingBox())!;
+  const button = (await master(page).boundingBox())!;
   assert.ok(
     button.y >= bar.y - 1 && button.y + button.height <= bar.y + bar.height + 1,
     "the toggle sits inside the top bar",
@@ -102,9 +152,11 @@ try {
     button.height >= 40,
     `the toggle is a real touch target, got ${button.height}px`,
   );
-  assert.equal(await label(), "♫ MUSIC ON");
+  await checkMaster(page, true);
   await page.screenshot({ path: "artifacts/landing-music.png" });
+}
 
+async function checkVisibility(page: Page) {
   // Alt-tabbing away and back must not restart the track: it keeps playing and keeps its position.
   const before = (await track(page))!;
   // String form on purpose: tsx compiles a closure with esbuild helpers the page does not have.
@@ -114,9 +166,9 @@ try {
         `document.dispatchEvent(new Event('visibilitychange'))`,
     );
   await setHidden(true);
-  await settle();
+  await settle(page);
   await setHidden(false);
-  await settle();
+  await settle(page);
   const after = (await track(page))!;
   assert.equal(after.paused, false, "alt-tabbing back leaves music playing");
   assert.equal(after.src, before.src, "alt-tabbing does not change the track");
@@ -124,28 +176,22 @@ try {
     after.time >= before.time,
     `alt-tabbing never rewinds the track: ${before.time} -> ${after.time}`,
   );
+}
 
-  // Off pauses rather than playing on at zero volume, so silence never streams the playlist; on
-  // resumes the same track from where it stopped instead of restarting it.
-  await page.locator(".landing-audio").click();
-  await settle();
-  assert.equal(await label(), "♫ MUSIC OFF");
-  assert.equal(
-    await page.locator(".landing-audio").getAttribute("data-muted"),
-    "true",
-  );
-  assert.equal(
-    await page.locator(".landing-audio").getAttribute("aria-pressed"),
-    null,
-    "the label states the state, so aria-pressed would contradict it",
-  );
+async function checkMusic(page: Page) {
+  const audio = await openAudio(page);
+  await audio.check({ music: false, effects: false });
+  await audio.music.click();
+  await settle(page);
+  await audio.check({ music: true, effects: false });
+  await checkMaster(page, true);
   const off = (await track(page))!;
   assert.equal(off.volume, 0, "music off silences the element");
   assert.equal(off.paused, true, "music off stops streaming");
-  assert.deepEqual((await stored()).muted, { music: true, effects: false });
-  await page.locator(".landing-audio").click();
-  await settle();
-  assert.equal(await label(), "♫ MUSIC ON");
+  assert.deepEqual((await stored(page)).muted, { music: true, effects: false });
+  await audio.music.click();
+  await settle(page);
+  await audio.check({ music: false, effects: false });
   const back = (await track(page))!;
   assert.ok(back.volume > 0, "music on restores the volume");
   assert.equal(back.paused, false, "music on resumes playing");
@@ -154,49 +200,71 @@ try {
     back.time >= off.time,
     `toggling never rewinds the track: ${off.time} -> ${back.time}`,
   );
+  await audio.close();
+}
 
-  // SOUND OFF mutes both channels (what Ctrl+M does), so MUSIC reads OFF too; SOUND ON brings both back and resumes the track.
-  const mute = () => page.locator(".landing-mute").textContent();
-  assert.equal(await mute(), "🔊 SOUND ON");
-  await page.locator(".landing-mute").click();
-  await settle();
-  assert.equal(await mute(), "🔇 SOUND OFF");
-  assert.equal(await label(), "♫ MUSIC OFF");
-  assert.deepEqual((await stored()).muted, { music: true, effects: true });
+async function checkAllChannels(page: Page) {
+  await checkMaster(page, true);
+  await master(page).click();
+  await settle(page);
+  await checkMaster(page, false);
+  assert.deepEqual((await stored(page)).muted, { music: true, effects: true });
   assert.equal((await track(page))!.paused, true, "sound off stops streaming");
-  await page.locator(".landing-mute").click();
-  await settle();
-  assert.equal(await mute(), "🔊 SOUND ON");
-  assert.equal(await label(), "♫ MUSIC ON");
-  assert.deepEqual((await stored()).muted, { music: false, effects: false });
+  const off = await openAudio(page);
+  await off.check({ music: true, effects: true });
+  await off.close();
+  await master(page).click();
+  await settle(page);
+  await checkMaster(page, true);
+  assert.deepEqual((await stored(page)).muted, {
+    music: false,
+    effects: false,
+  });
   assert.equal((await track(page))!.paused, false, "sound on resumes playing");
+}
 
-  // Settings have to survive the full page load between the landing page and a room.
-  await page.locator(".landing-audio").click();
-  await settle();
+async function checkReload(page: Page) {
+  const audio = await openAudio(page);
+  await audio.check({ music: false, effects: false });
+  await audio.music.click();
+  await settle(page);
+  await audio.check({ music: true, effects: false });
+  await audio.close();
   const muted: string[] = [];
   page.on("request", (request) => {
     if (/\/music\/.*\.m4a$/.test(request.url()))
       muted.push(new URL(request.url()).pathname);
   });
   await page.reload();
-  await page.waitForSelector(".landing-audio");
-  await settle();
-  assert.equal(
-    await label(),
-    "♫ MUSIC OFF",
-    "a reload keeps the choice, and the label reports it before any gesture",
-  );
-  assert.deepEqual((await stored()).muted, { music: true, effects: false });
+  await master(page).waitFor();
+  await settle(page);
+  await checkMaster(page, true);
+  assert.deepEqual((await stored(page)).muted, { music: true, effects: false });
   await page.mouse.click(720, 700);
-  await settle();
+  await settle(page);
+  const restored = await openAudio(page);
+  await restored.check({ music: true, effects: false });
+  await restored.close();
   // A page loaded with music off downloads no music at all rather than streaming it silently.
   assert.deepEqual(
     muted,
     [],
     `a muted page fetches no track, got ${JSON.stringify(muted)}`,
   );
+}
 
+try {
+  await mkdir("artifacts", { recursive: true });
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 900 },
+  });
+  page.on("pageerror", (e) => errors.push(e.stack ?? e.message));
+  await startMusic(page);
+  await checkTopBar(page);
+  await checkVisibility(page);
+  await checkMusic(page);
+  await checkAllChannels(page);
+  await checkReload(page);
   assert.deepEqual(errors, [], `no page errors: ${errors.join("\n")}`);
   console.log("landing music smoke passed");
 } finally {
