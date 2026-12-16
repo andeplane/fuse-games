@@ -55,10 +55,7 @@ async function addBot(page: Page) {
     .first()
     .click();
 }
-try {
-  const a = host!,
-    b = guest!,
-    display = tv!;
+async function createAndJoin(a: Page, b: Page) {
   // Refused room creation keeps a working retry; no credentials enter links.
   await a.route(
     "**/api/rooms?gameId=ball-bros",
@@ -124,6 +121,8 @@ try {
   await join(b, "Bob");
   await a.locator(".fui-roster-name", { hasText: "Bob" }).waitFor();
   assert.equal(guestCreates, 0, "joining by code never creates a room");
+}
+async function syncSettings(a: Page, b: Page) {
   for (const page of [a, b])
     await page
       .getByRole("button", { name: "Room settings", exact: true })
@@ -155,6 +154,8 @@ try {
       .isVisible(),
     false,
   );
+}
+async function playAndReload(a: Page, b: Page) {
   await a.getByRole("button", { name: "START MATCH", exact: true }).click();
   await Promise.all([phase(a, "running"), phase(b, "running")]);
   assert.equal(await a.locator(".map-name").innerText(), "RICOCHET REACTOR");
@@ -186,6 +187,8 @@ try {
     path: "artifacts/ball-bros-online-arena.png",
     fullPage: true,
   });
+}
+async function rematch(a: Page, b: Page) {
   await Promise.all([phase(a, "over", 140000), phase(b, "over", 140000)]);
   assert.equal(
     await a
@@ -213,7 +216,8 @@ try {
   );
   await fromGameMenu(b, "MAIN MENU");
   await b.locator(".fui-main-menu").waitFor();
-
+}
+async function shareTV(a: Page, b: Page, display: Page) {
   await openPlayOptions(a);
   await hostRoom(a).click();
   await a.waitForURL(/room=/);
@@ -271,6 +275,8 @@ try {
   console.log(
     "PASS shared: credential-free invitation, TV without a seat, phone controls and viewport fit.",
   );
+}
+async function refuseStorage() {
   const blocked = await browser.newContext({
     viewport: { width: 1100, height: 900 },
   });
@@ -310,6 +316,17 @@ try {
     fullPage: true,
   });
   await blocked.close();
+}
+try {
+  const a = host!,
+    b = guest!,
+    display = tv!;
+  await createAndJoin(a, b);
+  await syncSettings(a, b);
+  await playAndReload(a, b);
+  await rematch(a, b);
+  await shareTV(a, b, display);
+  await refuseStorage();
   assert.deepEqual(errors, []);
   console.log(
     "PASS storage refusal: creator identity survives room entry and same-page reconnect.",
