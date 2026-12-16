@@ -1,3 +1,4 @@
+import { adjustLaneLobby } from "./lib/fuse-lane-lobby.js";
 import { startGameCoverage } from "./lib/game-browser-coverage.js";
 import { openPlayOptions, takeHostSeat } from "./lib/main-menu.js";
 import assert from "node:assert/strict";
@@ -100,6 +101,7 @@ async function playAcrossDevices() {
   const host = await page();
   const guest = await page(PHONE);
   const code = await create(host, "devices");
+  await adjustLaneLobby(host);
   await join(guest, { code, name: "Guest" });
   await host.getByRole("button", { name: "START MATCH", exact: true }).click();
   await running(host, "board");
