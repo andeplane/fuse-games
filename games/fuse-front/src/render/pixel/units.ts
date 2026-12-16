@@ -1,6 +1,12 @@
 /** Robot sprites (string rows over `robotPalette`), tanks, buggies and supply crates. */
 import { type Img, SHADOW, spriteWidth } from "./image.js";
-import { METAL, TEAM, type TeamId, robotPalette } from "./palette.js";
+import {
+  METAL,
+  TEAM,
+  type TeamColours,
+  type TeamId,
+  robotPalette,
+} from "./palette.js";
 import { bevel, sell } from "./shape.js";
 
 /** Rows of a robot sprite facing right; see `robotPalette` for the characters. */
@@ -66,6 +72,30 @@ export function tank(
   const W = o.W || 12;
   const dir = o.dir || 1;
   const heavy = !!o.heavy;
+  const body = { x, y, L, W, T, dir, heavy };
+  hull(img, body);
+  const cx = x + Math.floor(L / 2) - dir * 2;
+  const cy = y + Math.floor(W / 2);
+  const r = heavy ? 5 : 4;
+  turret(img, cx, cy, body);
+  if (tm === "wreck")
+    sell(img, cx, cy, r, r - 1, ["#101010", "#141210", "#262220", "#3a3430"]);
+  else sell(img, cx, cy, r, r - 1, METAL);
+  img.px(cx, cy, "#101010");
+  img.px(cx + 1, cy + 1, T.t);
+}
+
+interface TankBody {
+  x: number;
+  y: number;
+  L: number;
+  W: number;
+  T: TeamColours;
+  dir: number;
+  heavy: boolean;
+}
+
+function hull(img: Img, { x, y, L, W, T, dir, heavy }: TankBody) {
   img.rect(x + 2, y + 3, L, W, SHADOW);
   for (const ty of [y, y + W - 3]) {
     img.rect(x, ty, L, 3, "#101010");
@@ -80,12 +110,13 @@ export function tank(
   for (let i = 0; i < 3; i++)
     img.rect(rear + i, y + 5, 1, W - 10, i % 2 ? T.T : "#101010");
   if (heavy) {
-    img.rect(dir > 0 ? x + L - 6 : x + 3, y + 4, 3, 1, "#f8d030");
-    img.rect(dir > 0 ? x + L - 6 : x + 3, y + W - 5, 3, 1, "#f8d030");
+    const stripe = dir > 0 ? x + L - 6 : x + 3;
+    img.rect(stripe, y + 4, 3, 1, "#f8d030");
+    img.rect(stripe, y + W - 5, 3, 1, "#f8d030");
   }
-  const cx = x + Math.floor(L / 2) - dir * 2;
-  const cy = y + Math.floor(W / 2);
-  const r = heavy ? 5 : 4;
+}
+
+function turret(img: Img, cx: number, cy: number, { dir, heavy }: TankBody) {
   const bl = heavy ? 13 : 10;
   const bx = dir > 0 ? cx : cx - bl;
   if (heavy) {
@@ -104,11 +135,6 @@ export function tank(
     heavy ? 8 : 5,
     "#101010",
   );
-  if (tm === "wreck")
-    sell(img, cx, cy, r, r - 1, ["#101010", "#141210", "#262220", "#3a3430"]);
-  else sell(img, cx, cy, r, r - 1, METAL);
-  img.px(cx, cy, "#101010");
-  img.px(cx + 1, cy + 1, T.t);
 }
 
 /** A four-wheeled buggy with its top-left at (x, y). */
@@ -139,7 +165,7 @@ export function buggy(
 /** A wooden crate stamped with a question mark (a mystery pickup). */
 export function crate(img: Img, x: number, y: number): void {
   img.rect(x + 2, y + 2, 14, 14, SHADOW);
-  bevel(img, x, y, 14, 14, "#9a6a38", "#c89458", "#5a3a18");
+  bevel(img, x, y, 14, 14, ["#101010", "#5a3a18", "#9a6a38", "#c89458"]);
   img.line(x + 2, y + 2, x + 11, y + 11, "#5a3a18");
   img.line(x + 11, y + 2, x + 2, y + 11, "#5a3a18");
   img.sprite(

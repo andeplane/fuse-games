@@ -207,9 +207,114 @@ export class Battlefield implements Renderer {
     this.ctx.globalAlpha = 1;
   }
 
+  private drawBars(bars: HealthBar[]): void {
+    const { x: cx, y: cy } = this.camera;
+    const ctx = this.ctx;
+    for (const [x, y, frac, width, shield] of bars) {
+      const bx = Math.round(x - width / 2 - cx),
+        by = Math.round(y - cy);
+      if (shield) {
+        ctx.fillStyle = "#60d0ff";
+        ctx.fillRect(bx - 5, by - 2, 3, 3);
+        ctx.fillRect(bx - 4, by + 1, 1, 1);
+      }
+      ctx.fillStyle = "#101010";
+      ctx.fillRect(bx - 1, by - 1, width + 2, 4);
+      ctx.fillStyle = "#3a1010";
+      ctx.fillRect(bx, by, width, 2);
+      ctx.fillStyle =
+        frac > 0.5 ? "#6ad83a" : frac > 0.25 ? "#f8d030" : "#e8483c";
+      ctx.fillRect(
+        bx,
+        by,
+        Math.round(width * Math.max(0, Math.min(1, frac))),
+        2,
+      );
+    }
+  }
+
+  private structures(
+    world: WorldView,
+    now: number,
+    { items, bars, visible }: Scene,
+  ): void {
+    const smoke = Math.floor(now / 220) % art.SMOKE_FRAMES;
+    for (const f of world.flags) {
+      const x = f.x * TILE_PX + 4,
+        y = f.y * TILE_PX + 6;
+      if (visible(x, y)) items.push({ x, y, d: y, s: art.flagArt(f.team) });
+    }
+    for (const b of world.buildings) {
+      const turret = b.kind === "turret";
+      const x = b.x * TILE_PX + 4,
+        y = b.y * TILE_PX + (turret ? 4 : 8);
+      if (!visible(x, y)) continue;
+      const dir =
+        this.facing.get(`b${b.id}`) ?? (b.x * 2 < world.width ? 1 : -1);
+      items.push({
+        x,
+        y,
+        d: b.y * TILE_PX,
+        s: art.buildingArt(b.kind, b.team, b.hp <= 0, smoke, dir),
+      });
+      // Towers, gates and forts always show their health; one no gun may pick yet (no backdoor) wears a shield.
+      if (b.hp > 0 && (b.hp < b.maxHp || b.tier >= 0 || b.kind === "fort"))
+        bars.push([
+          x,
+          y - (turret ? 10 : b.kind === "fort" ? 54 : 34),
+          b.hp / b.maxHp,
+          16,
+          b.shielded,
+        ]);
+    }
+  }
+
+  private units(
+    world: WorldView,
+    before: Map<number, WorldView["units"][number]>,
+    { items, bars, marks, visible, face, lerp }: Scene,
+  ): void {
+    for (const u of world.units) {
+      const p = before.get(u.id) ?? u;
+      const x = lerp(p.x, u.x),
+        y = lerp(p.y, u.y);
+      if (!visible(x, y)) continue;
+      const dir = face(`u${u.id}`, u.x - p.x, u.team);
+      items.push({ x, y, d: y, s: art.unitArt(u.kind, u.team, dir) });
+      const top = u.kind === "lightTank" ? 10 : 12;
+      if (u.hp < u.maxHp) bars.push([x, y - top, u.hp / u.maxHp, 8]);
+      if (u.stunned || u.rallied)
+        marks.push([x, y - top - 4, u.stunned ? "stun" : "rally"]);
+    }
+  }
+  private heroes(
+    world: WorldView,
+    heroBefore: Map<number, WorldView["heroes"][number]>,
+    self: number,
+    { items, bars, visible, face, lerp }: Scene,
+  ): void {
+    for (const hero of world.heroes) {
+      const p = heroBefore.get(hero.seat) ?? hero;
+      const x = lerp(p.x, hero.x),
+        y = lerp(p.y, hero.y);
+      if (hero.hp <= 0 || !visible(x, y)) continue;
+      const dir = face(`h${hero.seat}`, hero.x - p.x, hero.team);
+      if (hero.seat === self)
+        items.push({ x, y, d: y - 0.5, s: art.ringArt(9, "#f8d030") });
+      items.push({ x, y, d: y, s: art.heroArt(hero.team, dir) });
+      bars.push([x, y - 19, hero.hp / hero.maxHp, 14]);
+    }
+  }
+
   /** Draws `world`, interpolated from `older` by `t` (0 to 1), for this device's `self` seat at wall-clock `now`. */
-  // prettier-ignore
-  draw(matchId: string, world: WorldView, older: WorldView | undefined, t: number, self: number, now: number): void {
+  draw(
+    matchId: string,
+    world: WorldView,
+    older: WorldView | undefined,
+    t: number,
+    self: number,
+    now: number,
+  ): void {
     this.adopt(matchId);
     if (!this.ground) {
       this.ground = this.toCanvas(bakeGround(world, 3, BIOME[world.biome]));
@@ -229,10 +334,14 @@ export class Battlefield implements Renderer {
     const { w, h } = this.view;
     const mine = world.heroes.find((hero) => hero.seat === self && hero.hp > 0);
     const prev = mine && (heroBefore.get(mine.seat) ?? mine);
-    const [fx, fy] = this.follow && mine && prev
-      ? [lerp(prev.x, mine.x) - w / 2, lerp(prev.y, mine.y) - h / 2]
-      : [this.camera.x, this.camera.y];
-    Object.assign(this.camera, cam.clampCamera(fx, fy, this.view, ...size(world)));
+    const [fx, fy] =
+      this.follow && mine && prev
+        ? [lerp(prev.x, mine.x) - w / 2, lerp(prev.y, mine.y) - h / 2]
+        : [this.camera.x, this.camera.y];
+    Object.assign(
+      this.camera,
+      cam.clampCamera(fx, fy, this.view, ...size(world)),
+    );
     const { x: cx, y: cy } = this.camera;
     this.ctx.imageSmoothingEnabled = false;
     this.ctx.drawImage(this.ground, cx, cy, w, h, 0, 0, w, h);
@@ -241,64 +350,27 @@ export class Battlefield implements Renderer {
 
     // Everything standing on the ground, back to front by depth `d`. A building sorts by its tile's top edge, so
     // whatever stands on its tile (a hero at its fort) draws in front of it.
-    const items: { x: number; y: number; d: number; s: art.SpriteArt }[] = [];
-    const bars: [number, number, number, number, boolean?][] = [];
-    const marks: [number, number, "stun" | "rally"][] = [];
-    const smoke = Math.floor(now / 220) % art.SMOKE_FRAMES;
-    for (const f of world.flags) {
-      const x = f.x * TILE_PX + 4, y = f.y * TILE_PX + 6;
-      if (visible(x, y)) items.push({ x, y, d: y, s: art.flagArt(f.team) });
-    }
-    for (const b of world.buildings) {
-      const turret = b.kind === "turret";
-      const x = b.x * TILE_PX + 4, y = b.y * TILE_PX + (turret ? 4 : 8);
-      if (!visible(x, y)) continue;
-      const dir = this.facing.get(`b${b.id}`) ?? (b.x * 2 < world.width ? 1 : -1);
-      items.push({ x, y, d: b.y * TILE_PX, s: art.buildingArt(b.kind, b.team, b.hp <= 0, smoke, dir) });
-      // Towers, gates and forts always show their health; one no gun may pick yet (no backdoor) wears a shield.
-      if (b.hp > 0 && (b.hp < b.maxHp || b.tier >= 0 || b.kind === "fort"))
-        bars.push([x, y - (turret ? 10 : b.kind === "fort" ? 54 : 34), b.hp / b.maxHp, 16, b.shielded]);
-    }
-    for (const u of world.units) {
-      const p = before.get(u.id) ?? u;
-      const x = lerp(p.x, u.x), y = lerp(p.y, u.y);
-      if (!visible(x, y)) continue;
-      const dir = face(`u${u.id}`, u.x - p.x, u.team);
-      items.push({ x, y, d: y, s: art.unitArt(u.kind, u.team, dir) });
-      const top = u.kind === "lightTank" ? 10 : 12;
-      if (u.hp < u.maxHp) bars.push([x, y - top, u.hp / u.maxHp, 8]);
-      if (u.stunned || u.rallied) marks.push([x, y - top - 4, u.stunned ? "stun" : "rally"]);
-    }
-    for (const hero of world.heroes) {
-      const p = heroBefore.get(hero.seat) ?? hero;
-      const x = lerp(p.x, hero.x), y = lerp(p.y, hero.y);
-      if (hero.hp <= 0 || !visible(x, y)) continue;
-      const dir = face(`h${hero.seat}`, hero.x - p.x, hero.team);
-      if (hero.seat === self) items.push({ x, y, d: y - 0.5, s: art.ringArt(9, "#f8d030") });
-      items.push({ x, y, d: y, s: art.heroArt(hero.team, dir) });
-      bars.push([x, y - 19, hero.hp / hero.maxHp, 14]);
-    }
+    const scene: Scene = {
+      items: [],
+      bars: [],
+      marks: [],
+      face,
+      visible,
+      lerp,
+    };
+    this.structures(world, now, scene);
+    this.units(world, before, scene);
+    this.heroes(world, heroBefore, self, scene);
+    const { items, bars, marks } = scene;
     items.sort((a, b) => a.d - b.d);
     for (const { x, y, s } of items) this.blit(s, x, y);
     this.drawEffects(now);
-    for (const [x, y, kind] of marks) this.blit(art.markArt(kind, Math.floor(now / 200)), x, y);
-    const ctx = this.ctx;
-    for (const [x, y, frac, width, shield] of bars) {
-      const bx = Math.round(x - width / 2 - cx), by = Math.round(y - cy);
-      if (shield) {
-        ctx.fillStyle = "#60d0ff";
-        ctx.fillRect(bx - 5, by - 2, 3, 3);
-        ctx.fillRect(bx - 4, by + 1, 1, 1);
-      }
-      ctx.fillStyle = "#101010";
-      ctx.fillRect(bx - 1, by - 1, width + 2, 4);
-      ctx.fillStyle = "#3a1010";
-      ctx.fillRect(bx, by, width, 2);
-      ctx.fillStyle = frac > 0.5 ? "#6ad83a" : frac > 0.25 ? "#f8d030" : "#e8483c";
-      ctx.fillRect(bx, by, Math.round(width * Math.max(0, Math.min(1, frac))), 2);
-    }
+    for (const [x, y, kind] of marks)
+      this.blit(art.markArt(kind, Math.floor(now / 200)), x, y);
+    this.drawBars(bars);
     if (mine && prev) {
-      const hx = prev.x + (mine.x - prev.x) * t, hy = prev.y + (mine.y - prev.y) * t;
+      const hx = prev.x + (mine.x - prev.x) * t,
+        hy = prev.y + (mine.y - prev.y) * t;
       this.drawRoute(routeMarks(mine.route, hx, hy));
       this.drawTargeting(mine.target, hx, hy, now);
     }
@@ -388,3 +460,19 @@ const size = (world: WorldView): [number, number] => [
   world.width * TILE_PX,
   world.height * TILE_PX,
 ];
+
+type HealthBar = [
+  x: number,
+  y: number,
+  fraction: number,
+  width: number,
+  shield?: boolean,
+];
+interface Scene {
+  items: { x: number; y: number; d: number; s: art.SpriteArt }[];
+  bars: HealthBar[];
+  marks: [number, number, "stun" | "rally"][];
+  face: (key: string, dx: number, team: number) => number;
+  visible: (x: number, y: number) => boolean;
+  lerp: (a: number, b: number) => number;
+}

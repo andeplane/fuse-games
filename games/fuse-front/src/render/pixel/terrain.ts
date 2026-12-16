@@ -3,6 +3,31 @@ import { Img, SHADOW } from "./image.js";
 import { hash, vnoise } from "./noise.js";
 import type { Biome, Ramp5 } from "./palette.js";
 
+export interface Surface {
+  readonly img: Img;
+  readonly biome: Biome;
+  readonly seed: number;
+}
+
+function soil({ biome: B, seed: s }: Surface, x: number, y: number) {
+  const n =
+    vnoise(x, y, 26, s) * 0.55 +
+    vnoise(x, y, 8, s + 7) * 0.3 +
+    hash(x, y, s + 3) * 0.15;
+  return B.base[n < 0.4 ? 0 : n < 0.52 ? 1 : n < 0.63 ? 2 : 3];
+}
+
+function scatter({ img, biome: B, seed: s }: Surface, x: number, y: number) {
+  const r = hash(x, y, s + 11);
+  if (r < 0.009) {
+    img.px(x, y, B.peb);
+    img.px(x - 1, y - 1, B.pebHi);
+  } else if (B.speck && r < B.speck.chance) {
+    img.px(x, y, B.speck.colour);
+    if (B.speck.above) img.px(x, y - 1, B.speck.above);
+  }
+}
+
 /** Noisy biome ground with pebbles and specks over the box (x0, y0, w, h), seeded by `s`. */
 export function terrain(
   img: Img,
@@ -13,25 +38,11 @@ export function terrain(
   w = img.w,
   h = img.h,
 ): void {
+  const surface = { img, biome: B, seed: s };
   for (let y = y0; y < y0 + h; y++)
-    for (let x = x0; x < x0 + w; x++) {
-      const n =
-        vnoise(x, y, 26, s) * 0.55 +
-        vnoise(x, y, 8, s + 7) * 0.3 +
-        hash(x, y, s + 3) * 0.15;
-      img.px(x, y, B.base[n < 0.4 ? 0 : n < 0.52 ? 1 : n < 0.63 ? 2 : 3]);
-    }
+    for (let x = x0; x < x0 + w; x++) img.px(x, y, soil(surface, x, y));
   for (let y = y0; y < y0 + h; y++)
-    for (let x = x0; x < x0 + w; x++) {
-      const r = hash(x, y, s + 11);
-      if (r < 0.009) {
-        img.px(x, y, B.peb);
-        img.px(x - 1, y - 1, B.pebHi);
-      } else if (B.speck && r < B.speck.chance) {
-        img.px(x, y, B.speck.colour);
-        if (B.speck.above) img.px(x, y - 1, B.speck.above);
-      }
-    }
+    for (let x = x0; x < x0 + w; x++) scatter(surface, x, y);
 }
 
 /** A lumpy shaded boulder (or bush) lit from the top left, with an optional drop shadow. */
@@ -43,8 +54,7 @@ export function blob(
   ry: number,
   P: Ramp5,
   s: number,
-  shadow = true,
-  rough = 0.35,
+  { shadow = true, rough = 0.35 }: { shadow?: boolean; rough?: number } = {},
 ): void {
   if (shadow)
     img.ell(cx + rx * 0.35 + 1, cy + ry * 0.45 + 1, rx, ry * 0.9, SHADOW);
@@ -110,6 +120,57 @@ export function scorch(
     }
 }
 
+/** Dark flecks and horizontal bands shared by cliffs and plateaus. */
+export function rockFace(
+  { biome, seed: s }: Surface,
+  x: number,
+  y: number,
+  row: number,
+) {
+  const rock = biome.rock;
+  if (hash(x, y, s) < 0.06) return rock[0];
+  const band = hash(x >> 1, row, s);
+  return band < 0.35 ? rock[1] : band < 0.8 ? rock[2] : rock[3];
+}
+
+function cliffFace(surface: Surface, x: number, y: number, t: number) {
+  const rock = surface.biome.rock;
+  if (t === 0) return rock[3];
+  if (t === 6) return rock[0];
+  return rockFace(surface, x, y, 0);
+}
+
+interface Plateau extends Surface {
+  side: "left" | "right";
+  ex(y: number): number;
+  ey(x: number): number;
+}
+
+function onPlateau(edge: Plateau, x: number, y: number) {
+  return edge.side === "left" ? x < edge.ex(y) : x >= edge.ex(y);
+}
+
+function plateauPixel(edge: Plateau, x: number, y: number) {
+  const { ex, ey, side, img, biome: B } = edge;
+  const e = Math.round(ey(x));
+  const hin = onPlateau(edge, x, Math.min(y, e - 1));
+  if (onPlateau(edge, x, y) && y < ey(x)) {
+    img.px(x, y, B.lift);
+    if (y === e - 1) img.px(x, y, B.rock[4]);
+    return;
+  }
+  if (hin && y >= e && y < e + 10) {
+    img.px(x, y, y < e + 7 ? cliffFace(edge, x, y, y - e) : SHADOW);
+    return;
+  }
+  const xe = Math.round(ex(y));
+  if (
+    y < e + 7 &&
+    (side === "left" ? x >= xe && x < xe + 3 : x < xe && x >= xe - 3)
+  )
+    img.px(x, y, side === "left" ? B.rock[1] : B.rock[2]);
+}
+
 /**
  * A raised plateau along the top of the image: everything left (or right) of a noisy vertical edge near `edgeX` and
  * above a noisy cliff near `yb`, with a rock cliff face and shadow below it.
@@ -124,51 +185,22 @@ export function plateau(
 ): void {
   const ex = (y: number): number => edgeX + (vnoise(0, y, 9, s) - 0.5) * 16;
   const ey = (x: number): number => yb + (vnoise(x, 0, 11, s + 1) - 0.5) * 10;
-  const inside = (x: number, y: number): boolean =>
-    (side === "left" ? x < ex(y) : x >= ex(y)) && y < ey(x);
+  const edge = { img, biome: B, seed: s, side, ex, ey };
   for (let y = 0; y < yb + 20; y++)
-    for (let x = 0; x < img.w; x++) {
-      const e = Math.round(ey(x));
-      const hin =
-        side === "left"
-          ? x < ex(Math.min(y, e - 1))
-          : x >= ex(Math.min(y, e - 1));
-      if (inside(x, y)) {
-        img.px(x, y, B.lift);
-        if (y === e - 1) img.px(x, y, B.rock[4]);
-        continue;
-      }
-      if (hin && y >= e && y < e + 7) {
-        const t = y - e;
-        const sh = hash(x >> 1, 0, s);
-        img.px(
-          x,
-          y,
-          t === 0
-            ? B.rock[3]
-            : t === 6
-              ? B.rock[0]
-              : hash(x, y, s) < 0.06
-                ? B.rock[0]
-                : sh < 0.35
-                  ? B.rock[1]
-                  : sh < 0.8
-                    ? B.rock[2]
-                    : B.rock[3],
-        );
-        continue;
-      }
-      if (hin && y >= e + 7 && y < e + 10) {
-        img.px(x, y, SHADOW);
-        continue;
-      }
-      const xe = Math.round(ex(y));
-      if (
-        y < e + 7 &&
-        (side === "left" ? x >= xe && x < xe + 3 : x < xe && x >= xe - 3)
-      )
-        img.px(x, y, side === "left" ? B.rock[1] : B.rock[2]);
-    }
+    for (let x = 0; x < img.w; x++) plateauPixel(edge, x, y);
+}
+
+/** Shared water highlights, before the decorative river's extra foam at the bank. */
+export function waterColour(
+  { biome: B, seed: s }: Surface,
+  deep: boolean,
+  x: number,
+  y: number,
+) {
+  let c = deep ? B.water[0] : B.water[1];
+  if ((x + y * 3) % 9 === 0 && hash(x, y, s) < 0.6) c = B.water[2];
+  if ((x + y * 5) % 23 === 0) c = B.water[3];
+  return c;
 }
 
 /** A vertical river `wid` wide whose centre at row y is `cxf(y)`, with banks and a shadow on its left. */
@@ -181,14 +213,13 @@ export function river(
   y0 = 0,
   y1 = img.h,
 ): void {
+  const surface = { img, biome: B, seed: s };
   for (let y = y0; y < y1; y++) {
     const cx = cxf(y);
     for (let x = Math.floor(cx - wid / 2 - 3); x <= cx + wid / 2 + 3; x++) {
       const dx = Math.abs(x - cx);
       if (dx <= wid / 2) {
-        let c = dx < wid / 4 ? B.water[0] : B.water[1];
-        if ((x + y * 3) % 9 === 0 && hash(x, y, s) < 0.6) c = B.water[2];
-        if ((x + y * 5) % 23 === 0) c = B.water[3];
+        let c = waterColour(surface, dx < wid / 4, x, y);
         if (dx > wid / 2 - 1 && hash(x, y, s + 1) < 0.5) c = B.water[3];
         img.px(x, y, c);
       } else if (dx <= wid / 2 + 2) img.px(x, y, B.bank);
@@ -243,7 +274,6 @@ export function tree(
     r * 0.85,
     ["#0e200a", "#1a3a14", "#2c5a1e", "#4a8030", "#7ab04a"],
     s,
-    true,
-    0.5,
+    { rough: 0.5 },
   );
 }

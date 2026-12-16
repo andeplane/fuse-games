@@ -1,11 +1,13 @@
-/** Brushed-steel HUD: panels, bolts, recessed bays, spell icons, the minimap, frame tiles and the chrome logo. */
 import { Img } from "./image.js";
 import { hash, vnoise } from "./noise.js";
-import { GOLD, METAL, TEAM, teamRamp } from "./palette.js";
 import { portrait } from "./portraits.js";
 import { hpBar } from "./effects.js";
-import { shape, sbox } from "./shape.js";
-import { tank } from "./units.js";
+import { bolt } from "./shape.js";
+import { SPELL_ICONS } from "./spell-icons.js";
+
+export { bolt };
+export * from "./spell-icons.js";
+export { logo } from "./logo.js";
 
 /** Noisy brushed steel over a box, seeded by `s`. */
 export function steelFill(
@@ -30,15 +32,6 @@ export function steelFill(
     }
 }
 
-/** A 2×2 rivet head with a one-pixel shadow. */
-export function bolt(img: Img, x: number, y: number): void {
-  img.px(x, y, "#d8dce0");
-  img.px(x + 1, y, "#8a8e92");
-  img.px(x, y + 1, "#8a8e92");
-  img.px(x + 1, y + 1, "#2a2e32");
-  img.px(x + 2, y + 2, [0, 0, 0, 90]);
-}
-
 /** A recessed dark slot, lit on its bottom and right edges. */
 export function bay(
   img: Img,
@@ -54,118 +47,6 @@ export function bay(
   img.rect(x, y + h, w + 1, 1, "#9a9ea2");
   img.rect(x + w, y, 1, h + 1, "#9a9ea2");
 }
-
-/** Spell icons are 30×30. */
-export const ICON_SIZE = 30;
-export type IconDraw = (img: Img, x: number, y: number) => void;
-
-export function iconShockwave(img: Img, x: number, y: number): void {
-  img.rect(x, y, 30, 30, "#2a2014");
-  for (let j = 0; j < 30; j++)
-    for (let i = 0; i < 30; i++)
-      if (hash(i, j, 5) < 0.2) img.px(x + i, y + j, "#3a2c1a");
-  img.ring(x + 15, y + 20, 13, 6, "#f08a20", 2);
-  img.ring(x + 15, y + 20, 9, 4, "#f8d838");
-  img.ring(x + 15, y + 20, 5, 2, "#fffbe0");
-  sbox(img, x + 10, y + 4, 10, 12, teamRamp(TEAM.red), 2);
-  img.rect(x + 12, y + 7, 6, 1, "#6e1410");
-  img.rect(x + 12, y + 10, 6, 1, "#6e1410");
-  for (const [a, b] of [
-    [3, 10],
-    [26, 9],
-    [6, 4],
-    [24, 4],
-  ] as const) {
-    img.px(x + a, y + b, "#f8d838");
-    img.px(x + a, y + b + 1, "#f08a20");
-  }
-}
-
-export function iconRally(img: Img, x: number, y: number): void {
-  img.rect(x, y, 30, 30, "#1a1414");
-  shape(
-    img,
-    (px, py) => {
-      const t = (px - x - 5) / 16;
-      return t >= 0 && t <= 1 && Math.abs(py - y - 15) <= 3 + t * 8;
-    },
-    x + 4,
-    y + 4,
-    x + 22,
-    y + 26,
-    teamRamp(TEAM.red),
-  );
-  sbox(img, x + 2, y + 11, 5, 8, METAL, 1);
-  img.rect(x + 7, y + 19, 3, 6, "#101010");
-  for (const r of [4, 7, 10])
-    for (let a = -0.9; a <= 0.9; a += 0.05)
-      img.px(
-        x + 22 + Math.cos(a) * r,
-        y + 15 + Math.sin(a) * r * 1.2,
-        r === 7 ? "#f8d838" : "#fff4a0",
-      );
-}
-
-export function iconIronHide(img: Img, x: number, y: number): void {
-  img.rect(x, y, 30, 30, "#141618");
-  shape(
-    img,
-    (px, py) => {
-      const dx = Math.abs(px - x - 15);
-      const dy = py - y - 3;
-      return (
-        dy >= 0 && dy <= 24 && dx <= (dy < 12 ? 11 : 11 - (dy - 12) * 0.95)
-      );
-    },
-    x + 2,
-    y + 2,
-    x + 28,
-    y + 28,
-    METAL,
-    2,
-  );
-  img.rect(x + 13, y + 6, 4, 18, "#c8301c");
-  img.rect(x + 7, y + 11, 16, 4, "#c8301c");
-  img.rect(x + 13, y + 6, 1, 18, "#f86a40");
-  for (const [a, b] of [
-    [7, 6],
-    [22, 6],
-    [15, 25],
-  ] as const)
-    bolt(img, x + a, y + b);
-}
-
-export function iconOrbital(img: Img, x: number, y: number): void {
-  img.rect(x, y, 30, 30, "#10141c");
-  for (let i = 0; i < 12; i++)
-    img.px(x + hash(i, 1, 3) * 30, y + hash(i, 2, 3) * 14, "#ffffff");
-  shape(
-    img,
-    (px, py) => {
-      const dx = Math.abs(px - x - 15);
-      const dy = py - y;
-      return (
-        (dy >= 2 && dy <= 13 && dx <= 3) ||
-        (dy > 13 && dy <= 21 && dx <= 21 - dy)
-      );
-    },
-    x + 4,
-    y + 1,
-    x + 26,
-    y + 22,
-    GOLD,
-  );
-  img.ring(x + 15, y + 24, 10, 4, "#f03020", 2);
-  tank(img, x + 8, y + 19, "red", { L: 14, W: 10 });
-}
-
-/** The four Brick spells in hotkey order (Q, W, E, R). */
-export const SPELL_ICONS: readonly IconDraw[] = [
-  iconShockwave,
-  iconRally,
-  iconIronHide,
-  iconOrbital,
-];
 
 /**
  * A scaled copy of `src` tinted by a 6×3 grid of sector owners (`R`, `B` or neutral), with the sector grid and a white
@@ -245,87 +126,6 @@ export function hudBottom(field: Img): Img {
   bay(img, 310, 5, 76, 48);
   bay(img, 398, 4, 78, 50);
   minimap(img, field, 399, 5, 76, 48);
-  return img;
-}
-
-// prettier-ignore
-const GLYPH: Readonly<Record<string, readonly string[]>> = {
-  F: ["11111", "10000", "10000", "11110", "10000", "10000", "10000"],
-  U: ["10001", "10001", "10001", "10001", "10001", "10001", "01110"],
-  S: ["01111", "10000", "10000", "01110", "00001", "00001", "11110"],
-  E: ["11111", "10000", "10000", "11110", "10000", "10000", "11111"],
-  R: ["11110", "10001", "10001", "11110", "10100", "10010", "10001"],
-  O: ["01110", "10001", "10001", "10001", "10001", "10001", "01110"],
-  N: ["10001", "11001", "10101", "10011", "10001", "10001", "10001"],
-  T: ["11111", "00100", "00100", "00100", "00100", "00100", "00100"],
-};
-// prettier-ignore
-const LOGO_BAND = ["#ffffff", "#ffffff", "#f0f6ff", "#d8e8f8", "#c4d8f0", "#acc4e4", "#94b0d8", "#7c98c4", "#5a7098",
-  "#2a3450", "#2a3450", "#c86a20", "#e08830", "#f0a040", "#f8b850", "#fcc860", "#ffd878", "#ffe090", "#ffe8a8",
-  "#fff0c0", "#fff8d8"];
-
-/**
- * Chrome-and-gold block lettering with a dark drop shadow, for the letters of "FUSE FRONT" and spaces; other
- * characters are skipped (their advance is kept).
- */
-export function logo(text: string): Img {
-  const S = 3;
-  const gw = 5 * S;
-  const gap = 3;
-  const sp = 8;
-  let w = 8;
-  for (const ch of text) w += ch === " " ? sp : gw + gap;
-  const h = 7 * S + 8;
-  const img = new Img(w, h);
-  const mask = new Uint8Array(w * h);
-  let cx = 3;
-  for (const ch of text) {
-    if (ch === " ") {
-      cx += sp;
-      continue;
-    }
-    GLYPH[ch]?.forEach((row, j) => {
-      for (let i = 0; i < 5; i++)
-        if (row.charAt(i) === "1")
-          for (let a = 0; a < S; a++)
-            for (let b = 0; b < S; b++)
-              mask[(2 + j * S + b) * w + cx + i * S + a] = 1;
-    });
-    cx += gw + gap;
-  }
-  const M = (x: number, y: number): boolean =>
-    x >= 0 && y >= 0 && x < w && y < h && mask[y * w + x] === 1;
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++)
-      for (let d = 1; d <= 3; d++)
-        if (M(x - d, y - d) && !M(x, y)) {
-          img.px(x, y, d === 3 ? "#101010" : "#3a1c0c");
-          break;
-        }
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++)
-      if (
-        !M(x, y) &&
-        (M(x - 1, y) ||
-          M(x + 1, y) ||
-          M(x, y - 1) ||
-          M(x, y + 1) ||
-          M(x - 1, y - 1) ||
-          M(x + 1, y + 1) ||
-          M(x + 1, y - 1) ||
-          M(x - 1, y + 1))
-      )
-        img.px(x, y, "#101010");
-  for (let y = 0; y < h; y++)
-    for (let x = 0; x < w; x++)
-      if (M(x, y)) {
-        const c = LOGO_BAND[Math.min(LOGO_BAND.length - 1, y - 2)];
-        img.px(
-          x,
-          y,
-          (!M(x - 1, y) || !M(x, y - 1)) && y - 2 > 10 ? "#fff8e0" : c,
-        );
-      }
   return img;
 }
 

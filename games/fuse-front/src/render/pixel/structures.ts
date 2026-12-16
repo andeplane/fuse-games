@@ -2,7 +2,15 @@
 import { type Img, SHADOW } from "./image.js";
 import { puffs } from "./effects.js";
 import { CONCRETE, TEAM, type TeamId, teamRamp } from "./palette.js";
-import { bevel, sell } from "./shape.js";
+import { bevel, sell, type Ramp } from "./shape.js";
+
+const concrete: Ramp = [
+  "#101010",
+  CONCRETE.lo,
+  CONCRETE.mid,
+  CONCRETE.hi,
+  "#e0ded2",
+];
 
 export type FactoryKind = "robot" | "vehicle";
 
@@ -23,8 +31,13 @@ export function hazard(
 export function fort(img: Img, x: number, y: number, tm: TeamId): void {
   const T = TEAM[tm];
   img.rect(x + 5, y + 10, 58, 42, SHADOW);
-  bevel(img, x, y + 8, 58, 42, CONCRETE.mid, CONCRETE.hi, CONCRETE.lo);
-  bevel(img, x + 5, y + 12, 48, 22, "#9a988e", "#c8c6ba", "#6a685e");
+  bevel(img, x, y + 8, 58, 42, concrete);
+  bevel(img, x + 5, y + 12, 48, 22, [
+    "#101010",
+    "#6a685e",
+    "#9a988e",
+    "#c8c6ba",
+  ]);
   for (let i = x + 13; i < x + 52; i += 8)
     img.rect(i, y + 13, 1, 20, "#828076");
   img.rect(x + 5, y + 30, 48, 3, T.t);
@@ -43,8 +56,8 @@ export function fort(img: Img, x: number, y: number, tm: TeamId): void {
   }
   for (const tx of [x - 3, x + 49]) {
     img.rect(tx + 3, y + 3, 12, 14, SHADOW);
-    bevel(img, tx, y, 12, 14, CONCRETE.mid, CONCRETE.hi, CONCRETE.lo);
-    bevel(img, tx + 2, y + 2, 8, 7, T.t, T.u, T.T);
+    bevel(img, tx, y, 12, 14, concrete);
+    bevel(img, tx + 2, y + 2, 8, 7, teamRamp(T));
     img.rect(tx + 3, y + 11, 6, 1, "#101010");
   }
   img.rect(x + 28, y + 6, 2, 13, "#2a2a2a");
@@ -69,9 +82,14 @@ export function factory(
   const T = TEAM[tm];
   const W = kind === "vehicle" ? 48 : 40;
   img.rect(x + 5, y + 7, W, 29, SHADOW);
-  bevel(img, x + W - 10, y - 8, 7, 16, "#5a5e62", "#8a8e92", "#33363a");
+  bevel(img, x + W - 10, y - 8, 7, 16, [
+    "#101010",
+    "#33363a",
+    "#5a5e62",
+    "#8a8e92",
+  ]);
   img.rect(x + W - 9, y - 8, 5, 2, "#101010");
-  bevel(img, x, y + 4, W, 28, CONCRETE.mid, CONCRETE.hi, CONCRETE.lo);
+  bevel(img, x, y + 4, W, 28, concrete);
   const teeth = Math.floor((W - 2) / 10);
   for (let i = 0; i < teeth; i++) {
     const tx = x + 1 + i * 10;
@@ -119,13 +137,7 @@ export function turret(
 ): void {
   const T = TEAM[tm];
   img.ell(x + 2, y + 2, 7, 4, SHADOW);
-  sell(img, x, y, 7, 4, [
-    "#101010",
-    CONCRETE.lo,
-    CONCRETE.mid,
-    CONCRETE.hi,
-    "#e0ded2",
-  ]);
+  sell(img, x, y, 7, 4, concrete);
   const bx = dir > 0 ? x + 2 : x - 10;
   img.rect(bx, y - 4, 9, 3, "#101010");
   img.rect(bx, y - 3, 8, 1, "#8a8e92");
