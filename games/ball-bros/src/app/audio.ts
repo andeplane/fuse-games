@@ -1,4 +1,15 @@
 import type { Impact } from "../engine/view.js";
+
+const IMPACT_HZ: Record<Exclude<Impact["kind"], "wall">, number> = {
+  frenzy: 82,
+  bomb: 65,
+  pickup: 1100,
+  core: 110,
+  bumper: 520,
+  paddle: 720,
+  launch: 440,
+  block: 260,
+};
 /** Disposable impact synth; the shared music catalog is played by the separate radio. */
 export class Audio {
   private context?: AudioContext;
@@ -38,22 +49,7 @@ export class Audio {
     this.last = c.currentTime;
     const oscillator = c.createOscillator(),
       gain = c.createGain();
-    const hz =
-      e.kind === "frenzy"
-        ? 82
-        : e.kind === "bomb"
-          ? 65
-          : e.kind === "pickup"
-            ? 1100
-            : e.kind === "core"
-              ? 110
-              : e.kind === "bumper"
-                ? 520
-                : e.kind === "paddle"
-                  ? 720
-                  : e.kind === "launch"
-                    ? 440
-                    : 260;
+    const hz = IMPACT_HZ[e.kind];
     oscillator.type =
       e.kind === "core" || e.kind === "frenzy" ? "sawtooth" : "sine";
     oscillator.frequency.setValueAtTime(hz, c.currentTime);

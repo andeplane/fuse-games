@@ -3,18 +3,13 @@ import { mkdir } from "node:fs/promises";
 import { launchSelected } from "../../scripts/lib/browser.js";
 import { startGameCoverage } from "../../scripts/lib/game-browser-coverage.js";
 import { openPlayOptions } from "../../scripts/lib/main-menu.js";
+import type { Page } from "playwright";
 
 /** Real page only: no state injection or accelerated simulation. Run against the built dev server. */
 const origin = process.env.ONLINE_URL ?? "http://localhost:8792/";
 const browser = await launchSelected("chrome");
 await mkdir("artifacts", { recursive: true });
-try {
-  const page = await browser.newPage({
-    viewport: { width: 1440, height: 1000 },
-  });
-  const errors: string[] = [];
-  const finishCoverage = await startGameCoverage(page, { gameId: "ball-bros" });
-  page.on("pageerror", (e) => errors.push(e.message));
+async function exerciseKeyboard(page: Page) {
   await page.goto(new URL("fuse-riders/?mute", origin).href);
   await page.getByRole("button", { name: "Fuse games", exact: true }).click();
   await page.getByRole("link", { name: /Ball Bros/ }).click();
@@ -92,6 +87,8 @@ try {
     path: "artifacts/ball-bros-ricochet.png",
     fullPage: true,
   });
+}
+async function desktopSizes(page: Page) {
   const pad = await page.getByRole("button", { name: "RIGHT ↷" }).boundingBox();
   assert.ok(
     pad && pad.y + pad.height <= 1000,
@@ -142,6 +139,8 @@ try {
     if (viewport.height === 720)
       await page.screenshot({ path: "artifacts/ball-bros-short-desktop.png" });
   }
+}
+async function rematch(page: Page) {
   await page.getByRole("button", { name: "RESTART ROUND" }).click();
   await page.getByText("GET READY · 3", { exact: true }).waitFor();
   assert.ok(
@@ -172,7 +171,8 @@ try {
       (t) => t === "48 / 48",
     ),
   );
-
+}
+async function playPhone(errors: string[]) {
   const phone = await browser.newPage({
     viewport: { width: 390, height: 844 },
     hasTouch: true,
@@ -191,6 +191,13 @@ try {
     .getByText("TAP LAUNCH", { exact: true })
     .waitFor({ state: "hidden" });
   assert.equal(await phone.locator(".pad").count(), 5);
+  await phoneSizes(phone);
+  await phone.screenshot({
+    path: "artifacts/ball-bros-phone.png",
+    fullPage: true,
+  });
+}
+async function phoneSizes(phone: Page) {
   for (const viewport of [
     { width: 360, height: 800 },
     { width: 800, height: 360 },
@@ -241,10 +248,18 @@ try {
       );
     }
   }
-  await phone.screenshot({
-    path: "artifacts/ball-bros-phone.png",
-    fullPage: true,
+}
+try {
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 1000 },
   });
+  const errors: string[] = [];
+  const finishCoverage = await startGameCoverage(page, { gameId: "ball-bros" });
+  page.on("pageerror", (e) => errors.push(e.message));
+  await exerciseKeyboard(page);
+  await desktopSizes(page);
+  await rematch(page);
+  await playPhone(errors);
   assert.deepEqual(errors, []);
   console.log(
     "PASS: menu, Ricochet map, solo controls, Space launch, damage, restart, Frenzy, full round, rematch and phone layout; muted screenshots saved.",
