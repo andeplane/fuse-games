@@ -23,7 +23,12 @@ test("selection reveals terrain-aware Siege firing cells and clears stale range"
   const { document } = parseHTML("<html><body><svg></svg></body></html>");
   const svg = document.querySelector("svg") as unknown as SVGSVGElement;
   const before = encodeState(world);
-  renderBoard(svg, world, 3, false, false, 1000);
+  renderBoard(svg, world, {
+    selected: 3,
+    debug: false,
+    reducedMotion: false,
+    now: 1000,
+  });
   assert.ok(svg.querySelector('[data-range-cell="6"]'));
   assert.equal(svg.querySelector('[data-range-cell="4"]'), null);
   assert.equal(svg.querySelector('[data-range-cell="5"]'), null);
@@ -34,14 +39,29 @@ test("selection reveals terrain-aware Siege firing cells and clears stale range"
   );
   assert.equal(encodeState(world), before);
   world.map.cells[4] = { terrain: "blocked" };
-  renderBoard(svg, world, 3, false, true, 1100);
+  renderBoard(svg, world, {
+    selected: 3,
+    debug: false,
+    reducedMotion: true,
+    now: 1100,
+  });
   assert.ok(
     svg.querySelector('[data-range-cell="5"]'),
     "terrain detour moves cell into Siege reach",
   );
   assert.equal(svg.querySelector('[data-range-cell="4"]'), null);
-  renderBoard(svg, world, null, false, false, 1200);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 1200,
+  });
   assert.equal(svg.querySelectorAll(".firing-range-cell").length, 0);
-  renderBoard(svg, world, 7, false, false, 1200);
+  renderBoard(svg, world, {
+    selected: 7,
+    debug: false,
+    reducedMotion: false,
+    now: 1200,
+  });
   assert.equal(svg.querySelectorAll(".firing-range-cell").length, 0);
 });

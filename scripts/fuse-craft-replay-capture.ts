@@ -44,7 +44,13 @@ try {
       svg.id = "nd-board";
       svg.style.cssText = "width:1280px;height:740px;display:block";
       document.body.append(title, svg);
-      renderer.renderBoard(svg, world, null, false, true, 0, art.spriteUrls);
+      renderer.renderBoard(svg, world, {
+        selected: null,
+        debug: false,
+        reducedMotion: true,
+        now: 0,
+        sprites: art.spriteUrls,
+      });
       svg.setAttribute("viewBox", "220 175 1060 610");
       // Match the production camera's backdrop sizing after changing viewBox.
       const backdrop = svg.querySelector(".terrain-backdrop")!;

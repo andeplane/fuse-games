@@ -51,7 +51,12 @@ function fixture(upgrade = false) {
 
 test("construction rises with real progress, shares depth ordering and never changes authority", () => {
   let { world, svg } = fixture();
-  renderBoard(svg, world, 3, false, false, 1000);
+  renderBoard(svg, world, {
+    selected: 3,
+    debug: false,
+    reducedMotion: false,
+    now: 1000,
+  });
   assert.equal(
     svg.querySelector(".site-assembly")!.getAttribute("display"),
     "none",
@@ -60,7 +65,12 @@ test("construction rises with real progress, shares depth ordering and never cha
   assert.equal(Number(zero.getAttribute("height")), 0);
   while (world.players[0]!.queue[0]!.progress < 60) world = step(world);
   const before = encodeState(world);
-  const frame = renderBoard(svg, world, 3, false, false, 1000);
+  const frame = renderBoard(svg, world, {
+    selected: 3,
+    debug: false,
+    reducedMotion: false,
+    now: 1000,
+  });
   const body = svg.querySelector(".construction-body")!;
   assert.equal(body.parentElement!.getAttribute("class"), "structure-layer");
   assert.equal(body.getAttribute("pointer-events"), "none");
@@ -88,7 +98,12 @@ test("construction rises with real progress, shares depth ordering and never cha
   assert.equal(body.querySelectorAll(".site-spark").length, 6);
   assert.equal(body.querySelectorAll(".site-tool").length, 3);
   assert.equal(/NaN|Infinity/.test(body.outerHTML), false);
-  const still = renderBoard(svg, world, 3, false, true, 1200);
+  const still = renderBoard(svg, world, {
+    selected: 3,
+    debug: false,
+    reducedMotion: true,
+    now: 1200,
+  });
   assert.equal(
     svg.querySelector(".site-assembly")!.getAttribute("display"),
     "none",
@@ -103,7 +118,12 @@ test("upgrade keeps its original structure and clears fabrication on cancel, com
   let { world, svg } = fixture(true);
   const initial = world;
   while (world.players[0]!.queue[0]!.progress < 20) world = step(world);
-  renderBoard(svg, world, 2, false, false, 1000);
+  renderBoard(svg, world, {
+    selected: 2,
+    debug: false,
+    reducedMotion: false,
+    now: 1000,
+  });
   assert.ok(svg.querySelector('.structure[data-cell="2"]'));
   assert.ok(svg.querySelector('.construction-body[data-cell="2"]'));
   const cancelled = step(world, [
@@ -113,14 +133,29 @@ test("upgrade keeps its original structure and clears fabrication on cancel, com
       action: { type: "cancelConstruction", cell: 2 },
     },
   ]);
-  renderBoard(svg, cancelled, 2, false, false, 1050);
+  renderBoard(svg, cancelled, {
+    selected: 2,
+    debug: false,
+    reducedMotion: false,
+    now: 1050,
+  });
   assert.equal(svg.querySelector(".construction-body"), null);
   assert.ok(svg.querySelector('.structure-neuron[data-cell="2"]'));
   while (world.players[0]!.queue.length) world = step(world);
-  renderBoard(svg, world, 2, false, false, 2000);
+  renderBoard(svg, world, {
+    selected: 2,
+    debug: false,
+    reducedMotion: false,
+    now: 2000,
+  });
   assert.equal(svg.querySelector(".construction-body"), null);
   assert.ok(svg.querySelector('.structure-tower[data-cell="2"]'));
-  renderBoard(svg, initial, 2, false, false, 1000);
+  renderBoard(svg, initial, {
+    selected: 2,
+    debug: false,
+    reducedMotion: false,
+    now: 1000,
+  });
   assert.equal(svg.querySelectorAll(".construction-body").length, 1);
   assert.equal(
     Number(

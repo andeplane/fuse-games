@@ -122,30 +122,7 @@ function tuft(random: Random, width: number, count: number): Branch[] {
   }));
 }
 
-export function neuronForm(
-  seed: number,
-  neighbours: readonly Neighbour[] = [],
-): NeuronForm {
-  const random = seededRandom(seed);
-  const kind = NEURON_KINDS[Math.floor(random() * NEURON_KINDS.length)]!;
-  const tone = Math.floor(random() * 3);
-  const axis = random() * Math.PI * 2;
-  const radius =
-    kind === "granule"
-      ? between(random, 6.5, 8)
-      : kind === "bipolar"
-        ? between(random, 8, 10)
-        : between(random, 9, 12.5);
-  const stretch = kind === "pyramidal" ? 0.5 : kind === "bipolar" ? 0.38 : 0;
-  const lobes = Array.from({ length: 2 }, (_, i) => ({
-    amplitude: between(
-      random,
-      0.04,
-      i ? 0.08 : kind === "stellate" ? 0.18 : 0.1,
-    ),
-    frequency: 3 + Math.floor(random() * 4),
-    phase: random() * Math.PI * 2,
-  }));
+function connectedDendrites(seed: number, neighbours: readonly Neighbour[]) {
   const dendrites: Dendrite[] = [];
   // Neighbour dendrites come first and depend only on that neighbour, so a
   // new connection adds a dendrite without reshaping the existing tree.
@@ -165,6 +142,10 @@ export function neuronForm(
       side: 0,
     });
   }
+
+  return dendrites;
+}
+function freeDendrites(random: Random, kind: NeuronForm["kind"], axis: number) {
   // Each cell type has its own free-dendrite plan: [angle, length, width, extras].
   const plan: {
     angle: number;
@@ -234,6 +215,36 @@ export function neuronForm(
       );
     }
   }
+
+  return plan;
+}
+export function neuronForm(
+  seed: number,
+  neighbours: readonly Neighbour[] = [],
+): NeuronForm {
+  const random = seededRandom(seed);
+  const kind = NEURON_KINDS[Math.floor(random() * NEURON_KINDS.length)]!;
+  const tone = Math.floor(random() * 3);
+  const axis = random() * Math.PI * 2;
+  const radius =
+    kind === "granule"
+      ? between(random, 6.5, 8)
+      : kind === "bipolar"
+        ? between(random, 8, 10)
+        : between(random, 9, 12.5);
+  const stretch = kind === "pyramidal" ? 0.5 : kind === "bipolar" ? 0.38 : 0;
+  const lobes = Array.from({ length: 2 }, (_, i) => ({
+    amplitude: between(
+      random,
+      0.04,
+      i ? 0.08 : kind === "stellate" ? 0.18 : 0.1,
+    ),
+    frequency: 3 + Math.floor(random() * 4),
+    phase: random() * Math.PI * 2,
+  }));
+
+  const dendrites = connectedDendrites(seed, neighbours);
+  const plan = freeDendrites(random, kind, axis);
   plan.forEach((p, i) => {
     const bend = between(random, -0.3, 0.3);
     // Keep drawing the same random stream so free dendrites stay stable when

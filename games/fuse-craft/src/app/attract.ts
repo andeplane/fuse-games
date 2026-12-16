@@ -23,7 +23,12 @@ export function createAttract(host: HTMLElement) {
     advance,
     tick: () => world.tick,
     render(now: number) {
-      renderBoard(svg, world, null, false, true, now);
+      renderBoard(svg, world, {
+        selected: null,
+        debug: false,
+        reducedMotion: true,
+        now,
+      });
     },
     dispose() {
       svg.remove();

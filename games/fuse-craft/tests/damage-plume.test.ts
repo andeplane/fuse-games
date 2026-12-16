@@ -20,11 +20,21 @@ test("damaged buildings show stable raised plumes, respect reduced motion and cl
   );
   const { document } = parseHTML("<html><body><svg></svg></body></html>");
   const svg = document.querySelector("svg") as unknown as SVGSVGElement;
-  renderBoard(svg, world, 0, false, false, 1000);
+  renderBoard(svg, world, {
+    selected: 0,
+    debug: false,
+    reducedMotion: false,
+    now: 1000,
+  });
   assert.equal(svg.querySelector(".damage-plume"), null);
   world.structures[0]!.hp = 60;
   const before = encodeState(world);
-  const frame = renderBoard(svg, world, 0, false, false, 1000);
+  const frame = renderBoard(svg, world, {
+    selected: 0,
+    debug: false,
+    reducedMotion: false,
+    now: 1000,
+  });
   const plume = svg.querySelector(".damage-plume")!;
   assert.equal(plume.getAttribute("pointer-events"), "none");
   assert.ok(plume.closest(".structure-brain"));
@@ -36,12 +46,22 @@ test("damaged buildings show stable raised plumes, respect reduced motion and cl
   frame.animate(1300);
   assert.equal(plume.outerHTML, phase);
   assert.equal(encodeState(world), before);
-  const still = renderBoard(svg, world, 0, false, true, 1300);
+  const still = renderBoard(svg, world, {
+    selected: 0,
+    debug: false,
+    reducedMotion: true,
+    now: 1300,
+  });
   const reduced = svg.querySelector(".damage-plume")!.outerHTML;
   still.animate(9000);
   assert.equal(svg.querySelector(".damage-plume")!.outerHTML, reduced);
   assert.equal(/NaN|Infinity/.test(reduced), false);
   world.structures[0]!.hp = 240;
-  renderBoard(svg, world, 0, false, false, 9000);
+  renderBoard(svg, world, {
+    selected: 0,
+    debug: false,
+    reducedMotion: false,
+    now: 9000,
+  });
   assert.equal(svg.querySelector(".damage-plume"), null);
 });

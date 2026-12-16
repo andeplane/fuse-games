@@ -104,17 +104,15 @@ export function createBattlefield(
       state: BoardPresentation,
     ): void {
       setLightCanvas(root.querySelector<HTMLCanvasElement>("#nd-light"));
-      animation = renderBoard(
-        svg,
-        world,
-        state.selectedCell,
-        deps.debug,
-        state.reducedMotion,
-        deps.animationClock(),
-        deps.sprites,
-        deps.buildingSprites,
+      animation = renderBoard(svg, world, {
+        selected: state.selectedCell,
+        debug: deps.debug,
+        reducedMotion: state.reducedMotion,
+        now: deps.animationClock(),
+        sprites: deps.sprites,
+        buildingSprites: deps.buildingSprites,
         light,
-      );
+      });
       root.classList.toggle("is-placing", state.placement !== null);
       renderPlacementPreview(
         svg,

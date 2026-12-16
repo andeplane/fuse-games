@@ -1,3 +1,4 @@
+import { cameraGestures } from "./camera-gestures.js";
 import { hexCenter } from "./board.js";
 import {
   playtestInputBlocked,
@@ -245,6 +246,178 @@ export interface CameraDependencies {
   overlays?(viewport: HTMLElement): Pick<Insets, "top" | "bottom">;
 }
 
+interface CameraControl {
+  viewport: HTMLElement;
+  svg: SVGSVGElement;
+  dependencies: CameraDependencies;
+  model: ReturnType<typeof createCameraModel>;
+  blocked(): boolean;
+  disposed(): boolean;
+  refresh(): void;
+}
+function scrollFrames(
+  { dependencies, model, blocked, refresh, disposed }: CameraControl,
+  readDirection: () => Point | null,
+) {
+  let frame: number | null = null;
+  let lastFrame: number | null = null;
+  function tick(now: number) {
+    frame = null;
+    if (blocked()) {
+      lastFrame = null;
+      return;
+    }
+    const direction = readDirection();
+    if (!direction || disposed()) {
+      lastFrame = null;
+      return;
+    }
+    // Frame time, capped so a stalled tab does not jump across the map.
+    const seconds =
+      lastFrame === null ? 1 / 60 : Math.min(0.05, (now - lastFrame) / 1000);
+    lastFrame = now;
+    model.scroll(
+      direction.x * SCROLL_SPEED * seconds,
+      direction.y * SCROLL_SPEED * seconds,
+    );
+    refresh();
+    frame = dependencies.requestFrame(tick);
+  }
+  function wake() {
+    if (frame === null && !disposed()) frame = dependencies.requestFrame(tick);
+  }
+  return {
+    wake,
+    stop() {
+      if (frame !== null) dependencies.cancelFrame(frame);
+      frame = null;
+    },
+  };
+}
+
+function scrolling(control: CameraControl) {
+  const { viewport, dependencies, blocked } = control;
+  const held = new Set<PanDirection>();
+  let edgeScroll = false;
+  // The mouse in window pixels, for edge scrolling; null when it is away
+  // or a button is down.
+  let pointer: Point | null = null;
+  const { wake, stop: stopFrames } = scrollFrames(control, () => {
+    const rect = viewport.getBoundingClientRect();
+    return scrollDirection(
+      held,
+      edgeAxes(
+        edgeScroll ? pointer : null,
+        {
+          left: rect.left,
+          top: rect.top,
+          width: rect.width,
+          height: rect.height,
+        },
+        dependencies.screen?.size() ?? null,
+      ),
+    );
+  });
+  // With a screen surface the mouse is followed over the whole window;
+  // otherwise only while it is over the board.
+  function hover(event: PointerEvent) {
+    if (dependencies.screen) return;
+    pointerAt(
+      event.pointerType !== "mouse" || event.buttons
+        ? null
+        : { x: event.clientX, y: event.clientY },
+    );
+  }
+  function pointerAt(next: Point | null) {
+    if (blocked()) {
+      pointer = null;
+      return;
+    }
+    pointer = next;
+    if (pointer && edgeScroll) wake();
+  }
+  function leave() {
+    if (!dependencies.screen) pointer = null;
+  }
+
+  return {
+    hover,
+    leave,
+    pointerAt,
+    hold(direction: PanDirection, on: boolean) {
+      if (on && blocked()) return;
+      if (on) held.add(direction);
+      else held.delete(direction);
+      if (held.size) wake();
+    },
+    setEdgeScroll(enabled: boolean) {
+      edgeScroll = enabled;
+      if (!enabled) pointer = null;
+    },
+
+    clear() {
+      held.clear();
+      pointer = null;
+    },
+    stop() {
+      stopFrames();
+      held.clear();
+    },
+  };
+}
+function attachControls(control: CameraControl) {
+  const { viewport, dependencies, blocked } = control;
+  const scroll = scrolling(control);
+  const { hover, leave, pointerAt } = scroll;
+  const gestures = cameraGestures(control);
+  const { down, up, wheel, click, contextMenu } = gestures;
+  const stopPlaytestInput = viewport.ownerDocument
+    ? registerPlaytestInput(viewport.ownerDocument, {
+        cancel: () => {
+          scroll.clear();
+          gestures.cancel();
+        },
+      })
+    : () => {};
+  const stopPointer = dependencies.screen?.watch(pointerAt);
+  function move(event: PointerEvent) {
+    if (blocked()) return;
+    hover(event);
+
+    gestures.move(event);
+  }
+  viewport.addEventListener("pointerdown", down);
+  viewport.addEventListener("pointermove", move);
+  viewport.addEventListener("pointerleave", leave);
+  viewport.addEventListener("pointerup", up);
+  viewport.addEventListener("pointercancel", up);
+  viewport.addEventListener("click", click, true);
+  viewport.addEventListener("auxclick", click, true);
+  viewport.addEventListener("contextmenu", contextMenu);
+  viewport.addEventListener("wheel", wheel, { passive: false });
+
+  return {
+    hold: scroll.hold,
+    setEdgeScroll: scroll.setEdgeScroll,
+    stopPlaytestInput,
+    detach() {
+      stopPointer?.();
+      viewport.removeEventListener("pointerdown", down);
+      viewport.removeEventListener("pointermove", move);
+      viewport.removeEventListener("pointerleave", leave);
+
+      scroll.stop();
+      viewport.removeEventListener("pointerup", up);
+      viewport.removeEventListener("pointercancel", up);
+      viewport.removeEventListener("click", click, true);
+      viewport.removeEventListener("auxclick", click, true);
+      viewport.removeEventListener("contextmenu", contextMenu);
+      viewport.removeEventListener("wheel", wheel);
+
+      gestures.dispose();
+    },
+  };
+}
 export function createCameraFactory(
   dependencies: CameraDependencies,
 ): CameraFactory {
@@ -272,91 +445,6 @@ export function createCameraFactory(
       insets(),
     );
     let disposed = false;
-    let gesture: {
-      id: number;
-      startX: number;
-      startY: number;
-      x: number;
-      y: number;
-      dragged: boolean;
-      panOnly: boolean;
-    } | null = null;
-    let suppressClick = false;
-    const held = new Set<PanDirection>();
-    let edgeScroll = false;
-    // The mouse in window pixels, for edge scrolling; null when it is away
-    // or a button is down.
-    let pointer: Point | null = null;
-    let frame: number | null = null;
-    let lastFrame: number | null = null;
-    function tick(now: number) {
-      frame = null;
-      if (blocked()) {
-        lastFrame = null;
-        return;
-      }
-      const rect = viewport.getBoundingClientRect();
-      const direction = scrollDirection(
-        held,
-        edgeAxes(
-          edgeScroll ? pointer : null,
-          {
-            left: rect.left,
-            top: rect.top,
-            width: rect.width,
-            height: rect.height,
-          },
-          dependencies.screen?.size() ?? null,
-        ),
-      );
-      if (!direction || disposed) {
-        lastFrame = null;
-        return;
-      }
-      // Frame time, capped so a stalled tab does not jump across the map.
-      const seconds =
-        lastFrame === null ? 1 / 60 : Math.min(0.05, (now - lastFrame) / 1000);
-      lastFrame = now;
-      model.scroll(
-        direction.x * SCROLL_SPEED * seconds,
-        direction.y * SCROLL_SPEED * seconds,
-      );
-      refresh();
-      frame = dependencies.requestFrame(tick);
-    }
-    function wake() {
-      if (frame === null && !disposed) frame = dependencies.requestFrame(tick);
-    }
-    const touches = new Map<number, { x: number; y: number }>();
-    let pinch: { x: number; y: number; distance: number } | null = null;
-    const stopPlaytestInput = viewport.ownerDocument
-      ? registerPlaytestInput(viewport.ownerDocument, {
-          cancel: () => {
-            held.clear();
-            pointer = null;
-            for (const id of touches.keys())
-              if (viewport.hasPointerCapture(id))
-                viewport.releasePointerCapture(id);
-            if (gesture && viewport.hasPointerCapture(gesture.id))
-              viewport.releasePointerCapture(gesture.id);
-            touches.clear();
-            pinch = null;
-            gesture = null;
-            suppressClick = true;
-            viewport.classList.remove("is-panning");
-          },
-        })
-      : () => {};
-    function touchPair() {
-      const [a, b] = [...touches.values()];
-      return a && b
-        ? {
-            x: (a.x + b.x) / 2,
-            y: (a.y + b.y) / 2,
-            distance: Math.max(1, Math.hypot(a.x - b.x, a.y - b.y)),
-          }
-        : null;
-    }
     function refresh() {
       if (disposed) return;
       model.resize(measure());
@@ -371,171 +459,16 @@ export function createCameraFactory(
         ground.setAttribute("height", String(v.height + 2));
       }
     }
-    function down(event: PointerEvent) {
-      if (blocked()) return;
-      if (event.button !== 0 && event.button !== 2) return;
-      const panOnly = event.button === 2 || event.ctrlKey;
-      if (event.pointerType === "touch") {
-        touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
-        if (touches.size > 1) {
-          pinch = touchPair();
-          suppressClick = true;
-          viewport.setPointerCapture(event.pointerId);
-          if (gesture) viewport.setPointerCapture(gesture.id);
-          gesture = null;
-          return;
-        }
-      } else if (!event.isPrimary) return;
-      suppressClick = panOnly;
-      gesture = {
-        id: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        x: event.clientX,
-        y: event.clientY,
-        dragged: false,
-        panOnly,
-      };
-      if (panOnly) {
-        event.preventDefault();
-        viewport.setPointerCapture(event.pointerId);
-      }
-      svg.focus({ preventScroll: true });
-    }
-    // With a screen surface the mouse is followed over the whole window;
-    // otherwise only while it is over the board.
-    function hover(event: PointerEvent) {
-      if (dependencies.screen) return;
-      pointerAt(
-        event.pointerType !== "mouse" || event.buttons
-          ? null
-          : { x: event.clientX, y: event.clientY },
-      );
-    }
-    function pointerAt(next: Point | null) {
-      if (blocked()) {
-        pointer = null;
-        return;
-      }
-      pointer = next;
-      if (pointer && edgeScroll) wake();
-    }
-    function leave() {
-      if (!dependencies.screen) pointer = null;
-    }
-    const stopPointer = dependencies.screen?.watch(pointerAt);
-    function move(event: PointerEvent) {
-      if (blocked()) return;
-      hover(event);
-      // A mouse can leave the viewport before crossing the drag threshold.
-      // Its release then happens outside our listeners, so hover must cancel it.
-      if (event.pointerType !== "touch" && event.buttons === 0 && gesture) {
-        up(event);
-        return;
-      }
-      if (touches.has(event.pointerId)) {
-        touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
-        const next = touchPair();
-        if (pinch && next) {
-          const rect = viewport.getBoundingClientRect();
-          model.zoom(next.distance / pinch.distance, {
-            x: pinch.x - rect.left,
-            y: pinch.y - rect.top,
-          });
-          model.pan(next.x - pinch.x, next.y - pinch.y);
-          pinch = next;
-          event.preventDefault();
-          refresh();
-          return;
-        }
-      }
-      if (!gesture || gesture.id !== event.pointerId) return;
-      if (
-        !gesture.dragged &&
-        Math.hypot(
-          event.clientX - gesture.startX,
-          event.clientY - gesture.startY,
-        ) < 6
-      )
-        return;
-      if (!gesture.dragged) {
-        gesture.dragged = true;
-        viewport.setPointerCapture(event.pointerId);
-        viewport.classList.add("is-panning");
-      }
-      model.pan(event.clientX - gesture.x, event.clientY - gesture.y);
-      gesture.x = event.clientX;
-      gesture.y = event.clientY;
-      event.preventDefault();
-      refresh();
-    }
-    function up(event: PointerEvent) {
-      if (touches.delete(event.pointerId) && pinch) {
-        pinch = touchPair();
-        if (viewport.hasPointerCapture(event.pointerId))
-          viewport.releasePointerCapture(event.pointerId);
-        const remaining = [...touches.entries()][0];
-        if (!pinch && remaining) {
-          const [id, point] = remaining;
-          gesture = {
-            id,
-            startX: point.x,
-            startY: point.y,
-            x: point.x,
-            y: point.y,
-            dragged: true,
-            panOnly: false,
-          };
-        }
-        suppressClick = true;
-        return;
-      }
-      if (!gesture || gesture.id !== event.pointerId) return;
-      suppressClick = gesture.dragged || gesture.panOnly;
-      gesture = null;
-      viewport.classList.remove("is-panning");
-      if (viewport.hasPointerCapture(event.pointerId))
-        viewport.releasePointerCapture(event.pointerId);
-    }
-    function click(event: MouseEvent) {
-      if (blocked()) {
-        event.preventDefault();
-        event.stopPropagation();
-        return;
-      }
-      if (!suppressClick && event.button !== 2 && !event.ctrlKey) return;
-      suppressClick = false;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }
-    function contextMenu(event: MouseEvent) {
-      event.preventDefault();
-    }
-    function wheel(event: WheelEvent) {
-      if (blocked()) return;
-      event.preventDefault();
-      const rect = viewport.getBoundingClientRect();
-      const unit =
-        event.deltaMode === 1
-          ? 16
-          : event.deltaMode === 2
-            ? viewport.clientHeight
-            : 1;
-      model.zoom(
-        Math.exp(-Math.max(-400, Math.min(400, event.deltaY * unit)) * 0.0015),
-        { x: event.clientX - rect.left, y: event.clientY - rect.top },
-      );
-      refresh();
-    }
-    viewport.addEventListener("pointerdown", down);
-    viewport.addEventListener("pointermove", move);
-    viewport.addEventListener("pointerleave", leave);
-    viewport.addEventListener("pointerup", up);
-    viewport.addEventListener("pointercancel", up);
-    viewport.addEventListener("click", click, true);
-    viewport.addEventListener("auxclick", click, true);
-    viewport.addEventListener("contextmenu", contextMenu);
-    viewport.addEventListener("wheel", wheel, { passive: false });
+
+    const controls = attachControls({
+      viewport,
+      svg,
+      dependencies,
+      model,
+      blocked,
+      refresh,
+      disposed: () => disposed,
+    });
     const stopResize = dependencies.observeResize(viewport, () => {
       model.setInsets(insets());
       refresh();
@@ -551,42 +484,15 @@ export function createCameraFactory(
         model.ensureVisible(hexCenter(width, cell));
         refresh();
       },
-      hold(direction, on) {
-        if (on && blocked()) return;
-        if (on) held.add(direction);
-        else held.delete(direction);
-        if (held.size) wake();
-      },
-      setEdgeScroll(enabled) {
-        edgeScroll = enabled;
-        if (!enabled) pointer = null;
-      },
+
+      hold: controls.hold,
+      setEdgeScroll: controls.setEdgeScroll,
       dispose() {
-        stopPlaytestInput();
+        controls.stopPlaytestInput();
         disposed = true;
         stopResize();
-        stopPointer?.();
-        viewport.removeEventListener("pointerdown", down);
-        viewport.removeEventListener("pointermove", move);
-        viewport.removeEventListener("pointerleave", leave);
-        if (frame !== null) dependencies.cancelFrame(frame);
-        frame = null;
-        held.clear();
-        viewport.removeEventListener("pointerup", up);
-        viewport.removeEventListener("pointercancel", up);
-        viewport.removeEventListener("click", click, true);
-        viewport.removeEventListener("auxclick", click, true);
-        viewport.removeEventListener("contextmenu", contextMenu);
-        viewport.removeEventListener("wheel", wheel);
-        if (gesture && viewport.hasPointerCapture(gesture.id))
-          viewport.releasePointerCapture(gesture.id);
-        for (const id of touches.keys()) {
-          if (viewport.hasPointerCapture(id))
-            viewport.releasePointerCapture(id);
-        }
-        touches.clear();
-        pinch = null;
-        gesture = null;
+
+        controls.detach();
       },
     };
   };

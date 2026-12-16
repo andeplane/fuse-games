@@ -61,16 +61,12 @@ export interface ResultContext {
   room: { host: boolean } | null;
 }
 
-/** The result of a finished world. `players` are `reportPlayers` of the same world. */
-export function matchResult(
+function outcome(
   world: Readonly<World>,
-  players: readonly ReportPlayer[],
-  context: ResultContext,
-): MatchResult {
-  const { self } = context;
+  self: ResultContext["self"],
+  team: (id: string) => string,
+) {
   const playing = self !== null;
-  const team = (id: string) =>
-    TEAM_NAMES[world.players.find((p) => p.id === id)?.slot ?? 0] ?? "Player";
   const winnerId = world.winnerId;
   const title =
     winnerId === null
@@ -92,6 +88,11 @@ export function matchResult(
           : winnerId === self
             ? "The last rival brain has been destroyed."
             : "Your brain has been destroyed.";
+
+  return { title, how };
+}
+function standings(world: Readonly<World>) {
+  const { winnerId } = world;
   // The winner first, then whoever still stands, then the fallen by how long they lasted.
   const survival = (id: string, alive: boolean) =>
     id === winnerId
@@ -101,10 +102,25 @@ export function matchResult(
         : (world.events.find(
             (e) => e.type === "eliminated" && e.playerId === id,
           )?.tick ?? world.tick);
-  const ranked = world.players.map((p) => ({
+  return world.players.map((p) => ({
     player: p,
     lasted: survival(p.id, p.alive),
   }));
+}
+/** The result of a finished world. `players` are `reportPlayers` of the same world. */
+export function matchResult(
+  world: Readonly<World>,
+  players: readonly ReportPlayer[],
+  context: ResultContext,
+): MatchResult {
+  const { self } = context;
+  const playing = self !== null;
+  const team = (id: string) =>
+    TEAM_NAMES[world.players.find((p) => p.id === id)?.slot ?? 0] ?? "Player";
+  const winnerId = world.winnerId;
+
+  const { title, how } = outcome(world, self, team);
+  const ranked = standings(world);
   const rows = ranked
     .map(({ player, lasted }): ResultRow => {
       const shown = players.find((p) => p.id === player.id);

@@ -803,6 +803,42 @@ test("checkpoint rejects paid-site progress and live transit corruption", () => 
   assert.throws(() => decodeState(encodeState(missingEndpoint)), /transit/);
 });
 
+function promoteFirstNodes(worlds: World[], cells: number[]) {
+  for (const world of worlds)
+    for (const s of world.structures)
+      if (cells.includes(s.cell)) s.kind = "tower";
+}
+function replayCommands(w: World, tick: number, cells: number[]) {
+  return w.players.flatMap((p, i) => {
+    if (tick === 1)
+      return [
+        command(
+          0,
+          { type: "queueConstruction", cell: cells[i]!, kind: "neuron" },
+          p.id,
+        ),
+      ];
+    if (tick === 125)
+      return [
+        command(1, { type: "setPriority", cell: cells[i]!, weight: 3 }, p.id),
+      ];
+    if (tick === 401)
+      return [
+        command(2, { type: "startResearch", research: "excitation" }, p.id),
+      ];
+    return [];
+  });
+}
+function checkCounters(w: World) {
+  for (const p of w.players) {
+    assert.equal(
+      w.particles.filter((q) => q.ownerId === p.id).length,
+      p.alive ? RULES.particleCount : 0,
+    );
+    assert.ok(Number.isSafeInteger(p.statistics.biomassEarned));
+    assert.ok(Number.isSafeInteger(p.statistics.insightEarned));
+  }
+}
 test("four-player construction, research, income and finite attacks replay through every checkpoint", () => {
   const m = map();
   m.spawns = [
@@ -820,29 +856,8 @@ test("four-player construction, research, income and finite attacks replay throu
   let replay = decodeState(encodeState(w));
   for (let tick = 1; tick <= 820; tick++) {
     // Neurons carry no weapon: arm each player's first node before charging it.
-    if (tick === 125)
-      for (const world of [w, replay])
-        for (const s of world.structures)
-          if (cells.includes(s.cell)) s.kind = "tower";
-    const commands = w.players.flatMap((p, i) => {
-      if (tick === 1)
-        return [
-          command(
-            0,
-            { type: "queueConstruction", cell: cells[i]!, kind: "neuron" },
-            p.id,
-          ),
-        ];
-      if (tick === 125)
-        return [
-          command(1, { type: "setPriority", cell: cells[i]!, weight: 3 }, p.id),
-        ];
-      if (tick === 401)
-        return [
-          command(2, { type: "startResearch", research: "excitation" }, p.id),
-        ];
-      return [];
-    });
+    if (tick === 125) promoteFirstNodes([w, replay], cells);
+    const commands = replayCommands(w, tick, cells);
     w = step(w, commands);
     for (const damage of w.outcomes.filter((o) => o.type === "damage")) {
       assert.ok(
@@ -854,14 +869,8 @@ test("four-player construction, research, income and finite attacks replay throu
     replay = step(replay, [...commands].reverse());
     assert.equal(hashState(w), hashState(replay), `replay at tick ${tick}`);
     replay = decodeState(encodeState(replay));
-    for (const p of w.players) {
-      assert.equal(
-        w.particles.filter((q) => q.ownerId === p.id).length,
-        p.alive ? RULES.particleCount : 0,
-      );
-      assert.ok(Number.isSafeInteger(p.statistics.biomassEarned));
-      assert.ok(Number.isSafeInteger(p.statistics.insightEarned));
-    }
+
+    checkCounters(w);
   }
   // Towers reach the rival brains, so some players fall; survivors research.
   for (const p of w.players) {

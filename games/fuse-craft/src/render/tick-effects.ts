@@ -266,94 +266,163 @@ function addCombatLight(
   }
 }
 
-function addCombatEffects(
+function combatIndex(
   cache: TickEffectState,
   frame: TickEffects,
   slots: ReadonlyMap<string, number>,
-): void {
-  const { document, world, currentKinds, now, light } = frame;
-  const {
-    tick,
-    outcomes,
-    map: { width },
-  } = world;
+) {
+  const { world, currentKinds } = frame;
+  const { tick, outcomes } = world;
   const priorKinds = tick === cache.tick + 1 ? cache.weaponKinds : undefined;
   const weaponAt = (owner: string, cell: number | undefined) => {
     const key = weaponKey(owner, cell);
     return weaponStyle(currentKinds.get(key) ?? priorKinds?.get(key));
   };
   const { primary, incoming } = indexCombatHits(outcomes, weaponAt);
+
+  return { priorKinds, weaponAt, primary, incoming, slots };
+}
+
+function impactDelay(type: CombatKind, splash: boolean, delay: number) {
+  return splash
+    ? weaponFlightMs.spore
+    : type === "destroyed" || type === "shielded"
+      ? delay
+      : undefined;
+}
+interface CombatHit {
+  outcome: Outcome;
+  cell: number;
+  type: CombatKind;
+}
+function impactGeometry(
+  frame: TickEffects,
+  index: ReturnType<typeof combatIndex>,
+  hit: CombatHit,
+) {
+  const { slots, weaponAt, priorKinds, primary, incoming } = index;
+  const { outcome, cell, type } = hit;
+  const { playerId, fromCell } = outcome;
+  const { world } = frame;
+  const {
+    map: { width },
+  } = world;
+  const slot = slots.get(playerId) ?? 0;
+  const at = hexCenter(width, cell);
+  const weapon = weaponAt(playerId, fromCell);
+  const splash =
+    type === "damage" &&
+    weapon === "spore" &&
+    primary.get(weaponKey(playerId, fromCell)) !== outcome;
+  const origin = type === "damage" && !splash ? fromCell : undefined;
+  const from = origin === undefined ? undefined : hexCenter(width, origin);
+  const incomingHit = incoming.get(cell);
+  const delay = incomingHit?.maxDelay ?? 0;
+  const lostKind =
+    type === "destroyed"
+      ? priorKinds?.get(weaponKey(playerId, cell))
+      : undefined;
+  return {
+    slot,
+    at,
+    weapon,
+    splash,
+    origin,
+    from,
+    incomingHit,
+    delay,
+    lostKind,
+  };
+}
+function addImpact(
+  cache: TickEffectState,
+  frame: TickEffects,
+  index: ReturnType<typeof combatIndex>,
+  hit: CombatHit,
+) {
+  const { type, cell } = hit;
+  const {
+    document,
+    now,
+    light,
+    world: {
+      tick,
+      map: { width },
+    },
+  } = frame;
+  const {
+    slot,
+    at,
+    weapon,
+    splash,
+    origin,
+    from,
+    incomingHit,
+    delay,
+    lostKind,
+  } = impactGeometry(frame, index, hit);
+  const effect = combatEffect(
+    document,
+    type,
+    at,
+    type === "destroyed" ? "#ffb767" : colors[slot]!,
+    tick * 31 + cell,
+    from,
+    {
+      wreck:
+        lostKind && lostKind !== "neuron"
+          ? frame.wreck(lostKind, cell, slot, at)
+          : undefined,
+      weapon,
+      incoming: incomingHit && hexCenter(width, incomingHit.fromCell),
+
+      impactDelay: impactDelay(type, splash, delay),
+    },
+  );
+  effect.body?.setAttribute("data-depth", String(cell));
+  appendPulse(cache, { ...effect, born: now });
+
+  if (light) {
+    const hit = now + (type === "damage" ? weaponFlightMs[weapon] : delay);
+    addCombatLight(light, {
+      kind: type,
+      at,
+      from,
+      weapon,
+      lostKind,
+      slot,
+      now,
+      hit,
+      seed: tick * 977 + cell * 31,
+    });
+  }
+  if (lostKind === "neuron") {
+    const burst = organicBurst(document, at, slot, tick * 131 + cell, delay);
+    burst.animate(0);
+    appendPulse(cache, { ...burst, born: now });
+  }
+  if (from && origin !== undefined) {
+    const length = Math.max(1, Math.hypot(at.x - from.x, at.y - from.y));
+    cache.recoil.set(origin, {
+      born: now,
+      dx: ((from.x - at.x) / length) * 2.5,
+      dy: ((from.y - at.y) / length) * 2.5,
+    });
+  }
+}
+function addCombatEffects(
+  cache: TickEffectState,
+  frame: TickEffects,
+  slots: ReadonlyMap<string, number>,
+): void {
+  const index = combatIndex(cache, frame, slots);
+  const { outcomes } = frame.world;
   for (const outcome of outcomes) {
     if (cache.pulses.length >= MAX_EFFECT_PULSES) break;
-    const { type, playerId, cell, fromCell } = outcome;
+    const { type, cell } = outcome;
     if (!isCombatKind(type) || cell === undefined) continue;
 
-    const slot = slots.get(playerId) ?? 0;
-    const at = hexCenter(width, cell);
-    const weapon = weaponAt(playerId, fromCell);
-    const splash =
-      type === "damage" &&
-      weapon === "spore" &&
-      primary.get(weaponKey(playerId, fromCell)) !== outcome;
-    const origin = type === "damage" && !splash ? fromCell : undefined;
-    const from = origin === undefined ? undefined : hexCenter(width, origin);
-    const incomingHit = incoming.get(cell);
-    const delay = incomingHit?.maxDelay ?? 0;
-    const lostKind =
-      type === "destroyed"
-        ? priorKinds?.get(weaponKey(playerId, cell))
-        : undefined;
-    const effect = combatEffect(
-      document,
-      type,
-      at,
-      type === "destroyed" ? "#ffb767" : colors[slot]!,
-      tick * 31 + cell,
-      from,
-      {
-        wreck:
-          lostKind && lostKind !== "neuron"
-            ? frame.wreck(lostKind, cell, slot, at)
-            : undefined,
-        weapon,
-        incoming: incomingHit && hexCenter(width, incomingHit.fromCell),
-        impactDelay: splash
-          ? weaponFlightMs.spore
-          : type === "destroyed" || type === "shielded"
-            ? delay
-            : undefined,
-      },
-    );
-    effect.body?.setAttribute("data-depth", String(cell));
-    appendPulse(cache, { ...effect, born: now });
-
-    if (light) {
-      const hit = now + (type === "damage" ? weaponFlightMs[weapon] : delay);
-      addCombatLight(light, {
-        kind: type,
-        at,
-        from,
-        weapon,
-        lostKind,
-        slot,
-        now,
-        hit,
-        seed: tick * 977 + cell * 31,
-      });
-    }
-    if (lostKind === "neuron") {
-      const burst = organicBurst(document, at, slot, tick * 131 + cell, delay);
-      burst.animate(0);
-      appendPulse(cache, { ...burst, born: now });
-    }
-    if (from && origin !== undefined) {
-      const length = Math.max(1, Math.hypot(at.x - from.x, at.y - from.y));
-      cache.recoil.set(origin, {
-        born: now,
-        dx: ((from.x - at.x) / length) * 2.5,
-        dy: ((from.y - at.y) / length) * 2.5,
-      });
-    }
+    addImpact(cache, frame, index, { outcome, type, cell });
   }
 }
 

@@ -55,15 +55,13 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
         svg.style.cssText = "width:100vw;height:100vh;display:block";
         document.body.append(svg);
         const before = JSON.stringify(world);
-        const frame = renderer.renderBoard(
-          svg,
-          world,
-          cell,
-          false,
-          false,
-          1000,
-          art.spriteUrls,
-        );
+        const frame = renderer.renderBoard(svg, world, {
+          selected: cell,
+          debug: false,
+          reducedMotion: false,
+          now: 1000,
+          sprites: art.spriteUrls,
+        });
         const plume = svg.querySelector(
           `.structure[data-cell="${cell}"] .damage-plume`,
         )!;
@@ -78,27 +76,23 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
           `${x - width / 2} ${y - height / 2 - 20} ${width} ${height}`,
         );
         const box = plume.getBoundingClientRect();
-        const reduced = renderer.renderBoard(
-          svg,
-          world,
-          cell,
-          false,
-          true,
-          1700,
-          art.spriteUrls,
-        );
+        const reduced = renderer.renderBoard(svg, world, {
+          selected: cell,
+          debug: false,
+          reducedMotion: true,
+          now: 1700,
+          sprites: art.spriteUrls,
+        });
         const still = svg.querySelector(".damage-plume")!.outerHTML;
         reduced.animate(6000);
         const stable = still === svg.querySelector(".damage-plume")!.outerHTML;
-        renderer.renderBoard(
-          svg,
-          world,
-          cell,
-          false,
-          false,
-          1700,
-          art.spriteUrls,
-        );
+        renderer.renderBoard(svg, world, {
+          selected: cell,
+          debug: false,
+          reducedMotion: false,
+          now: 1700,
+          sprites: art.spriteUrls,
+        });
         await Promise.all(
           [...svg.querySelectorAll("image")].map(
             (n) =>

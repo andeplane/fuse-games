@@ -65,17 +65,15 @@ const buildingSprites = {
 };
 const at = hexCenter(W, W * 4 + 6);
 const draw = () => {
-  const animation = renderBoard(
-    svg,
-    world,
-    null,
-    false,
-    false,
-    performance.now(),
-    spriteUrls,
+  const animation = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: performance.now(),
+    sprites: spriteUrls,
     buildingSprites,
     light,
-  );
+  });
   svg.setAttribute("viewBox", `${at.x - 330} ${at.y - 200} 660 400`);
   return animation;
 };

@@ -15,6 +15,21 @@ export function spriteFallback(name: string): string {
   return `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${art}</svg>`)}`;
 }
 
+async function retrySprite(source: string, loader: SpriteImageLoader) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    // Bypass a cached failed HTTP response, retaining the bundled hash.
+    const url = /^https?:|^\//.test(source)
+      ? `${source}${source.includes("?") ? "&" : "?"}sprite-retry=${attempt}`
+      : source;
+    try {
+      await loader.load(url);
+      return url;
+    } catch {
+      // A permanent failure retains readable fallback art.
+    }
+  }
+  return null;
+}
 /**
  * SVG image errors do not bubble. Catch them on the app root, display a safe
  * fallback immediately, and share at most two fresh loads per failed source.
@@ -29,21 +44,7 @@ export function installSpriteRecovery(
   const recover = (source: string) => {
     let pending = recoveries.get(source);
     if (!pending) {
-      pending = (async () => {
-        for (let attempt = 1; attempt <= 2; attempt++) {
-          // Bypass a cached failed HTTP response, retaining the bundled hash.
-          const url = /^https?:|^\//.test(source)
-            ? `${source}${source.includes("?") ? "&" : "?"}sprite-retry=${attempt}`
-            : source;
-          try {
-            await loader.load(url);
-            return url;
-          } catch {
-            // A permanent failure retains readable fallback art.
-          }
-        }
-        return null;
-      })();
+      pending = retrySprite(source, loader);
       recoveries.set(source, pending);
     }
     return pending;

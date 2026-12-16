@@ -124,33 +124,42 @@ function mapDetails({
   return `<div class="map-meta"><strong>${width} × ${height} hexes</strong><span>◈ Biomass deposits</span><span>◇ Insight deposits</span><span>▰ Blocked ground</span></div><label class="field-label" for="spawn-picker">Spawn</label><select id="spawn-picker" data-field="spawn">${spawnOptions}</select>`;
 }
 
-export function setupScreenMarkup(
-  state: SetupState,
-  header: (actions: string) => string,
-): string {
-  const {
-    mode,
-    aiStrategy,
-    firstAiStrategy,
-    launchError,
-    launching,
-    powerups,
-    debug,
-    instantConstruction,
-    instantResearch,
-  } = state;
-  const brief = MODE_INFO[mode];
-  const watching = mode === "watch";
-  const hasOpponent = watching || mode === "skirmish";
-  const catalogBlock = mapCatalog(state);
-  const details = mapDetails(state);
+function startControl(state: SetupState, watching: boolean) {
+  const { launching } = state;
   const ready = state.mapState?.status === "ready" && !launching;
   const buttonLabel = launching
     ? "Starting…"
     : watching
       ? "Watch match →"
       : "Start →";
-  const startButton = `<button data-action="start" class="primary" ${ready ? "" : "disabled"}>${buttonLabel}</button>`;
+  return `<button data-action="start" class="primary" ${ready ? "" : "disabled"}>${buttonLabel}</button>`;
+}
+function setupHelp(
+  { debug, instantConstruction, instantResearch }: SetupState,
+  watching: boolean,
+) {
+  return debug
+    ? `<fieldset class="debug-options"><legend>Debug options</legend>
+          <p>Clear tile boundaries are on. Particle travel always takes normal time.</p>
+          <label><input type="checkbox" data-debug="construction" ${instantConstruction ? "checked" : ""}> Instant construction after delivery</label>
+          <label><input type="checkbox" data-debug="research" ${instantResearch ? "checked" : ""}> Instant research</label>
+          <small>Resource costs and prerequisites still apply.</small></fieldset>`
+    : watching
+      ? "<p>Select a structure to inspect it. Use the minimap or either player's card to move around the field.</p>"
+      : "<p>Build beside resources. Connect your network. Select frontline nodes and use <strong>Charge</strong> to supply their weapons.</p>";
+}
+export function setupScreenMarkup(
+  state: SetupState,
+  header: (actions: string) => string,
+): string {
+  const { mode, aiStrategy, firstAiStrategy, launchError, powerups } = state;
+  const brief = MODE_INFO[mode];
+  const watching = mode === "watch";
+  const hasOpponent = watching || mode === "skirmish";
+  const catalogBlock = mapCatalog(state);
+  const details = mapDetails(state);
+
+  const startButton = startControl(state, watching);
   // Start is at the top, beside Back, never under the page.
   return `${header(startButton)}
       <main class="setup-layout"><section class="nd-panel">
@@ -163,17 +172,8 @@ export function setupScreenMarkup(
         ${watching ? `<label class="field-label" for="first-strategy-picker">First AI opening</label><select id="first-strategy-picker" data-field="first-strategy">${openingOptions(firstAiStrategy)}</select>` : ""}
         ${hasOpponent ? `<label class="field-label" for="strategy-picker">${watching ? "Second AI opening" : "Opponent opening"}</label><select id="strategy-picker" data-field="strategy">${openingOptions(aiStrategy)}</select><p class="muted">Different openings, equal resources. Random keeps you guessing: scout what the AI builds and counter it. Its opening is revealed when the match ends.</p>` : ""}
         ${hasOpponent ? `<label class="toggle-field"><input type="checkbox" data-field="powerups" ${powerups ? "checked" : ""}> Random powerups <small>Contested pickups spawn between the brains; the first network to touch one claims it.</small></label>` : ""}
-        ${
-          debug
-            ? `<fieldset class="debug-options"><legend>Debug options</legend>
-          <p>Clear tile boundaries are on. Particle travel always takes normal time.</p>
-          <label><input type="checkbox" data-debug="construction" ${instantConstruction ? "checked" : ""}> Instant construction after delivery</label>
-          <label><input type="checkbox" data-debug="research" ${instantResearch ? "checked" : ""}> Instant research</label>
-          <small>Resource costs and prerequisites still apply.</small></fieldset>`
-            : watching
-              ? "<p>Select a structure to inspect it. Use the minimap or either player's card to move around the field.</p>"
-              : "<p>Build beside resources. Connect your network. Select frontline nodes and use <strong>Charge</strong> to supply their weapons.</p>"
-        }
+
+        ${setupHelp(state, watching)}
         ${launchError ? `<div class="error-card" role="alert">${escape(launchError)}<button data-action="start">Retry launch</button></div>` : ""}
         </aside></main>`;
 }

@@ -308,7 +308,8 @@ test("pinch, wheel, drag and keyboard focus move the real board without activati
     viewport.dispatchEvent(event);
     return event.defaultPrevented;
   };
-  try {
+
+  function checkPinch() {
     const before = view();
     fire("pointerdown", { pointerId: 1, clientX: 200, clientY: 160 });
     fire("pointerdown", { pointerId: 2, clientX: 320, clientY: 160 });
@@ -324,7 +325,8 @@ test("pinch, wheel, drag and keyboard focus move the real board without activati
       "pinching suppresses the otherwise generated click",
     );
     assert.equal(fire("click"), false, "a later click reaches the board");
-
+  }
+  function checkWheel() {
     camera.focusCell(40, 20 * 40 + 20);
     const focused = view();
     camera.ensureCellVisible(40, 0);
@@ -338,6 +340,8 @@ test("pinch, wheel, drag and keyboard focus move the real board without activati
       fire("contextmenu"),
       "right dragging does not open a browser menu",
     );
+  }
+  function checkRightDrag() {
     camera.focusCell(40, 20 * 40 + 20);
     const drag = view();
     fire("pointerdown", {
@@ -371,6 +375,11 @@ test("pinch, wheel, drag and keyboard focus move the real board without activati
     assert.equal(captured.size, 0);
     assert.equal(viewport.classList.contains("is-panning"), false);
     assert.equal(focuses, 2);
+  }
+  try {
+    checkPinch();
+    checkWheel();
+    checkRightDrag();
   } finally {
     camera.dispose();
   }
