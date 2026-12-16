@@ -22,7 +22,7 @@ test("every game's source imports only itself and the shared packages", () => {
   const found = [...packages.keys()].flatMap((game) =>
     sourceFiles(path.join(repo, "games", game, "src")).flatMap((file) =>
       imports(syntax(file)).flatMap((specifier) => {
-        const reason = gameImportViolation(game, file, specifier, packages);
+        const reason = gameImportViolation({ game, file, specifier }, packages);
         return reason ? [`${path.relative(repo, file)}: ${reason}`] : [];
       }),
     ),
@@ -50,7 +50,7 @@ test("the game guard names each game by its package and refuses other games and 
     "../../../../tests/fixtures/source-guards.js",
   ])
     assert.ok(
-      gameImportViolation("fuse-bombers", file, specifier, packages),
+      gameImportViolation({ game: "fuse-bombers", file, specifier }, packages),
       specifier,
     );
   for (const specifier of [
@@ -62,7 +62,7 @@ test("the game guard names each game by its package and refuses other games and 
     "../../../../packages/fuse-ui/src/portal.js",
   ])
     assert.equal(
-      gameImportViolation("fuse-bombers", file, specifier, packages),
+      gameImportViolation({ game: "fuse-bombers", file, specifier }, packages),
       undefined,
       specifier,
     );
@@ -78,7 +78,10 @@ test("a game scaffolded without a package.json is still guarded, under its direc
   const [game] = scaffolded;
   const file = path.join(repo, "games", "fuse-bombers", "src", "main.ts");
   assert.ok(
-    gameImportViolation("fuse-bombers", file, `${game}/anything`, packages),
+    gameImportViolation(
+      { game: "fuse-bombers", file, specifier: `${game}/anything` },
+      packages,
+    ),
     game,
   );
 });

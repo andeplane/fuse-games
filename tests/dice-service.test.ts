@@ -22,7 +22,13 @@ import { fold, runTo } from "../games/dice/tests/fixtures/dice.js";
 const token = () => randomBytes(32).toString("hex");
 
 /** A dice match between two seats named by their room peer ids, played through the real rules: `a` wins it 2–0. */
-function playedMatch(a: string, b: string) {
+function playedMatch({
+  winner: a,
+  runnerUp: b,
+}: {
+  winner: string;
+  runnerUp: string;
+}) {
   const room = createRoom("m0", { turnTicks: 40, display: false });
   fold(room, {
     a: [
@@ -95,7 +101,10 @@ test("the service hosts dice rooms beside Fuse Riders, and a room refuses the ot
       headers: { origin, ...init.headers },
     });
   const sockets: WebSocket[] = [];
-  const open = (code: string, value: string, gameId?: string) =>
+  const open = (
+    { code, token: value }: { code: string; token: string },
+    gameId?: string,
+  ) =>
     new Promise<{ welcomed: boolean; code?: number; reason?: string }>(
       (resolve, reject) => {
         const socket = new WebSocket(
@@ -119,54 +128,51 @@ test("the service hosts dice rooms beside Fuse Riders, and a room refuses the ot
     (await (
       await call(`/api/rooms?gameId=${gameId}`, { method: "POST" })
     ).json()) as { code: string; token: string };
-  try {
+  async function checkRoomRoutes() {
     const dice = await create("dice"),
       riders = await create(GAME_ID);
     const fuseheads = await create("fuseheads");
-    assert.deepEqual(await open(fuseheads.code, fuseheads.token, "fuseheads"), {
+    assert.deepEqual(await open(fuseheads, "fuseheads"), {
       welcomed: true,
     });
     const ballBros = await create("ball-bros");
     const liero = await create("fusero");
-    assert.deepEqual(await open(liero.code, liero.token, "fusero"), {
+    assert.deepEqual(await open(liero, "fusero"), {
       welcomed: true,
     });
-    assert.deepEqual(await open(ballBros.code, ballBros.token, "ball-bros"), {
+    assert.deepEqual(await open(ballBros, "ball-bros"), {
       welcomed: true,
     });
     const hook = await create("hook-havok");
-    assert.deepEqual(await open(hook.code, hook.token, "hook-havok"), {
+    assert.deepEqual(await open(hook, "hook-havok"), {
       welcomed: true,
     });
     const choppers = await create("fuse-choppers");
-    assert.deepEqual(
-      await open(choppers.code, choppers.token, "fuse-choppers"),
-      { welcomed: true },
-    );
+    assert.deepEqual(await open(choppers, "fuse-choppers"), { welcomed: true });
     const axe = await create("fuse-axe");
-    assert.deepEqual(await open(axe.code, axe.token, "fuse-axe"), {
+    assert.deepEqual(await open(axe, "fuse-axe"), {
       welcomed: true,
     });
     const freight = await create("fuse-freight");
-    assert.deepEqual(await open(freight.code, freight.token, "fuse-freight"), {
+    assert.deepEqual(await open(freight, "fuse-freight"), {
       welcomed: true,
     });
     const bombers = await create("fuse-bombers");
-    assert.deepEqual(await open(bombers.code, bombers.token, "fuse-bombers"), {
+    assert.deepEqual(await open(bombers, "fuse-bombers"), {
       welcomed: true,
     });
     const dockside = await create("dockside");
-    assert.deepEqual(await open(dockside.code, dockside.token, "dockside"), {
+    assert.deepEqual(await open(dockside, "dockside"), {
       welcomed: true,
     });
     const front = await create("fuse-front");
-    assert.deepEqual(await open(front.code, front.token, "fuse-front"), {
+    assert.deepEqual(await open(front, "fuse-front"), {
       welcomed: true,
     });
-    assert.deepEqual(await open(dice.code, dice.token, "dice"), {
+    assert.deepEqual(await open(dice, "dice"), {
       welcomed: true,
     });
-    assert.deepEqual(await open(riders.code, riders.token, GAME_ID), {
+    assert.deepEqual(await open(riders, GAME_ID), {
       welcomed: true,
     });
     const refused = {
@@ -174,24 +180,48 @@ test("the service hosts dice rooms beside Fuse Riders, and a room refuses the ot
       code: CLOSE_ROOM_ENDED,
       reason: "Room is for another game",
     };
-    assert.deepEqual(await open(dockside.code, token(), "dice"), refused);
-    assert.deepEqual(await open(dice.code, token(), GAME_ID), refused);
-    assert.deepEqual(await open(hook.code, token(), GAME_ID), refused);
-    assert.deepEqual(await open(dice.code, token()), refused);
-    assert.deepEqual(await open(riders.code, token(), "dice"), refused);
-    assert.deepEqual(await open(ballBros.code, token(), "dice"), refused);
-    assert.deepEqual(await open(dice.code, token(), "ball-bros"), refused);
+    assert.deepEqual(
+      await open({ code: dockside.code, token: token() }, "dice"),
+      refused,
+    );
+    assert.deepEqual(
+      await open({ code: dice.code, token: token() }, GAME_ID),
+      refused,
+    );
+    assert.deepEqual(
+      await open({ code: hook.code, token: token() }, GAME_ID),
+      refused,
+    );
+    assert.deepEqual(await open({ code: dice.code, token: token() }), refused);
+    assert.deepEqual(
+      await open({ code: riders.code, token: token() }, "dice"),
+      refused,
+    );
+    assert.deepEqual(
+      await open({ code: ballBros.code, token: token() }, "dice"),
+      refused,
+    );
+    assert.deepEqual(
+      await open({ code: dice.code, token: token() }, "ball-bros"),
+      refused,
+    );
+    return dice;
+  }
 
+  async function playRatedMatch(dice: Awaited<ReturnType<typeof create>>) {
     // Two signed-in players finish a rated dice round and the match.
     const guest = token();
-    assert.deepEqual(await open(dice.code, guest, "dice"), { welcomed: true });
+    assert.deepEqual(await open({ code: dice.code, token: guest }, "dice"), {
+      welcomed: true,
+    });
     const a = peerId(dice.token),
       b = peerId(guest),
-      room = playedMatch(a, b);
+      room = playedMatch({ winner: a, runnerUp: b });
+    const alice = { token: dice.token, identity: "id:alice" },
+      bob = { token: guest, identity: "id:bob" };
     const report = (
       path: string,
-      value: string,
-      identity: string,
+      { token: value, identity }: typeof alice,
       result: unknown,
     ) =>
       call(`/api/games/dice/rooms/${dice.code}/${path}`, {
@@ -203,14 +233,8 @@ test("the service hosts dice rooms beside Fuse Riders, and a room refuses the ot
         },
       });
     const receipt = roundResult(room, 1)!;
-    assert.equal(
-      (await report("round-results", dice.token, "id:alice", receipt)).status,
-      200,
-    );
-    assert.equal(
-      (await report("round-results", guest, "id:bob", receipt)).status,
-      200,
-    );
+    assert.equal((await report("round-results", alice, receipt)).status, 200);
+    assert.equal((await report("round-results", bob, receipt)).status, 200);
     // The same round on a Fuse Riders route is refused: the room is the dice game's.
     assert.equal(
       (
@@ -223,20 +247,24 @@ test("the service hosts dice rooms beside Fuse Riders, and a room refuses the ot
       404,
     );
     const whole = matchResult(room)!;
-    assert.deepEqual(
-      await (await report("results", dice.token, "id:alice", whole)).json(),
-      { status: "pending", attestations: 1, needed: 2, linked: true },
-    );
+    assert.deepEqual(await (await report("results", alice, whole)).json(), {
+      status: "pending",
+      attestations: 1,
+      needed: 2,
+      linked: true,
+    });
     assert.equal(
       (
-        (await (await report("results", guest, "id:bob", whole)).json()) as {
+        (await (await report("results", bob, whole)).json()) as {
           status: string;
         }
       ).status,
       "confirmed",
     );
+  }
 
-    const profile = async (path: string, who: string) =>
+  async function checkSeparateRatings() {
+    const profile = async ({ path, who }: { path: string; who: string }) =>
       (
         (await (
           await call(path, { headers: { authorization: `Bearer id:${who}` } })
@@ -247,8 +275,8 @@ test("the service hosts dice rooms beside Fuse Riders, and a room refuses the ot
           } | null;
         }
       ).profile;
-    const alice = await profile("/api/games/dice/me", "alice"),
-      bob = await profile("/api/games/dice/me", "bob");
+    const alice = await profile({ path: "/api/games/dice/me", who: "alice" }),
+      bob = await profile({ path: "/api/games/dice/me", who: "bob" });
     assert.ok(alice!.rating!.value > 1000, "the round winner gains dice Elo");
     assert.ok(bob!.rating!.value < 1000);
     assert.equal(alice!.totals!.matches, 1);
@@ -256,7 +284,7 @@ test("the service hosts dice rooms beside Fuse Riders, and a room refuses the ot
     assert.equal(alice!.totals!.roundWins, 2);
     assert.equal(bob!.totals!.wins, 0);
     // The account is shared, but Fuse Riders' rating never moved.
-    const riders1 = await profile("/api/me", "alice");
+    const riders1 = await profile({ path: "/api/me", who: "alice" });
     assert.ok(
       riders1?.rating === undefined || riders1.rating.value === 1000,
       JSON.stringify(riders1),
@@ -270,6 +298,12 @@ test("the service hosts dice rooms beside Fuse Riders, and a room refuses the ot
       { players: [] },
       "Fuse Riders' leaderboard has nobody",
     );
+  }
+
+  try {
+    const dice = await checkRoomRoutes();
+    await playRatedMatch(dice);
+    await checkSeparateRatings();
   } finally {
     for (const socket of sockets) socket.close();
     await service.close();
@@ -277,7 +311,10 @@ test("the service hosts dice rooms beside Fuse Riders, and a room refuses the ot
 });
 
 test("the dice registration's boundary refuses what the rules could not produce", () => {
-  const room = playedMatch("a".repeat(24), "b".repeat(24));
+  const room = playedMatch({
+    winner: "a".repeat(24),
+    runnerUp: "b".repeat(24),
+  });
   const [player] = matchResult(room)!.players;
   const rounds = room.history.length;
   assert.deepEqual(parseDiceStats(player, rounds), player);
