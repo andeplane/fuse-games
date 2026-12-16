@@ -27,7 +27,7 @@ import {
   winnerOf,
 } from "./world.js";
 import { MAX_ID, isInt } from "./input-values.js";
-import { tuple, list, ascending } from "./checkpoint-fields.js";
+import { tuple, list, ascending, positionInMap } from "./checkpoint-fields.js";
 import { readHeroes } from "./checkpoint-heroes.js";
 import { readBuildings, readUnits } from "./checkpoint-army.js";
 
@@ -140,10 +140,11 @@ function mine(
 ): Mine | undefined {
   const t = tuple(raw, 5);
   if (!t) return;
-  const [owner, x, y, life, stuck] = t;
+  const [owner, rawX, rawY, life, stuck] = t;
   if (!isInt(owner, 0, MAX_SEATS - 1) || !layers.has(owner)) return;
-  if (!isInt(x, 0, map.width * TILE - 1) || !isInt(y, 0, map.height * TILE - 1))
-    return;
+  const position = positionInMap(map, rawX, rawY);
+  if (!position) return;
+  const { x, y } = position;
   if (sectorAt(map, div(x, TILE), div(y, TILE)) < 0) return;
   if (!isInt(stuck, -1, nextId - 1) || stuck === 0) return;
   if (!isInt(life, 1, stuck < 0 ? longest("stickyMine") : MINE_FUSE)) return;
@@ -221,25 +222,41 @@ function readTimers(
   return { fortified, overclock, camps };
 }
 
-/** A world from a checkpoint for `map`, or undefined when anything in it is out of place. */
-export function decodeWorld(raw: unknown, map: GameMap): World | undefined {
-  const t = tuple(raw, 13);
-  if (!t) return;
-  const [step, rng, nextId, rawPlayers, rawSectors, rawBuildings, rawUnits] = t;
-  const [rawHeroes, winner, rawMines, rawFortified, rawOverclock, rawCamps] =
-    t.slice(7);
+function readWorldHeader(step: unknown, rng: unknown, nextId: unknown) {
   if (
     !isInt(step, 0, COUNT) ||
     !isInt(rng, 0, UINT32) ||
     !isInt(nextId, 1, COUNT)
   )
     return;
+  return { step, rng, nextId };
+}
+
+/** A world from a checkpoint for `map`, or undefined when anything in it is out of place. */
+export function decodeWorld(raw: unknown, map: GameMap): World | undefined {
+  const t = tuple(raw, 13);
+  if (!t) return;
+  const [
+    rawStep,
+    rawRng,
+    rawNextId,
+    rawPlayers,
+    rawSectors,
+    rawBuildings,
+    rawUnits,
+  ] = t;
+  const [rawHeroes, winner, rawMines, rawFortified, rawOverclock, rawCamps] =
+    t.slice(7);
+  const header = readWorldHeader(rawStep, rawRng, rawNextId);
+  if (!header) return;
+  const { step, rng, nextId } = header;
   const participantsOnMap = participants(rawPlayers, rawSectors, map);
   if (!participantsOnMap) return;
   const { players, seats, sectors } = participantsOnMap;
-  const buildings = readBuildings(rawBuildings, map, seats, nextId);
+  const army = { seats, nextId };
+  const buildings = readBuildings(rawBuildings, map, army);
   if (!buildings) return;
-  const units = readUnits(rawUnits, map, step, buildings, seats, nextId);
+  const units = readUnits(rawUnits, map, step, buildings, army);
   if (!units) return;
   const heroes = readHeroes(rawHeroes, map, players, seats, nextId);
   if (!heroes) return;

@@ -23,7 +23,8 @@ import {
   walkable,
 } from "./map-schema.js";
 import { isInt, isRecord, fail, type Claims, tileClaims } from "./map-input.js";
-import { readLanes, checkSymmetry } from "./map-lanes.js";
+import { readLanes } from "./map-lanes.js";
+import { checkSymmetry } from "./map-symmetry.js";
 export {
   TERRAIN,
   type Terrain,
@@ -59,9 +60,7 @@ export {
  * owners in that order, so the first visit to a tile takes the lowest flag index among equally near flags.
  */
 function assignSectors(
-  width: number,
-  height: number,
-  open: Uint8Array,
+  { width, height, open }: Ground,
   flags: readonly Tile[],
 ): number[] {
   const tiles = width * height;
@@ -90,6 +89,22 @@ function assignSectors(
   }
   return Array.from(owner);
 }
+function readRows(
+  terrain: unknown,
+  { width, height }: Pick<GameMap, "width" | "height">,
+) {
+  if (!Array.isArray(terrain) || terrain.length !== height)
+    return fail(`terrain: ${height} rows`);
+  for (const [y, row] of terrain.entries()) {
+    if (typeof row !== "string" || row.length !== width)
+      fail(`terrain row ${y}: ${width} characters`);
+    for (const char of row as string)
+      if (!(char in TERRAIN))
+        fail(`terrain row ${y}: unknown terrain '${char}'`);
+  }
+  return terrain as string[];
+}
+
 function readGround(raw: Record<string, unknown>) {
   const { name, width, height, terrain } = raw;
   if (typeof name !== "string" || name.length < 1 || name.length > 40)
@@ -99,10 +114,8 @@ function readGround(raw: Record<string, unknown>) {
     fail(`biome: one of ${BIOMES.join(", ")}`);
   if (!isInt(width, MAP_MIN, MAP_MAX) || !isInt(height, MAP_MIN, MAP_MAX))
     return fail(`width and height: whole numbers ${MAP_MIN} to ${MAP_MAX}`);
-  if (!Array.isArray(terrain) || terrain.length !== height)
-    return fail(`terrain: ${height} rows`);
-  const rows = readRows(terrain, width);
-  const at = (x: number, y: number): Terrain =>
+  const rows = readRows(terrain, { width, height });
+  const at = ({ x, y }: Tile): Terrain =>
     TERRAIN[rows[y]![x] as keyof typeof TERRAIN];
   const open = new Uint8Array(width * height);
   for (const [y, row] of rows.entries())
@@ -119,32 +132,21 @@ function readGround(raw: Record<string, unknown>) {
   };
 }
 
-function readRows(terrain: unknown[], width: number) {
-  for (const [y, row] of terrain.entries()) {
-    if (typeof row !== "string" || row.length !== width)
-      fail(`terrain row ${y}: ${width} characters`);
-    for (const char of row as string)
-      if (!(char in TERRAIN))
-        fail(`terrain row ${y}: unknown terrain '${char}'`);
-  }
-  return terrain as string[];
-}
-
 type Ground = ReturnType<typeof readGround>;
 
 function readFlags(flags: unknown, ground: Ground, claims: Claims) {
-  const { width, height, at, open } = ground;
+  const { width, at, open } = ground;
   const { tile, claim } = claims;
   if (!Array.isArray(flags) || flags.length < 1 || flags.length > MAX_FLAGS)
     return fail(`flags: 1 to ${MAX_FLAGS}`);
   const flagTiles = flags.map((value: unknown, index) => {
     const spot = tile(value, `flag ${index}`);
-    if (!walkable(at(spot.x, spot.y)))
+    if (!walkable(at(spot)))
       fail(`flag ${index}: (${spot.x}, ${spot.y}) is not walkable`);
     claim(spot, `flag ${index}`);
     return spot;
   });
-  const sectorOf = assignSectors(width, height, open, flagTiles);
+  const sectorOf = assignSectors(ground, flagTiles);
   for (const [index, sector] of sectorOf.entries())
     if (open[index] && sector < 0)
       fail(
@@ -168,12 +170,12 @@ function sitePlacer(
     label: string,
   ): void => {
     const spot = tile(value, label);
-    if (at(spot.x, spot.y) !== "open")
+    if (at(spot) !== "open")
       fail(`${label}: (${spot.x}, ${spot.y}) is not open ground`);
     claim(spot, label);
     const door = { x: spot.x, y: spot.y + 1 };
     if (kind === "robotFactory" || kind === "vehicleFactory") {
-      if (door.y >= height || !walkable(at(door.x, door.y)))
+      if (door.y >= height || !walkable(at(door)))
         fail(`${label}: its door (${door.x}, ${door.y}) is not walkable`);
     }
     sites.push({
@@ -221,6 +223,32 @@ function placeForts(forts: unknown[], builder: ReturnType<typeof sitePlacer>) {
   return homes;
 }
 
+function placeBuildings(
+  buildings: unknown[],
+  { place }: ReturnType<typeof sitePlacer>,
+) {
+  for (const [index, value] of buildings.entries()) {
+    const kind = isRecord(value) ? value.kind : undefined;
+    if (
+      typeof kind !== "string" ||
+      kind === "fort" ||
+      !(BUILDING_KINDS as readonly string[]).includes(kind)
+    )
+      fail(`building ${index}: unknown kind ${String(kind)}`);
+    place(value, kind as BuildingKind, -1, `building ${index}`);
+  }
+}
+
+function checkDoors(sites: Site[], width: number, taken: Claims["taken"]) {
+  // Doors last, once every site is placed: no door may open into another building.
+  for (const site of sites)
+    if (site.kind === "robotFactory" || site.kind === "vehicleFactory") {
+      const other = taken.get(site.door.y * width + site.door.x);
+      if (other !== undefined && !other.startsWith("flag"))
+        fail(`${site.kind} at (${site.x}, ${site.y}): its door is ${other}`);
+    }
+}
+
 function readSites(
   raw: Record<string, unknown>,
   ground: Ground,
@@ -235,25 +263,10 @@ function readSites(
   if (buildings.length + forts.length > MAX_SITES)
     fail(`buildings and forts: at most ${MAX_SITES}`);
   const builder = sitePlacer(ground, claims, sectorOf);
-  const { sites, place } = builder;
-  for (const [index, value] of buildings.entries()) {
-    const kind = isRecord(value) ? value.kind : undefined;
-    if (
-      typeof kind !== "string" ||
-      kind === "fort" ||
-      !(BUILDING_KINDS as readonly string[]).includes(kind)
-    )
-      fail(`building ${index}: unknown kind ${String(kind)}`);
-    place(value, kind as BuildingKind, -1, `building ${index}`);
-  }
+  const { sites } = builder;
+  placeBuildings(buildings, builder);
   const homes = placeForts(forts, builder);
-  // Doors last, once every site is placed: no door may open into another building.
-  for (const site of sites)
-    if (site.kind === "robotFactory" || site.kind === "vehicleFactory") {
-      const other = taken.get(site.door.y * width + site.door.x);
-      if (other !== undefined && !other.startsWith("flag"))
-        fail(`${site.kind} at (${site.x}, ${site.y}): its door is ${other}`);
-    }
+  checkDoors(sites, width, taken);
   return { sites, homes };
 }
 

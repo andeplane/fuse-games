@@ -28,36 +28,33 @@ import {
 } from "./waves.js";
 import { NEUTRAL, type Building, type Unit, siteHp } from "./world.js";
 import { MAX_ID, isInt } from "./input-values.js";
-import { tuple, list, ascending } from "./checkpoint-fields.js";
+import { tuple, list, ascending, positionInMap } from "./checkpoint-fields.js";
 
 const COUNT = MAX_ID;
 
+type ArmyBounds = { seats: ReadonlySet<number>; nextId: number };
+type Site = GameMap["sites"][number];
+
+function enemyHero(id: unknown, team: number, seats: ReadonlySet<number>) {
+  return isInt(id, 0, MAX_SEATS - 1) && seats.has(id) && teamOf(id) !== team;
+}
+
 function towerAim(
-  seats: ReadonlySet<number>,
-  nextId: number,
-  team: number,
+  { seats, nextId }: ArmyBounds,
+  { team }: Site,
   standing: boolean,
-  aimOf: unknown,
-  aim: unknown,
-  ramp: unknown,
+  { aimOf, aim, ramp }: { aimOf: unknown; aim: unknown; ramp: unknown },
 ) {
   // A standing lane tower's target (`towers.ts`): none, a unit id given out, or an enemy hero in play.
   if (!isInt(aimOf, -1, standing ? 1 : -1)) return;
   if (aimOf === -1 ? aim !== -1 || ramp !== 0 : !isInt(ramp, 0, TOWER.rampMax))
     return;
   if (aimOf === 0 && !isInt(aim, 1, nextId - 1)) return;
-  if (aimOf === 1) {
-    if (!isInt(aim, 0, MAX_SEATS - 1) || !seats.has(aim)) return;
-    if (teamOf(aim) === team) return;
-  }
+  if (aimOf === 1 && !enemyHero(aim, team, seats)) return;
   return { aimOf, aim: aim as number, ramp: ramp as number };
 }
 
-function production(
-  kind: GameMap["sites"][number]["kind"],
-  order: unknown,
-  progress: unknown,
-) {
+function production(kind: Site["kind"], order: unknown, progress: unknown) {
   const kinds = FACTORY_KINDS[kind];
   if (
     kinds.length === 0 ? order !== -1 : !isInt(order, 0, UNIT_KINDS.length - 1)
@@ -71,12 +68,26 @@ function production(
   return { order: made, progress };
 }
 
+function reloadLimit(site: Site, hp: number) {
+  if (hp === 0) return 0;
+  if (site.lane >= 0) return TOWER.cooldown;
+  if (site.kind === "turret") return TURRET.cooldown;
+  if (site.kind === "fort") return FORT_GUN.cooldown;
+  return 0;
+}
+
+function buildingHealth(site: Site, hp: unknown): hp is number {
+  const { kind } = site;
+  // Only turrets and forts are shot at, so only they can stand at 0 hit points (a ruin).
+  const lowest = kind === "turret" || kind === "fort" ? 0 : 1;
+  return isInt(hp, lowest, siteHp(site));
+}
+
 /** A building of `map`, given the seats in play and the next unit id (a lane tower's target names one of them). */
 function building(
   raw: unknown,
   map: GameMap,
-  seats: ReadonlySet<number>,
-  nextId: number,
+  army: ArmyBounds,
 ): Building | undefined {
   const t = tuple(raw, 8);
   if (!t) return;
@@ -84,31 +95,14 @@ function building(
   if (!isInt(id, 0, map.sites.length - 1)) return;
   const site = map.sites[id]!;
   const kind = site.kind;
-  const tower = site.lane >= 0;
-  // Only turrets and forts are shot at, so only they can stand at 0 hit points (a ruin).
-  const lowest = kind === "turret" || kind === "fort" ? 0 : 1;
-  if (!isInt(hp, lowest, siteHp(site))) return;
+  if (!buildingHealth(site, hp)) return;
   // Standing turrets and forts reload their guns; nothing else has one.
-  const gun =
-    hp === 0
-      ? 0
-      : tower
-        ? TOWER.cooldown
-        : kind === "turret"
-          ? TURRET.cooldown
-          : kind === "fort"
-            ? FORT_GUN.cooldown
-            : 0;
-  if (!isInt(cooldown, 0, gun)) return;
-  const target = towerAim(
-    seats,
-    nextId,
-    site.team,
-    tower && hp > 0,
+  if (!isInt(cooldown, 0, reloadLimit(site, hp))) return;
+  const target = towerAim(army, site, site.lane >= 0 && hp > 0, {
     aimOf,
     aim,
     ramp,
-  );
+  });
   if (!target) return;
   const batch = production(kind, order, progress);
   if (!batch) return;
@@ -118,11 +112,11 @@ function building(
 export function readBuildings(
   rawBuildings: unknown,
   map: GameMap,
-  seats: ReadonlySet<number>,
-  nextId: number,
+  army: ArmyBounds,
 ) {
+  const { seats } = army;
   const buildings = list(rawBuildings, map.sites.length, (each) =>
-    building(each, map, seats, nextId),
+    building(each, map, army),
   );
   if (!buildings || !ascending(buildings, (b) => b.id)) return;
   // Exactly the map's buildings and the forts of the seats in play.
@@ -145,10 +139,7 @@ function readWave(
   map: GameMap,
   step: number,
   razed: readonly number[],
-  kind: number,
-  owner: number,
-  lane: unknown,
-  wave: unknown,
+  { kind, owner, lane, wave }: RawAssignment,
 ) {
   // A wave unit (`waves.ts`): a lane of this map and a wave already sent; exactly the units with a lane have a wave.
   if (!isInt(lane, -1, map.lanes.length - 1)) return;
@@ -177,7 +168,7 @@ function validGoal(map: GameMap, lane: number, goal: unknown, robot: boolean) {
   return true;
 }
 
-function hpLimit(kind: number, lane: number, wave: number) {
+function hpLimit(kind: number, { lane, wave }: Pick<Unit, "lane" | "wave">) {
   const stats = UNITS[UNIT_KINDS[kind]!];
   // An Orbital Drop tank lands tougher than a factory's, and a wave's units grow with their wave.
   return lane >= 0
@@ -187,13 +178,17 @@ function hpLimit(kind: number, lane: number, wave: number) {
       : stats.hp;
 }
 
+interface RawAssignment {
+  kind: number;
+  owner: number;
+  lane: unknown;
+  wave: unknown;
+}
+
 function campGuard(
   map: GameMap,
-  kind: number,
-  x: number,
-  y: number,
-  lane: unknown,
-  wave: unknown,
+  { kind, lane, wave }: RawAssignment,
+  { x, y }: Pick<Unit, "x" | "y">,
   goal: unknown,
 ) {
   // A neutral sentry stands still on a camp's tile, outside the waves.
@@ -227,8 +222,8 @@ function unit(
     id,
     kind,
     owner,
-    x,
-    y,
+    rawX,
+    rawY,
     hp,
     cooldown,
     goal,
@@ -240,14 +235,16 @@ function unit(
   if (!isInt(id, 1, COUNT) || !isInt(kind, 0, UNIT_KINDS.length - 1)) return;
   const stats = UNITS[UNIT_KINDS[kind]!];
   if (!isInt(owner, NEUTRAL, MAX_SEATS - 1)) return;
-  if (!isInt(x, 0, map.width * TILE - 1) || !isInt(y, 0, map.height * TILE - 1))
-    return;
-  if (owner === NEUTRAL && !campGuard(map, kind, x, y, rawLane, rawWave, goal))
-    return;
-  const grade = readWave(map, step, razed, kind, owner, rawLane, rawWave);
+  const position = positionInMap(map, rawX, rawY);
+  if (!position) return;
+  const { x, y } = position;
+  const assignment = { kind, owner, lane: rawLane, wave: rawWave };
+  if (owner === NEUTRAL && !campGuard(map, assignment, position, goal)) return;
+  const grade = readWave(map, step, razed, assignment);
+
   if (!grade) return;
   const { lane, wave } = grade;
-  const most = hpLimit(kind, lane, wave);
+  const most = hpLimit(kind, grade);
   if (!isInt(hp, 1, most) || !isInt(cooldown, 0, stats.cooldown)) return;
   // Units stand on ground something walks on, never in rock or water.
   if (sectorAt(map, div(x, TILE), div(y, TILE)) < 0) return;
@@ -259,23 +256,16 @@ function unit(
   return { id, kind: unitKind, owner, x, y, hp, cooldown, goal: goal as number, ...effects, lane, wave };
 }
 
-export function readUnits(
-  rawUnits: unknown,
+function withinCaps(
   map: GameMap,
-  step: number,
-  buildings: Building[],
-  seats: ReadonlySet<number>,
-  nextId: number,
+  units: Unit[],
+  { seats, nextId }: ArmyBounds,
 ) {
-  const razed = razedBy(map, buildings);
-  const most =
-    MAX_SEATS * UNIT_CAP + 2 * WAVE_CAP + CAMP_GUARDS * map.camps.length;
-  const units = list(rawUnits, most, (each) => unit(each, map, step, razed));
-  if (!units || !ascending(units, (u) => u.id)) return;
   // Each seat's own units under its cap, each team's lane waves under theirs, and each camp's guards (by tile).
   const owned = new Map<number, number>();
   for (const u of units) {
-    if (u.id >= nextId || (u.owner !== NEUTRAL && !seats.has(u.owner))) return;
+    if (u.id >= nextId || (u.owner !== NEUTRAL && !seats.has(u.owner)))
+      return false;
     const key =
       u.owner === NEUTRAL
         ? -1 - div(u.y, TILE) * map.width - div(u.x, TILE)
@@ -283,7 +273,23 @@ export function readUnits(
     if (u.lane < 0) owned.set(key, (owned.get(key) ?? 0) + 1);
   }
   for (const [key, count] of owned)
-    if (count > (key < 0 ? CAMP_GUARDS : UNIT_CAP)) return;
+    if (count > (key < 0 ? CAMP_GUARDS : UNIT_CAP)) return false;
+  return true;
+}
+
+export function readUnits(
+  rawUnits: unknown,
+  map: GameMap,
+  step: number,
+  buildings: Building[],
+  army: ArmyBounds,
+) {
+  const razed = razedBy(map, buildings);
+  const most =
+    MAX_SEATS * UNIT_CAP + 2 * WAVE_CAP + CAMP_GUARDS * map.camps.length;
+  const units = list(rawUnits, most, (each) => unit(each, map, step, razed));
+  if (!units || !ascending(units, (u) => u.id)) return;
+  if (!withinCaps(map, units, army)) return;
   if (laneCounts(units).some((count) => count > WAVE_CAP)) return;
   return units;
 }
