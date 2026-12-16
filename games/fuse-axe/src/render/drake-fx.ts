@@ -34,6 +34,66 @@ const PALETTE = Object.fromEntries(
   ["Z", "F", "f", "~", "="].map((key) => [key, UNLIT[key]!]),
 );
 
+type Put = (u: number, row: number, key: string) => void;
+function heatLevel(heat: number, u: number) {
+  if (heat > 0.85 && u < 8) return 4;
+  if (heat > 0.62) return 3;
+  if (heat > 0.38) return 2;
+  return heat > 0.15 ? 1 : 0;
+}
+const KEYS = ["=", "~", "f", "F", "Z"];
+interface Jet {
+  length: number;
+  phase: number;
+  put: Put;
+}
+function paintColumn({ put, length: n, phase: p }: Jet, u: number) {
+  const bulb = Math.min(12, n / 2);
+  const wave = (u - p) * ((2 * Math.PI) / PERIOD);
+  // The billow: swelling past the jet, then rounding off to its front.
+  const s = (u + 0.5 - (n - bulb)) / bulb;
+  const cap = s > 0.5 ? Math.sqrt(Math.max(0.05, 1 - ((s - 0.5) / 0.5) ** 2)) : 1; // prettier-ignore
+  const swell = s > 0 ? (1 + 0.6 * Math.sin(Math.PI * Math.min(s, 0.6))) * cap : 1; // prettier-ignore
+  const body = (1.6 + 6.4 * Math.sqrt(Math.min(u, 56) / 56)) * swell;
+  const top = body + 1.1 * Math.sin(wave) + 0.6 * Math.sin(2 * wave + 1);
+  const bottom = body * 0.8 + 0.7 * Math.sin(wave + 2);
+  const centre = u * DROOP;
+  const cool = u / LONGEST;
+  for (let row = -ABOVE; row <= BELOW; row++) {
+    const dy = row + 0.5 - centre;
+    const r = dy < 0 ? -dy / Math.max(top, 0.6) : dy / Math.max(bottom, 0.6);
+    if (r > 1) continue;
+    // Hotter at the heart and nearer the jaws; streaks trailing back through it a shade cooler.
+    const heat = (1 - r) * (1.1 - 0.55 * cool);
+    const streak = (u - p - 1.6 * row + PERIOD * 99) % PERIOD < 1.7 ? 1 : 0;
+    const level = heatLevel(heat, u);
+    put(u, row, KEYS[Math.max(Math.min(level, 1), level - streak)]!);
+  }
+  paintTongue(put, { u, p, centre, top });
+}
+function paintTongue(
+  put: Put,
+  { u, p, centre, top }: { u: number; p: number; centre: number; top: number },
+) {
+  // A tongue licks up off the top edge once a period, leaning back, its height the round's own.
+  const lick = (u - p + PERIOD * 99) % PERIOD;
+  if (u > 4 && lick < 3.5) {
+    const tall = 3 + Math.floor(3 * hash(Math.floor((u - p) / PERIOD), 0));
+    const high = Math.round(tall * (lick < 1 ? 1 : 1 - (lick - 1) / 3));
+    const edge = Math.floor(centre - top) + 1;
+    for (let k = 0; k < high; k++)
+      put(u, edge - k, k + 1 < high ? (k < 1 ? "f" : "~") : "=");
+  }
+}
+function paintEmbers({ put, length: n, phase: p }: Jet) {
+  // Embers flung up off the jet, streaming on, rising and dimming as they age: one is born again as it goes out.
+  for (let i = 0; i * 9 < n; i++) {
+    const age = (p / SHIFT + Math.floor(4 * hash(i + 50, 0))) % FLAME_PHASES;
+    const u = Math.floor(i * 9 + 4 * hash(i, 0) + SHIFT * age) % Math.max(1, n - 2); // prettier-ignore
+    const rise = Math.floor(3 + 2 * age + 3 * hash(i + 99, 0) + u * 0.08);
+    put(u, Math.floor(u * DROOP) - rise - 4, ["F", "f", "~", "="][age]!);
+  }
+}
 /**
  * The jet `length` pixels long from the jaws (its anchor, at their row) in `phase`: each column's top and bottom edge
  * wave with the pattern streaming `SHIFT` px a phase (`PERIOD` px round, and so are its streaks, so the phases loop;
@@ -51,46 +111,9 @@ export function flameSprite(length: number, phase: number): Sprite {
     const y = ABOVE + row;
     if (u >= 0 && u < n && y >= 0 && y < rows.length) rows[y]![u] = key;
   };
-  const bulb = Math.min(12, n / 2);
-  const KEYS = ["=", "~", "f", "F", "Z"];
-  for (let u = 0; u < n; u++) {
-    const wave = (u - p) * ((2 * Math.PI) / PERIOD);
-    // The billow: swelling past the jet, then rounding off to its front.
-    const s = (u + 0.5 - (n - bulb)) / bulb;
-    const cap = s > 0.5 ? Math.sqrt(Math.max(0.05, 1 - ((s - 0.5) / 0.5) ** 2)) : 1; // prettier-ignore
-    const swell = s > 0 ? (1 + 0.6 * Math.sin(Math.PI * Math.min(s, 0.6))) * cap : 1; // prettier-ignore
-    const body = (1.6 + 6.4 * Math.sqrt(Math.min(u, 56) / 56)) * swell;
-    const top = body + 1.1 * Math.sin(wave) + 0.6 * Math.sin(2 * wave + 1);
-    const bottom = body * 0.8 + 0.7 * Math.sin(wave + 2);
-    const centre = u * DROOP;
-    const cool = u / LONGEST;
-    for (let row = -ABOVE; row <= BELOW; row++) {
-      const dy = row + 0.5 - centre;
-      const r = dy < 0 ? -dy / Math.max(top, 0.6) : dy / Math.max(bottom, 0.6);
-      if (r > 1) continue;
-      // Hotter at the heart and nearer the jaws; streaks trailing back through it a shade cooler.
-      const heat = (1 - r) * (1.1 - 0.55 * cool);
-      const streak = (u - p - 1.6 * row + PERIOD * 99) % PERIOD < 1.7 ? 1 : 0;
-      const level = heat > 0.85 && u < 8 ? 4 : heat > 0.62 ? 3 : heat > 0.38 ? 2 : heat > 0.15 ? 1 : 0; // prettier-ignore
-      put(u, row, KEYS[Math.max(Math.min(level, 1), level - streak)]!);
-    }
-    // A tongue licks up off the top edge once a period, leaning back, its height the round's own.
-    const lick = (u - p + PERIOD * 99) % PERIOD;
-    if (u > 4 && lick < 3.5) {
-      const tall = 3 + Math.floor(3 * hash(Math.floor((u - p) / PERIOD), 0));
-      const high = Math.round(tall * (lick < 1 ? 1 : 1 - (lick - 1) / 3));
-      const edge = Math.floor(centre - top) + 1;
-      for (let k = 0; k < high; k++)
-        put(u, edge - k, k + 1 < high ? (k < 1 ? "f" : "~") : "=");
-    }
-  }
-  // Embers flung up off the jet, streaming on, rising and dimming as they age: one is born again as it goes out.
-  for (let i = 0; i * 9 < n; i++) {
-    const age = (p / SHIFT + Math.floor(4 * hash(i + 50, 0))) % FLAME_PHASES;
-    const u = Math.floor(i * 9 + 4 * hash(i, 0) + SHIFT * age) % Math.max(1, n - 2); // prettier-ignore
-    const rise = Math.floor(3 + 2 * age + 3 * hash(i + 99, 0) + u * 0.08);
-    put(u, Math.floor(u * DROOP) - rise - 4, ["F", "f", "~", "="][age]!);
-  }
+  const jet = { put, length: n, phase: p };
+  for (let u = 0; u < n; u++) paintColumn(jet, u);
+  paintEmbers(jet);
   return {
     w: n,
     h: rows.length,

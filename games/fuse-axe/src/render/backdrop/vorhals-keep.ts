@@ -1,3 +1,4 @@
+import { reflect, halfLight } from "./reflection.js";
 import {
   FLOOR_TOP_PX,
   VIEW_H,
@@ -93,8 +94,17 @@ const SLAB: Ramp = [INK, 0x171b28, 0x232838, 0x343c50, 0x4a3a36];
 const FRONT = [0x040408, 0x09090f, 0x0f1018, 0x181a24, 0x262836];
 const FRONT_WARM = 0x4a2c20;
 
+type Point = { x: number; y: number };
+interface Bond {
+  w: number;
+  h: number;
+  seed: number;
+}
+const FAR_BOND: Bond = { w: 13, h: 7, seed: 3 };
+const NAVE_BOND: Bond = { w: 14, h: 8, seed: 11 };
+const ROOM_BOND: Bond = { w: 16, h: 9, seed: 77 };
 /** Masonry at a pixel: −1 on a joint, else its block's tone in [0, 1), in courses `h` rows high of blocks `w` wide. */
-function masonry(x: number, y: number, w: number, h: number, seed: number) {
+function masonry({ x, y }: Point, { w, h, seed }: Bond) {
   const course = Math.floor(y / h);
   const u = x + (course & 1) * (w >> 1);
   if (y % h === h - 1 || u % w === 0) return -1;
@@ -105,7 +115,7 @@ function masonry(x: number, y: number, w: number, h: number, seed: number) {
 type Light = readonly [x: number, y: number, reach: number];
 
 /** How warm a pixel is in the nearest of `lights`' glow, from 0 to 1, each glow squashed `squash` times in height. */
-function warmth(lights: readonly Light[], x: number, y: number, squash = 1.2) {
+function warmth(lights: readonly Light[], { x, y }: Point, squash = 1.2) {
   let most = 0;
   for (const [lx, ly, reach] of lights)
     if (Math.abs(x - lx) < reach)
@@ -126,7 +136,7 @@ function lancet(a: number, y: number, [top, bottom, half]: Lancet, k = 0) {
 /** Vorhal's sigil, a horned helm, a row of 9 bits each. */
 const SIGIL = [0x101, 0x101, 0x082, 0x0d6, 0x07c, 0x054, 0x07c, 0x028, 0x010];
 
-function sigil(r: Raster, cx: number, top: number, rgb: number) {
+function sigil(r: Raster, { x: cx, y: top }: Point, rgb: number) {
   SIGIL.forEach((bits, j) => {
     for (let i = 0; i < 9; i++)
       if ((bits >> (8 - i)) & 1) r.px(cx - 4 + i, top + j, rgb);
@@ -153,11 +163,15 @@ function banner(
       if (a > half - 1) c = gold[0]!;
       r.px(cx + i, top + v, c);
     }
-  sigil(r, cx, top + 6, gold[2]!);
+  sigil(r, { x: cx, y: top + 6 }, gold[2]!);
 }
 
 /** A chain hanging from `y0` to `y1`: links alternately face on and edge on. */
-function chain(r: Raster, x: number, y0: number, y1: number, lit: number) {
+function chain(
+  r: Raster,
+  { x, y0, y1 }: { x: number; y0: number; y1: number },
+  lit: number,
+) {
   for (let y = y0; y < y1; y++) {
     const k = (y - y0) % 4;
     if (k === 0 || k === 3) r.px(x, y, k ? lit : IRON);
@@ -173,13 +187,17 @@ const MOON = [180, 54, 7.5] as const;
 
 /** A blood-red sky and moon, seen only through the far wall's windows. */
 function sky(r: Raster) {
-  const [mx, my, mr] = MOON;
+  const [mx, my] = MOON;
   paintSky(
     r,
     SKY,
     (x, y) =>
       (y - 30) / 90 + moonGlow(Math.hypot(x + 0.5 - mx, y + 0.5 - my), 0.4),
   );
+  paintBloodMoon(r);
+}
+function paintBloodMoon(r: Raster) {
+  const [mx, my, mr] = MOON;
   for (let y = Math.floor(my - mr); y < Math.ceil(my + mr); y++)
     for (let x = Math.floor(mx - mr); x < Math.ceil(mx + mr); x++) {
       const d = Math.hypot(x + 0.5 - mx, y + 0.5 - my);
@@ -198,7 +216,7 @@ function sky(r: Raster) {
 /** The far wall's bays: a window in the middle of each, a shaft between them; its windows, and its dim banners. */
 const BAY = 60;
 const WINDOW: Lancet = [32, 92, 9];
-const DIM_RED = RED.map((c) => (c >> 1) & 0x7f7f7f);
+const DIM_RED = RED.map(halfLight);
 const DIM_GOLD = [0x2a1c10, 0x4a3418, 0x6a4c22];
 
 /** Sky is visible through the opening except at the tracery. */
@@ -208,10 +226,7 @@ function windowTracery(a: number, y: number): number | undefined {
   return y > 60 && a > 0.5 ? 0x2a0a10 : FAR_WALL[0]!;
 }
 
-function farWallPixel(x: number, y: number, a: number): number | undefined {
-  if (lancet(a, y, WINDOW)) return windowTracery(a, y);
-  if (lancet(a, y, WINDOW, 2))
-    return lancet(a, y, WINDOW, 1) ? 0x4a121a : 0x1a1d2a;
+function wallRib({ a, y }: { a: number; y: number }) {
   if (a > BAY / 2 - 3.5 && y >= 30)
     return a > BAY / 2 - 1 ? COLUMN[3]! : COLUMN[2]!;
   if (y < 34) {
@@ -219,8 +234,15 @@ function farWallPixel(x: number, y: number, a: number): number | undefined {
     if (distance > 31.5) return 0x06070b;
     if (distance > 29.5) return COLUMN[2]!;
   }
+}
+function farWallPixel({ x, y }: Point, a: number): number | undefined {
+  if (lancet(a, y, WINDOW)) return windowTracery(a, y);
+  if (lancet(a, y, WINDOW, 2))
+    return lancet(a, y, WINDOW, 1) ? 0x4a121a : 0x1a1d2a;
+  const rib = wallRib({ a, y });
+  if (rib !== undefined) return rib;
   if (a < 13 && y >= 92 && bayer(x, y) < (104 - y) / 24) return 0x240a10;
-  const tone = masonry(x, y, 13, 7, 3);
+  const tone = masonry({ x, y }, FAR_BOND);
   return tone < 0 ? FAR_WALL[0]! : dither(FAR_WALL, 0.2 + tone * 0.6, x, y);
 }
 
@@ -230,7 +252,7 @@ function far(r: Raster) {
     const u = ((x + BAY / 2) % BAY) - BAY / 2;
     const a = Math.abs(u + 0.5);
     for (let y = 0; y < FLOOR; y++) {
-      const color = farWallPixel(x, y, a);
+      const color = farWallPixel({ x, y }, a);
       if (color !== undefined) r.px(x, y, color);
     }
   }
@@ -243,13 +265,8 @@ const SPAN = 112;
 const SPRING = 52;
 const NAVE = 92;
 
-/** A statue of a horned knight on its plinth, hands on the pommel of a sword stood point down before it. */
-function knight(r: Raster, cx: number) {
-  const top = NAVE - 10;
-  const plinth: Inside = (x, y) =>
-    y >= top && y < NAVE && Math.abs(x + 0.5 - cx) < (y < top + 2 ? 11 : 10);
-  solid(r, [cx - 12, top, cx + 12, NAVE], plinth, MID);
-  const body: Inside = (x, y) => {
+function knightBody({ x: cx, y: top }: Point): Inside {
+  return (x, y) => {
     const [a, v] = [Math.abs(x + 0.5 - cx), top - y - 0.5];
     if (v < 0) return false;
     if (v < 18) return a < 7 - v * 0.08;
@@ -257,7 +274,19 @@ function knight(r: Raster, cx: number) {
     if (v < 30) return a < 9 - (v - 26) * 0.5;
     return v < 37 && a < 3.6;
   };
-  solid(r, [cx - 10, top - 40, cx + 10, top], body, STATUE);
+}
+/** A statue of a horned knight on its plinth, hands on the pommel of a sword stood point down before it. */
+function knight(r: Raster, cx: number) {
+  const top = NAVE - 10;
+  const plinth: Inside = (x, y) =>
+    y >= top && y < NAVE && Math.abs(x + 0.5 - cx) < (y < top + 2 ? 11 : 10);
+  solid(r, [cx - 12, top, cx + 12, NAVE], plinth, MID);
+  solid(
+    r,
+    [cx - 10, top - 40, cx + 10, top],
+    knightBody({ x: cx, y: top }),
+    STATUE,
+  );
   for (let k = 0; k < 8; k++)
     for (const side of [-1, 1]) {
       const y = top - 33 - Math.round(k * k * 0.12) - Math.max(0, k - 4);
@@ -272,8 +301,8 @@ function knight(r: Raster, cx: number) {
 }
 
 /** An iron cage hung on a chain beside a pillar of the nave, some with what is left of a prisoner. */
-function cage(r: Raster, cx: number, top: number, bones: boolean) {
-  chain(r, cx, 0, top, IRON_LIT);
+function cage(r: Raster, { x: cx, y: top }: Point, bones: boolean) {
+  chain(r, { x: cx, y0: 0, y1: top }, IRON_LIT);
   for (let y = top; y < top + 18; y++)
     for (let i = -6; i <= 6; i++) {
       const ring = y === top + 2 || y === top + 9 || y === top + 17;
@@ -290,10 +319,8 @@ function cage(r: Raster, cx: number, top: number, bones: boolean) {
 }
 
 function navePillar(
-  x: number,
-  y: number,
-  offset: number,
-  half: number,
+  { x, y }: Point,
+  { offset, half }: { offset: number; half: number },
 ): number {
   if (Math.abs(offset) > half - 1) return MID[0];
   const s = offset / half;
@@ -303,12 +330,12 @@ function navePillar(
   return dither(COLUMN, t, x, y);
 }
 
-function naveArch(x: number, y: number, q: number): number | undefined {
+function naveArch({ x, y }: Point, q: number): number | undefined {
   if (y >= SPRING) return;
   const height = SPRING - y;
   const d = Math.hypot(q, height);
   if (d >= 46) {
-    const tone = masonry(x, y, 14, 8, 11);
+    const tone = masonry({ x, y }, NAVE_BOND);
     return tone < 0 ? MID[0] : dither(COLUMN, 0.1 + tone * 0.4, x, y);
   }
   if (d < 42) return;
@@ -330,7 +357,9 @@ function naveStonework(r: Raster) {
       }
       const half = (y >= SPRING - 8 && y < SPRING) || y >= NAVE - 8 ? 14 : 11;
       const color =
-        a < half ? navePillar(x, y, offset, half) : naveArch(x, y, q);
+        a < half
+          ? navePillar({ x, y }, { offset, half })
+          : naveArch({ x, y }, q);
       if (color !== undefined) r.px(x, y, color);
     }
   }
@@ -342,11 +371,17 @@ function mid(r: Raster) {
   for (let k = 0; k * SPAN < r.width + SPAN / 2; k++) {
     const cx = k * SPAN;
     if (k % 2) knight(r, cx);
-    else cage(r, cx + 10, 40 + Math.floor(hash(k, 13) * 14), hash(k, 14) > 0.4);
+    else
+      cage(
+        r,
+        { x: cx + 10, y: 40 + Math.floor(hash(k, 13) * 14) },
+        hash(k, 14) > 0.4,
+      );
     for (let j = 0; j < 2; j++) {
       const x = cx - 30 + Math.floor(hash(k, 15 + j) * 60);
       const end = 24 + Math.floor(hash(k, 17 + j) * 40);
-      if (Math.abs(x - cx - (k % 2 ? 0 : 10)) > 12) chain(r, x, 0, end, MID[3]);
+      if (Math.abs(x - cx - (k % 2 ? 0 : 10)) > 12)
+        chain(r, { x, y0: 0, y1: end }, MID[3]);
     }
   }
 }
@@ -372,9 +407,12 @@ function pier(r: Raster, cx: number, half: number) {
   for (let y = 0; y < KERB; y++)
     for (let x = cx - half - 2; x < cx + half + 2; x++) {
       if (!inside(x, y)) continue;
-      const tone = masonry(x - cx + half, y, half + 2, 8, cx);
+      const tone = masonry(
+        { x: x - cx + half, y },
+        { w: half + 2, h: 8, seed: cx },
+      );
       const soot = y > TORCH_Y - 22 && y < TORCH_Y - 8 && Math.abs(x - cx) < 4;
-      let t = 0.1 + tone * 0.3 + warmth(LIGHTS, x, y) * 0.75;
+      let t = 0.1 + tone * 0.3 + warmth(LIGHTS, { x, y }) * 0.75;
       if (x > cx + half - 5) t -= 0.15;
       if (soot && bayer(x, y) < 0.6) t = 0.05;
       let c = tone < 0 ? LIT[0]! : dither(LIT, t, x, y);
@@ -407,7 +445,7 @@ function brazier(r: Raster, x: number) {
 /** The step along the back of the floor, its top lit by the fires. */
 function kerb(r: Raster) {
   for (let x = 0; x < r.width; x++) {
-    const w = warmth(LIGHTS, x, KERB);
+    const w = warmth(LIGHTS, { x, y: KERB });
     r.px(x, KERB, dither(LIT, 0.4 + w * 0.55, x, KERB));
     for (let y = KERB + 1; y < FLOOR; y++) {
       const joint = (x + 7) % 24 === 0 || y === FLOOR - 1;
@@ -452,7 +490,7 @@ function throne(r: Raster) {
         r.px(x, y, dither(RED, 0.75 - (y - 40) / 50, x, y));
   r.rect(X - 10, 70, 20, 2, RED[2]!);
   r.rect(X - 10, 72, 20, 1, GOLD[1]!);
-  sigil(r, X, 48, GOLD[2]!);
+  sigil(r, { x: X, y: 48 }, GOLD[2]!);
   throneHorns(r, X);
   for (const side of [-1, 1]) {
     r.rect(X + side * 13 - 1, 60, 3, 2, BONE[2]!);
@@ -479,7 +517,10 @@ function throneHorns(r: Raster, X: number) {
   }
 }
 
-function daisPixel(x: number, y: number, top: number, half: number): number {
+function daisPixel(
+  { x, y }: Point,
+  { top, half }: { top: number; half: number },
+): number {
   const a = Math.abs(x + 0.5 - THRONE_X);
   const row = y - top;
   if (a > half - 1 || row === 5) return INK;
@@ -497,7 +538,7 @@ function dais(r: Raster) {
     const half = 34 + 8 * k;
     for (let y = top; y < top + 6; y++)
       for (let x = THRONE_X - half; x < THRONE_X + half; x++)
-        r.px(x, y, daisPixel(x, y, top, half));
+        r.px(x, y, daisPixel({ x, y }, { top, half }));
   }
 }
 
@@ -625,18 +666,8 @@ function axe(r: Raster) {
 /** The rose window's light on the throne room's wall, its reach wide enough for the whole room. */
 const ROSE_LIGHT: readonly Light[] = [[THRONE_X, ROSE_Y, 150]];
 
-/** The throne room: red-lit walls from its arch, a lancet, the rose window, banners, the dais, throne and axe. */
-function room(r: Raster) {
-  for (let x = ROOM_X; x < r.width; x++)
-    for (let y = 0; y < KERB; y++) {
-      const tone = masonry(x, y, 16, 9, 77);
-      const lit =
-        warmth(ROSE_LIGHT, x, y, 1.3) * 0.55 + warmth(LIGHTS, x, y) * 0.4;
-      const t = tone < 0 ? lit * 0.4 : 0.08 + tone * 0.25 + lit;
-      r.px(x, y, dither(RED_LIT, t, x, y));
-    }
-  pier(r, ROOM_X + 14, 14);
-  // A lancet of red glass, leaded in diamonds.
+// A lancet of red glass, leaded in diamonds.
+function redGlass(r: Raster) {
   const glass: Lancet = [32, 88, 8];
   for (let y = 26; y < 92; y++)
     for (let x = ROOM_X + 40; x < ROOM_X + 64; x++) {
@@ -648,6 +679,20 @@ function room(r: Raster) {
       if (!lancet(a, y, glass)) c = lancet(a, y, glass, 1) ? 0x4e1e1d : INK;
       r.px(x, y, c);
     }
+}
+/** The throne room: red-lit walls from its arch, a lancet, the rose window, banners, the dais, throne and axe. */
+function room(r: Raster) {
+  for (let x = ROOM_X; x < r.width; x++)
+    for (let y = 0; y < KERB; y++) {
+      const tone = masonry({ x, y }, ROOM_BOND);
+      const lit =
+        warmth(ROSE_LIGHT, { x, y }, 1.3) * 0.55 +
+        warmth(LIGHTS, { x, y }) * 0.4;
+      const t = tone < 0 ? lit * 0.4 : 0.08 + tone * 0.25 + lit;
+      r.px(x, y, dither(RED_LIT, t, x, y));
+    }
+  pier(r, ROOM_X + 14, 14);
+  redGlass(r);
   rose(r);
   for (const side of [-1, 1])
     banner(r, [THRONE_X + side * 60, 28, 56, 10], RED, GOLD);
@@ -719,11 +764,11 @@ function polishedFlagstone(
           : polished && y === top + 1
             ? FLAGS[4]
             : dither(FLAGS, tone + pool(x, y) * 0.7, x, y);
-    return throneTint(color, x, y);
+    return throneTint(color, { x, y });
   });
 }
 
-function throneTint(color: number, x: number, y: number): number {
+function throneTint(color: number, { x, y }: Point): number {
   const across = (x - THRONE_X) / 150;
   if (Math.abs(across) >= 1) return color;
   const red = 1 - Math.hypot(across, (y - FLOOR) / 46);
@@ -732,13 +777,16 @@ function throneTint(color: number, x: number, y: number): number {
 
 /** The polish: what stands above the floor mirrored in it, half bright and fading with depth, and each fire's streak. */
 function polish(r: Raster) {
-  for (let d = 0; d < 30; d++)
-    for (let x = 0; x < r.width; x++) {
-      const [y, src] = [FLOOR + d, rgbAt(r, x, FLOOR - 1 - d)];
-      if (src < 0 || bayer(x, y) >= 0.8 - d * 0.03) continue;
-      const under = rgbAt(r, x, y);
-      r.px(x, y, ((src >> 1) & 0x7f7f7f) + ((under >> 1) & 0x7f7f7f));
-    }
+  reflect(r, {
+    left: 0,
+    right: r.width,
+    line: FLOOR,
+    bottom: FLOOR + 30,
+    density: 0.8,
+    fade: 0.03,
+    source: (x, y) => rgbAt(r, x, y),
+    blend: (reflection, x, y) => reflection + halfLight(rgbAt(r, x, y)),
+  });
   for (const [x0, w, base] of FIRES) {
     const [x, end] = [x0 + (w >> 1), 2 * FLOOR - base + 4];
     for (let y = FLOOR + 2; y < end; y++)
@@ -750,7 +798,7 @@ function polish(r: Raster) {
   }
 }
 
-function carpetPixel(x: number, y: number, glow: number): number {
+function carpetPixel({ x, y }: Point, glow: number): number {
   const [top, bottom] = CARPET;
   const v = y - top;
   if (v === 0 || v === bottom - top - 1) return GOLD[0]!;
@@ -771,7 +819,7 @@ function carpet(r: Raster, pool: FloorGlow) {
     }
   for (let x = 0; x < r.width; x++) {
     const glow = pool(x, FLOOR + 10);
-    for (let y = top; y < bottom; y++) r.px(x, y, carpetPixel(x, y, glow));
+    for (let y = top; y < bottom; y++) r.px(x, y, carpetPixel({ x, y }, glow));
     r.px(x, bottom, FLAGS[0]!);
   }
 }
@@ -783,7 +831,7 @@ function carpet(r: Raster, pool: FloorGlow) {
 export const SLABS = gravesPx(4).flat();
 
 /** An opened crypt slab: the pit in its stone frame, the lid shoved aside and cracked, a bone beside it. */
-function slab(r: Raster, x: number, y: number) {
+function slab(r: Raster, { x, y }: Point) {
   for (let j = -7; j <= 3; j++)
     for (let i = -14; i < 14; i++) {
       const rim = j === -7 || j === 3 || i === -14 || i === 13;
@@ -799,7 +847,7 @@ function slab(r: Raster, x: number, y: number) {
     return u >= 0 && u < 24 && v >= 0 && v < 9;
   };
   solid(r, [x + 13, y - 7, x + 39, y + 8], lid, SLAB);
-  sigil(r, x + 26, y - 4, SLAB[1]);
+  sigil(r, { x: x + 26, y: y - 4 }, SLAB[1]);
   for (let j = 0; j < 7; j++)
     r.px(x + 21 + (j >> 1), y - 5 + j + (j >> 2), INK);
   r.rect(x - 9, y + 5, 4, 1, BONE[1]!);
@@ -816,7 +864,8 @@ function hall(r: Raster) {
   flags(r, pool);
   polish(r);
   carpet(r, pool);
-  for (let i = 0; i < SLABS.length; i += 2) slab(r, SLABS[i]!, SLABS[i + 1]!);
+  for (let i = 0; i < SLABS.length; i += 2)
+    slab(r, { x: SLABS[i]!, y: SLABS[i + 1]! });
 }
 
 const BASE_HALF_WIDTHS = [20, 20, 20, 20, 17, 18, 17, 15, 16] as const;

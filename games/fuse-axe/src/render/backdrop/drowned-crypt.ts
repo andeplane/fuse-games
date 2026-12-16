@@ -1,3 +1,4 @@
+import { reflect } from "./reflection.js";
 import {
   FLOOR_TOP_PX,
   VIEW_H,
@@ -78,15 +79,23 @@ const RIPPLE = ["#6a8e92", "#41606a", "#273c44"];
 const DROP = "#9cc4c4";
 
 /** Mirrors what `keep` holds above row `line` into the water below it, at half its light, broken up with depth. */
-function mirror(r: Raster, x0: number, x1: number, line: number, keep: Inside) {
-  for (let y = line; y < FLOOR; y++)
-    for (let x = x0; x < x1; x++) {
-      const d = y - line;
-      const [sx, sy] = [x + ((d >> 1) & 1), line - 1 - d];
-      const src = keep(sx, sy) ? rgbAt(r, sx, sy) : -1;
-      if (src >= 0 && bayer(x, y) < 0.95 - d * 0.05)
-        r.px(x, y, (src >> 1) & 0x7f7f7f);
-    }
+function mirror(
+  r: Raster,
+  { left, right, line }: { left: number; right: number; line: number },
+  keep: Inside,
+) {
+  reflect(r, {
+    left,
+    right,
+    line,
+    bottom: FLOOR,
+    density: 0.95,
+    fade: 0.05,
+    source(x, y, d) {
+      const sx = x + ((d >> 1) & 1);
+      return keep(sx, y) ? rgbAt(r, sx, y) : -1;
+    },
+  });
 }
 
 /** A gravestone: where it stands, its foot's row, width, height, kind (slab, cross, ringed cross) and lean. */
@@ -513,7 +522,7 @@ function bank(r: Raster) {
   bankGraves(r);
   for (const x of BRAZIERS) brazier(r, x);
   water(r, BANK, FLOOR);
-  mirror(r, 0, r.width, BANK, (_, y) => y < BANK - 2);
+  mirror(r, { left: 0, right: r.width, line: BANK }, (_, y) => y < BANK - 2);
   brazierReflections(r);
 }
 
@@ -526,7 +535,7 @@ function sunken(r: Raster) {
     const h = 15 + Math.floor(hash(n, 44) * 8);
     const lean = Math.round((hash(n, 45) - 0.5) * 6);
     const inside = headstone(r, [x, foot, w, h, n % 3, lean], GRAVE, line);
-    mirror(r, x - 12, x + 12, line, inside);
+    mirror(r, { left: x - 12, right: x + 12, line }, inside);
     for (let i = -7; i <= 7; i++)
       if (inside(x + i, line - 1) || inside(x + i + 1, line - 1))
         r.px(x + i, line, 0x34505a);

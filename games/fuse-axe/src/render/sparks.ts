@@ -30,14 +30,21 @@ const RAYS = [
 /** Steps a light hit's spark lasts; heavy hits and knockouts burst for the whole `FX_LIFE`. */
 export const HIT_STEPS = 10;
 
-export function drawSpark<Image>(
-  pen: Pen<Image>,
-  fx: FxView,
-  camX: number,
-): void {
-  const { age } = fx;
-  if (!(age >= 0 && age < FX_LIFE)) return;
-  const [cx, cy] = [Math.floor(fx.x - camX), Math.floor(fx.y - fx.z)];
+type Dot = (x: number, y: number, color: string, size?: number) => void;
+const CARDINAL = RAYS.filter(([u, v]) => !(u && v));
+function knockoutStars(dot: Dot, age: number) {
+  for (let k = 0; k < 5; k++) {
+    if (age > 12 && (k + age) % 2) continue;
+    const a = ((-90 + 72 * k + age * 6) * Math.PI) / 180;
+    const [x, y] = [
+      Math.cos(a) * (3 + age * 0.8),
+      Math.sin(a) * (3 + age * 0.8),
+    ];
+    for (const [dx, dy] of CARDINAL) dot(x + dx, y + dy, GOLD);
+    dot(x, y, WHITE);
+  }
+}
+function sparkBrush<Image>(pen: Pen<Image>, cx: number, cy: number) {
   const dot = (x: number, y: number, color: string, size = 1) => {
     pen.fillStyle = color;
     const half = size >> 1;
@@ -56,33 +63,41 @@ export function drawSpark<Image>(
       dot(Math.cos(a) * radius, Math.sin(a) * radius, color);
     }
   };
+  return { dot, rays, ring };
+}
+type Brush = ReturnType<typeof sparkBrush>;
+function lightHit({ dot, rays }: Brush, age: number) {
+  if (age >= HIT_STEPS) return;
+  if (age < 3) dot(0, 0, WHITE, age < 2 ? 5 : 3);
+  rays(3 + age, 3, (i) => (age < 3 ? WHITE : i % 2 ? PINK : CYAN));
+}
+function heavyHit({ dot, rays, ring }: Brush, age: number) {
+  if (age < 3) dot(0, 0, WHITE, 5);
+  if (age < 12)
+    rays(3 + Math.floor(age * 0.9), 3, () => (age < 4 ? WHITE : GOLD));
+  ring(2 + age * 0.7, 24, age < 8 ? PINK : CYAN, age > 10 ? 2 : 1);
+}
+export function drawSpark<Image>(
+  pen: Pen<Image>,
+  fx: FxView,
+  camX: number,
+): void {
+  const { age } = fx;
+  if (!(age >= 0 && age < FX_LIFE)) return;
+  const [cx, cy] = [Math.floor(fx.x - camX), Math.floor(fx.y - fx.z)];
+  const brush = sparkBrush(pen, cx, cy);
   switch (fx.kind) {
     case "hit":
-      if (age >= HIT_STEPS) return;
-      if (age < 3) dot(0, 0, WHITE, age < 2 ? 5 : 3);
-      rays(3 + age, 3, (i) => (age < 3 ? WHITE : i % 2 ? PINK : CYAN));
-      return;
+      return lightHit(brush, age);
     case "heavy":
-      if (age < 3) dot(0, 0, WHITE, 5);
-      if (age < 12)
-        rays(3 + Math.floor(age * 0.9), 3, () => (age < 4 ? WHITE : GOLD));
-      ring(2 + age * 0.7, 24, age < 8 ? PINK : CYAN, age > 10 ? 2 : 1);
-      return;
-    case "ko":
+      return heavyHit(brush, age);
+    case "ko": {
+      const { ring, dot } = brush;
       if (age < 2) dot(0, 0, WHITE, 5);
       if (age < 10) ring(age * 1.1, 12, EMBER);
-      for (let k = 0; k < 5; k++) {
-        if (age > 12 && (k + age) % 2) continue;
-        const a = ((-90 + 72 * k + age * 6) * Math.PI) / 180;
-        const [x, y] = [
-          Math.cos(a) * (3 + age * 0.8),
-          Math.sin(a) * (3 + age * 0.8),
-        ];
-        for (const [dx, dy] of RAYS.filter(([u, v]) => !(u && v)))
-          dot(x + dx, y + dy, GOLD);
-        dot(x, y, WHITE);
-      }
+      knockoutStars(dot, age);
       return;
+    }
     default:
       fx.kind satisfies never;
   }
