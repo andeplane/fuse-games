@@ -92,24 +92,59 @@ export interface Sfx {
   play(cue: Cue, local: number): void;
 }
 
+type RiderCue = Extract<Cue, { slot: number }>;
+function riderSound(
+  { tone, noise, audio }: Sounds,
+  cue: RiderCue,
+  local: number,
+) {
+  switch (cue.kind) {
+    case "jump":
+    case "duck":
+    case "double":
+    case "land":
+      if (local < 0 || cue.slot === local) tone({ ...MOVES[cue.kind] });
+      return;
+    case "dodge":
+      // A clean dodge chimes, a step higher for every one in the streak.
+      if (cue.slot === local && cue.streak > 0)
+        tone({
+          frequency: 520 * 2 ** (Math.min(cue.streak, 5) / 12),
+          duration: 0.06,
+          type: "triangle",
+          volume: 0.03,
+        });
+      return;
+    case "hit":
+      noise({ ...NOISE.hit });
+      tone({ ...HIT[cue.out ? "out" : "stumble"] });
+      if (cue.out) audio.duck({ ...DUCK.out });
+      return;
+    case "recover":
+      jingle(audio, JINGLES.recover);
+      return;
+  }
+}
+
+interface Sounds {
+  audio: GameAudio;
+  tone: GameAudio["tone"];
+  noise: GameAudio["noise"];
+}
+function jingle(
+  audio: GameAudio,
+  [notes, gap, options]: (typeof JINGLES)[keyof typeof JINGLES],
+) {
+  audio.jingle([...notes], gap, { ...options });
+}
+
 export function createSfx(audio: GameAudio): Sfx {
   const { tone, noise } = audio;
-  function jingle([
-    notes,
-    gap,
-    options,
-  ]: (typeof JINGLES)[keyof typeof JINGLES]) {
-    audio.jingle([...notes], gap, { ...options });
-  }
+  const sounds = { audio, tone, noise };
   return {
     play(cue, local) {
+      if ("slot" in cue) return riderSound(sounds, cue, local);
       switch (cue.kind) {
-        case "jump":
-        case "duck":
-        case "double":
-        case "land":
-          if (local < 0 || cue.slot === local) tone({ ...MOVES[cue.kind] });
-          return;
         case "count":
           if (cue.seconds > 0) tone({ ...SIGNALS.count });
           return;
@@ -123,32 +158,16 @@ export function createSfx(audio: GameAudio): Sfx {
           tone({ ...SIGNALS.volley });
           return;
         case "tall":
-        case "recover":
-          jingle(JINGLES[cue.kind]);
-          return;
-        case "dodge":
-          // A clean dodge chimes, a step higher for every one in the streak.
-          if (cue.slot === local && cue.streak > 0)
-            tone({
-              frequency: 520 * 2 ** (Math.min(cue.streak, 5) / 12),
-              duration: 0.06,
-              type: "triangle",
-              volume: 0.03,
-            });
-          return;
-        case "hit":
-          noise({ ...NOISE.hit });
-          tone({ ...HIT[cue.out ? "out" : "stumble"] });
-          if (cue.out) audio.duck({ ...DUCK.out });
+          jingle(audio, JINGLES[cue.kind]);
           return;
         case "round":
           audio.duck({ ...DUCK.round });
-          jingle(JINGLES[cue.reason === "last" ? "last" : "round"]);
+          jingle(audio, JINGLES[cue.reason === "last" ? "last" : "round"]);
           return;
         case "over":
           audio.duck({ ...DUCK.over });
-          jingle(JINGLES.over);
-          jingle(JINGLES.encore);
+          jingle(audio, JINGLES.over);
+          jingle(audio, JINGLES.encore);
       }
     },
   };

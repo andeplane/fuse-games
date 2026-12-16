@@ -137,7 +137,7 @@ export const listNames = (names: readonly string[]): string =>
     ? `${names.slice(0, -1).join(", ")} & ${names.at(-1)}`
     : names.join(" & ");
 
-export function present(view: View, viewer: Viewer): Model {
+function audience(view: View, viewer: Viewer) {
   const seats = view.seats.filter((seat) => !seat.watcher);
   const mine = view.seats.find((seat) => seat.id === viewer.me);
   const seated = !!mine && !mine.watcher;
@@ -155,6 +155,11 @@ export function present(view: View, viewer: Viewer): Model {
       ? "controller"
       : "play";
 
+  return { seats, mine, seated, inMatch, localSlot, riding, screen };
+}
+type Audience = ReturnType<typeof audience>;
+function riderLines(view: View, viewer: Viewer, { inMatch }: Audience) {
+  const { world } = view;
   const riders: RiderLine[] =
     inMatch && world
       ? view.roster.map((entrant) => {
@@ -172,38 +177,39 @@ export function present(view: View, viewer: Viewer): Model {
           };
         })
       : [];
-  const me = world && localSlot !== -1 ? world.riders[localSlot] : undefined;
+  return riders;
+}
 
-  let status = "";
-  if (world && inMatch) {
-    if (view.stage === "over" || world.phase === "over")
-      status = !me
-        ? "MATCH OVER"
-        : !world.winners.includes(localSlot)
-          ? "YOU LOSE"
-          : world.winners.length > 1
-            ? "A DRAW!"
-            : "YOU WIN!";
-    else if (!me) status = `ROUND ${world.round}`;
-    else if (world.phase === "ready")
-      status = `ROUND ${world.round} · GET READY`;
-    else if (world.phase === "break")
-      status = !world.lastWinners.includes(localSlot)
-        ? "ROUND LOST"
-        : world.lastWinners.length > 1
-          ? "ROUND DRAWN"
-          : "ROUND WON!";
-    else if (me.out) status = "KNOCKED OFF";
-    else {
-      const left = world.maxHits - me.hits;
-      // An endless round counts up: there is no clock to run out.
-      const seconds = world.endless
-        ? Math.floor(world.elapsed / STEPS_PER_SECOND)
-        : secondsLeft(world.clock);
-      status = `${plural(left, "HIT", "HITS")} LEFT · ${seconds} S`;
-    }
-  }
-
+function matchStatus(winners: readonly number[], slot: number) {
+  if (!winners.includes(slot)) return "YOU LOSE";
+  return winners.length > 1 ? "A DRAW!" : "YOU WIN!";
+}
+function roundStatus(winners: readonly number[], slot: number) {
+  if (!winners.includes(slot)) return "ROUND LOST";
+  return winners.length > 1 ? "ROUND DRAWN" : "ROUND WON!";
+}
+function statusOf(view: View, { localSlot, inMatch }: Audience) {
+  const { world } = view;
+  if (!world || !inMatch) return "";
+  const me = world.riders[localSlot];
+  if (view.stage === "over" || world.phase === "over")
+    return me ? matchStatus(world.winners, localSlot) : "MATCH OVER";
+  if (!me) return `ROUND ${world.round}`;
+  if (world.phase === "ready") return `ROUND ${world.round} · GET READY`;
+  if (world.phase === "break") return roundStatus(world.lastWinners, localSlot);
+  if (me.out) return "KNOCKED OFF";
+  const left = world.maxHits - me.hits;
+  // An endless round counts up: there is no clock to run out.
+  const seconds = world.endless
+    ? Math.floor(world.elapsed / STEPS_PER_SECOND)
+    : secondsLeft(world.clock);
+  return `${plural(left, "HIT", "HITS")} LEFT · ${seconds} S`;
+}
+function watcherNote(
+  view: View,
+  viewer: Viewer,
+  { inMatch, localSlot, mine, seated }: Audience,
+) {
   let note = "";
   if (inMatch && !viewer.display && localSlot === -1 && view.stage !== "over")
     note = seated
@@ -212,48 +218,57 @@ export function present(view: View, viewer: Viewer): Model {
         ? "Watching"
         : "Pick a name to ride in the next match";
 
-  let result: Model["result"] = null;
-  if (view.stage === "over" && world && riders.length) {
-    const winners = riders.filter((rider) => view.winners.includes(rider.id));
-    const youWon = winners.some((rider) => rider.you);
-    const title = !winners.length
-      ? "MATCH OVER"
-      : winners.length > 1
-        ? youWon
-          ? "A DRAW: YOU SHARE IT!"
-          : `A DRAW: ${listNames(winners.map((rider) => rider.name)).toUpperCase()}`
-        : youWon
-          ? "YOU WIN!"
-          : `${winners[0]!.name.toUpperCase()} WINS`;
-    const ranked = [...riders].sort(
-      (a, b) => b.wins - a.wins || a.slot - b.slot,
-    );
-    result = {
-      title,
-      lines: ranked.map((rider) => {
-        const stats = world.riders[rider.slot];
-        return `${rider.name}: ${plural(rider.wins, "round", "rounds")} · ${stats?.dodges ?? 0} dodged · ${plural(stats?.taken ?? 0, "hit", "hits")}`;
-      }),
-      rows: ranked.map((rider) => {
-        const stats = world.riders[rider.slot];
-        return {
-          id: rider.id,
-          slot: rider.slot,
-          name: rider.name,
-          you: rider.you,
-          bot: rider.bot,
-          place: 1 + riders.filter((other) => other.wins > rider.wins).length,
-          wins: rider.wins,
-          dodges: stats?.dodges ?? 0,
-          hits: stats?.taken ?? 0,
-        };
-      }),
-      target: world.target,
-      host: viewer.host,
-      waiting: viewer.host ? "" : "Waiting for the host to start a rematch",
-    };
-  }
-
+  return note;
+}
+function resultOf(
+  view: View,
+  viewer: Viewer,
+  riders: RiderLine[],
+): Model["result"] {
+  const { world } = view;
+  if (view.stage !== "over" || !world || !riders.length) return null;
+  const winners = riders.filter((rider) => view.winners.includes(rider.id));
+  const youWon = winners.some((rider) => rider.you);
+  const title = !winners.length
+    ? "MATCH OVER"
+    : winners.length > 1
+      ? youWon
+        ? "A DRAW: YOU SHARE IT!"
+        : `A DRAW: ${listNames(winners.map((rider) => rider.name)).toUpperCase()}`
+      : youWon
+        ? "YOU WIN!"
+        : `${winners[0]!.name.toUpperCase()} WINS`;
+  const ranked = [...riders].sort((a, b) => b.wins - a.wins || a.slot - b.slot);
+  return {
+    title,
+    lines: ranked.map((rider) => {
+      const stats = world.riders[rider.slot];
+      return `${rider.name}: ${plural(rider.wins, "round", "rounds")} · ${stats?.dodges ?? 0} dodged · ${plural(stats?.taken ?? 0, "hit", "hits")}`;
+    }),
+    rows: ranked.map((rider) => {
+      const stats = world.riders[rider.slot];
+      return {
+        id: rider.id,
+        slot: rider.slot,
+        name: rider.name,
+        you: rider.you,
+        bot: rider.bot,
+        place: 1 + riders.filter((other) => other.wins > rider.wins).length,
+        wins: rider.wins,
+        dodges: stats?.dodges ?? 0,
+        hits: stats?.taken ?? 0,
+      };
+    }),
+    target: world.target,
+    host: viewer.host,
+    waiting: viewer.host ? "" : "Waiting for the host to start a rematch",
+  };
+}
+function lobbyOf(
+  view: View,
+  viewer: Viewer,
+  { seats }: Audience,
+): Model["lobby"] {
   const lobbyNote = !seats.length
     ? "Pick a name to take a seat"
     : viewer.host
@@ -266,6 +281,30 @@ export function present(view: View, viewer: Viewer): Model {
           : ""
       : "Waiting for the host to start";
   return {
+    members: seats.map((seat) => ({
+      id: seat.id,
+      name: seat.name,
+      slot: seat.slot,
+      bot: seat.bot,
+      connected: seat.connected || seat.bot,
+      you: seat.id === viewer.me,
+    })),
+    watchers: view.seats.length - seats.length,
+    canAddBot: viewer.host && seats.length < CAPACITY,
+    removable: viewer.host ? seats.filter((s) => s.bot).map((s) => s.id) : [],
+    showStart: viewer.host,
+    canStart: seats.length >= MIN_RIDERS,
+    editable: viewer.host,
+    note: lobbyNote,
+    hasBot: seats.some((seat) => seat.bot),
+  };
+}
+export function present(view: View, viewer: Viewer): Model {
+  const crowd = audience(view, viewer);
+  const { screen, seated, mine, riding, localSlot } = crowd;
+  const { world } = view;
+  const riders = riderLines(view, viewer, crowd);
+  return {
     screen,
     askName: !seated && !viewer.display && !viewer.solo && !mine,
     seated,
@@ -274,24 +313,7 @@ export function present(view: View, viewer: Viewer): Model {
     controlsVisible:
       view.stage === "running" && world?.phase === "ready" && world.round === 1,
     guideKey: view.matchId,
-    lobby: {
-      members: seats.map((seat) => ({
-        id: seat.id,
-        name: seat.name,
-        slot: seat.slot,
-        bot: seat.bot,
-        connected: seat.connected || seat.bot,
-        you: seat.id === viewer.me,
-      })),
-      watchers: view.seats.length - seats.length,
-      canAddBot: viewer.host && seats.length < CAPACITY,
-      removable: viewer.host ? seats.filter((s) => s.bot).map((s) => s.id) : [],
-      showStart: viewer.host,
-      canStart: seats.length >= MIN_RIDERS,
-      editable: viewer.host,
-      note: lobbyNote,
-      hasBot: seats.some((seat) => seat.bot),
-    },
+    lobby: lobbyOf(view, viewer, crowd),
     riders,
     names: world
       ? world.riders.map(
@@ -299,9 +321,9 @@ export function present(view: View, viewer: Viewer): Model {
             view.roster.find((entrant) => entrant.id === each.id)?.name ?? "",
         )
       : [],
-    status,
-    note,
-    result,
+    status: statusOf(view, crowd),
+    note: watcherNote(view, viewer, crowd),
+    result: resultOf(view, viewer, riders),
   };
 }
 
