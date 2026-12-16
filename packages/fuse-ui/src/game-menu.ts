@@ -43,9 +43,11 @@ let nextMenu = 0;
 function controlContent(
   options: ControlsOptions,
   doc: Document,
-  touch: boolean,
-  spectator: boolean,
-  display = false,
+  {
+    touch,
+    spectator,
+    display,
+  }: { touch: boolean; spectator: boolean; display: boolean },
 ): HTMLElement[] {
   const nodes: HTMLElement[] = [];
   if (options.goal) nodes.push(el("p", options.goal, "fui-controls-goal", doc));
@@ -79,6 +81,49 @@ function controlContent(
   return nodes;
 }
 
+function controlsFor(
+  options: ControlsOptions,
+  state: GameMenuState | RoundControlsState,
+) {
+  const current = {
+    ...options,
+    controls: state.controls ?? options.controls,
+    touchControls: state.touchControls ?? options.touchControls,
+  };
+  return current;
+}
+function menuHelp(
+  options: GameMenuOptions,
+  doc: Document,
+  helpTitle: HTMLElement,
+  helpContent: HTMLElement,
+) {
+  let helpMode = "";
+  return function renderControls(state: GameMenuState) {
+    const current = controlsFor(options, state);
+    const mode = JSON.stringify([
+      !!state.touch,
+      !!state.spectator,
+      !!state.display,
+      current.controls,
+      current.touchControls,
+    ]);
+    if (mode === helpMode) return;
+    helpMode = mode;
+    helpTitle.textContent = state.display
+      ? "PHONE CONTROLS"
+      : state.spectator
+        ? "WATCHING"
+        : "CONTROLS";
+    helpContent.replaceChildren(
+      ...controlContent(current, doc, {
+        touch: !!state.touch || !!state.display,
+        spectator: !!state.spectator,
+        display: !!state.display,
+      }),
+    );
+  };
+}
 /** The same navigation in every game, with styles inherited from its host. This never pauses a room. */
 export function createGameMenu(options: GameMenuOptions): GameMenu {
   const doc = options.document ?? document;
@@ -134,37 +179,7 @@ export function createGameMenu(options: GameMenuOptions): GameMenu {
   let state: GameMenuState = { canLobby: false };
   let open = false;
   let disposed = false;
-  let helpMode = "";
-  const renderControls = () => {
-    const current = {
-      ...options,
-      controls: state.controls ?? options.controls,
-      touchControls: state.touchControls ?? options.touchControls,
-    };
-    const mode = JSON.stringify([
-      !!state.touch,
-      !!state.spectator,
-      !!state.display,
-      current.controls,
-      current.touchControls,
-    ]);
-    if (mode === helpMode) return;
-    helpMode = mode;
-    helpTitle.textContent = state.display
-      ? "PHONE CONTROLS"
-      : state.spectator
-        ? "WATCHING"
-        : "CONTROLS";
-    helpContent.replaceChildren(
-      ...controlContent(
-        current,
-        doc,
-        !!state.touch || !!state.display,
-        !!state.spectator,
-        !!state.display,
-      ),
-    );
-  };
+  const renderControls = menuHelp(options, doc, helpTitle, helpContent);
   const close = () => {
     if (!open) return;
     open = false;
@@ -196,7 +211,7 @@ export function createGameMenu(options: GameMenuOptions): GameMenu {
   };
   resume.onclick = close;
   controls.onclick = () => {
-    renderControls();
+    renderControls(state);
     navigation.hidden = true;
     help.hidden = false;
     back.focus();
@@ -228,7 +243,7 @@ export function createGameMenu(options: GameMenuOptions): GameMenu {
     state = next;
     lobby.hidden = !next.canLobby || !options.onLobby;
     leave.hidden = next.canLeave === false || !options.onLeave;
-    renderControls();
+    renderControls(state);
   };
   update(state);
   const releaseKeys = menuKeys(navigation, { document: doc });
@@ -297,11 +312,7 @@ export function createRoundControls(options: ControlsOptions): RoundControls {
       if (round !== state.round || (!visible && state.visible))
         dismissed = false;
       round = state.round;
-      const current = {
-        ...options,
-        controls: state.controls ?? options.controls,
-        touchControls: state.touchControls ?? options.touchControls,
-      };
+      const current = controlsFor(options, state);
       const nextIdentity = JSON.stringify([
         state.round,
         !!state.touch,
@@ -323,13 +334,11 @@ export function createRoundControls(options: ControlsOptions): RoundControls {
             "fui-round-controls-title",
             doc,
           ),
-          ...controlContent(
-            current,
-            doc,
-            !!state.touch || !!state.display,
-            !!state.spectator,
-            !!state.display,
-          ),
+          ...controlContent(current, doc, {
+            touch: !!state.touch || !!state.display,
+            spectator: !!state.spectator,
+            display: !!state.display,
+          }),
         );
         element.dataset.round = String(state.round);
         identity = nextIdentity;

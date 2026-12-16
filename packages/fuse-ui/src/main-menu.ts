@@ -50,6 +50,239 @@ export interface MainMenuOptions {
   document?: Document;
 }
 
+function createHostingOptions(
+  options: MainMenuOptions,
+  doc: Document,
+  choices: HTMLElement,
+) {
+  const hosting = el("details", "", "fui-play-hosting", doc);
+  hosting.append(el("summary", "Hosting options", "", doc));
+  if (options.hostingOptions) hosting.append(options.hostingOptions);
+  hosting.hidden = true;
+  const HostingObserver = doc.defaultView?.MutationObserver;
+  if (HostingObserver && options.hostingOptions)
+    new HostingObserver(() => {
+      hosting.hidden = choices.hidden || options.hostingOptions!.hidden;
+    }).observe(options.hostingOptions, {
+      attributes: true,
+      attributeFilter: ["hidden"],
+    });
+  return hosting;
+}
+function createMenuHelp(options: MainMenuOptions, doc: Document) {
+  const help = el("div", "", "fui-menu-help", doc);
+  const helpOptions =
+    typeof options.howToPlay === "function"
+      ? options.howToPlay()
+      : options.howToPlay;
+  help.append(
+    ...(helpOptions && !Array.isArray(helpOptions)
+      ? [
+          createHowToPlay({
+            ...(helpOptions as HowToPlayOptions),
+            document: doc,
+          }),
+        ]
+      : ((helpOptions as readonly Node[] | undefined) ?? [
+          el(
+            "p",
+            options.description ??
+              "Choose Play, join a slot, then start the game with your friends.",
+            "",
+            doc,
+          ),
+        ])),
+  );
+  return help;
+}
+function menuContent(
+  options: MainMenuOptions,
+  doc: Document,
+  form: readonly Node[],
+  play: HTMLElement,
+) {
+  const help = createMenuHelp(options, doc);
+  const settings = el("div", "", "fui-menu-settings", doc);
+  const dialog = createDialog({ title: options.title, document: doc });
+  dialog.dialog.classList.add("fui-menu-dialog");
+  const parking = el("div", "", "fui-menu-parking", doc);
+  parking.hidden = true;
+  const owned = new Set<Node>([
+    ...form,
+    help,
+    settings,
+    ...(typeof options.singlePlayerContent === "function"
+      ? []
+      : (options.singlePlayerContent ?? [])),
+    ...(options.joinContent ?? []),
+  ]);
+  const singlePlayerContent = () =>
+    typeof options.singlePlayerContent === "function"
+      ? options.singlePlayerContent()
+      : (options.singlePlayerContent ?? []);
+  parking.append(...owned);
+  const barActions = options.singlePlayerActions ?? [];
+  const park = () => {
+    for (const node of barActions) parking.append(node);
+    for (const node of Array.from(dialog.body.childNodes)) {
+      if (owned.has(node)) parking.append(node);
+      else node.remove();
+    }
+  };
+  let returnFocus: HTMLElement = play;
+  dialog.dialog.addEventListener("close", () => {
+    park();
+    returnFocus.focus();
+  });
+  const open = (name: string, nodes: readonly Node[]) => {
+    park();
+    dialog.show({ title: name, content: nodes });
+  };
+  return {
+    help,
+    settings,
+    dialog,
+    parking,
+    owned,
+    singlePlayerContent,
+    barActions,
+    open,
+    setReturnFocus: (element: HTMLElement) => {
+      returnFocus = element;
+    },
+  };
+}
+function menuBackground(
+  options: MainMenuOptions,
+  element: HTMLElement,
+  releaseEscape: () => void,
+  releaseKeys: () => void,
+) {
+  let backgroundActive = false,
+    stopBackground = () => {};
+  const startBackground = () => {
+    if (backgroundActive || !options.background) return;
+    element.querySelector(".fui-attract")?.remove();
+    element.querySelector(".fui-attract-toggle")?.remove();
+    backgroundActive = true;
+    stopBackground = mountAttract(element, options.background);
+  };
+  const dispose = () => {
+    backgroundActive = false;
+    stopBackground();
+    releaseEscape();
+    releaseKeys();
+  };
+  // Solo and Continue can replace this page from a button handler. Let
+  // rooms composed offscreen claim the scene before releasing its old owner.
+  element.addEventListener("click", () => {
+    if (!element.isConnected) queueMicrotask(dispose);
+  });
+  startBackground();
+  return { dispose, startBackground };
+}
+type PlayControls = {
+  doc: Document;
+  form: HTMLElement[];
+  singlePlayer: HTMLButtonElement;
+  hostRoom: HTMLButtonElement;
+  joinRoom: HTMLButtonElement;
+  back: HTMLButtonElement;
+  extra: readonly HTMLButtonElement[];
+  error: HTMLElement;
+  markPrimary: () => HTMLElement;
+  pending: boolean;
+};
+function playRunner(
+  options: MainMenuOptions,
+  controls: PlayControls,
+  singlePlayerContent: ReturnType<typeof menuContent>["singlePlayerContent"],
+) {
+  const { singlePlayer, hostRoom, joinRoom, back, extra, error, markPrimary } =
+    controls;
+  return async (
+    action: () => Promise<void> | void,
+    trigger: HTMLButtonElement,
+    { pendingLabel, label }: { pendingLabel: string; label: string },
+  ) => {
+    if (trigger.disabled) return;
+    controls.pending = true;
+    for (const choice of [singlePlayer, hostRoom, joinRoom, back, ...extra])
+      choice.disabled = true;
+    trigger.textContent = pendingLabel;
+    error.textContent = "";
+    try {
+      await action();
+    } catch (failure) {
+      error.textContent =
+        failure instanceof Error ? failure.message : String(failure);
+    } finally {
+      controls.pending = false;
+      for (const choice of [singlePlayer, hostRoom, joinRoom, back, ...extra])
+        choice.disabled = false;
+      singlePlayer.disabled =
+        !options.onSinglePlayer && !singlePlayerContent().length;
+      trigger.textContent = label;
+      markPrimary();
+    }
+  };
+}
+function bindPlayChoices(
+  options: MainMenuOptions,
+  controls: PlayControls,
+  {
+    owned,
+    open,
+    dialog,
+    setReturnFocus,
+    barActions,
+    singlePlayerContent,
+  }: ReturnType<typeof menuContent>,
+) {
+  const { doc, form, hostRoom, joinRoom, singlePlayer } = controls;
+  const run = playRunner(options, controls, singlePlayerContent);
+  hostRoom.onclick = () => {
+    setReturnFocus(hostRoom);
+    if (options.onPlay)
+      void run(options.onPlay, hostRoom, {
+        pendingLabel: "Creating room…",
+        label: "Host room",
+      });
+    else open("Host room", form);
+  };
+  singlePlayer.disabled =
+    !options.onSinglePlayer && !singlePlayerContent().length;
+  if (singlePlayer.disabled)
+    singlePlayer.title = "This game has no single-player mode.";
+  singlePlayer.onclick = () => {
+    setReturnFocus(singlePlayer);
+    const content = singlePlayerContent();
+    if (content.length) {
+      content.forEach((node) => owned.add(node));
+      open("Single player", content);
+      dialog.actions.append(...barActions);
+      // Enter right after opening plays: the action that starts the game is the last in the bar.
+      const start = barActions[barActions.length - 1];
+      if (start instanceof (doc.defaultView?.HTMLElement ?? HTMLElement))
+        start.focus();
+    } else if (options.onSinglePlayer)
+      void run(options.onSinglePlayer, singlePlayer, {
+        pendingLabel: "Starting…",
+        label: "Single player",
+      });
+  };
+  joinRoom.onclick = () => {
+    setReturnFocus(joinRoom);
+    if (options.onJoinRoom) options.onJoinRoom();
+    else {
+      open("Join room", options.joinContent ?? form);
+      // The room code is what this page is for: typing starts at once, with Back still one Tab or Escape away.
+      dialog.body
+        .querySelector<HTMLElement>("input:not([disabled]):not([type=hidden])")
+        ?.focus();
+    }
+  };
+}
 /** One front door for every game. Game rules, room creation and attract scenes stay game-owned. */
 export function createMainMenu(options: MainMenuOptions) {
   const owner = Array.isArray(options.play) ? options.play[0] : options.play;
@@ -93,80 +326,11 @@ export function createMainMenu(options: MainMenuOptions) {
   });
   const head = createPageHeader({ back, document: doc });
   head.element.hidden = true;
-  const hosting = el("details", "", "fui-play-hosting", doc);
-  hosting.append(el("summary", "Hosting options", "", doc));
-  if (options.hostingOptions) hosting.append(options.hostingOptions);
-  hosting.hidden = true;
-  const HostingObserver = doc.defaultView?.MutationObserver;
-  if (HostingObserver && options.hostingOptions)
-    new HostingObserver(() => {
-      hosting.hidden = choices.hidden || options.hostingOptions!.hidden;
-    }).observe(options.hostingOptions, {
-      attributes: true,
-      attributeFilter: ["hidden"],
-    });
+  const hosting = createHostingOptions(options, doc, choices);
   const error = el("p", "", "fui-menu-error", doc);
   error.setAttribute("role", "alert");
-  const help = el("div", "", "fui-menu-help", doc);
-  const helpOptions =
-    typeof options.howToPlay === "function"
-      ? options.howToPlay()
-      : options.howToPlay;
-  help.append(
-    ...(helpOptions && !Array.isArray(helpOptions)
-      ? [
-          createHowToPlay({
-            ...(helpOptions as HowToPlayOptions),
-            document: doc,
-          }),
-        ]
-      : ((helpOptions as readonly Node[] | undefined) ?? [
-          el(
-            "p",
-            options.description ??
-              "Choose Play, join a slot, then start the game with your friends.",
-            "",
-            doc,
-          ),
-        ])),
-  );
-  const settings = el("div", "", "fui-menu-settings", doc);
-  const dialog = createDialog({ title: options.title, document: doc });
-  dialog.dialog.classList.add("fui-menu-dialog");
-  const parking = el("div", "", "fui-menu-parking", doc);
-  parking.hidden = true;
-  const owned = new Set<Node>([
-    ...form,
-    help,
-    settings,
-    ...(typeof options.singlePlayerContent === "function"
-      ? []
-      : (options.singlePlayerContent ?? [])),
-    ...(options.joinContent ?? []),
-  ]);
-  const singlePlayerContent = () =>
-    typeof options.singlePlayerContent === "function"
-      ? options.singlePlayerContent()
-      : (options.singlePlayerContent ?? []);
-  parking.append(...owned);
-  const barActions = options.singlePlayerActions ?? [];
-  const park = () => {
-    for (const node of barActions) parking.append(node);
-    for (const node of Array.from(dialog.body.childNodes)) {
-      if (owned.has(node)) parking.append(node);
-      else node.remove();
-    }
-  };
-  let returnFocus: HTMLElement = play;
-  dialog.dialog.addEventListener("close", () => {
-    park();
-    returnFocus.focus();
-  });
-  const open = (name: string, nodes: readonly Node[]) => {
-    park();
-    dialog.show({ title: name, content: nodes });
-  };
-  let pending = false;
+  const content = menuContent(options, doc, form, play);
+  const { help, settings, dialog, parking, open, setReturnFocus } = content;
   /** The first choice that can be taken is the page's primary action: it lands where Play was, at Play's size. */
   const markPrimary = () => {
     const first = playActions.find((choice) => !choice.disabled) ?? back;
@@ -191,8 +355,20 @@ export function createMainMenu(options: MainMenuOptions) {
   };
   play.onclick = showPlayMenu;
   back.onclick = showMainMenu;
+  const controls = {
+    doc,
+    form,
+    singlePlayer,
+    hostRoom,
+    joinRoom,
+    back,
+    extra,
+    error,
+    markPrimary,
+    pending: false,
+  };
   const releaseEscape = backOnEscape(back, {
-    enabled: () => !pending,
+    enabled: () => !controls.pending,
     document: doc,
   });
   // The arrows walk whichever column is showing: the front door's or Play's.
@@ -201,78 +377,12 @@ export function createMainMenu(options: MainMenuOptions) {
       ...navigation.querySelectorAll<HTMLElement>(":scope > button"),
       ...choices.querySelectorAll<HTMLElement>(":scope > button"),
     ],
-    enabled: () => !pending,
+    enabled: () => !controls.pending,
     document: doc,
   });
-  const run = async (
-    action: () => Promise<void> | void,
-    trigger: HTMLButtonElement,
-    pendingLabel: string,
-    label: string,
-  ) => {
-    if (trigger.disabled) return;
-    pending = true;
-    for (const choice of [singlePlayer, hostRoom, joinRoom, back, ...extra])
-      choice.disabled = true;
-    trigger.textContent = pendingLabel;
-    error.textContent = "";
-    try {
-      await action();
-    } catch (failure) {
-      error.textContent =
-        failure instanceof Error ? failure.message : String(failure);
-    } finally {
-      pending = false;
-      for (const choice of [singlePlayer, hostRoom, joinRoom, back, ...extra])
-        choice.disabled = false;
-      singlePlayer.disabled =
-        !options.onSinglePlayer && !singlePlayerContent().length;
-      trigger.textContent = label;
-      markPrimary();
-    }
-  };
-  hostRoom.onclick = () => {
-    returnFocus = hostRoom;
-    if (options.onPlay)
-      void run(options.onPlay, hostRoom, "Creating room…", "Host room");
-    else open("Host room", form);
-  };
-  singlePlayer.disabled =
-    !options.onSinglePlayer && !singlePlayerContent().length;
-  if (singlePlayer.disabled)
-    singlePlayer.title = "This game has no single-player mode.";
-  singlePlayer.onclick = () => {
-    returnFocus = singlePlayer;
-    const content = singlePlayerContent();
-    if (content.length) {
-      content.forEach((node) => owned.add(node));
-      open("Single player", content);
-      dialog.actions.append(...barActions);
-      // Enter right after opening plays: the action that starts the game is the last in the bar.
-      const start = barActions[barActions.length - 1];
-      if (start instanceof (doc.defaultView?.HTMLElement ?? HTMLElement))
-        start.focus();
-    } else if (options.onSinglePlayer)
-      void run(
-        options.onSinglePlayer,
-        singlePlayer,
-        "Starting…",
-        "Single player",
-      );
-  };
-  joinRoom.onclick = () => {
-    returnFocus = joinRoom;
-    if (options.onJoinRoom) options.onJoinRoom();
-    else {
-      open("Join room", options.joinContent ?? form);
-      // The room code is what this page is for: typing starts at once, with Back still one Tab or Escape away.
-      dialog.body
-        .querySelector<HTMLElement>("input:not([disabled]):not([type=hidden])")
-        ?.focus();
-    }
-  };
+  bindPlayChoices(options, controls, content);
   how.onclick = () => {
-    returnFocus = how;
+    setReturnFocus(how);
     if (typeof options.howToPlay === "function")
       help.replaceChildren(
         createHowToPlay({ ...options.howToPlay(), document: doc }),
@@ -280,7 +390,7 @@ export function createMainMenu(options: MainMenuOptions) {
     options.onHowToPlay ? options.onHowToPlay() : open("How to play", [help]);
   };
   about.onclick = () => {
-    returnFocus = about;
+    setReturnFocus(about);
     const credits = el("div", "", "fui-menu-credits", doc);
     credits.append(el("p", "Made by the vibe coding gang", "", doc));
     const names = el("ul", "", "", doc);
@@ -289,7 +399,7 @@ export function createMainMenu(options: MainMenuOptions) {
     open("About", [credits]);
   };
   settingsButton.onclick = () => {
-    returnFocus = settingsButton;
+    setReturnFocus(settingsButton);
     options.onSettings
       ? options.onSettings()
       : open(settingsLabel(scope), [settings]);
@@ -318,27 +428,12 @@ export function createMainMenu(options: MainMenuOptions) {
   home.append(title, description);
   actions.append(navigation, choices, hosting, error);
   element.append(head.element, home, actions, dialog.dialog, parking);
-  let backgroundActive = false,
-    stopBackground = () => {};
-  const startBackground = () => {
-    if (backgroundActive || !options.background) return;
-    element.querySelector(".fui-attract")?.remove();
-    element.querySelector(".fui-attract-toggle")?.remove();
-    backgroundActive = true;
-    stopBackground = mountAttract(element, options.background);
-  };
-  const dispose = () => {
-    backgroundActive = false;
-    stopBackground();
-    releaseEscape();
-    releaseKeys();
-  };
-  // Solo and Continue can replace this page from a button handler. Let
-  // rooms composed offscreen claim the scene before releasing its old owner.
-  element.addEventListener("click", () => {
-    if (!element.isConnected) queueMicrotask(dispose);
-  });
-  startBackground();
+  const { dispose, startBackground } = menuBackground(
+    options,
+    element,
+    releaseEscape,
+    releaseKeys,
+  );
   return {
     element,
     help,

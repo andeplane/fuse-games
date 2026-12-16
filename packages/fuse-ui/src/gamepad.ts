@@ -46,8 +46,7 @@ export class GamepadInput {
   letGo(): void {
     this.poll(false);
   }
-  /** Reads the pads and holds the driver's bits; while not `active` (a hidden page, MENU open) it holds none. */
-  poll(active = true): void {
+  private heldBits(active: boolean) {
     const bits = new Map<number, number>();
     for (const pad of this.source.pads()) {
       if (!pad?.connected) continue;
@@ -58,6 +57,11 @@ export class GamepadInput {
     }
     for (const index of this.latched)
       if (!bits.has(index)) this.latched.delete(index);
+    return bits;
+  }
+  /** Reads the pads and holds the driver's bits; while not `active` (a hidden page, MENU open) it holds none. */
+  poll(active = true): void {
+    const bits = this.heldBits(active);
     if (this.driver !== undefined && !bits.has(this.driver))
       this.driver = undefined;
     for (const [index, held] of bits)
