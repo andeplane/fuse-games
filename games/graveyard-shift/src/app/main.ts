@@ -29,6 +29,7 @@ import {
   validRoomCode,
 } from "fuse-network-fe";
 import {
+  type Frame,
   MAX_PACKET_BYTES,
   createLeadClock,
   ticksAhead,
@@ -601,6 +602,207 @@ function room() {
       : { heading: "Room", extras: [sharedTv.element] }),
   });
   let previous: World | undefined;
+  function syncHistory() {
+    if (party && runtime)
+      party.tick(runtime, partyResult(runtime.confirmedFrame()));
+    else if (!party && !display) {
+      const snapshot = readShiftHistory(runtime);
+      history.observe(snapshot.receipts, snapshot.confirmedTick);
+    }
+  }
+
+  function recordPlay(frame: Frame<View>) {
+    observeConfirmedPlay(
+      observePlay,
+      frame,
+      () => runtime?.confirmedFrame(),
+      (frame) => {
+        const players = frame.seats.filter((s) => !s.watcher);
+        return {
+          matchId: frame.matchId,
+          roundActive: frame.stage === "running",
+          roundEnded: frame.stage === "over",
+          active: frame.stage === "running",
+          ended: frame.stage === "over",
+          playerCount: players.length,
+          botCount: players.filter((s) => s.bot).length,
+          seated: players.some((seat) => seat.id === self),
+          mode: solo ? "solo" : shared ? "shared" : "online",
+        };
+      },
+    );
+  }
+
+  function showRoomScreen(
+    frame: Frame<View>,
+    mine: View["seats"][number] | undefined,
+  ) {
+    main.dataset.phase = frame.stage;
+    main.dataset.screen = frame.stage === "lobby" ? "lobby" : "play";
+    main.dataset.tick = String(frame.tick);
+    main.dataset.layout = shared && !display && !!mine ? "controller" : "arena";
+    name.form.hidden = !!party || solo || display || !!mine;
+    lobby.hidden = !!party || frame.stage !== "lobby";
+    play.hidden = frame.stage === "lobby";
+    pad.hidden = display || !mine || frame.stage !== "running";
+  }
+
+  function showController(
+    frame: Frame<View>,
+    mine: View["seats"][number] | undefined,
+  ) {
+    // Only the shift itself: the lobby and the results are tapped, and a shared screen's phone is its own pad.
+    playScreen.update(
+      !display && !(shared && mine) && frame.stage === "running",
+    );
+    c.hidden = shared && !display && !!mine;
+    personal.hidden = display;
+    add.hidden = !host || frame.seats.filter((s) => !s.watcher).length >= 5;
+    sharedTv.update(
+      shared,
+      host && !display && !solo && frame.stage === "lobby",
+    );
+  }
+
+  function updateMenu(
+    frame: Frame<View>,
+    mine: View["seats"][number] | undefined,
+  ) {
+    gameMenu.update({
+      canLeave: !party,
+      canLobby: !party && host && !display && !solo && frame.stage !== "lobby",
+      touch: coarse() || (shared && !!mine),
+      spectator: display,
+      display,
+    });
+    ready.hidden = display || !mine;
+    ready.textContent = frame.ready[self] ? "WAITING FOR CREW…" : "READY";
+  }
+
+  function showResults(
+    frame: Frame<View>,
+    mine: View["seats"][number] | undefined,
+  ) {
+    // A newcomer without a seat still needs the name form, which the screen would cover.
+    const result =
+      party || (!mine && !display && !solo)
+        ? undefined
+        : shiftResult(frame, { self, host, solo });
+    if (!result) {
+      if (results.open) results.hide();
+      shownResult = "";
+    } else {
+      // The bar's own fields do not rebuild the report; an account that turns up after the shift gets its button.
+      const shown = JSON.stringify([
+        { ...result, host: false, ready: false, waiting: "" },
+        result.rows.map((row) => social.friends.publicIdOfMember(row.id)),
+      ]);
+      const first = !shownResult;
+      if (shown !== shownResult) {
+        shownResult = shown;
+        results.show(
+          resultReport(result, {
+            color: (slot) => COLORS[slot] ?? "#eef0ff",
+            friend: (id) => {
+              const publicId = social.friends.publicIdOfMember(id);
+              return publicId
+                ? social.friends.friendButton(publicId)
+                : undefined;
+            },
+          }),
+        );
+      }
+      results.update(resultBar(result));
+      if (first)
+        results.actions
+          .querySelector<HTMLButtonElement>("button.is-primary")
+          ?.focus();
+    }
+  }
+
+  function showRoster(frame: Frame<View>) {
+    roster.update(
+      frame.seats
+        .filter((s) => !s.watcher)
+        .map((s) => ({
+          id: s.id,
+          slot: s.slot,
+          name: s.name,
+          status: s.bot
+            ? "BOT"
+            : !s.connected
+              ? "AWAY"
+              : frame.ready[s.id]
+                ? "READY"
+                : "NOT READY",
+          color: COLORS[s.slot]!,
+          host: s.id === frame.managerId,
+        })),
+    );
+    for (const [id, row] of roster.entries()) {
+      const s = frame.seats.find((s) => s.id === id);
+      let b = row.querySelector<HTMLButtonElement>(".remove");
+      if (host && s?.bot && !b) {
+        b = button("×", "remove");
+        b.onclick = () =>
+          runtime?.command({ type: "bot", action: "remove", id });
+        row.append(b);
+      }
+    }
+  }
+
+  function showScores(frame: Frame<View>, w: World) {
+    const seconds = Math.ceil((DURATION - w.tick) / 20);
+    timer.textContent = `${Math.floor(seconds / 60)
+      .toString()
+      .padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
+    scores.replaceChildren(
+      ...w.hunters.map((h) => {
+        const card = el("div", "", "score");
+        card.style.setProperty("--hunter", COLORS[h.slot]!);
+        card.append(
+          el("span", frame.seats.find((s) => s.id === h.id)?.name ?? "Hunter"),
+          el("strong", String(h.score).padStart(3, "0")),
+          el("small", `${h.tank.length}/5 · +${carried(w, h)} carried`),
+        );
+        return card;
+      }),
+    );
+  }
+
+  function showHunter(w: World, mine: View["seats"][number] | undefined) {
+    const me = w.hunters.find((h) => h.id === self);
+    if (me) {
+      personal.dataset.x = String(me.x);
+      personal.dataset.y = String(me.y);
+    }
+    personal.textContent = me
+      ? `${mine?.name ?? "Hunter"} · BANKED ${me.score} · TANK ${me.tank.length}/5 · CARRYING ${carried(w, me)}`
+      : "Watching the night crew";
+    pulse.textContent = me?.cooldown
+      ? `PULSE ${(me.cooldown / 20).toFixed(1)}s`
+      : "AIR PULSE";
+    hint.textContent = me?.deposit
+      ? "CONTAINING… Hold still."
+      : me?.tank.length === 5
+        ? "TANK FULL — reach either shrine and hold still."
+        : "WASD / ARROWS move   ·   J / MOUSE vacuum   ·   SPACE pulse";
+    return me;
+  }
+
+  function playSounds(w: World, me: World["hunters"][number] | undefined) {
+    if (previous && me) {
+      const old = previous.hunters.find((h) => h.id === self);
+      if (old) {
+        if (me.score > old.score) audio.cue("deposit");
+        else if (me.tank.length > old.tank.length) audio.cue("capture");
+        if (me.pulse > old.pulse) audio.cue("pulse");
+        if (me.stun > old.stun) audio.cue("hit");
+      }
+    }
+    previous = w;
+  }
+
   runtime = new GraveyardRuntime(
     code,
     {
@@ -617,174 +819,21 @@ function room() {
         host = solo || frame.managerId === self;
         shared = settings.display;
         runtime?.flush();
-        if (party && runtime)
-          party.tick(runtime, partyResult(runtime.confirmedFrame()));
-        else if (!party && !display) {
-          const snapshot = readShiftHistory(runtime);
-          history.observe(snapshot.receipts, snapshot.confirmedTick);
-        }
+        syncHistory();
         const mine = frame.seats.find((s) => s.id === self && !s.watcher);
         ownSeat = frame.stage === "lobby" ? mine : undefined;
-        observeConfirmedPlay(
-          observePlay,
-          frame,
-          () => runtime?.confirmedFrame(),
-          (frame) => {
-            const players = frame.seats.filter((s) => !s.watcher);
-            return {
-              matchId: frame.matchId,
-              roundActive: frame.stage === "running",
-              roundEnded: frame.stage === "over",
-              active: frame.stage === "running",
-              ended: frame.stage === "over",
-              playerCount: players.length,
-              botCount: players.filter((s) => s.bot).length,
-              seated: players.some((seat) => seat.id === self),
-              mode: solo ? "solo" : shared ? "shared" : "online",
-            };
-          },
-        );
-        main.dataset.phase = frame.stage;
-        main.dataset.screen = frame.stage === "lobby" ? "lobby" : "play";
-        main.dataset.tick = String(frame.tick);
-        main.dataset.layout =
-          shared && !display && !!mine ? "controller" : "arena";
-        name.form.hidden = !!party || solo || display || !!mine;
-        lobby.hidden = !!party || frame.stage !== "lobby";
-        play.hidden = frame.stage === "lobby";
-        pad.hidden = display || !mine || frame.stage !== "running";
-        // Only the shift itself: the lobby and the results are tapped, and a shared screen's phone is its own pad.
-        playScreen.update(
-          !display && !(shared && mine) && frame.stage === "running",
-        );
-        c.hidden = shared && !display && !!mine;
-        personal.hidden = display;
-        add.hidden = !host || frame.seats.filter((s) => !s.watcher).length >= 5;
-        sharedTv.update(
-          shared,
-          host && !display && !solo && frame.stage === "lobby",
-        );
-        gameMenu.update({
-          canLeave: !party,
-          canLobby:
-            !party && host && !display && !solo && frame.stage !== "lobby",
-          touch: coarse() || (shared && !!mine),
-          spectator: display,
-          display,
-        });
-        ready.hidden = display || !mine;
-        ready.textContent = frame.ready[self] ? "WAITING FOR CREW…" : "READY";
-        // A newcomer without a seat still needs the name form, which the screen would cover.
-        const result =
-          party || (!mine && !display && !solo)
-            ? undefined
-            : shiftResult(frame, { self, host, solo });
-        if (!result) {
-          if (results.open) results.hide();
-          shownResult = "";
-        } else {
-          // The bar's own fields do not rebuild the report; an account that turns up after the shift gets its button.
-          const shown = JSON.stringify([
-            { ...result, host: false, ready: false, waiting: "" },
-            result.rows.map((row) => social.friends.publicIdOfMember(row.id)),
-          ]);
-          const first = !shownResult;
-          if (shown !== shownResult) {
-            shownResult = shown;
-            results.show(
-              resultReport(result, {
-                color: (slot) => COLORS[slot] ?? "#eef0ff",
-                friend: (id) => {
-                  const publicId = social.friends.publicIdOfMember(id);
-                  return publicId
-                    ? social.friends.friendButton(publicId)
-                    : undefined;
-                },
-              }),
-            );
-          }
-          results.update(resultBar(result));
-          if (first)
-            results.actions
-              .querySelector<HTMLButtonElement>("button.is-primary")
-              ?.focus();
-        }
+        recordPlay(frame);
+        showRoomScreen(frame, mine);
+        showController(frame, mine);
+        updateMenu(frame, mine);
+        showResults(frame, mine);
         if (!party && !display && !host) admission.observe(!!mine);
-        roster.update(
-          frame.seats
-            .filter((s) => !s.watcher)
-            .map((s) => ({
-              id: s.id,
-              slot: s.slot,
-              name: s.name,
-              status: s.bot
-                ? "BOT"
-                : !s.connected
-                  ? "AWAY"
-                  : frame.ready[s.id]
-                    ? "READY"
-                    : "NOT READY",
-              color: COLORS[s.slot]!,
-              host: s.id === frame.managerId,
-            })),
-        );
-        for (const [id, row] of roster.entries()) {
-          const s = frame.seats.find((s) => s.id === id);
-          let b = row.querySelector<HTMLButtonElement>(".remove");
-          if (host && s?.bot && !b) {
-            b = button("×", "remove");
-            b.onclick = () =>
-              runtime?.command({ type: "bot", action: "remove", id });
-            row.append(b);
-          }
-        }
+        showRoster(frame);
         const w = frame.world;
         if (!w) return;
-        const seconds = Math.ceil((DURATION - w.tick) / 20);
-        timer.textContent = `${Math.floor(seconds / 60)
-          .toString()
-          .padStart(2, "0")}:${(seconds % 60).toString().padStart(2, "0")}`;
-        scores.replaceChildren(
-          ...w.hunters.map((h) => {
-            const card = el("div", "", "score");
-            card.style.setProperty("--hunter", COLORS[h.slot]!);
-            card.append(
-              el(
-                "span",
-                frame.seats.find((s) => s.id === h.id)?.name ?? "Hunter",
-              ),
-              el("strong", String(h.score).padStart(3, "0")),
-              el("small", `${h.tank.length}/5 · +${carried(w, h)} carried`),
-            );
-            return card;
-          }),
-        );
-        const me = w.hunters.find((h) => h.id === self);
-        if (me) {
-          personal.dataset.x = String(me.x);
-          personal.dataset.y = String(me.y);
-        }
-        personal.textContent = me
-          ? `${mine?.name ?? "Hunter"} · BANKED ${me.score} · TANK ${me.tank.length}/5 · CARRYING ${carried(w, me)}`
-          : "Watching the night crew";
-        pulse.textContent = me?.cooldown
-          ? `PULSE ${(me.cooldown / 20).toFixed(1)}s`
-          : "AIR PULSE";
-        hint.textContent = me?.deposit
-          ? "CONTAINING… Hold still."
-          : me?.tank.length === 5
-            ? "TANK FULL — reach either shrine and hold still."
-            : "WASD / ARROWS move   ·   J / MOUSE vacuum   ·   SPACE pulse";
-        if (previous && me) {
-          const old = previous.hunters.find((h) => h.id === self);
-          if (old) {
-            if (me.score > old.score) audio.cue("deposit");
-            else if (me.tank.length > old.tank.length) audio.cue("capture");
-            if (me.pulse > old.pulse) audio.cue("pulse");
-            if (me.stun > old.stun) audio.cue("hit");
-          }
-        }
-        previous = w;
+        showScores(frame, w);
+        const me = showHunter(w, mine);
+        playSounds(w, me);
       },
       event() {},
       status: (s) => {

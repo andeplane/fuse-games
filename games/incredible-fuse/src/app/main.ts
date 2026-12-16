@@ -238,6 +238,24 @@ function landing() {
   app.replaceChildren(header(), card.element);
 }
 
+function workshopSettings(session: ReturnType<typeof sessionFor>) {
+  const solo = session.kind === "solo";
+  const initialPuzzle = Number(query.get("puzzle"));
+  return {
+    ...DEFAULT_SETTINGS,
+    display:
+      session.kind === "room" &&
+      session.role === "host" &&
+      store.getItem(names.shared) === "1",
+    puzzleIndex:
+      solo &&
+      Number.isInteger(initialPuzzle) &&
+      initialPuzzle >= 0 &&
+      initialPuzzle <= FREE_WORKSHOP
+        ? initialPuzzle
+        : 0,
+  };
+}
 function workshop() {
   const session = sessionFor(
     location.search,
@@ -258,21 +276,7 @@ function workshop() {
   const solo = session.kind === "solo";
   const display = session.kind === "room" && session.role === "display";
   const code = session.kind === "room" ? session.code : "SOLO";
-  const initialPuzzle = Number(query.get("puzzle"));
-  let settings = {
-    ...DEFAULT_SETTINGS,
-    display:
-      session.kind === "room" &&
-      session.role === "host" &&
-      store.getItem(names.shared) === "1",
-    puzzleIndex:
-      solo &&
-      Number.isInteger(initialPuzzle) &&
-      initialPuzzle >= 0 &&
-      initialPuzzle <= FREE_WORKSHOP
-        ? initialPuzzle
-        : 0,
-  };
+  let settings = workshopSettings(session);
   const openingFile =
     solo &&
     settings.puzzleIndex === FREE_WORKSHOP &&
@@ -430,6 +434,178 @@ function workshop() {
   const sent = new Set<string>();
   let resultKey = "";
   let celebrationTimer: number | undefined;
+  type RoomFrame = Parameters<IncredibleFuseCallbacks["state"]>[0];
+
+  function recordPlay(
+    frame: RoomFrame,
+    nextSettings: Parameters<IncredibleFuseCallbacks["state"]>[1],
+  ) {
+    observeConfirmedPlay(
+      observePlay,
+      frame,
+      () => runtime.confirmedFrame(),
+      (view) => {
+        const seated =
+          !display && view.players.some((player) => player.id === me);
+        return {
+          matchId: view.matchId,
+          round: view.round,
+          roundActive: seated && view.phase === "running",
+          roundEnded: seated && view.phase === "over",
+          active: seated && view.phase === "running",
+          ended: seated && view.phase === "over",
+          playerCount: view.players.length,
+          botCount: 0,
+          seated,
+          mode: solo ? "solo" : nextSettings.display ? "shared" : "online",
+        };
+      },
+    );
+  }
+
+  function showRoomScreen(
+    frame: RoomFrame,
+    waiting: boolean,
+    playing: boolean,
+  ) {
+    main.dataset.phase = frame.phase;
+    if (lobby.hidden === waiting) lobby.hidden = !waiting;
+    stage.hidden = waiting;
+    playScreen.update(playing && !display);
+    save.hidden = !playing || frame.machine.puzzle !== FREE_WORKSHOP;
+  }
+
+  function showNameEntry(
+    frame: RoomFrame,
+    mine: RoomFrame["players"][number] | undefined,
+    waiting: boolean,
+    playing: boolean,
+  ) {
+    const needsSeat =
+      Boolean(me) &&
+      !display &&
+      !mine &&
+      (waiting ||
+        (playing &&
+          frame.players.length < CAPACITY &&
+          !frame.watchers.some((watcher) => watcher.id === me)));
+    if (name.form.hidden === needsSeat) name.form.hidden = !needsSeat;
+  }
+
+  function updatePuzzleChoice(
+    frame: RoomFrame,
+    canManage: boolean,
+    waiting: boolean,
+  ) {
+    start.hidden = !canManage;
+    start.disabled = !waiting || !frame.players.some((p) => p.connected);
+    const action =
+      settings.puzzleIndex === FREE_WORKSHOP ? "Open workshop" : "Start puzzle";
+    if (start.textContent !== action) start.textContent = action;
+    shared.update(settings.display, canManage && !solo && waiting);
+    choice.select.disabled = !canManage;
+    if (choice.select.value !== String(settings.puzzleIndex))
+      choice.update(settings.puzzleIndex);
+  }
+
+  function showRoster(frame: RoomFrame) {
+    roster.update(
+      frame.players.map((p) => ({
+        id: p.id,
+        slot: p.slot,
+        name: p.name,
+        avatar: p.avatarId,
+        host: p.id === frame.managerId,
+        ready: p.connected,
+        status: p.connected ? "Ready" : "Offline",
+        color: roleColor(p.slot),
+      })),
+    );
+  }
+
+  function showPuzzleResult(frame: RoomFrame) {
+    const state = runtime.roomState();
+    const result = state && matchResult(state);
+    const key = JSON.stringify([frame.matchId, result?.players]);
+    if (key !== resultKey) {
+      if (!resultKey) {
+        celebrationTimer = window.setTimeout(() => {
+          inspectResult.hidden = false;
+          completion.showModal();
+        }, 1400);
+      }
+      resultKey = key;
+      const puzzle = getPuzzle(frame.machine.puzzle);
+      results.show({
+        game: TITLE,
+        kicker: "Puzzle complete",
+        headline: puzzle.title,
+        summary: puzzle.goal,
+        accent: "#70ddd3",
+        emblem: "✓",
+        standings: solo
+          ? undefined
+          : {
+              title: "Workshop crew",
+              nameLabel: "Builder",
+              columns: [],
+              rows: (result?.players ?? []).map((p) => ({
+                id: p.playerId,
+                placement: p.matchPlacement,
+                name: p.name,
+                color: roleColor(p.slot),
+                you: p.playerId === me,
+                values: [],
+              })),
+            },
+      });
+    }
+  }
+
+  function updateReplayOptions(canManage: boolean) {
+    results.update({
+      actions: canManage
+        ? [
+            { id: "lobby", label: "Choose puzzle" },
+            {
+              id: "replay",
+              label: "Replay",
+              primary: !solo || settings.puzzleIndex + 1 >= PUZZLES.length,
+            },
+            ...(solo && settings.puzzleIndex + 1 < PUZZLES.length
+              ? [{ id: "next", label: "Next puzzle", primary: true }]
+              : []),
+          ]
+        : [],
+      status: canManage ? "" : "Waiting for the host",
+    });
+  }
+
+  function reportResults() {
+    const state = runtime.roomState();
+    if (state && !display && (session.kind === "room" || social.isSignedIn())) {
+      for (const report of dueReports(
+        state,
+        me,
+        runtime.confirmedTick(),
+        sent,
+      )) {
+        sent.add(report.key);
+        const route = session.kind === "room" ? "rooms/" + code : "me";
+        void sendReport(
+          endpoints.apiUrl(
+            "/api/games/" + GAME + "/" + route + "/" + report.path,
+          ),
+          report,
+          {
+            fetch: social.reportFetch,
+            ...(session.kind === "room" ? { roomToken: session.token } : {}),
+          },
+        );
+      }
+    }
+  }
+
   const callbacks: IncredibleFuseCallbacks = {
     ready(id) {
       me = id;
@@ -441,127 +617,23 @@ function workshop() {
       settings = nextSettings;
       const mine = frame.players.find((player) => player.id === me);
       ownSeat = waiting ? mine : undefined;
-      observeConfirmedPlay(
-        observePlay,
-        frame,
-        () => runtime.confirmedFrame(),
-        (view) => {
-          const seated =
-            !display && view.players.some((player) => player.id === me);
-          return {
-            matchId: view.matchId,
-            round: view.round,
-            roundActive: seated && view.phase === "running",
-            roundEnded: seated && view.phase === "over",
-            active: seated && view.phase === "running",
-            ended: seated && view.phase === "over",
-            playerCount: view.players.length,
-            botCount: 0,
-            seated,
-            mode: solo ? "solo" : nextSettings.display ? "shared" : "online",
-          };
-        },
-      );
-      main.dataset.phase = frame.phase;
-      if (lobby.hidden === waiting) lobby.hidden = !waiting;
-      stage.hidden = waiting;
-      playScreen.update(playing && !display);
-      save.hidden = !playing || frame.machine.puzzle !== FREE_WORKSHOP;
-      const needsSeat =
-        Boolean(me) &&
-        !display &&
-        !mine &&
-        (waiting ||
-          (playing &&
-            frame.players.length < CAPACITY &&
-            !frame.watchers.some((watcher) => watcher.id === me)));
-      if (name.form.hidden === needsSeat) name.form.hidden = !needsSeat;
-      start.hidden = !canManage;
-      start.disabled = !waiting || !frame.players.some((p) => p.connected);
-      const action =
-        settings.puzzleIndex === FREE_WORKSHOP
-          ? "Open workshop"
-          : "Start puzzle";
-      if (start.textContent !== action) start.textContent = action;
-      shared.update(settings.display, canManage && !solo && waiting);
-      choice.select.disabled = !canManage;
-      if (choice.select.value !== String(settings.puzzleIndex))
-        choice.update(settings.puzzleIndex);
+      recordPlay(frame, nextSettings);
+      showRoomScreen(frame, waiting, playing);
+      showNameEntry(frame, mine, waiting, playing);
+      updatePuzzleChoice(frame, canManage, waiting);
       menu.update({
         canLobby: canManage && !waiting,
         display,
         spectator: !mine,
         touch: window.matchMedia("(pointer:coarse)").matches,
       });
-      if (waiting)
-        roster.update(
-          frame.players.map((p) => ({
-            id: p.id,
-            slot: p.slot,
-            name: p.name,
-            avatar: p.avatarId,
-            host: p.id === frame.managerId,
-            ready: p.connected,
-            status: p.connected ? "Ready" : "Offline",
-            color: roleColor(p.slot),
-          })),
-        );
+      if (waiting) showRoster(frame);
       if (!waiting)
         bench.update(frame.machine, !display && Boolean(mine?.connected));
       bench.element.inert = frame.phase === "over";
       if (frame.phase === "over") {
-        const state = runtime.roomState();
-        const result = state && matchResult(state);
-        const key = JSON.stringify([frame.matchId, result?.players]);
-        if (key !== resultKey) {
-          if (!resultKey) {
-            celebrationTimer = window.setTimeout(() => {
-              inspectResult.hidden = false;
-              completion.showModal();
-            }, 1400);
-          }
-          resultKey = key;
-          const puzzle = getPuzzle(frame.machine.puzzle);
-          results.show({
-            game: TITLE,
-            kicker: "Puzzle complete",
-            headline: puzzle.title,
-            summary: puzzle.goal,
-            accent: "#70ddd3",
-            emblem: "✓",
-            standings: solo
-              ? undefined
-              : {
-                  title: "Workshop crew",
-                  nameLabel: "Builder",
-                  columns: [],
-                  rows: (result?.players ?? []).map((p) => ({
-                    id: p.playerId,
-                    placement: p.matchPlacement,
-                    name: p.name,
-                    color: roleColor(p.slot),
-                    you: p.playerId === me,
-                    values: [],
-                  })),
-                },
-          });
-        }
-        results.update({
-          actions: canManage
-            ? [
-                { id: "lobby", label: "Choose puzzle" },
-                {
-                  id: "replay",
-                  label: "Replay",
-                  primary: !solo || settings.puzzleIndex + 1 >= PUZZLES.length,
-                },
-                ...(solo && settings.puzzleIndex + 1 < PUZZLES.length
-                  ? [{ id: "next", label: "Next puzzle", primary: true }]
-                  : []),
-              ]
-            : [],
-          status: canManage ? "" : "Waiting for the host",
-        });
+        showPuzzleResult(frame);
+        updateReplayOptions(canManage);
       } else if (results.open) {
         window.clearTimeout(celebrationTimer);
         inspectResult.hidden = true;
@@ -569,32 +641,7 @@ function workshop() {
         results.hide();
         resultKey = "";
       }
-      const state = runtime.roomState();
-      if (
-        state &&
-        !display &&
-        (session.kind === "room" || social.isSignedIn())
-      ) {
-        for (const report of dueReports(
-          state,
-          me,
-          runtime.confirmedTick(),
-          sent,
-        )) {
-          sent.add(report.key);
-          const route = session.kind === "room" ? "rooms/" + code : "me";
-          void sendReport(
-            endpoints.apiUrl(
-              "/api/games/" + GAME + "/" + route + "/" + report.path,
-            ),
-            report,
-            {
-              fetch: social.reportFetch,
-              ...(session.kind === "room" ? { roomToken: session.token } : {}),
-            },
-          );
-        }
-      }
+      reportResults();
     },
     status(message) {
       const text = roomFailure(message);
