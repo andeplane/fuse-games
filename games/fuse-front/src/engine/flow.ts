@@ -141,9 +141,38 @@ export class FlowField {
     return { cost: this.costs.slice(), next: this.steps.slice() };
   }
 
+  /** Relax neighbours and choose the next step only after this tile's cost is final. */
+  private settleTile(at: number, buckets: number[][]): void {
+    const { costs, steps, masks, offsets } = this;
+    const here = this.level,
+      mask = masks[at]!;
+    // Its step: the first direction to a cheapest neighbour, all of them settled already.
+    let best = UNREACHABLE,
+      step = -1;
+    for (let dir = 0; dir < 8; dir++) {
+      if ((mask & (1 << dir)) === 0) continue;
+      const to = at + offsets[dir]!;
+      const weight = dir < 4 ? STRAIGHT : DIAGONAL;
+      if (steps[to] !== PENDING) {
+        if (costs[to]! + weight < best) {
+          best = costs[to]! + weight;
+          step = dir;
+        }
+        continue;
+      }
+      // Steps are symmetric, so walking out from the goal finds the costs of walking in.
+      if (here + weight < costs[to]!) {
+        costs[to] = here + weight;
+        buckets[(here + weight) % BUCKETS]!.push(to);
+        this.queued++;
+      }
+    }
+    steps[at] = at === this.goal ? -1 : step;
+  }
+
   /** Settles tiles in cost order until `tile` is settled, or all of them when it is -1 or never reached. */
   private settle(tile: number): void {
-    const { costs, steps, masks, offsets, buckets } = this;
+    const { costs, steps, buckets } = this;
     if (buckets === undefined) return;
     while (this.queued > 0 && (tile < 0 || steps[tile] === PENDING)) {
       let bucket = buckets[this.level % BUCKETS]!;
@@ -152,30 +181,7 @@ export class FlowField {
       this.queued--;
       // A tile queued again at a lower cost leaves its old entry behind.
       if (steps[at] !== PENDING || costs[at] !== this.level) continue;
-      const here = this.level,
-        mask = masks[at]!;
-      // Its step: the first direction to a cheapest neighbour, all of them settled already.
-      let best = UNREACHABLE,
-        step = -1;
-      for (let dir = 0; dir < 8; dir++) {
-        if ((mask & (1 << dir)) === 0) continue;
-        const to = at + offsets[dir]!;
-        const weight = dir < 4 ? STRAIGHT : DIAGONAL;
-        if (steps[to] !== PENDING) {
-          if (costs[to]! + weight < best) {
-            best = costs[to]! + weight;
-            step = dir;
-          }
-          continue;
-        }
-        // Steps are symmetric, so walking out from the goal finds the costs of walking in.
-        if (here + weight < costs[to]!) {
-          costs[to] = here + weight;
-          buckets[(here + weight) % BUCKETS]!.push(to);
-          this.queued++;
-        }
-      }
-      steps[at] = at === this.goal ? -1 : step;
+      this.settleTile(at, buckets);
     }
     if (this.queued === 0) {
       // Exhausted: whatever is still pending is unreachable.
