@@ -19,6 +19,28 @@ type Effect = keyof typeof layout.effects;
 type CanvasFactory = () => HTMLCanvasElement;
 
 const RESOLUTION = 4;
+const UNIFORM_CACHE_LIMIT = 16;
+// The three inlay colours from ink.py keep different amounts of their original
+// light. The deepest shadow intentionally remains darker than the team colour.
+const SUIT_MATERIALS = new Map([
+  [0x29baa9, { original: 0, team: 1 }], // teal
+  [0x57748c, { original: 0.35, team: 0.65 }], // slate
+  [0x334b63, { original: 0.55, team: 0.23 }], // steel
+]);
+
+function tintSuit(data: Uint8ClampedArray, target: Uint8ClampedArray) {
+  for (let i = 0; i < data.length; i += 4) {
+    const rgb = (data[i]! << 16) | (data[i + 1]! << 8) | data[i + 2]!;
+    const material = SUIT_MATERIALS.get(rgb);
+    if (!material) continue;
+    for (let channel = 0; channel < 3; channel++) {
+      data[i + channel] =
+        data[i + channel]! * material.original +
+        target[channel]! * material.team;
+    }
+  }
+}
+
 const WALL_VARIANTS = [0, 4, 1, 7, 3, 13, 5, 9, 2, 8, 14, 12, 6, 10, 11, 15];
 
 /** Connected wall neighbours encoded as north=1, east=2, south=4, west=8. */
@@ -125,7 +147,7 @@ export class CyberfuseArt {
   private uniform(id: number, color: string) {
     let parts = this.uniforms.get(color);
     if (!parts) {
-      if (this.uniforms.size >= 16) this.uniforms.clear();
+      if (this.uniforms.size >= UNIFORM_CACHE_LIMIT) this.uniforms.clear();
       parts = new Map();
       this.uniforms.set(color, parts);
     }
@@ -158,24 +180,7 @@ export class CyberfuseArt {
       canvas.height,
     );
     const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
-    const data = pixels.data;
-    for (let i = 0; i < data.length; i += 4) {
-      if (data[i] === 41 && data[i + 1] === 186 && data[i + 2] === 169) {
-        data[i] = target[0]!;
-        data[i + 1] = target[1]!;
-        data[i + 2] = target[2]!;
-      } else if (data[i] === 87 && data[i + 1] === 116 && data[i + 2] === 140) {
-        for (let channel = 0; channel < 3; channel++) {
-          data[i + channel] =
-            data[i + channel]! * 0.35 + target[channel]! * 0.65;
-        }
-      } else if (data[i] === 51 && data[i + 1] === 75 && data[i + 2] === 99) {
-        for (let channel = 0; channel < 3; channel++) {
-          data[i + channel] =
-            data[i + channel]! * 0.55 + target[channel]! * 0.23;
-        }
-      }
-    }
+    tintSuit(pixels.data, target);
     ctx.putImageData(pixels, 0, 0);
     parts.set(id, canvas);
     return canvas;

@@ -17,6 +17,7 @@ from ink import (
     VIOLET,
     mix,
 )
+from layers import Oval, Panel, Polygon, Rectangle, Stroke, Tint, paint
 
 # Shell, trim and construction of each operative's helmet.
 HELMETS = [
@@ -48,7 +49,6 @@ FACING = [
     (-1, 0),
     (-0.72, -0.72),
 ]
-
 
 
 @dataclass(frozen=True)
@@ -88,9 +88,9 @@ def exposed_face(p, face, dx, dy):
         front_face(p, profile, hair, dx)
 
 
-def rear_face(p, profile, hair):
-    p.poly(
-        [
+REAR_HAIR = (
+    Polygon(
+        (
             (22, 36),
             (32, 19),
             (58, 11),
@@ -99,149 +99,140 @@ def rear_face(p, profile, hair):
             (69, 72),
             (45, 79),
             (27, 62),
-        ],
-        hair,
+        ),
+        Tint(),
         INK,
-    )
-    p.line([(28, 36), (37, 24), (53, 20)], mix(hair, ICE, 0.32), 4)
+    ),
+    Stroke(((28, 36), (37, 24), (53, 20)), Tint(ICE, 0.32), 4),
+)
+PONYTAIL = (Polygon(((36, 52), (48, 53), (44, 74), (29, 92), (24, 80)), Tint(), INK),)
+HEADBAND = (Stroke(((23, 52), (49, 57), (78, 48)), RUST, 8),)
+
+
+def rear_face(p, profile, hair):
+    paint(p, REAR_HAIR, hair)
     if profile.ponytail:
-        p.poly([(36, 52), (48, 53), (44, 74), (29, 92), (24, 80)], hair, INK)
+        paint(p, PONYTAIL, hair)
     if profile.band is not None:
-        p.line([(23, 52), (49, 57), (78, 48)], RUST, 8)
+        paint(p, HEADBAND)
+
+
+FACE = (
+    Polygon(
+        (
+            (-25, 32),
+            (21, 29),
+            (28, 44),
+            (21, 74),
+            (7, 88),
+            (-11, 87),
+            (-25, 69),
+            (-29, 49),
+        ),
+        Tint(),
+        INK,
+    ),
+    Polygon(
+        ((-23, 49), (-12, 44), (18, 41), (18, 48), (2, 51), (-5, 71), (-14, 71)),
+        Tint(GOLD, 0.22),
+    ),
+    Polygon(
+        ((-19, 75), (-5, 80), (10, 78), (18, 68), (8, 85), (-8, 87)), Tint(INK, 0.38)
+    ),
+)
+PROFILE = (Polygon(((14, 47), (30, 59), (29, 65), (13, 66)), Tint(), INK),)
+ALIEN_FEATURES = (
+    Polygon(((24, 38), (40, 21), (33, 42), (22, 49)), GOLD, INK),
+    Polygon(((16, 78), (16, 67), (9, 77)), ICE),
+)
+ALIEN_BROWS = (
+    Stroke(((-22, 44), (-6, 52)), DARK, 6),
+    Stroke(((7, 51), (23, 42)), DARK, 6),
+)
+PILOT_HAIR = (
+    Polygon(
+        (
+            (-29, 52),
+            (-31, 32),
+            (-18, 15),
+            (7, 10),
+            (25, 22),
+            (24, 34),
+            (6, 29),
+            (-7, 39),
+            (-17, 35),
+            (-20, 52),
+        ),
+        Tint(),
+        INK,
+    ),
+    Stroke(((-23, 30), (-12, 20), (3, 17)), Tint(GOLD, 0.55), 5),
+)
+PILOT_TAIL = (Stroke(((0, 43), (-2, 65), (-8, 78)), Tint(), 7),)
+BANDANA = (
+    Polygon(
+        ((-29, 46), (-29, 29), (-17, 15), (4, 11), (26, 25), (29, 36)), Tint(), INK
+    ),
+    Stroke(((-28, 47), (22, 38)), Tint(ICE, 0.45), 5),
+    Stroke(((-26, 44), (16, 60)), DARK, 4),
+    Panel((-1, 47, 16, 61), DARK, 2),
+)
+BROW = (Stroke(((-21, 36), (-10, 27), (3, 24)), Tint(ICE, 0.55), 5),)
+MOUTH = (Stroke(((-4, 71), (9, 69)), Tint(INK, 0.55), 3),)
+GOGGLE_STRAP = (Stroke(((-24, 49), (24, 47)), DARK, 5),)
+GOGGLE_LENS = (
+    Oval((-9, 43, 8, 61), INK),
+    Oval((-6, 45, 5, 55), "#93c8cb"),
+)
+EYE = (
+    Stroke(((-3, 52), (4, 51)), DARK, 4),
+    Stroke(((0, 54), (2, 54)), Tint(), 2),
+)
 
 
 def front_face(p, profile, hair, dx):
     x = 50 + dx * 10
     skin = profile.skin
-    p.poly(
-        [
-            (x - 25, 32),
-            (x + 21, 29),
-            (x + 28, 44),
-            (x + 21, 74),
-            (x + 7, 88),
-            (x - 11, 87),
-            (x - 25, 69),
-            (x - 29, 49),
-        ],
-        skin,
-        INK,
-    )
-    p.poly(
-        [
-            (x - 23, 49),
-            (x - 12, 44),
-            (x + 18, 41),
-            (x + 18, 48),
-            (x + 2, 51),
-            (x - 5, 71),
-            (x - 14, 71),
-        ],
-        mix(skin, GOLD, 0.22),
-    )
-    p.poly(
-        [
-            (x - 19, 75),
-            (x - 5, 80),
-            (x + 10, 78),
-            (x + 18, 68),
-            (x + 8, 85),
-            (x - 8, 87),
-        ],
-        mix(skin, INK, 0.38),
-    )
+    paint(p, FACE, skin, x=x)
     if abs(dx) > 0.9:
-        p.poly(
-            [
-                (x + dx * 14, 47),
-                (x + dx * 30, 59),
-                (x + dx * 29, 65),
-                (x + dx * 13, 66),
-            ],
-            skin,
-            INK,
-        )
+        paint(p, PROFILE, skin, x=x, side=dx)
     if profile.feature == "alien":
         for side in (-1, 1):
-            p.poly(
-                [
-                    (x + side * 24, 38),
-                    (x + side * 40, 21),
-                    (x + side * 33, 42),
-                    (x + side * 22, 49),
-                ],
-                GOLD,
-                INK,
-            )
-            p.poly([(x + side * 16, 78), (x + side * 16, 67), (x + side * 9, 77)], ICE)
-        p.line([(x - 22, 44), (x - 6, 52)], DARK, 6)
-        p.line([(x + 7, 51), (x + 23, 42)], DARK, 6)
+            paint(p, ALIEN_FEATURES, x=x, side=side)
+        paint(p, ALIEN_BROWS, x=x)
     elif profile.feature == "pilot":
-        p.poly(
-            [
-                (x - 29, 52),
-                (x - 31, 32),
-                (x - 18, 15),
-                (x + 7, 10),
-                (x + 25, 22),
-                (x + 24, 34),
-                (x + 6, 29),
-                (x - 7, 39),
-                (x - 17, 35),
-                (x - 20, 52),
-            ],
-            hair,
-            INK,
-        )
-        p.line([(x - 23, 30), (x - 12, 20), (x + 3, 17)], mix(hair, GOLD, 0.55), 5)
+        paint(p, PILOT_HAIR, hair, x=x)
         if profile.ponytail:
             near = x - 24 if dx >= 0 else x + 25
-            p.line([(near, 43), (near - 2, 65), (near - 8, 78)], hair, 7)
+            paint(p, PILOT_TAIL, hair, x=near)
     elif profile.band is not None:
         accent = profile.band
-        p.poly(
-            [
-                (x - 29, 46),
-                (x - 29, 29),
-                (x - 17, 15),
-                (x + 4, 11),
-                (x + 26, 25),
-                (x + 29, 36),
-            ],
-            accent,
-            INK,
-        )
-        p.line([(x - 28, 47), (x + 22, 38)], mix(accent, ICE, 0.45), 5)
-        p.line([(x - 26, 44), (x + 16, 60)], DARK, 4)
-        p.plate(x - 1, 47, x + 16, 61, DARK, 2)
+        paint(p, BANDANA, accent, x=x)
     else:
-        p.line([(x - 21, 36), (x - 10, 27), (x + 3, 24)], mix(skin, ICE, 0.55), 5)
+        paint(p, BROW, skin, x=x)
     face_eyes(p, profile, dx, x)
-    p.line([(x - 4, 71), (x + 9, 69)], mix(skin, INK, 0.55), 3)
+    paint(p, MOUTH, skin, x=x)
 
 
 def face_eyes(p, profile, dx, x):
     if profile.feature == "goggles":
-        p.line([(x - 24, 49), (x + 24, 47)], DARK, 5)
+        paint(p, GOGGLE_STRAP, x=x)
         for side in (-1, 1):
             ex = x + side * 13
-            p.oval(ex - 9, 43, ex + 8, 61, INK)
-            p.oval(ex - 6, 45, ex + 5, 55, "#93c8cb")
+            paint(p, GOGGLE_LENS, x=ex)
     else:
         for side in (-1, 1):
-            if (abs(dx) > 0.9 and side * dx < 0) or (profile.band is not None and side > 0):
+            if (abs(dx) > 0.9 and side * dx < 0) or (
+                profile.band is not None and side > 0
+            ):
                 continue
             ex = x + side * 12 + dx * 4
-            p.line([(ex - 3, 52), (ex + 4, 51)], DARK, 4)
-            p.line([(ex, 54), (ex + 2, 54)], GOLD if profile.feature == "alien" else ICE, 2)
+            paint(p, EYE, GOLD if profile.feature == "alien" else ICE, x=ex)
 
 
-def head(p, face, direction, fire):
-    shell, accent, feature = HELMETS[face]
-    dx, dy = FACING[direction]
-    c = 50 + dx * 6
-    p.poly(
-        [
+HELMET = (
+    Polygon(
+        (
             (20, 20),
             (30, 7),
             (59, 3),
@@ -254,11 +245,11 @@ def head(p, face, direction, fire):
             (25, 87),
             (16, 66),
             (10, 45),
-        ],
+        ),
         INK,
-    )
-    p.poly(
-        [
+    ),
+    Polygon(
+        (
             (18, 35),
             (30, 13),
             (58, 7),
@@ -268,221 +259,263 @@ def head(p, face, direction, fire):
             (72, 79),
             (51, 87),
             (25, 72),
+        ),
+        Tint(),
+    ),
+    Polygon(
+        ((24, 34), (36, 16), (60, 12), (71, 18), (55, 22), (47, 35)), Tint(ICE, 0.46)
+    ),
+    Stroke(((24, 42), (37, 30), (48, 28)), Tint(ICE, 0.55), 3),
+)
+EARPIECE = (
+    Panel((-8, 43, 8, 71), STEEL, 4),
+    Stroke(((-4, 51), (3, 50)), Tint(), 3),
+)
+CREST = (
+    Polygon(((39, 20), (41, 5), (53, 0), (59, 4), (57, 19), (49, 30)), Tint(), INK),
+)
+ANTENNA = (
+    Stroke(((0, 43), (-5, 16), (-2, 6)), INK, 5),
+    Stroke(((-2, 13), (-2, 6)), Tint(), 4),
+)
+HELMET_BAND = (Stroke(((22, 29), (46, 21), (77, 24)), Tint(), 7),)
+LENS = (
+    Oval((-9, 38, 9, 62), DARK, INK),
+    Oval((-5, 41, 4, 53), Tint()),
+    Oval((-4, 41, -1, 45), ICE),
+)
+CYBORG = (
+    Panel((1, 24, 15, 52), LIT, 3),
+    Oval((4, 32, 11, 42), PINK),
+)
+ROBOT = (Stroke(((33, 19), (65, 16)), Tint(), 5),)
+
+
+POWER_COUPLER = (
+    Panel((26, 43, 76, 80), Tint(DARK, 0.4), 6),
+    Rectangle((35, 53, 68, 57), INK),
+)
+COUPLER_LIGHT = (
+    Stroke(((38, 53), (49, 53)), Tint(), 3),
+    *(Stroke(((x, 63), (x - 3, 73)), DARK, 4) for x in (38, 46, 54, 62)),
+)
+HORNS = (
+    Polygon(((17, 33), (9, 14), (9, 1), (17, 10), (29, 27)), GOLD, INK),
+    Polygon(((70, 33), (88, 14), (88, 1), (80, 10), (82, 27)), GOLD, INK),
+)
+HELMET_TRIM = {"crest": CREST, "horn": HORNS, "band": HELMET_BAND}
+TEMPLE_MODULES = {"ear": ANTENNA, "cyborg": CYBORG}
+
+
+def visor(p, shell, accent, dx, c):
+    left = 16 + max(0, dx) * 23
+    right = 84 + min(0, dx) * 23
+    p.poly(
+        [
+            (left, 42),
+            (c, 37),
+            (right, 40),
+            (right - 4, 60),
+            (c, 71),
+            (left + 4, 58),
         ],
-        shell,
+        INK,
     )
     p.poly(
-        [(24, 34), (36, 16), (60, 12), (71, 18), (55, 22), (47, 35)],
-        mix(shell, ICE, 0.46),
+        [
+            (left + 3, 46),
+            (c, 42),
+            (right - 4, 44),
+            (right - 8, 52),
+            (c, 60),
+            (left + 7, 54),
+        ],
+        mix(accent, STEEL, 0.3),
     )
-    p.line([(24, 42), (37, 30), (48, 28)], mix(shell, ICE, 0.55), 3)
+    p.line([(left + 7, 47), (c, 44), (right - 7, 45)], mix(accent, ICE, 0.6), 4)
+    p.line([(c, 55), (c + dx * 12, 51)], ICE, 4)
+    p.poly(
+        [
+            (left + 7, 62),
+            (c, 70),
+            (right - 7, 59),
+            (right - 12, 77),
+            (c, 90),
+            (left + 14, 78),
+        ],
+        mix(shell, INK, 0.18),
+        INK,
+    )
+    for y in (72, 77):
+        p.line([(c - 7, y), (c + 7, y - 2)], INK, 3)
+
+
+def head(p, face, direction, fire):
+    shell, accent, feature = HELMETS[face]
+    dx, dy = FACING[direction]
+    c = 50 + dx * 6
+    paint(p, HELMET, shell)
     # A raised brow in profile; the back has a vertical power coupler.
     if dy < REAR_FACING_Y:
-        p.plate(26, 43, 76, 80, mix(shell, DARK, 0.4), 6)
-        p.rect(35, 53, 68, 57, INK)
-        p.line([(38, 53), (49, 53)], accent, 3)
-        for x in (38, 46, 54, 62):
-            p.line([(x, 63), (x - 3, 73)], DARK, 4)
+        paint(p, POWER_COUPLER, shell)
+        paint(p, COUPLER_LIGHT, accent)
     else:
-        left = 16 + max(0, dx) * 23
-        right = 84 + min(0, dx) * 23
-        p.poly(
-            [
-                (left, 42),
-                (c, 37),
-                (right, 40),
-                (right - 4, 60),
-                (c, 71),
-                (left + 4, 58),
-            ],
-            INK,
-        )
-        p.poly(
-            [
-                (left + 3, 46),
-                (c, 42),
-                (right - 4, 44),
-                (right - 8, 52),
-                (c, 60),
-                (left + 7, 54),
-            ],
-            mix(accent, STEEL, 0.3),
-        )
-        p.line([(left + 7, 47), (c, 44), (right - 7, 45)], mix(accent, ICE, 0.6), 4)
-        p.line([(c, 55), (c + dx * 12, 51)], ICE, 4)
-        p.poly(
-            [
-                (left + 7, 62),
-                (c, 70),
-                (right - 7, 59),
-                (right - 12, 77),
-                (c, 90),
-                (left + 14, 78),
-            ],
-            mix(shell, INK, 0.18),
-            INK,
-        )
-        for y in (72, 77):
-            p.line([(c - 7, y), (c + 7, y - 2)], INK, 3)
+        visor(p, shell, accent, dx, c)
     # Ear modules, fins and other kit distinguish roles at gameplay zoom.
     near = 19 if dx >= 0 else 80
-    p.plate(near - 8, 43, near + 8, 71, STEEL, 4)
-    p.line([(near - 4, 51), (near + 3, 50)], accent, 3)
-    if feature == "crest":
-        p.poly([(39, 20), (41, 5), (53, 0), (59, 4), (57, 19), (49, 30)], accent, INK)
-    elif feature == "ear":
-        p.line([(near, 43), (near - 5, 16), (near - 2, 6)], INK, 5)
-        p.line([(near - 2, 13), (near - 2, 6)], accent, 4)
-    elif feature == "horn":
-        for x, s in [(22, -1), (75, 1)]:
-            p.poly(
-                [
-                    (x - 5, 33),
-                    (x + s * 13, 14),
-                    (x + s * 13, 1),
-                    (x + s * 5, 10),
-                    (x + 7, 27),
-                ],
-                GOLD,
-                INK,
-            )
-    elif feature == "band":
-        p.line([(22, 29), (46, 21), (77, 24)], accent, 7)
+    paint(p, EARPIECE, accent, x=near)
+    if feature in TEMPLE_MODULES:
+        paint(p, TEMPLE_MODULES[feature], accent, x=near)
     elif feature == "lens":
         for x in (c - 12, c + 12):
-            p.oval(x - 9, 38, x + 9, 62, DARK, INK)
-            p.oval(x - 5, 41, x + 4, 53, accent)
-            p.oval(x - 4, 41, x - 1, 45, ICE)
-    elif feature == "cyborg":
-        p.plate(near + 1, 24, near + 15, 52, LIT, 3)
-        p.oval(near + 4, 32, near + 11, 42, PINK)
+            paint(p, LENS, accent, x=x)
     else:
-        p.line([(33, 19), (65, 16)], accent, 5)
+        paint(p, HELMET_TRIM.get(feature, ROBOT), accent)
     exposed_face(p, face, dx, dy)
     if fire and dy >= 0:
         p.line([(c + dx * 4, 83), (c + dx * 9, 80)], ORANGE, 4)
 
 
-def body(p, direction, state, armed):
-    dx, dy = FACING[direction]
-    stride = [0, 0, 0, -1, 0, 1, 0, 0, 0][state]
-    # Boots with separate sole, kneecap and reinforced straps.
-    p.oval(12, 84, 90, 99, "#0e182faa")
-    p.plate(39, 0, 61, 23, DARK, 3)
-    p.line([(41, 6), (57, 5)], SLATE, 4)
-    for side in (-1, 1):
-        x = 50 + side * (16 if abs(dx) < 0.8 else 11) + side * stride * 7
-        y = 88 + side * stride * 6
-        p.line([(50 + side * 13, 57), (x - 1, 73), (x + dx * 5, y)], INK, 19)
-        p.line([(50 + side * 13, 57), (x - 2, 73), (x + dx * 4, y - 1)], STEEL, 13)
-        p.plate(x - 7, 65 + side * stride * 4, x + 6, 79 + side * stride * 4, SLATE, 3)
-        p.plate(x - 10 + dx * 3, y - 5, x + 10 + dx * 4, y + 6, DARK, 4)
-        p.line([(x - 6 + dx * 3, y + 1), (x + 3 + dx * 4, y + 1)], LIT, 3)
-    p.poly(
-        [(23, 17), (37, 8), (65, 8), (79, 21), (72, 55), (63, 68), (37, 68), (27, 52)],
+SUIT_BASE = (
+    Oval((12, 84, 90, 99), "#0e182faa"),
+    Panel((39, 0, 61, 23), DARK, 3),
+    Stroke(((41, 6), (57, 5)), SLATE, 4),
+)
+TORSO = (
+    Polygon(
+        ((23, 17), (37, 8), (65, 8), (79, 21), (72, 55), (63, 68), (37, 68), (27, 52)),
         STEEL,
         INK,
-    )
-    p.poly(
-        [(27, 20), (38, 12), (62, 12), (73, 22), (67, 37), (52, 45), (33, 37)],
+    ),
+    Polygon(
+        ((27, 20), (38, 12), (62, 12), (73, 22), (67, 37), (52, 45), (33, 37)),
         SLATE,
         INK,
-    )
-    p.poly([(34, 20), (43, 16), (61, 16), (68, 23), (50, 29)], LIT)
-    if dy < REAR_FACING_Y:
-        p.plate(35, 21, 66, 52, DARK, 5)
-        for x in (39, 48, 57):
-            p.line([(x, 29), (x, 42)], SLATE, 4)
-        p.line([(42, 22), (58, 22)], TEAL, 3)
-    else:
-        p.line([(33, 34), (50, 42), (70, 33)], TEAL, 5)
-        p.rect(49, 44, 56, 50, GOLD)
+    ),
+    Polygon(((34, 20), (43, 16), (61, 16), (68, 23), (50, 29)), LIT),
+)
+CHEST = (
+    Stroke(((33, 34), (50, 42), (70, 33)), TEAL, 5),
+    Rectangle((49, 44, 56, 50), GOLD),
+)
+SHOULDER = (
+    Panel((-11, 18, 11, 36), SLATE, 5),
+    Stroke(((-7, 25), (6, 22)), TEAL, 4),
+)
+BELT = (
+    Rectangle((34, 53, 66, 59), INK),
+    Rectangle((46, 53, 55, 59), LIT),
+)
+
+
+BACKPACK = (
+    Panel((35, 21, 66, 52), DARK, 5),
+    *(Stroke(((x, 29), (x, 42)), SLATE, 4) for x in (39, 48, 57)),
+    Stroke(((42, 22), (58, 22)), TEAL, 3),
+)
+KNEE = (Panel((-7, 65, 6, 79), SLATE, 3),)
+GLOVE = (Panel((-3, 45, 7, 55), DARK, 3),)
+STRIDE = (0, 0, 0, -1, 0, 1, 0, 0, 0)
+
+
+def leg(p, side, dx, step):
+    x = 50 + side * (16 if abs(dx) < 0.8 else 11) + step * 7
+    y = 88 + step * 6
+    hip = (50 + side * 13, 57)
+    p.line([hip, (x - 1, 73), (x + dx * 5, y)], INK, 19)
+    p.line([hip, (x - 2, 73), (x + dx * 4, y - 1)], STEEL, 13)
+    paint(p, KNEE, x=x, y=step * 4)
+    p.plate(x - 10 + dx * 3, y - 5, x + 10 + dx * 4, y + 6, DARK, 4)
+    p.line([(x - 6 + dx * 3, y + 1), (x + 3 + dx * 4, y + 1)], LIT, 3)
+
+
+def arm(p, side, dx, step, armed):
+    x = 50 + side * 28
+    shift = step * 5
+    shoulder = (x, 27)
+    hand = (x + side * (4 if armed else 8) + dx * 3, 52 + shift)
+    wrist = (x + side * 4 + dx * 3, 50 + shift)
+    p.line([shoulder, (x + side * 7, 40), hand], INK, 16)
+    p.line([shoulder, (x + side * 6, 40), wrist], STEEL, 10)
+    paint(p, SHOULDER, x=x)
+    paint(p, GLOVE, x=x + side * 4, y=shift)
+
+
+def body(p, direction, state, armed):
+    dx, dy = FACING[direction]
+    stride = STRIDE[state]
+    paint(p, SUIT_BASE)
     for side in (-1, 1):
-        x = 50 + side * 28
-        arm_shift = side * stride * 5
-        p.line(
-            [
-                (x, 27),
-                (x + side * 7, 40),
-                (x + side * (4 if armed else 8) + dx * 3, 52 + arm_shift),
-            ],
-            INK,
-            16,
-        )
-        p.line(
-            [(x, 27), (x + side * 6, 40), (x + side * 4 + dx * 3, 50 + arm_shift)],
-            STEEL,
-            10,
-        )
-        p.plate(x - 11, 18, x + 11, 36, SLATE, 5)
-        p.line([(x - 7, 25), (x + 6, 22)], TEAL, 4)
-        p.plate(
-            x - 3 + side * 4, 45 + arm_shift, x + 7 + side * 4, 55 + arm_shift, DARK, 3
-        )
-    p.rect(34, 53, 66, 59, INK)
-    p.rect(46, 53, 55, 59, LIT)
+        leg(p, side, dx, side * stride)
+    paint(p, TORSO)
+    paint(p, BACKPACK if dy < REAR_FACING_Y else CHEST)
+    for side in (-1, 1):
+        arm(p, side, dx, side * stride, armed)
+    paint(p, BELT)
+
+
+# These contours use the equipment's local longitudinal and transverse axes.
+BLADE = ((-19, -10), (9, -12), (43, -2), (16, 10), (-18, 11))
+BLADE_EDGE = ((-15, 5), (34, -1))
+BLADE_BANDS = ((-39, -18, 7, RUST), (-20, -15, 14, GOLD))
+BLASTER = ((-27, -13), (-12, -23), (14, -17), (24, -9), (22, 10), (-24, 14))
+BLASTER_EDGE = ((-19, -13), (-6, -17), (13, -13))
+BLASTER_LIGHT = ((-15, 0), (8, 0))
+BLASTER_BASE = (-43, -21, 8, DARK)
+BLASTER_BANDS = ((20, 39, 6, SLATE), (34, 42, 10, DARK))
+FLASH = ((40, -4), (42, 4))
 
 
 def weapon(p, direction, state, blade):
     dx, dy = FACING[direction]
-    # Longitudinal geometry in a local axis makes the eight foreshortenings consistent.
     if state == 0 and not blade and abs(dx) > 0.4:
         dy -= 0.6
     length = (dx * dx + dy * dy) ** 0.5
     dx, dy = dx / length, dy / length
 
-    def point(t, v):
-        return (50 + dx * t - dy * v, 50 + dy * t + dx * v)
+    def path(points):
+        return [(50 + dx * t - dy * v, 50 + dy * t + dx * v) for t, v in points]
 
     def strip(a, b, r, color):
-        p.poly([point(a, -r), point(b, -r), point(b, r), point(a, r)], color, INK)
+        p.poly(path(((a, -r), (b, -r), (b, r), (a, r))), color, INK)
 
     if blade:
-        p.poly(
-            [
-                point(-19, -10),
-                point(9, -12),
-                point(43, -2),
-                point(16, 10),
-                point(-18, 11),
-            ],
-            ICE,
-            INK,
-        )
-        p.line([point(-15, 5), point(34, -1)], TEAL, 6)
-        strip(-39, -18, 7, RUST)
-        strip(-20, -15, 14, GOLD)
+        p.poly(path(BLADE), ICE, INK)
+        p.line(path(BLADE_EDGE), TEAL, 6)
+        for band in BLADE_BANDS:
+            strip(*band)
     else:
-        strip(-43, -21, 8, DARK)
-        p.poly(
-            [
-                point(-27, -13),
-                point(-12, -23),
-                point(14, -17),
-                point(24, -9),
-                point(22, 10),
-                point(-24, 14),
-            ],
-            STEEL,
-            INK,
-        )
-        p.line([point(-19, -13), point(-6, -17), point(13, -13)], LIT, 5)
-        p.line([point(-15, 0), point(8, 0)], TEAL, 6)
-        strip(20, 39, 6, SLATE)
-        strip(34, 42, 10, DARK)
+        strip(*BLASTER_BASE)
+        p.poly(path(BLASTER), STEEL, INK)
+        p.line(path(BLASTER_EDGE), LIT, 5)
+        p.line(path(BLASTER_LIGHT), TEAL, 6)
+        for band in BLASTER_BANDS:
+            strip(*band)
         if state == 1:
-            p.line([point(40, -4), point(42, 4)], GOLD, 5)
+            p.line(path(FLASH), GOLD, 5)
+
+
+FALLEN_SUIT = (
+    Panel((30, -13, 70, 8), STEEL, 7),
+    Stroke(((35, -6), (62, -9)), TEAL, 4),
+)
+FALLEN_HELMET = (
+    Oval((38, -27, 61, -5), SLATE, INK),
+    Stroke(((43, -16), (56, -17)), TEAL, 4),
+)
+IMPACT = tuple(
+    Stroke(((16 + i * 26, -23 - i * 3), (18 + i * 26, -26 - i * 3)), GOLD, 3)
+    for i in range(3)
+)
 
 
 def death(p, frame):
     angle = frame / 8
     y = 30 + angle * 47
     for x, s in [(38, -1), (62, 1)]:
-        p.line([(x, y), (x + s * (8 + angle * 9), y + 18 - angle * 9)], INK, 14)
-        p.line([(x, y), (x + s * (8 + angle * 9), y + 18 - angle * 9)], SLATE, 8)
-    p.plate(30, y - 13, 70, y + 8, STEEL, 7)
-    p.line([(35, y - 6), (62, y - 9)], TEAL, 4)
-    p.oval(38 + angle * 20, y - 27, 61 + angle * 20, y - 5, SLATE, INK)
-    p.line([(43 + angle * 20, y - 16), (56 + angle * 20, y - 17)], TEAL, 4)
-    for i in range(3):
-        p.line([(16 + i * 26, y - 23 - i * 3), (18 + i * 26, y - 26 - i * 3)], GOLD, 3)
+        arm_path = [(x, y), (x + s * (8 + angle * 9), y + 18 - angle * 9)]
+        p.line(arm_path, INK, 14)
+        p.line(arm_path, SLATE, 8)
+    paint(p, FALLEN_SUIT, y=y)
+    paint(p, FALLEN_HELMET, x=angle * 20, y=y)
+    paint(p, IMPACT, y=y)
