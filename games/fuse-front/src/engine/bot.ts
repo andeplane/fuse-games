@@ -21,10 +21,10 @@
  * - Anywhere it shops its hero's build at its fort and uses its item actives (`bot-shop.ts`).
  */
 import { UNREACHABLE, flowField } from "./flow.js";
-import { alive, heroGun, heroMaxHp, levelOf } from "./hero.js";
+import { alive, heroGun, heroMaxHp } from "./hero.js";
 import { activeCommands, shopCommands } from "./bot-shop.js";
 import type { GameMap } from "./map.js";
-import { div, isqrt } from "./math.js";
+import { div } from "./math.js";
 import { centreOf, tileOf } from "./move.js";
 import { fnv1a, next } from "./rng.js";
 import { kitOf, type Chosen } from "./spells.js";
@@ -36,8 +36,6 @@ import {
   HERO_KINDS,
   STEPS_PER_TICK,
   STRAIGHT,
-  TILE,
-  UNITS,
   teamOf,
   type HeroKind,
 } from "./tuning.js";
@@ -45,11 +43,19 @@ import {
   NEUTRAL,
   NO_WINNER,
   teamSectors,
-  unitCap,
   type Hero,
   type Unit,
   type World,
 } from "./world.js";
+import {
+  NEAR,
+  near,
+  tileOfSpot,
+  dashToward,
+  type Plan,
+  appendCast,
+  nearbyForces,
+} from "./bot-aim.js";
 
 export const DIFFICULTIES = ["easy", "normal", "hard"] as const;
 export type Difficulty = (typeof DIFFICULTIES)[number];
@@ -134,13 +140,8 @@ export const PROFILES: Readonly<Record<Difficulty, Readonly<Profile>>> = {
   },
 };
 
-/** How far (sub-pixels) a hero counts allies and foes around it. */
-const NEAR = 8 * TILE;
 /** Flow cost an enemy-held flag carries over a neutral one: it is defended, a neutral one is not. */
 const ENEMY_FLAG = 40 * STRAIGHT;
-
-const near = (ax: number, ay: number, bx: number, by: number, r: number) =>
-  (ax - bx) * (ax - bx) + (ay - by) * (ay - by) <= r * r;
 
 /**
  * Each seat's hero for a match: its pick, else (no pick, or a teammate's repeated) the first hero its team has left,
@@ -203,6 +204,67 @@ export function botCommands(
   return commands;
 }
 
+function enemyHealth(world: World, hero: Hero, foes: number) {
+  const team = teamOf(hero.seat);
+  for (const each of world.heroes)
+    if (alive(each) && teamOf(each.seat) !== team)
+      if (near(hero, each, NEAR)) foes += each.hp;
+  return foes;
+}
+
+/** The nearest enemy tank (or hero, with `heroes`) within `range`: its tile to aim at, and itself as the target. */
+function prey(world: World, hero: Hero, range: number, heroes: boolean) {
+  const team = teamOf(hero.seat);
+  let best: { at: [number, number]; chosen: Chosen } | null = null,
+    bestD = range * range + 1;
+  const consider = (x: number, y: number, of: number, id: number) => {
+    const d = (x - hero.x) * (x - hero.x) + (y - hero.y) * (y - hero.y);
+    if (d < bestD)
+      [best, bestD] = [{ at: [tileOf(x), tileOf(y)], chosen: { of, id } }, d];
+  };
+  for (const unit of world.units)
+    if (teamOf(unit.owner) !== team && unit.kind === "lightTank")
+      consider(unit.x, unit.y, 0, unit.id);
+  if (heroes)
+    for (const each of world.heroes)
+      if (teamOf(each.seat) !== team && alive(each) && each.cloak === 0)
+        consider(each.x, each.y, 1, each.seat);
+  return best as { at: [number, number]; chosen: Chosen } | null;
+}
+
+function castPlans(
+  world: World,
+  hero: Hero,
+  profile: Profile,
+  toward: [number, number] | null,
+): Plan[] {
+  const {
+    crowd,
+    robots: allies,
+    foes,
+    room,
+  } = nearbyForces(world, hero, "factory");
+  const own: [number, number] = [tileOf(hero.x), tileOf(hero.y)];
+
+  const fighting = enemyHealth(world, hero, foes) > 0;
+  return hero.kind === "vix"
+    ? vixPlans(world, hero, room, fighting)
+    : hero.kind === "rivet"
+      ? [
+          [3, true, own],
+          [0, allies > 0 || hero.hp < heroMaxHp(hero), own],
+          [1, fighting && room, own],
+          [2, fighting, own],
+        ]
+      : hero.kind === "tally"
+        ? tallyPlans(hero, toward, allies, profile, fighting)
+        : [
+            [0, profile.shockwave > 0 && crowd >= profile.shockwave, own],
+            [1, profile.rally > 0 && allies >= profile.rally && fighting, own],
+            [3, profile.drop && room, own],
+          ];
+}
+
 function heroCommands(
   map: GameMap,
   world: World,
@@ -213,135 +275,11 @@ function heroCommands(
   const { seat } = hero;
   const team = teamOf(seat);
   const commands: Command[] = [];
-  const level = levelOf(hero.xp);
   const at = tileOf(hero.y) * map.width + tileOf(hero.x);
-  // Who stands around the hero: enemy robots within Shockwave's reach, and the robots and enemies within NEAR.
-  const kit = kitOf(hero);
-  let crowd = 0,
-    allies = 0,
-    foes = 0,
-    owned = 0;
-  for (const unit of world.units) {
-    // A camp's guards (`jungle.ts`) are neither friend nor foe here.
-    if (unit.owner === NEUTRAL) continue;
-    if (unit.owner === seat) owned++;
-    const ally = teamOf(unit.owner) === team;
-    if (!ally && UNITS[unit.kind].robot)
-      if (near(unit.x, unit.y, hero.x, hero.y, kit[0]!.radius)) crowd++;
-    if (!near(unit.x, unit.y, hero.x, hero.y, NEAR)) continue;
-    if (ally) allies += UNITS[unit.kind].robot ? 1 : 0;
-    else foes += unit.hp;
-  }
-  for (const each of world.heroes)
-    if (alive(each) && teamOf(each.seat) !== team)
-      if (near(each.x, each.y, hero.x, hero.y, NEAR)) foes += each.hp;
-
-  // At most one cast: the first slot that is ready and called for. A profile without Rally Cry (easy) only ever
-  // casts its first slot, whatever its kit.
-  const ready = (slot: number): boolean => {
-    const spell = kit[slot]!;
-    return (
-      !spell.passive &&
-      level >= spell.unlock &&
-      hero.spells[slot] === 0 &&
-      hero.energy >= spell.energy &&
-      (slot === 0 || profile.rally > 0)
-    );
-  };
   const goal = heroGoal(map, world, hero, profile, at);
-  const own: [number, number] = [tileOf(hero.x), tileOf(hero.y)];
-  const room = owned < unitCap(world, seat);
-  const fighting = foes > 0;
-  const hurt = hero.hp * 10 < heroMaxHp(hero) * 6;
-  /** The nearest enemy tank (or hero, with `heroes`) within `range`: its tile to aim at, and itself as the target. */
-  const prey = (range: number, heroes: boolean) => {
-    let best: { at: [number, number]; chosen: Chosen } | null = null,
-      bestD = range * range + 1;
-    const consider = (x: number, y: number, of: number, id: number) => {
-      const d = (x - hero.x) * (x - hero.x) + (y - hero.y) * (y - hero.y);
-      if (d < bestD)
-        [best, bestD] = [{ at: [tileOf(x), tileOf(y)], chosen: { of, id } }, d];
-    };
-    for (const unit of world.units)
-      if (teamOf(unit.owner) !== team && unit.kind === "lightTank")
-        consider(unit.x, unit.y, 0, unit.id);
-    if (heroes)
-      for (const each of world.heroes)
-        if (teamOf(each.seat) !== team && alive(each) && each.cloak === 0)
-          consider(each.x, each.y, 1, each.seat);
-    return best as { at: [number, number]; chosen: Chosen } | null;
-  };
   const toward: [number, number] | null =
     goal >= 0 ? [goal % map.width, div(goal, map.width)] : null;
-  const lit =
-    toward !== null &&
-    near(
-      centreOf(toward[0]),
-      centreOf(toward[1]),
-      hero.x,
-      hero.y,
-      kit[1]!.range,
-    );
-  // DASH only reaches so far, so it aims at the point of its range on the way to the goal.
-  const dashTo = ((): [number, number] | null => {
-    if (toward === null) return null;
-    const [dx, dy] = [
-      centreOf(toward[0]) - hero.x,
-      centreOf(toward[1]) - hero.y,
-    ];
-    const length = isqrt(dx * dx + dy * dy);
-    const reach = kit[0]!.range - div(TILE, 2);
-    if (length <= reach) return toward;
-    return [
-      tileOf(hero.x + div(dx * reach, length)),
-      tileOf(hero.y + div(dy * reach, length)),
-    ];
-  })();
-  const hijack = prey(kit[3]!.range, false),
-    snipe = prey(kit[0]!.range, true);
-  // Per kit: [slot, whether it is called for, where to aim, the target it names].
-  const plans: [number, boolean, [number, number] | null, Chosen?][] =
-    hero.kind === "vix"
-      ? [
-          [3, room, hijack?.at ?? null, hijack?.chosen],
-          [0, true, snipe?.at ?? null, snipe?.chosen],
-          [1, fighting && hurt, own],
-          [2, prey(NEAR, false) !== null, own],
-        ]
-      : hero.kind === "rivet"
-        ? [
-            [3, true, own],
-            [0, allies > 0 || hero.hp < heroMaxHp(hero), own],
-            [1, fighting && room, own],
-            [2, fighting, own],
-          ]
-        : hero.kind === "tally"
-          ? [
-              [3, allies >= profile.rally, own],
-              [1, allies > 0 && !fighting && lit, toward],
-              [0, !fighting && goal >= 0, dashTo],
-            ]
-          : [
-              [0, profile.shockwave > 0 && crowd >= profile.shockwave, own],
-              [
-                1,
-                profile.rally > 0 && allies >= profile.rally && fighting,
-                own,
-              ],
-              [3, profile.drop && room, own],
-            ];
-  const plan = plans.find(
-    ([slot, wanted, aim]) => ready(slot) && wanted && aim,
-  );
-  if (plan !== undefined) {
-    const [slot, , [x, y], chosen] = plan as [
-      number,
-      boolean,
-      [number, number],
-      Chosen?,
-    ];
-    commands.push({ seat, type: "cast", slot, x, y, ...chosen });
-  }
+  appendCast(hero, profile, castPlans(world, hero, profile, toward), commands);
 
   // Focus fire on a hurt enemy hero in range; while a focus holds, the bot lets it run (`focus.ts` drops it).
   const range = HEROES[hero.kind].range;
@@ -351,26 +289,14 @@ function heroCommands(
       alive(each) &&
       each.cloak === 0 &&
       each.hp * 10 < heroMaxHp(each) * 4 &&
-      near(each.x, each.y, hero.x, hero.y, range),
+      near(hero, each, range),
   );
   if (quarry !== undefined && hero.focusOf < 0) {
     commands.push({ seat, type: "attack", of: 1, id: quarry.seat });
     return commands;
   }
   if (hero.focusOf >= 0) return commands;
-  // A last hit when it is cheap: an enemy unit in range that one shot surely finishes (`gold.ts`), the weakest first.
-  // Armour and IRON HIDE can cut a shot by up to a quarter, so it counts on three quarters of its damage.
-  const gun = heroGun(hero);
-  let finish: Unit | undefined;
-  for (const unit of world.units)
-    if (
-      unit.owner !== NEUTRAL &&
-      teamOf(unit.owner) !== team &&
-      unit.hp * 4 <= gun.damage * 3 &&
-      near(unit.x, unit.y, hero.x, hero.y, range) &&
-      (finish === undefined || unit.hp < finish.hp)
-    )
-      finish = unit;
+  const finish = lastHit(world, hero, team, range);
   if (finish !== undefined) {
     commands.push({ seat, type: "attack", of: 0, id: finish.id });
     return commands;
@@ -431,4 +357,63 @@ function enemyFort(map: GameMap, world: World, team: number, at: number) {
     if (cost < bestCost) [target, bestCost] = [tile, cost];
   }
   return target;
+}
+
+function vixPlans(
+  world: World,
+  hero: Hero,
+  room: boolean,
+  fighting: boolean,
+): Plan[] {
+  const kit = kitOf(hero),
+    own = tileOfSpot(hero);
+  const hurt = hero.hp * 10 < heroMaxHp(hero) * 6;
+  const hijack = prey(world, hero, kit[3]!.range, false),
+    snipe = prey(world, hero, kit[0]!.range, true);
+  return [
+    [3, room, hijack?.at ?? null, hijack?.chosen],
+    [0, true, snipe?.at ?? null, snipe?.chosen],
+    [1, fighting && hurt, own],
+    [2, prey(world, hero, NEAR, false) !== null, own],
+  ];
+}
+
+function lastHit(world: World, hero: Hero, team: number, range: number) {
+  // A last hit when it is cheap: an enemy unit in range that one shot surely finishes (`gold.ts`), the weakest first.
+  // Armour and IRON HIDE can cut a shot by up to a quarter, so it counts on three quarters of its damage.
+  const gun = heroGun(hero);
+  let finish: Unit | undefined;
+  for (const unit of world.units)
+    if (
+      unit.owner !== NEUTRAL &&
+      teamOf(unit.owner) !== team &&
+      unit.hp * 4 <= gun.damage * 3 &&
+      near(hero, unit, range) &&
+      (finish === undefined || unit.hp < finish.hp)
+    )
+      finish = unit;
+  return finish;
+}
+
+function tallyPlans(
+  hero: Hero,
+  toward: [number, number] | null,
+  allies: number,
+  profile: Profile,
+  fighting: boolean,
+): Plan[] {
+  const kit = kitOf(hero);
+  const own = tileOfSpot(hero);
+  const goal = toward
+    ? { x: centreOf(toward[0]), y: centreOf(toward[1]) }
+    : null;
+  const lit = goal !== null && near(hero, goal, kit[1]!.range);
+  // DASH aims along the route, within the first spell's range.
+  const dashTo = goal ? dashToward(hero, goal) : null;
+
+  return [
+    [3, allies >= profile.rally, own],
+    [1, allies > 0 && !fighting && lit, toward],
+    [0, !fighting && toward !== null, dashTo],
+  ];
 }
