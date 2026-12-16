@@ -23,6 +23,70 @@ export function radarProjection(
     scale,
   };
 }
+type MapProjection = ReturnType<typeof radarProjection>;
+function drawField(
+  ctx: CanvasRenderingContext2D,
+  { x, z, scale }: MapProjection,
+) {
+  ctx.fillStyle = "#0e202a";
+  ctx.fillRect(0, 0, 360, 220);
+  ctx.fillStyle = "#193743";
+  ctx.fillRect(
+    x(-FIELD.x),
+    z(-FIELD.z),
+    (2 * FIELD.x) / scale,
+    (2 * FIELD.z) / scale,
+  );
+  ctx.fillStyle = "#334d52";
+  for (const west of [-FIELD.x, FIELD.water])
+    ctx.fillRect(
+      x(west),
+      z(-FIELD.z),
+      (FIELD.x - FIELD.water) / scale,
+      (2 * FIELD.z) / scale,
+    );
+  ctx.fillStyle = "#819496";
+  for (const lane of [...LANES, 0]) {
+    const half = lane ? FIELD.bridge : FIELD.catwalk;
+    ctx.fillRect(
+      x(-FIELD.water),
+      z(lane - half),
+      (FIELD.water * 2) / scale,
+      (half * 2) / scale,
+    );
+  }
+}
+function drawUnits(
+  ctx: CanvasRenderingContext2D,
+  { x, z }: MapProjection,
+  { w, me, colors }: { w: World; me: number; colors: readonly string[] },
+) {
+  for (const d of w.drones) {
+    ctx.fillStyle = colors[d.team]!;
+    ctx.beginPath();
+    ctx.arc(x(d.x), z(d.z), 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  for (const [t, r] of w.rigs.entries()) {
+    if (!r.hp) continue;
+    ctx.save();
+    ctx.translate(x(r.x), z(r.z));
+    ctx.rotate(headingAngle(r.heading));
+    ctx.fillStyle = colors[t]!;
+    ctx.strokeStyle = t === me ? "#fff" : "#102127";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(9, 0);
+    ctx.lineTo(-6, -5);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(-6, 5);
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
 export function createRadar(host: HTMLElement, colors: readonly string[]) {
   const canvas = document.createElement("canvas");
   canvas.className = "dockside-radar";
@@ -39,34 +103,9 @@ export function createRadar(host: HTMLElement, colors: readonly string[]) {
       canvas.hidden = me < 0;
       canvas.classList.toggle("expanded", expanded);
       if (!ctx || me < 0) return;
-      const { x, z, scale } = radarProjection(w.rigs[me]!, expanded, center);
-      ctx.fillStyle = "#0e202a";
-      ctx.fillRect(0, 0, 360, 220);
-      ctx.fillStyle = "#193743";
-      ctx.fillRect(
-        x(-FIELD.x),
-        z(-FIELD.z),
-        (2 * FIELD.x) / scale,
-        (2 * FIELD.z) / scale,
-      );
-      ctx.fillStyle = "#334d52";
-      for (const west of [-FIELD.x, FIELD.water])
-        ctx.fillRect(
-          x(west),
-          z(-FIELD.z),
-          (FIELD.x - FIELD.water) / scale,
-          (2 * FIELD.z) / scale,
-        );
-      ctx.fillStyle = "#819496";
-      for (const lane of [...LANES, 0]) {
-        const half = lane ? FIELD.bridge : FIELD.catwalk;
-        ctx.fillRect(
-          x(-FIELD.water),
-          z(lane - half),
-          (FIELD.water * 2) / scale,
-          (half * 2) / scale,
-        );
-      }
+      const projection = radarProjection(w.rigs[me]!, expanded, center);
+      const { x, z, scale } = projection;
+      drawField(ctx, projection);
       for (const [i, p] of TURRETS.entries()) {
         ctx.fillStyle = colors[w.turrets[i]!.owner] ?? "#e2cc91";
         ctx.fillRect(x(p.x) - 4, z(p.z) - 4, 8, 8);
@@ -78,30 +117,7 @@ export function createRadar(host: HTMLElement, colors: readonly string[]) {
         for (const sign of [-1, 1])
           ctx.strokeRect(x(factoryX(t)) - 4, z(sign * 300) - 3, 8, 6);
       }
-      for (const d of w.drones) {
-        ctx.fillStyle = colors[d.team]!;
-        ctx.beginPath();
-        ctx.arc(x(d.x), z(d.z), 4, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      for (const [t, r] of w.rigs.entries()) {
-        if (!r.hp) continue;
-        ctx.save();
-        ctx.translate(x(r.x), z(r.z));
-        ctx.rotate(headingAngle(r.heading));
-        ctx.fillStyle = colors[t]!;
-        ctx.strokeStyle = t === me ? "#fff" : "#102127";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(9, 0);
-        ctx.lineTo(-6, -5);
-        ctx.lineTo(-4, 0);
-        ctx.lineTo(-6, 5);
-        ctx.closePath();
-        ctx.fill();
-        ctx.stroke();
-        ctx.restore();
-      }
+      drawUnits(ctx, projection, { w, me, colors });
     },
   };
 }

@@ -1,3 +1,6 @@
+import type { Browser } from "playwright";
+import { openCraftSetup } from "./fuse-craft-launch.js";
+import { runCraftBrowser } from "./fuse-craft-browsers.js";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { webkit, type Page } from "playwright";
@@ -6,8 +9,18 @@ import { spriteRasterSize } from "../games/fuse-craft/src/render/sprite-raster.t
 
 const output = process.argv[2] ?? "/tmp/fuse-raster-smoke";
 mkdirSync(output, { recursive: true });
-const browser = await webkit.launch();
-try {
+await runCraftBrowser(webkit, checkRaster);
+
+async function boardScale(page: Page): Promise<number> {
+  return page.evaluate(() => {
+    const matrix = document
+      .querySelector<SVGSVGElement>("#nd-board")
+      ?.getScreenCTM();
+    return matrix ? Math.hypot(matrix.a, matrix.b) : 0;
+  });
+}
+
+async function checkRaster(browser: Browser) {
   const page = await browser.newPage({
     viewport: { width: 1280, height: 800 },
     deviceScaleFactor: 2,
@@ -15,11 +28,11 @@ try {
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
   await page.routeWebSocket("**", (socket) => socket.close());
-  await page.goto(
+  await openCraftSetup(
+    page,
     process.env.FUSE_CRAFT_URL ??
       "http://127.0.0.1:5174/games/fuse-craft/?mute",
   );
-  await page.locator('[data-action="new-game"]').click();
   await page.locator('[data-action="mode-watch"]').click();
   await page.locator("#map-picker").selectOption("close-quarters");
   await page.locator('[data-action="start"]').click();
@@ -101,15 +114,4 @@ try {
       2,
     ),
   );
-} finally {
-  await browser.close();
-}
-
-async function boardScale(page: Page): Promise<number> {
-  return page.evaluate(() => {
-    const matrix = document
-      .querySelector<SVGSVGElement>("#nd-board")
-      ?.getScreenCTM();
-    return matrix ? Math.hypot(matrix.a, matrix.b) : 0;
-  });
 }

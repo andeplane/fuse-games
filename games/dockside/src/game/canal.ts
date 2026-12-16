@@ -203,117 +203,122 @@ function advance(drone: Drone): boolean {
   drone.z += Math.round((12 * dz) / length);
   return false;
 }
-export function stepWorld(
-  w: World,
-  inputs: readonly (number | readonly number[])[],
-) {
-  if (w.winners.length) return;
-  w.tick++;
-  const hits = new Map<Rig | Drone, number>();
-  const hit = (target: Rig | Drone, damage = 1) =>
-    hits.set(target, (hits.get(target) ?? 0) + damage);
-  const actions: boolean[] = [];
-  const firing: number[] = [],
-    cycles: number[] = [];
-  for (const [t, r] of w.rigs.entries()) {
-    const input = inputs[t] ?? 0,
-      samples = typeof input === "number" ? [input] : input;
-    let bits = 0,
-      motion = 0,
-      switches = 0,
-      launches = 0,
-      locks = 0,
-      jumping = false;
-    for (const held of samples) {
-      const pressed = held & ~r.previous;
-      if (pressed & KEY.shift) switches++;
-      if (pressed & KEY.launch) launches++;
-      if (pressed & KEY.lock) locks++;
-      if (pressed & KEY.jump && !(held & KEY.modifier)) jumping = true;
-      if (
-        held &
-        (KEY.up |
-          KEY.down |
-          KEY.left |
-          KEY.right |
-          KEY.jinkLeft |
-          KEY.jinkRight |
-          KEY.jump)
-      )
-        motion = held;
-      bits |= held;
-      r.previous = held;
-    }
-    firing[t] = bits;
-    actions[t] = launches > 0;
-    cycles[t] = locks;
-    if (w.tick % 60 === 0)
-      r.credits = Math.min(
-        99,
-        r.credits + 1 + w.turrets.filter((v) => v.owner === t).length,
-      );
-    for (const shot of r.shots) if (shot.cooldown) shot.cooldown--;
-    if (r.jump) r.jump--;
-    if (r.respawn > 0) {
-      if (--r.respawn === 0) {
-        r.x = factoryX(t);
-        r.z = 0;
-        r.hp = 5;
-        r.travel = false;
-        r.heading = (t * HEADINGS) / 2;
-        r.lock = -1;
-      }
-      continue;
-    }
-    if (!r.jump && switches % 2 === 1 && walkable(r.x, r.z, !r.travel))
-      r.travel = !r.travel;
-    if (jumping && !r.travel && !r.jump) r.jump = JUMP_TICKS;
-    r.crouched =
-      !r.travel &&
-      !r.jump &&
-      !!(motion & KEY.modifier) &&
-      !!(motion & KEY.jump);
-    moveRig(r, motion);
-    const lane = laneAtFactory(r, t);
-    while (
-      launches-- > 0 &&
-      lane >= 0 &&
-      r.credits >= COST &&
-      w.drones.filter((d) => d.team === t).length < MAX_DRONES / 2
-    ) {
-      r.credits -= COST;
-      r.launched++;
-      w.drones.push({
-        id: w.nextDrone++,
-        team: t as Team,
-        lane,
-        x: factoryX(t),
-        z: depotZ(lane),
-        waypoint: 0,
-        hp: 5,
-      });
-    }
+
+type Sample = number | readonly number[];
+
+/** Collect edge actions across a tick, but move only once using the last motion sample. */
+function readControls(r: Rig, input: Sample) {
+  const samples = typeof input === "number" ? [input] : input;
+  let bits = 0,
+    motion = 0,
+    switches = 0,
+    launches = 0,
+    locks = 0,
+    jumping = false;
+  for (const held of samples) {
+    const pressed = held & ~r.previous;
+    if (pressed & KEY.shift) switches++;
+    if (pressed & KEY.launch) launches++;
+    if (pressed & KEY.lock) locks++;
+    if (pressed & KEY.jump && !(held & KEY.modifier)) jumping = true;
+    if (
+      held &
+      (KEY.up |
+        KEY.down |
+        KEY.left |
+        KEY.right |
+        KEY.jinkLeft |
+        KEY.jinkRight |
+        KEY.jump)
+    )
+      motion = held;
+    bits |= held;
+    r.previous = held;
   }
-  function target(origin: Point, team: number, radius: number) {
-    const enemies: (Rig | Drone)[] = [
-      ...w.drones.filter((d) => d.team !== team),
-      ...w.rigs.filter((r, t) => t !== team && r.hp > 0),
-    ];
-    return enemies
-      .filter((e) => near(origin, e, radius))
-      .sort(
-        (a, b) =>
-          (a.x - origin.x) ** 2 +
-          (a.z - origin.z) ** 2 -
-          ((b.x - origin.x) ** 2 + (b.z - origin.z) ** 2),
-      )[0];
+
+  return { bits, motion, switches, launches, locks, jumping };
+}
+type Controls = ReturnType<typeof readControls>;
+
+function advanceRigTimers(w: World, t: number, r: Rig) {
+  if (w.tick % 60 === 0)
+    r.credits = Math.min(
+      99,
+      r.credits + 1 + w.turrets.filter((v) => v.owner === t).length,
+    );
+  for (const shot of r.shots) if (shot.cooldown) shot.cooldown--;
+  if (r.jump) r.jump--;
+  if (r.respawn > 0) {
+    if (--r.respawn === 0) {
+      r.x = factoryX(t);
+      r.z = 0;
+      r.hp = 5;
+      r.travel = false;
+      r.heading = (t * HEADINGS) / 2;
+      r.lock = -1;
+    }
+    return false;
   }
+
+  return true;
+}
+function movePilot(r: Rig, { switches, motion, jumping }: Controls) {
+  if (!r.jump && switches % 2 === 1 && walkable(r.x, r.z, !r.travel))
+    r.travel = !r.travel;
+  if (jumping && !r.travel && !r.jump) r.jump = JUMP_TICKS;
+  r.crouched =
+    !r.travel && !r.jump && !!(motion & KEY.modifier) && !!(motion & KEY.jump);
+  moveRig(r, motion);
+}
+function launchDrones(w: World, t: number, r: Rig, launches: number) {
+  const lane = laneAtFactory(r, t);
+  while (
+    launches-- > 0 &&
+    lane >= 0 &&
+    r.credits >= COST &&
+    w.drones.filter((d) => d.team === t).length < MAX_DRONES / 2
+  ) {
+    r.credits -= COST;
+    r.launched++;
+    w.drones.push({
+      id: w.nextDrone++,
+      team: t as Team,
+      lane,
+      x: factoryX(t),
+      z: depotZ(lane),
+      waypoint: 0,
+      hp: 5,
+    });
+  }
+}
+
+type Hits = Map<Rig | Drone, number>;
+function recordHit(hits: Hits, target: Rig | Drone, damage = 1) {
+  hits.set(target, (hits.get(target) ?? 0) + damage);
+}
+function target(w: World, origin: Point, team: number, radius: number) {
+  const enemies: (Rig | Drone)[] = [
+    ...w.drones.filter((d) => d.team !== team),
+    ...w.rigs.filter((r, t) => t !== team && r.hp > 0),
+  ];
+  return enemies
+    .filter((e) => near(origin, e, radius))
+    .sort(
+      (a, b) =>
+        (a.x - origin.x) ** 2 +
+        (a.z - origin.z) ** 2 -
+        ((b.x - origin.x) ** 2 + (b.z - origin.z) ** 2),
+    )[0];
+}
+
+function updatePosts(w: World, inputs: Controls[], hits: Hits) {
   for (const [i, p] of TURRETS.entries()) {
     const turret = w.turrets[i]!;
     const touching = w.rigs
       .map((r, t) =>
         r.hp > 0 &&
-        (near(r, p, 160) || (actions[t] && turret.owner < 0 && near(r, p, 320)))
+        (near(r, p, 160) ||
+          (inputs[t]!.launches > 0 && turret.owner < 0 && near(r, p, 320)))
           ? t
           : -1,
       )
@@ -325,66 +330,92 @@ export function stepWorld(
     }
     if (turret.cooldown > 0) turret.cooldown--;
     if (turret.owner < 0 || turret.cooldown) continue;
-    const e = target(p, turret.owner, 680);
+    const e = target(w, p, turret.owner, 680);
     if (e) {
-      hit(e);
+      recordHit(hits, e);
       turret.cooldown = 22;
       turret.beamX = e.x;
       turret.beamZ = e.z;
       turret.shotTick = w.tick;
     }
   }
-  for (const [t, r] of w.rigs.entries()) {
-    if (r.hp === 0) continue;
-    const contacts = enemies(w, t).filter((e) => near(r, e.unit, 1650));
-    let index = contacts.findIndex((e) => e.id === r.lock);
-    if (contacts.length && cycles[t])
-      index = (index + cycles[t]!) % contacts.length;
-    const locked = contacts[index];
-    r.lock = locked?.id ?? -1;
-    const angle = headingAngle(r.heading),
-      fx = Math.cos(angle),
-      fz = Math.sin(angle);
-    for (const [i, weapon] of WEAPONS.entries()) {
-      const shot = r.shots[i]!;
-      if (shot.cooldown || !(firing[t]! & weapon.bit)) continue;
-      const ahead = contacts
-        .filter(({ unit }) => {
-          const dx = unit.x - r.x,
-            dz = unit.z - r.z;
-          return (
-            near(r, unit, weapon.range) &&
-            dx * fx + dz * fz >= 0 &&
-            Math.abs(dx * fz - dz * fx) <= 85
-          );
-        })
-        .sort(
-          (a, b) =>
-            Math.hypot(a.unit.x - r.x, a.unit.z - r.z) -
-            Math.hypot(b.unit.x - r.x, b.unit.z - r.z),
-        );
-      const unit =
-        locked && near(r, locked.unit, weapon.range)
-          ? locked.unit
-          : ahead[0]?.unit;
-      shot.fromX = r.x;
-      shot.fromZ = r.z;
-      shot.x = unit?.x ?? Math.round(r.x + fx * weapon.range);
-      shot.z = unit?.z ?? Math.round(r.z + fz * weapon.range);
-      shot.cooldown = weapon.cooldown;
-      shot.tick = w.tick;
-      if (
-        unit &&
-        !(
-          "jump" in unit &&
-          unit.jump > 2 &&
-          unit.jump < JUMP_TICKS - 2 &&
-          i === 2
-        )
+}
+
+type Contacts = ReturnType<typeof enemies>;
+interface Sight {
+  contacts: Contacts;
+  locked: Contacts[number] | undefined;
+  fx: number;
+  fz: number;
+}
+
+function chooseContact(
+  r: Rig,
+  { contacts, locked, fx, fz }: Sight,
+  weapon: (typeof WEAPONS)[number],
+): Rig | Drone | undefined {
+  const ahead = contacts
+    .filter(({ unit }) => {
+      const dx = unit.x - r.x,
+        dz = unit.z - r.z;
+      return (
+        near(r, unit, weapon.range) &&
+        dx * fx + dz * fz >= 0 &&
+        Math.abs(dx * fz - dz * fx) <= 85
+      );
+    })
+    .sort(
+      (a, b) =>
+        Math.hypot(a.unit.x - r.x, a.unit.z - r.z) -
+        Math.hypot(b.unit.x - r.x, b.unit.z - r.z),
+    );
+  return locked && near(r, locked.unit, weapon.range)
+    ? locked.unit
+    : ahead[0]?.unit;
+}
+
+function resolvePilot(
+  w: World,
+  t: number,
+  { bits, locks }: Controls,
+  hits: Hits,
+) {
+  const r = w.rigs[t]!;
+  if (!r.hp) return;
+  const contacts = enemies(w, t).filter((e) => near(r, e.unit, 1650));
+  let index = contacts.findIndex((e) => e.id === r.lock);
+  if (contacts.length && locks) index = (index + locks) % contacts.length;
+  const locked = contacts[index];
+  r.lock = locked?.id ?? -1;
+  const angle = headingAngle(r.heading),
+    fx = Math.cos(angle),
+    fz = Math.sin(angle);
+  for (const [i, weapon] of WEAPONS.entries()) {
+    const shot = r.shots[i]!;
+    if (shot.cooldown || !(bits & weapon.bit)) continue;
+
+    const unit = chooseContact(r, { contacts, locked, fx, fz }, weapon);
+    shot.fromX = r.x;
+    shot.fromZ = r.z;
+    shot.x = unit?.x ?? Math.round(r.x + fx * weapon.range);
+    shot.z = unit?.z ?? Math.round(r.z + fz * weapon.range);
+    shot.cooldown = weapon.cooldown;
+    shot.tick = w.tick;
+    if (
+      unit &&
+      !(
+        "jump" in unit &&
+        unit.jump > 2 &&
+        unit.jump < JUMP_TICKS - 2 &&
+        i === 2
       )
-        hit(unit, weapon.damage);
-    }
+    )
+      recordHit(hits, unit, weapon.damage);
   }
+}
+
+/** Apply simultaneous damage before checking for any deliveries. */
+function finishTick(w: World, hits: Hits) {
   for (const [target, count] of hits)
     target.hp = Math.max(0, target.hp - count);
   for (const r of w.rigs) if (r.hp === 0 && !r.respawn) r.respawn = 60;
@@ -403,10 +434,25 @@ export function stepWorld(
   w.drones = surviving;
   w.winners = ([0, 1] as Team[]).filter((t) => scored.has(t));
 }
-/** The practice pilot uses the same control bits as a human. It visits a lane post and returns to buy. */
-export function botInput(w: World, t: number): number {
+
+export function stepWorld(w: World, inputs: readonly Sample[]) {
+  if (w.winners.length) return;
+  w.tick++;
+  const controlsByTeam = w.rigs.map((r, t) => {
+    const controls = readControls(r, inputs[t] ?? 0);
+    if (advanceRigTimers(w, t, r)) {
+      movePilot(r, controls);
+      launchDrones(w, t, r, controls.launches);
+    }
+    return controls;
+  });
+  const hits: Hits = new Map();
+  updatePosts(w, controlsByTeam, hits);
+  controlsByTeam.forEach((input, t) => resolvePilot(w, t, input, hits));
+  finishTick(w, hits);
+}
+function pilotGoal(w: World, t: number, lane: number): Point {
   const r = w.rigs[t]!,
-    lane = (r.launched + w.seed + t) % 2,
     s = teamSign(t);
   const buy = { x: factoryX(t), z: depotZ(lane) };
   const turret = TURRETS[t]!;
@@ -415,6 +461,14 @@ export function botInput(w: World, t: number): number {
   if (enemy) goal = enemy;
   else if (r.credits < COST && w.turrets[t]!.owner !== t) goal = turret;
   else if (r.credits < COST) goal = { x: -1300 * s, z: LANES[lane]! };
+  return goal;
+}
+
+/** The practice pilot uses the same control bits as a human. It visits a lane post and returns to buy. */
+export function botInput(w: World, t: number): number {
+  const r = w.rigs[t]!,
+    lane = (r.launched + w.seed + t) % 2;
+  const goal = pilotGoal(w, t, lane);
   const dx = goal.x - r.x,
     dz = goal.z - r.z;
   const desired = Math.round((Math.atan2(dz, dx) * HEADINGS) / (2 * Math.PI));

@@ -8,98 +8,16 @@ import {
   shoulderControls,
 } from "./bindings.js";
 export { CONTROLS, TOUCH_CONTROLS } from "./bindings.js";
-export function createControls(
-  send: (bits: number) => void,
-  active: () => boolean,
-  changeCamera: () => void,
+interface TouchInput {
+  available(): boolean;
+  held: Map<string, number>;
+  publish(cancelled?: number): void;
+}
+
+function mountTouchButtons(
+  pad: HTMLElement,
+  { available, held, publish }: TouchInput,
 ) {
-  const pad = document.createElement("div");
-  pad.className = "dockside-controls";
-  const held = new Map<string, number>(),
-    shoulders = shoulderControls(),
-    map = tacticalMapControls();
-  const binds = new Map(
-    bindings.flatMap((b) => b.codes.map((code) => [code, b.bit] as const)),
-  );
-  let previous = 0,
-    sent = 0,
-    controller = 0,
-    blockedPad = false;
-  function emit(bits: number) {
-    if (bits !== sent) {
-      sent = bits;
-      send(bits);
-    }
-  }
-  function publish(cancelled = 0) {
-    const raw = [...held.values()].reduce((a, b) => a | b, controller);
-    const routed = map.read(raw);
-    if (routed & ~previous & CAMERA) changeCamera();
-    previous = raw;
-    if (map.open) {
-      shoulders.clear();
-      emit(0);
-      return;
-    }
-    const bits = shoulders.read(routed & INPUT_MASK, cancelled);
-    emit(bits);
-    if (bits & (KEY.launch | KEY.lock)) emit(bits & ~(KEY.launch | KEY.lock));
-  }
-  function release() {
-    held.clear();
-    shoulders.clear();
-    map.read(0);
-    previous = 0;
-    controller = 0;
-    blockedPad = true;
-    emit(0);
-  }
-  const available = () =>
-    active() &&
-    !document.hidden &&
-    !document.querySelector("dialog[open]") &&
-    !playtestInputBlocked(document);
-  function poll() {
-    if (!available() || !document.hasFocus()) {
-      if (previous || controller) release();
-      return;
-    }
-    const gamepad = Array.from(navigator.getGamepads?.() ?? []).find(
-      (p) => p?.connected && p.mapping === "standard",
-    );
-    const bits = gamepad ? standardPadBits(gamepad) : 0;
-    if (!gamepad && controller) {
-      shoulders.clear();
-    }
-    if (blockedPad && bits) return;
-    blockedPad = false;
-    if (bits !== controller) {
-      controller = bits;
-      publish();
-    }
-  }
-  function keydown(e: KeyboardEvent) {
-    const bit = binds.get(e.code);
-    if (
-      !bit ||
-      !available() ||
-      e.target instanceof HTMLInputElement ||
-      e.target instanceof HTMLTextAreaElement ||
-      e.target instanceof HTMLButtonElement
-    )
-      return;
-    e.preventDefault();
-    if (!held.has(e.code) && !e.repeat) {
-      held.set(e.code, bit);
-      publish();
-    }
-  }
-  function keyup(e: KeyboardEvent) {
-    if (held.delete(e.code)) {
-      e.preventDefault();
-      publish();
-    }
-  }
   for (const indexes of [
     [2, 0, 3, 4, 1, 5],
     [6, 7, 8, 9, 10, 11, 12, 13, 14],
@@ -137,6 +55,116 @@ export function createControls(
       };
     }
   }
+}
+
+function readGamepad() {
+  const gamepad = Array.from(navigator.getGamepads?.() ?? []).find(
+    (p) => p?.connected && p.mapping === "standard",
+  );
+  const bits = gamepad ? standardPadBits(gamepad) : 0;
+
+  return { gamepad, bits };
+}
+
+function keyboardControls({ available, held, publish }: TouchInput) {
+  const binds = new Map(
+    bindings.flatMap((b) => b.codes.map((code) => [code, b.bit] as const)),
+  );
+  function keydown(e: KeyboardEvent) {
+    const bit = binds.get(e.code);
+    if (
+      !bit ||
+      !available() ||
+      e.target instanceof HTMLInputElement ||
+      e.target instanceof HTMLTextAreaElement ||
+      e.target instanceof HTMLButtonElement
+    )
+      return;
+    e.preventDefault();
+    if (!held.has(e.code) && !e.repeat) {
+      held.set(e.code, bit);
+      publish();
+    }
+  }
+  function keyup(e: KeyboardEvent) {
+    if (held.delete(e.code)) {
+      e.preventDefault();
+      publish();
+    }
+  }
+  return { keydown, keyup };
+}
+
+/** Send a held state once, including the immediate release of a tap. */
+function controlSender(send: (bits: number) => void) {
+  let sent = 0;
+  return (bits: number) => {
+    if (bits === sent) return;
+    sent = bits;
+    send(bits);
+  };
+}
+
+export function createControls(
+  send: (bits: number) => void,
+  active: () => boolean,
+  changeCamera: () => void,
+) {
+  const pad = document.createElement("div");
+  pad.className = "dockside-controls";
+  const held = new Map<string, number>(),
+    shoulders = shoulderControls(),
+    map = tacticalMapControls();
+  const emit = controlSender(send);
+  let previous = 0,
+    controller = 0,
+    blockedPad = false;
+  function publish(cancelled = 0) {
+    const raw = [...held.values()].reduce((a, b) => a | b, controller);
+    const routed = map.read(raw);
+    if (routed & ~previous & CAMERA) changeCamera();
+    previous = raw;
+    if (map.open) {
+      shoulders.clear();
+      emit(0);
+      return;
+    }
+    const bits = shoulders.read(routed & INPUT_MASK, cancelled);
+    emit(bits);
+    if (bits & (KEY.launch | KEY.lock)) emit(bits & ~(KEY.launch | KEY.lock));
+  }
+  function release() {
+    held.clear();
+    shoulders.clear();
+    map.read(0);
+    previous = 0;
+    controller = 0;
+    blockedPad = true;
+    emit(0);
+  }
+  const available = () =>
+    active() &&
+    !document.hidden &&
+    !document.querySelector("dialog[open]") &&
+    !playtestInputBlocked(document);
+  function poll() {
+    if (!available() || !document.hasFocus()) {
+      if (previous || controller) release();
+      return;
+    }
+    const { gamepad, bits } = readGamepad();
+    if (!gamepad && controller) {
+      shoulders.clear();
+    }
+    if (blockedPad && bits) return;
+    blockedPad = false;
+    if (bits !== controller) {
+      controller = bits;
+      publish();
+    }
+  }
+  const { keydown, keyup } = keyboardControls({ available, held, publish });
+  mountTouchButtons(pad, { available, held, publish });
   const visibility = () => {
     if (document.hidden) release();
   };
