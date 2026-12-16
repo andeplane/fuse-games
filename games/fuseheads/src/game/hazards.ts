@@ -1,5 +1,10 @@
 import type { Player, World } from "./simulation.js";
-import type { FuseLevel } from "../levels/index.js";
+import {
+  FLOOR_ROW,
+  TILE_HEIGHT,
+  TILE_WIDTH,
+  type FuseLevel,
+} from "../levels/index.js";
 
 interface FlyingObject {
   x: number;
@@ -37,10 +42,14 @@ const roll = (random: Random, range: number) => (random() & 0x7fff) % range;
 
 function target(bat: Bat, solid: Solid, random: Random) {
   bat.targetX = bat.targetX === 630 ? 10 : 630;
-  bat.targetY = Math.floor(roll(random, 400) / 16) * 16;
-  const col = Math.floor(bat.targetX / 32);
-  for (let tries = 0; tries < 25 && solid(col, bat.targetY / 16); tries++) {
-    bat.targetY = (bat.targetY + 16) % 400;
+  bat.targetY = Math.floor(roll(random, 400) / TILE_HEIGHT) * TILE_HEIGHT;
+  const col = Math.floor(bat.targetX / TILE_WIDTH);
+  for (
+    let tries = 0;
+    tries < 25 && solid(col, bat.targetY / TILE_HEIGHT);
+    tries++
+  ) {
+    bat.targetY = (bat.targetY + TILE_HEIGHT) % 400;
   }
   bat.turnAt = 800 + roll(random, 400);
   bat.elapsed = 0;
@@ -50,9 +59,9 @@ function target(bat: Bat, solid: Solid, random: Random) {
 function fly(bat: Bat, solid: Solid, random: Random) {
   const direction = bat.y < bat.targetY ? 1 : -1;
   const nearRow =
-    Math.floor((bat.y + (direction > 0 ? 12 : 0)) / 16) + direction;
+    Math.floor((bat.y + (direction > 0 ? 12 : 0)) / TILE_HEIGHT) + direction;
   const blocked = [bat.x + 10, bat.x + 38].some((x) =>
-    solid(Math.floor(x / 32), nearRow),
+    solid(Math.floor(x / TILE_WIDTH), nearRow),
   );
   const acceleration = direction * (blocked ? -0.75 : 0.5);
   bat.vy = Math.max(-3, Math.min(3, bat.vy + acceleration));
@@ -74,14 +83,14 @@ function fly(bat: Bat, solid: Solid, random: Random) {
 function bounce(tire: Tire, gravity: number, solid: Solid, random: Random) {
   tire.x += tire.vx;
   tire.y += tire.vy;
-  const row = Math.floor((tire.y + 48) / 16);
+  const row = Math.floor((tire.y + 48) / TILE_HEIGHT);
   const onTile =
     row >= 0 &&
-    row <= 26 &&
-    (solid(Math.floor((tire.x + 9) / 32), row) ||
-      solid(Math.floor((tire.x + 39) / 32), row));
+    row <= FLOOR_ROW &&
+    (solid(Math.floor((tire.x + 9) / TILE_WIDTH), row) ||
+      solid(Math.floor((tire.x + 39) / TILE_WIDTH), row));
   if (onTile && row > tire.lastRow + 1 && tire.vy >= 0) {
-    tire.y = row * 16 - 50;
+    tire.y = row * TILE_HEIGHT - 50;
     tire.vy = -(tire.vy - Math.floor(tire.vy * 4) / 16);
     tire.lastRow = row;
     if (Math.abs(tire.vx) <= 1) tire.vx = roll(random, 320) < 160 ? -2 : 2;
@@ -92,14 +101,12 @@ function bounce(tire: Tire, gravity: number, solid: Solid, random: Random) {
   else if (tire.x > 639) tire.x = -20;
 }
 
-export function stepHazards(
-  world: World,
+function spawnHazards(
+  h: Hazards,
   level: FuseLevel,
-  damage: (player: Player) => void,
   solid: Solid,
   random: Random,
 ) {
-  const h = world.hazards;
   const batPeriod = hazardDelay(level.batFrequency);
   const tirePeriod = hazardDelay(level.tireFrequency);
   if (!h.bat && batPeriod && ++h.batClock > batPeriod) {
@@ -127,6 +134,17 @@ export function stepHazards(
     };
     h.tireClock = 0;
   }
+}
+
+export function stepHazards(
+  world: World,
+  level: FuseLevel,
+  damage: (player: Player) => void,
+  solid: Solid,
+  random: Random,
+) {
+  const h = world.hazards;
+  spawnHazards(h, level, solid, random);
   if (h.bat) fly(h.bat, solid, random);
   if (h.tire) {
     bounce(h.tire, level.physics.gravity, solid, random);
@@ -159,6 +177,17 @@ function body(obj: unknown): obj is Record<string, unknown> {
     fixed(obj.vy, -20, 20)
   );
 }
+function validBat(bat: unknown) {
+  return (
+    bat === null ||
+    (body(bat) &&
+      Object.keys(bat).length === 8 &&
+      (bat.targetX === 10 || bat.targetX === 630) &&
+      integer(bat.targetY, 0, 384) &&
+      integer(bat.turnAt, 500, 1199) &&
+      integer(bat.elapsed, 0, 1199))
+  );
+}
 export function validHazards(value: unknown): value is Hazards {
   if (
     !record(value) ||
@@ -172,13 +201,7 @@ export function validHazards(value: unknown): value is Hazards {
     (tire === null ||
       (body(tire) &&
         Object.keys(tire).length === 5 &&
-        integer(tire.lastRow, -3, 26))) &&
-    (bat === null ||
-      (body(bat) &&
-        Object.keys(bat).length === 8 &&
-        (bat.targetX === 10 || bat.targetX === 630) &&
-        integer(bat.targetY, 0, 384) &&
-        integer(bat.turnAt, 500, 1199) &&
-        integer(bat.elapsed, 0, 1199)))
+        integer(tire.lastRow, -3, FLOOR_ROW))) &&
+    validBat(bat)
   );
 }

@@ -54,6 +54,33 @@ function decodeFighter(raw: unknown): Fighter | undefined {
   return { id, name, slot, bot };
 }
 
+function validPresence(
+  {
+    id,
+    bot,
+    connected,
+    away,
+  }: Pick<SeatRecord, "id" | "bot" | "connected" | "away">,
+  generation: unknown,
+) {
+  return (
+    bot === isBotId(id) &&
+    !(away && (connected || bot)) &&
+    (bot ? generation === null : uint32(generation))
+  );
+}
+
+function validPosition({
+  watcher,
+  slot,
+  avatarId,
+  bot,
+}: Pick<SeatRecord, "watcher" | "slot" | "avatarId" | "bot">) {
+  return watcher
+    ? slot === -1 && avatarId === "" && !bot
+    : uint32(slot) && slot < CAPACITY && isAvatar(avatarId);
+}
+
 function decodeSeat(raw: unknown): SeatRecord | undefined {
   if (!Array.isArray(raw) || raw.length !== 9) return;
   const [id, name, slot, avatarId, connected, bot, watcher, away, generation] =
@@ -65,17 +92,10 @@ function decodeSeat(raw: unknown): SeatRecord | undefined {
     typeof away !== "boolean" ||
     typeof watcher !== "boolean" ||
     typeof bot !== "boolean" ||
-    bot !== isBotId(id) ||
-    (away && (connected || bot)) ||
-    (bot ? generation !== null : !uint32(generation))
+    !validPresence({ id, bot, connected, away }, generation)
   )
     return;
-  if (
-    watcher
-      ? slot !== -1 || avatarId !== "" || bot
-      : !uint32(slot) || slot >= CAPACITY || !isAvatar(avatarId)
-  )
-    return;
+  if (!validPosition({ watcher, slot, avatarId, bot })) return;
   return {
     id,
     name,
@@ -87,6 +107,106 @@ function decodeSeat(raw: unknown): SeatRecord | undefined {
     ...(away ? { away } : {}),
     ...(generation === null ? {} : { generation }),
   };
+}
+
+function decodeSeats(rawSeats: unknown) {
+  if (!Array.isArray(rawSeats) || rawSeats.length > CAPACITY + MAX_WATCHERS)
+    return;
+  const seats = new Map<string, SeatRecord>();
+  const slots = new Set<number>();
+  for (const rawSeat of rawSeats) {
+    const seat = decodeSeat(rawSeat);
+    if (!seat || seats.has(seat.id) || (!seat.watcher && slots.has(seat.slot)))
+      return;
+    seats.set(seat.id, seat);
+    if (!seat.watcher) slots.add(seat.slot);
+  }
+  if (seats.size - slots.size > MAX_WATCHERS) return;
+  return seats;
+}
+
+function decodeFighters(rawFighters: unknown) {
+  if (!Array.isArray(rawFighters) || rawFighters.length > CAPACITY) return;
+  const fighters: Fighter[] = [];
+  for (const rawFighter of rawFighters) {
+    const fighter = decodeFighter(rawFighter);
+    if (
+      !fighter ||
+      fighters.some((f) => f.id === fighter.id) ||
+      fighter.slot <= (fighters.at(-1)?.slot ?? -1)
+    )
+      return;
+    fighters.push(fighter);
+  }
+  return fighters;
+}
+
+function seated({ seats, fighters }: FuseParticlesRoom) {
+  return fighters.every((fighter) => {
+    const seat = seats.get(fighter.id);
+    return (
+      seat &&
+      !seat.watcher &&
+      seat.slot === fighter.slot &&
+      seat.bot === fighter.bot
+    );
+  });
+}
+
+function activeBattle(
+  { fighters, stage, tick, decidedTick }: FuseParticlesRoom,
+  battle: NonNullable<FuseParticlesRoom["battle"]>,
+) {
+  return (
+    fighters.length >= 2 &&
+    battle.cores.length === fighters.length &&
+    battle.cores.every((core, index) => core.bot === fighters[index]?.bot) &&
+    battle.tick <= (stage === "over" ? decidedTick : tick) &&
+    !fighters.every((f) => f.bot)
+  );
+}
+
+function consistentRoom(room: FuseParticlesRoom) {
+  const { stage, battle, fighters, finishers, decidedTick } = room;
+  if (stage === "lobby")
+    return !battle && !fighters.length && !finishers.length && !decidedTick;
+  if (!battle || !activeBattle(room, battle)) return false;
+  if (stage === "running")
+    return (
+      seated(room) &&
+      battle.winner === null &&
+      decidedTick === 0 &&
+      finishers.length === 0
+    );
+  return battle.winner !== null && decidedTick !== 0;
+}
+
+function validFinishers(
+  value: unknown,
+  fighters: Fighter[],
+): value is string[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= CAPACITY &&
+    new Set(value).size === value.length &&
+    value.every((id) => fighters.some((f) => !f.bot && f.id === id))
+  );
+}
+
+function readMatch(
+  matchId: unknown,
+  stage: unknown,
+  decidedTick: unknown,
+  tick: number,
+) {
+  if (
+    !validMatchId(matchId) ||
+    !(stage === "lobby" || stage === "running" || stage === "over") ||
+    !uint32(decidedTick) ||
+    decidedTick > tick
+  )
+    return;
+  return { matchId, stage, decidedTick } as const;
 }
 
 export function decodeRoom(
@@ -104,91 +224,28 @@ export function decodeRoom(
     decidedTick,
     finishers,
   ] = raw;
+  const match = readMatch(matchId, stage, decidedTick, tick);
   const settings = parseSettings(config);
-  if (
-    !validMatchId(matchId) ||
-    !settings ||
-    !(stage === "lobby" || stage === "running" || stage === "over") ||
-    !Array.isArray(rawSeats) ||
-    rawSeats.length > CAPACITY + MAX_WATCHERS ||
-    !Array.isArray(rawFighters) ||
-    rawFighters.length > CAPACITY ||
-    !Array.isArray(finishers) ||
-    finishers.length > CAPACITY ||
-    new Set(finishers).size !== finishers.length ||
-    !uint32(decidedTick) ||
-    decidedTick > tick
-  )
-    return;
-  const seats = new Map<string, SeatRecord>();
-  const slots = new Set<number>();
-  for (const rawSeat of rawSeats) {
-    const seat = decodeSeat(rawSeat);
-    if (!seat || seats.has(seat.id) || (!seat.watcher && slots.has(seat.slot)))
-      return;
-    seats.set(seat.id, seat);
-    if (!seat.watcher) slots.add(seat.slot);
-  }
-  if (seats.size - slots.size > MAX_WATCHERS) return;
-  const fighters: Fighter[] = [];
-  for (const rawFighter of rawFighters) {
-    const fighter = decodeFighter(rawFighter);
-    if (
-      !fighter ||
-      fighters.some((f) => f.id === fighter.id) ||
-      fighter.slot <= (fighters.at(-1)?.slot ?? -1)
-    )
-      return;
-    fighters.push(fighter);
-  }
-  if (!finishers.every((id) => fighters.some((f) => !f.bot && f.id === id)))
-    return;
+  if (!match || !settings) return;
+  const seats = decodeSeats(rawSeats);
+  if (!seats) return;
+  const fighters = decodeFighters(rawFighters);
+  if (!fighters || !validFinishers(finishers, fighters)) return;
   const battle = rawBattle === null ? null : decodeBattle(rawBattle);
   if (battle === undefined) return;
-  if (stage === "lobby") {
-    if (battle || fighters.length || finishers.length || decidedTick) return;
-  } else {
-    if (
-      !battle ||
-      fighters.length < 2 ||
-      battle.cores.length !== fighters.length ||
-      battle.cores.some((core, index) => core.bot !== fighters[index]?.bot) ||
-      battle.tick > (stage === "over" ? decidedTick : tick) ||
-      fighters.every((f) => f.bot)
-    )
-      return;
-    if (
-      stage === "running" &&
-      fighters.some((fighter) => {
-        const seat = seats.get(fighter.id);
-        return (
-          !seat ||
-          seat.watcher ||
-          seat.slot !== fighter.slot ||
-          seat.bot !== fighter.bot
-        );
-      })
-    )
-      return;
-    if (
-      stage === "running"
-        ? battle.winner !== null || decidedTick !== 0 || finishers.length !== 0
-        : battle.winner === null || decidedTick === 0
-    )
-      return;
-  }
-  return {
+  const room: FuseParticlesRoom = {
     tick,
     round: 1,
-    matchId,
-    stage,
+    matchId: match.matchId,
+    stage: match.stage,
     settings,
     seats,
     fighters,
     battle,
-    decidedTick,
+    decidedTick: match.decidedTick,
     finishers,
   };
+  return consistentRoom(room) ? room : undefined;
 }
 
 export function hashRoom(room: FuseParticlesRoom): string {
