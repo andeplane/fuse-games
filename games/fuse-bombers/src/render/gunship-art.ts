@@ -15,29 +15,49 @@
 
 import type Phaser from "phaser";
 import {
-  advanceParticles,
-  bubbleStrength,
-  createParticles,
+  drawParticles,
+  drawShock,
+  drawLoaded,
+  drawReload,
+  drawShield,
+} from "./gunship-overlay.js";
+import {
+  INK,
+  lighten,
+  darken,
+  pts,
+  fill,
+  stroke,
+  ellipse,
+  type Point,
+  type Graphics,
+} from "./gunship-paths.js";
+export { mix } from "./gunship-paths.js";
+import {
   emitGhost,
   emitGunship,
-  GHOST_RADIUS,
-  GUNSHIP_RADIUS,
   hullDrop,
   hullRotation,
   initialPose,
-  lived,
-  radiusOf,
   shipVisible,
   stepPose,
   turnScale,
   wreckAlpha,
+} from "./gunship-pose.js";
+
+import {
+  advanceParticles,
+  createParticles,
+  type Particles,
+} from "./gunship-particles.js";
+import {
+  GHOST_RADIUS,
+  GUNSHIP_RADIUS,
   WRECK_TIME,
   type GhostState,
   type GunshipState,
-  type Particles,
   type Pose,
-} from "./gunship-pose.js";
-
+} from "./gunship-state.js";
 export {
   GHOST_RADIUS,
   GUNSHIP_RADIUS,
@@ -78,7 +98,6 @@ export const GHOST_HOOK = 18.5;
  * (`tuning.shieldRadius`), which the caller passes as `GunshipLook.shieldRadius`. */
 export const SHIELD_RADIUS = 38;
 
-const INK = 0x1b1e28;
 const METAL = 0x4a5160;
 const METAL_LIGHT = 0x8a93a3;
 const METAL_DARK = 0x2f343f;
@@ -86,43 +105,6 @@ const RIGGING = 0x9aa2b3;
 const BLADE_COLOR = 0xd5dae4;
 const WINDOW = 0xffe28a;
 const BURNT = 0x24262d;
-
-/** `a` blended toward `b` by `t` (0 to 1). */
-export function mix(a: number, b: number, t: number): number {
-  const ch = (shift: number) =>
-    Math.round(((a >> shift) & 255) * (1 - t) + ((b >> shift) & 255) * t);
-  return (ch(16) << 16) | (ch(8) << 8) | ch(0);
-}
-const lighten = (c: number, t: number) => mix(c, 0xffffff, t);
-const darken = (c: number, t: number) => mix(c, 0x000000, t);
-
-interface Point {
-  x: number;
-  y: number;
-}
-type Graphics = Phaser.GameObjects.Graphics;
-
-/** Points from flat coordinates: `pts(x0, y0, x1, y1, …)`. */
-const pts = (...xy: number[]): Point[] =>
-  Array.from({ length: xy.length / 2 }, (_, i) => ({
-    x: xy[2 * i]!,
-    y: xy[2 * i + 1]!,
-  }));
-
-/** Traces `points` as the current path, closed unless `open`. */
-function trace(g: Graphics, points: readonly Point[], open = false): void {
-  g.beginPath();
-  points.forEach((p, i) => (i ? g.lineTo(p.x, p.y) : g.moveTo(p.x, p.y)));
-  if (!open) g.closePath();
-}
-const fill = (g: Graphics, points: readonly Point[]) => {
-  trace(g, points);
-  g.fillPath();
-};
-const stroke = (g: Graphics, points: readonly Point[], open = false) => {
-  trace(g, points, open);
-  g.strokePath();
-};
 
 /** Baked textures carry this many texture px per base unit: sharp at the closest zoom and under rotation. */
 const BAKE = 2;
@@ -191,22 +173,6 @@ function envelope({
     const a = from + ((to - from) * i) / segments;
     const c = Math.cos(a);
     return { x: cx + rx * c, y: cy + ry * Math.sin(a) * sternTaper(c) };
-  });
-}
-
-const ellipseAngles = Array.from({ length: 16 }, (_, i) => {
-  const angle = (i * Math.PI) / 8;
-  return { cos: Math.cos(angle), sin: Math.sin(angle) };
-});
-
-/** An ellipse turned by `turn` radians, as a polygon. */
-function ellipse(cx: number, cy: number, rx: number, ry: number, turn = 0) {
-  const c = Math.cos(turn),
-    s = Math.sin(turn);
-  return ellipseAngles.map(({ cos, sin }) => {
-    const u = rx * cos,
-      v = ry * sin;
-    return { x: cx + u * c - v * s, y: cy + u * s + v * c };
   });
 }
 
@@ -294,20 +260,20 @@ function drawEnvelope(g: Graphics, color: number, damage: number, mount = 0) {
   fill(g, envelopeBelly);
   // Two ring frames bulging toward the bow, and a gore seam along the belly line.
   g.lineStyle(1.4, darken(color, 0.35), 0.55);
-  for (const seam of envelopeSeams) stroke(g, seam, true);
-  stroke(g, bellySeam, true);
+  for (const seam of envelopeSeams) stroke(g, seam, "open");
+  stroke(g, bellySeam, "open");
   if (damage >= 1) patch(g, 6, -18, 0.3, color);
   if (damage >= 2) {
     patch(g, -11, -5, -0.25, color);
     g.lineStyle(1.8, INK);
-    stroke(g, pts(12, -8, 14.5, -12, 16.5, -7, 19, -11), true);
+    stroke(g, pts(12, -8, 14.5, -12, 16.5, -7, 19, -11), "open");
   }
   g.lineStyle(4, INK);
   stroke(g, envelopeOutline);
   g.lineStyle(1.8, lighten(color, 0.62), 0.95);
   stroke(g, envelopeOutline);
   g.lineStyle(3.6, 0xffffff, 0.5);
-  stroke(g, envelopeGlint, true);
+  stroke(g, envelopeGlint, "open");
   g.fillStyle(0xffffff, 0.8).fillCircle(15, -20, 1.8);
 }
 
@@ -324,7 +290,8 @@ function patch(g: Graphics, x: number, y: number, turn: number, color: number) {
   g.lineStyle(1.2, INK);
   stroke(g, quad);
   g.lineStyle(1.1, lighten(color, 0.55));
-  for (const u of [-3, 0, 3]) stroke(g, [at(u - 1, -4.4), at(u + 1, -2)], true);
+  for (const u of [-3, 0, 3])
+    stroke(g, [at(u - 1, -4.4), at(u + 1, -2)], "open");
 }
 
 /** The gondola: rigging, hull with windows and a stripe in the player's colour, rotor arms and nacelles. */
@@ -432,46 +399,6 @@ function drawRotors(g: Graphics, pose: Pose, color: number): void {
   }
 }
 
-const FRONT: ReadonlySet<string> = new Set(["spark", "shred", "fire"]);
-/** Tint and opacity of the round puffs; -1 takes a light tint of the ship's colour. */
-const PUFFS = {
-  exhaust: [0xe4ecff, 0.45],
-  smoke: [0xa7acb8, 0.62],
-  soot: [0x34363f, 0.78],
-  wisp: [-1, 0.3],
-} as const;
-
-/** Draws the cosmetic particles (world px): the `front` kinds, or the rest. */
-function drawParticles(
-  g: Graphics,
-  p: Particles,
-  color: number,
-  front: boolean,
-) {
-  for (const q of p.list) {
-    if (FRONT.has(q.kind) !== front) continue;
-    const [k, r] = [lived(q), radiusOf(q)];
-    if (q.kind === "spark") {
-      g.lineStyle(Math.max(1, r * 1.3), mix(0xfff6c0, 0xff8a2a, k), 1 - k / 2);
-      g.lineBetween(q.x, q.y, q.x - q.vx * 0.035, q.y - q.vy * 0.035);
-    } else if (q.kind === "shred") {
-      // Two-sided fabric: the shade flips as it tumbles.
-      const shade = Math.cos(2 * q.spin) > 0 ? color : darken(color, 0.35);
-      g.fillStyle(shade, 1 - k * k * k);
-      fill(g, ellipse(q.x, q.y, r, r * 0.55, q.spin));
-    } else if (q.kind === "fire") {
-      g.fillStyle(mix(0xfff1a8, 0xff4a1a, k), 0.9 * (1 - k));
-      g.fillCircle(q.x, q.y, r);
-      if (k < 0.35)
-        g.fillStyle(0xffffff, 0.8 - 2.3 * k).fillCircle(q.x, q.y, r / 2);
-    } else {
-      const [tint, alpha] = PUFFS[q.kind];
-      g.fillStyle(tint < 0 ? lighten(color, 0.5) : tint, alpha * (1 - k));
-      g.fillCircle(q.x, q.y, r);
-    }
-  }
-}
-
 const radiusOr = (r: number | undefined, fallback: number) =>
   r !== undefined && Number.isFinite(r) && r > 0 ? r : fallback;
 
@@ -567,8 +494,8 @@ export class GunshipArt {
         drawGun(g, look.color),
       );
     }
-    drawParticles(this.back.clear(), particles, look.color, false);
-    drawParticles(this.front.clear(), particles, look.color, true);
+    drawParticles(this.back.clear(), particles, look.color, "back");
+    drawParticles(this.front.clear(), particles, look.color, "front");
     if (!shown) return;
 
     this.root.setPosition(state.x, state.y).setScale(unit);
@@ -602,59 +529,16 @@ export class GunshipArt {
   ): void {
     const g = this.overlayG.clear();
     if (pose.wreck >= 0) {
-      const t = pose.wreck;
-      if (t < 0.14) g.fillStyle(0xffffff, 0.9 - 6.4 * t).fillCircle(0, -4, 36);
-      if (t < 0.45) {
-        const k = t / 0.45;
-        g.lineStyle(1 + 7 * (1 - k), lighten(color, 0.5), 1 - k);
-        g.strokeCircle(0, -4, 30 * (0.5 + 1.7 * k));
-      }
+      drawShock(g, pose.wreck, color);
       return;
     }
     const y = turret.y;
     if (state.loaded) {
-      const pulse = 0.5 + 0.5 * Math.sin(pose.time * 7);
-      const [cos, sin] = [Math.cos(state.angle), Math.sin(state.angle)];
-      const tip = {
-        x: cos * (turret.barrel - 1),
-        y: y - sin * (turret.barrel - 1),
-      };
-      g.fillStyle(color, 0.35 + 0.35 * pulse).fillCircle(0, y, 3.4 + pulse);
-      g.fillStyle(lighten(color, 0.6)).fillCircle(0, y, 2);
-      g.fillStyle(color, 0.3 + 0.3 * pulse).fillCircle(tip.x, tip.y, 5 + pulse);
-      g.fillStyle(lighten(color, 0.7)).fillCircle(tip.x, tip.y, 2.2);
+      drawLoaded(g, { color, pose, turret, state });
     } else if (turret.ring !== false) {
-      const done = Math.max(0, Math.min(1, state.reload));
-      g.lineStyle(4.4, INK, 0.7).strokeCircle(0, y, 9.5);
-      const start = -Math.PI / 2;
-      if (done > 0) {
-        g.lineStyle(2.4, 0xffffff, 0.95).beginPath();
-        g.arc(0, y, 9.5, start, start + done * 2 * Math.PI).strokePath();
-      }
+      drawReload(g, y, state.reload);
     }
-    // The flash outlives a shield the hit just broke, so the bubble is drawn for as long as either is up.
-    const f = pose.shieldFlash;
-    const shield = bubbleStrength(state.shield, f);
-    if (shield <= 0) return;
-    const [r, sweep] = [bubbleRadius, pose.time * 1.3];
-    g.fillStyle(
-      lighten(color, 0.75),
-      0.06 + 0.08 * shield + 0.25 * f,
-    ).fillCircle(0, 0, r);
-    g.lineStyle(6, lighten(color, 0.4), 0.2 + 0.2 * shield).strokeCircle(
-      0,
-      0,
-      r,
-    );
-    g.lineStyle(2.2, 0xffffff, 0.4 + 0.5 * shield + 0.1 * f).strokeCircle(
-      0,
-      0,
-      r,
-    );
-    g.lineStyle(3.5, 0xffffff, 0.6 * shield + 0.3 * f).beginPath();
-    g.arc(0, 0, r - 5, Math.PI * 1.08, Math.PI * 1.36).strokePath();
-    g.lineStyle(2, 0xffffff, 0.35 * shield).beginPath();
-    g.arc(0, 0, r - 2.5, sweep, sweep + 0.7).strokePath();
+    drawShield(g, { color, pose, bubbleRadius, shield: state.shield });
   }
 
   destroy(): void {
@@ -703,7 +587,7 @@ function drawGhostBody(g: Graphics, color: number): void {
   g.fillStyle(darken(color, 0.2));
   fill(g, ghostBelly);
   g.lineStyle(3, 0xffffff, 0.55);
-  stroke(g, ghostGlint, true);
+  stroke(g, ghostGlint, "open");
   g.fillStyle(0xfbfbf2)
     .fillEllipse(7.5, -3.5, 6, 8)
     .fillEllipse(13.2, -3.5, 4.8, 7);
@@ -770,7 +654,7 @@ export class GhostArt {
         drawGhostBody(g, look.color),
       );
     }
-    drawParticles(this.back.clear(), particles, look.color, false);
+    drawParticles(this.back.clear(), particles, look.color, "back");
 
     const alpha = 0.66 + 0.08 * Math.sin(pose.time * 2.4 + seed);
     this.root.setPosition(state.x, state.y).setScale(unit).setAlpha(alpha);

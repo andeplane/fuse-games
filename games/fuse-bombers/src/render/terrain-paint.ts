@@ -106,6 +106,38 @@ export function clampRect(
   };
 }
 
+function openSky(grid: TerrainView, col: number, row: number): boolean {
+  // Grass `GRASS_DEPTH` cells deep, so it still reads with the whole world in view.
+  let open = false;
+  for (let up = 1; up <= GRASS_DEPTH; up++)
+    open ||= !cellSolid(grid, col, row - up);
+
+  return open;
+}
+
+function cellColor(
+  grid: TerrainView,
+  palette: TerrainPalette,
+  body: number,
+  col: number,
+  row: number,
+): number {
+  if (!cellSolid(grid, col, row)) {
+    return 0;
+  }
+  const open = openSky(grid, col, row);
+  const edge =
+    open ||
+    !cellSolid(grid, col - 1, row) ||
+    !cellSolid(grid, col + 1, row) ||
+    !cellSolid(grid, col, row + 1);
+  const strata = (row + Math.round(2 * Math.sin(col / 23))) % 11 === 0;
+  const rock = strata ? shade(body, 0.8) : body;
+  if (cellHard(grid, col, row))
+    return edge ? palette.outline : shade(rock, 0.55);
+  else return open ? palette.top : edge ? palette.outline : rock;
+}
+
 /**
  * Writes the pixel of each cell of `rect` (already inside the grid) into `out`, row by row from `out[0]`, so `out`
  * holds `(col1 - col0) * (row1 - row0)` pixels. Rock takes the palette's body colour with strata, indestructible rock a
@@ -121,24 +153,7 @@ export function paintCells(
   for (let row = rect.row0; row < rect.row1; row++) {
     const body = palette.rows[row] ?? 0;
     for (let col = rect.col0; col < rect.col1; col++, i++) {
-      if (!cellSolid(grid, col, row)) {
-        out[i] = 0;
-        continue;
-      }
-      // Grass `GRASS_DEPTH` cells deep, so it still reads with the whole world in view.
-      let open = false;
-      for (let up = 1; up <= GRASS_DEPTH; up++)
-        open ||= !cellSolid(grid, col, row - up);
-      const edge =
-        open ||
-        !cellSolid(grid, col - 1, row) ||
-        !cellSolid(grid, col + 1, row) ||
-        !cellSolid(grid, col, row + 1);
-      const strata = (row + Math.round(2 * Math.sin(col / 23))) % 11 === 0;
-      const rock = strata ? shade(body, 0.8) : body;
-      if (cellHard(grid, col, row))
-        out[i] = edge ? palette.outline : shade(rock, 0.55);
-      else out[i] = open ? palette.top : edge ? palette.outline : rock;
+      out[i] = cellColor(grid, palette, body, col, row);
     }
   }
 }
