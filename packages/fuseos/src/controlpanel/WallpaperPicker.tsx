@@ -17,13 +17,7 @@ export type WallpaperPickerProps = {
   onChangeColor: (hex: string) => void;
 };
 
-/** Control Panel, Display > Background: a wallpaper picture (file or camera) or, as an alternative, a solid Windows 98 palette colour. */
-export function WallpaperPicker({
-  wallpaper,
-  onChangeWallpaper,
-  backgroundColor,
-  onChangeColor,
-}: WallpaperPickerProps) {
+function useWallpaperCamera() {
   const media = useContext(MediaDepsContext);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [error, setError] = useState<string | undefined>(undefined);
@@ -95,26 +89,97 @@ export function WallpaperPicker({
     setCameraOpen(false);
   };
 
-  const capture = async () => {
-    const video = videoRef.current;
-    if (!video || !currentStream.current || capturing) return;
-    const request = cameraRequest.current;
-    setError(undefined);
-    setCapturing(true);
-    try {
-      const photo = await media.captureFrame(video);
-      if (request !== cameraRequest.current) return;
-      onChangeWallpaper(photo, "camera");
-      closeCamera();
-    } catch (cause) {
-      if (request !== cameraRequest.current) return;
-      setCapturing(false);
-      setError(
-        `Could not capture a photo: ${cause instanceof Error ? cause.message : String(cause)}`,
-      );
-    }
+  return {
+    media,
+    cameraOpen,
+    error,
+    setError,
+    stream,
+    capturing,
+    setCapturing,
+    videoRef,
+    fileRef,
+    fileId,
+    colorLabelId,
+    currentStream,
+    cameraRequest,
+    imageRequest,
+    openCamera,
+    closeCamera,
   };
-
+}
+type WallpaperCamera = ReturnType<typeof useWallpaperCamera>;
+async function capture(
+  {
+    videoRef,
+    currentStream,
+    capturing,
+    cameraRequest,
+    setError,
+    setCapturing,
+    media,
+    closeCamera,
+  }: WallpaperCamera,
+  onChangeWallpaper: WallpaperPickerProps["onChangeWallpaper"],
+) {
+  const video = videoRef.current;
+  if (!video || !currentStream.current || capturing) return;
+  const request = cameraRequest.current;
+  setError(undefined);
+  setCapturing(true);
+  try {
+    const photo = await media.captureFrame(video);
+    if (request !== cameraRequest.current) return;
+    onChangeWallpaper(photo, "camera");
+    closeCamera();
+  } catch (cause) {
+    if (request !== cameraRequest.current) return;
+    setCapturing(false);
+    setError(
+      `Could not capture a photo: ${cause instanceof Error ? cause.message : String(cause)}`,
+    );
+  }
+}
+function selectFile(
+  file: File,
+  { media, imageRequest, setError }: WallpaperCamera,
+  onChangeWallpaper: WallpaperPickerProps["onChangeWallpaper"],
+) {
+  const request = ++imageRequest.current;
+  setError(undefined);
+  // The read's outcome lands through state; nothing awaits the handler itself.
+  void media
+    .readImageFile(file)
+    .then((image) => {
+      if (request === imageRequest.current) onChangeWallpaper(image, "file");
+    })
+    .catch((cause: unknown) => {
+      if (request === imageRequest.current)
+        setError(cause instanceof Error ? cause.message : String(cause));
+    });
+}
+/** Control Panel, Display > Background: a wallpaper picture (file or camera) or, as an alternative, a solid Windows 98 palette colour. */
+export function WallpaperPicker({
+  wallpaper,
+  onChangeWallpaper,
+  backgroundColor,
+  onChangeColor,
+}: WallpaperPickerProps) {
+  const camera = useWallpaperCamera();
+  const {
+    media,
+    fileRef,
+    fileId,
+    colorLabelId,
+    videoRef,
+    cameraOpen,
+    openCamera,
+    stream,
+    capturing,
+    error,
+    imageRequest,
+    closeCamera,
+  } = camera;
   return (
     <fieldset
       className="flex min-w-0 flex-col gap-3"
@@ -164,21 +229,7 @@ export function WallpaperPicker({
                 const file = event.target.files?.[0];
                 event.target.value = "";
                 if (!file) return;
-                const request = ++imageRequest.current;
-                setError(undefined);
-                // The read's outcome lands through state; nothing awaits the handler itself.
-                void media
-                  .readImageFile(file)
-                  .then((image) => {
-                    if (request === imageRequest.current)
-                      onChangeWallpaper(image, "file");
-                  })
-                  .catch((cause: unknown) => {
-                    if (request === imageRequest.current)
-                      setError(
-                        cause instanceof Error ? cause.message : String(cause),
-                      );
-                  });
+                selectFile(file, camera, onChangeWallpaper);
               }}
             />
             <button type="button" onClick={() => fileRef.current?.click()}>
@@ -231,7 +282,7 @@ export function WallpaperPicker({
               type="button"
               className="default"
               disabled={!stream || capturing}
-              onClick={() => void capture()}
+              onClick={() => void capture(camera, onChangeWallpaper)}
             >
               Capture
             </button>

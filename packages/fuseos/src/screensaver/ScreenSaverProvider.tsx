@@ -21,6 +21,57 @@ import {
   ScreenSaverStoreContext,
 } from "./screenSaverStore";
 
+import type { ScreenSaverDeps } from "./screenSaverDepsContext";
+function watchActivity(
+  deps: ScreenSaverDeps,
+  shutdownScreen: boolean,
+  {
+    shadow,
+    timer,
+    publish,
+  }: {
+    shadow: { current: ScreenSaverSnapshot };
+    timer: { current: ReturnType<typeof setTimeout> | undefined };
+    publish: (next: ScreenSaverSnapshot) => void;
+  },
+) {
+  const clear = () => {
+    if (timer.current !== undefined) deps.clearTimeout(timer.current);
+    timer.current = undefined;
+  };
+  const arm = () => {
+    clear();
+    const current = shadow.current;
+    if (shutdownScreen) {
+      if (current.active) publish({ ...current, active: false });
+      return;
+    }
+    if (current.active || current.prefs.saver === "none" || !deps.isVisible())
+      return;
+    timer.current = deps.setTimeout(() => {
+      timer.current = undefined;
+      if (!deps.isVisible()) return;
+      if (deps.isGameFocused()) {
+        arm();
+        return;
+      }
+      publish({ ...shadow.current, active: true });
+    }, current.prefs.waitMinutes * 60_000);
+  };
+  const unsubscribe = deps.subscribeActivity((event: Event) => {
+    if (shadow.current.active) {
+      if (event.cancelable) event.preventDefault();
+      event.stopPropagation();
+      publish({ ...shadow.current, active: false });
+    }
+    arm();
+  });
+  arm();
+  return () => {
+    clear();
+    unsubscribe();
+  };
+}
 /**
  * One browser-local preference and idle state for the whole desktop. The idle timer re-arms on every
  * activity event; when it fires over a focused game window (whose iframe keeps the input to itself) it
@@ -68,44 +119,11 @@ export function ScreenSaverProvider({ children }: { children: ReactNode }) {
     [store, publish, desktop.shutdownScreen, deps],
   );
 
-  useEffect(() => {
-    const clear = () => {
-      if (timer.current !== undefined) deps.clearTimeout(timer.current);
-      timer.current = undefined;
-    };
-    const arm = () => {
-      clear();
-      const current = shadow.current;
-      if (desktop.shutdownScreen) {
-        if (current.active) publish({ ...current, active: false });
-        return;
-      }
-      if (current.active || current.prefs.saver === "none" || !deps.isVisible())
-        return;
-      timer.current = deps.setTimeout(() => {
-        timer.current = undefined;
-        if (!deps.isVisible()) return;
-        if (deps.isGameFocused()) {
-          arm();
-          return;
-        }
-        publish({ ...shadow.current, active: true });
-      }, current.prefs.waitMinutes * 60_000);
-    };
-    const unsubscribe = deps.subscribeActivity((event: Event) => {
-      if (shadow.current.active) {
-        if (event.cancelable) event.preventDefault();
-        event.stopPropagation();
-        publish({ ...shadow.current, active: false });
-      }
-      arm();
-    });
-    arm();
-    return () => {
-      clear();
-      unsubscribe();
-    };
-  }, [deps, snapshot, publish, desktop.shutdownScreen]);
+  useEffect(
+    () =>
+      watchActivity(deps, desktop.shutdownScreen, { shadow, timer, publish }),
+    [deps, snapshot, publish, desktop.shutdownScreen],
+  );
 
   return (
     <ScreenSaverContext.Provider value={{ snapshot, controls }}>

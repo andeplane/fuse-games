@@ -56,6 +56,70 @@ export type PaintControlsDeps = {
   openFile: () => void;
 };
 
+type PaintEditor = Pick<PaintControlsDeps, "session" | "getState" | "dispatch">;
+function pointerControls(
+  { session, getState, dispatch }: PaintEditor,
+  changed: () => void,
+): Pick<PaintControls, "pointerDown" | "pointerMove" | "pointerUp"> {
+  return {
+    pointerDown(at, button, options) {
+      const state = getState();
+      if (state.tool === "text") {
+        const color = button === 2 ? state.background : state.foreground;
+        if (options?.text !== undefined) {
+          // A script gives the text directly: place it without opening the Text dialog.
+          if (session.placeText(at, options.text, color)) changed();
+        } else {
+          dispatch({
+            type: "dialog",
+            dialog: { kind: "text", at, color, text: "" },
+          });
+        }
+        return;
+      }
+      const result = session.begin(state.tool, at, button, {
+        foreground: state.foreground,
+        background: state.background,
+        brushSize: state.brushSize,
+      });
+      if (result.picked)
+        dispatch({
+          type: button === 2 ? "setBackground" : "setForeground",
+          color: result.picked,
+        });
+      if (result.changed) changed();
+    },
+    pointerMove(at) {
+      session.move(at);
+    },
+    pointerUp(at) {
+      if (session.end(at)) changed();
+    },
+  };
+}
+function textDialog(
+  { session, getState, dispatch }: PaintEditor,
+  changed: () => void,
+): Pick<PaintControls, "setDialogText" | "submitText" | "cancelText"> {
+  return {
+    setDialogText(text) {
+      const dialog = getState().dialog;
+      if (dialog.kind !== "text") return;
+      dispatch({ type: "dialog", dialog: { ...dialog, text } });
+    },
+    submitText() {
+      const dialog = getState().dialog;
+      if (dialog.kind !== "text") return;
+      dispatch({ type: "dialog", dialog: { kind: "none" } });
+      if (session.placeText(dialog.at, dialog.text, dialog.color)) changed();
+    },
+    cancelText() {
+      const dialog = getState().dialog;
+      if (dialog.kind !== "text") return;
+      dispatch({ type: "dialog", dialog: { kind: "none" } });
+    },
+  };
+}
 export function createPaintControls(deps: PaintControlsDeps): PaintControls {
   const { session, getState, dispatch, setFile, openFile } = deps;
   const changed = (size?: Size) =>
@@ -95,39 +159,7 @@ export function createPaintControls(deps: PaintControlsDeps): PaintControls {
     setBackground(color) {
       dispatch({ type: "setBackground", color });
     },
-    pointerDown(at, button, options) {
-      const state = getState();
-      if (state.tool === "text") {
-        const color = button === 2 ? state.background : state.foreground;
-        if (options?.text !== undefined) {
-          // A script gives the text directly: place it without opening the Text dialog.
-          if (session.placeText(at, options.text, color)) changed();
-        } else {
-          dispatch({
-            type: "dialog",
-            dialog: { kind: "text", at, color, text: "" },
-          });
-        }
-        return;
-      }
-      const result = session.begin(state.tool, at, button, {
-        foreground: state.foreground,
-        background: state.background,
-        brushSize: state.brushSize,
-      });
-      if (result.picked)
-        dispatch({
-          type: button === 2 ? "setBackground" : "setForeground",
-          color: result.picked,
-        });
-      if (result.changed) changed();
-    },
-    pointerMove(at) {
-      session.move(at);
-    },
-    pointerUp(at) {
-      if (session.end(at)) changed();
-    },
+    ...pointerControls({ session, getState, dispatch }, changed),
     newImage() {
       if (getState().dirty)
         dispatch({
@@ -151,21 +183,6 @@ export function createPaintControls(deps: PaintControlsDeps): PaintControls {
       if (dialog.next === "new") startNew();
       else openFile();
     },
-    setDialogText(text) {
-      const dialog = getState().dialog;
-      if (dialog.kind !== "text") return;
-      dispatch({ type: "dialog", dialog: { ...dialog, text } });
-    },
-    submitText() {
-      const dialog = getState().dialog;
-      if (dialog.kind !== "text") return;
-      dispatch({ type: "dialog", dialog: { kind: "none" } });
-      if (session.placeText(dialog.at, dialog.text, dialog.color)) changed();
-    },
-    cancelText() {
-      const dialog = getState().dialog;
-      if (dialog.kind !== "text") return;
-      dispatch({ type: "dialog", dialog: { kind: "none" } });
-    },
+    ...textDialog({ session, getState, dispatch }, changed),
   };
 }

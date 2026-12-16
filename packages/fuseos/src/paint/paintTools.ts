@@ -66,6 +66,21 @@ export function isFreehandTool(tool: PaintTool): boolean {
   return tool === "pencil" || tool === "brush" || tool === "eraser";
 }
 
+function outsideCanvas(point: Point, size: Size) {
+  return (
+    point.x < 0 ||
+    point.y < 0 ||
+    point.x >= size.width ||
+    point.y >= size.height
+  );
+}
+function readPixel(pixels: Uint8ClampedArray, origin: number): Rgba {
+  const [red = 0, green = 0, blue = 0, alpha = 0] = pixels.subarray(
+    origin,
+    origin + 4,
+  );
+  return [red, green, blue, alpha];
+}
 /**
  * Scanline flood fill over RGBA pixels, matching the exact colour under `start`.
  * Returns false when nothing changed (outside the image or already that colour).
@@ -79,14 +94,10 @@ export function floodFill(
 ): boolean {
   const x0 = Math.floor(start.x);
   const y0 = Math.floor(start.y);
-  if (x0 < 0 || y0 < 0 || x0 >= width || y0 >= height) return false;
+  if (outsideCanvas({ x: x0, y: y0 }, { width, height })) return false;
   const index = (x: number, y: number) => (y * width + x) * 4;
   const origin = index(x0, y0);
-  const [red = 0, green = 0, blue = 0, alpha = 0] = pixels.subarray(
-    origin,
-    origin + 4,
-  );
-  const target: Rgba = [red, green, blue, alpha];
+  const target = readPixel(pixels, origin);
   if (target.every((channel, position) => channel === color[position]))
     return false;
   const matches = (i: number) =>

@@ -2,7 +2,6 @@ import type {
   CSSProperties,
   KeyboardEvent,
   MouseEvent as ReactMouseEvent,
-  ReactNode,
 } from "react";
 import { useContext, useEffect, useRef, useState } from "react";
 
@@ -10,7 +9,7 @@ import { matchShortcut } from "../../lib/shortcuts";
 import { GamesDepsContext } from "../gamesDepsContext";
 
 import { CardBack, CardFace } from "./cardArt";
-import { CARD_BACKS } from "./cardBacks";
+import { DeckDialog, OptionsDialog, Dialog } from "./SolitaireDialogs";
 import { CARD_SHEET_PATH } from "./cardSprite";
 import { CARD_HEIGHT, CARD_WIDTH } from "./cascade";
 import {
@@ -24,14 +23,7 @@ import {
   tableauCardY,
   wasteFan,
 } from "./solitaireLayout";
-import type {
-  Card,
-  DrawCount,
-  Location,
-  Scoring,
-  SolitaireOptions,
-  SolitaireState,
-} from "./solitaireRules";
+import type { Card, Location, SolitaireState } from "./solitaireRules";
 import { canRecycle, liftable } from "./solitaireRules";
 import { useSolitaireGame } from "./useSolitaireGame";
 import { WinCascade } from "./WinCascade";
@@ -100,24 +92,20 @@ function inDrag(
   );
 }
 
-/** Windows 98 Solitaire: green table, stock and waste, four foundations, seven columns, a Game menu and the score. */
-export function Solitaire({ initialState }: SolitaireProps) {
-  const deps = useContext(GamesDepsContext);
-  const game = useSolitaireGame(initialState);
+type Game = ReturnType<typeof useSolitaireGame>;
+function useCardDrag(
+  game: Game,
+  cascading: boolean,
+  dialog: DialogKind | undefined,
+) {
   const { state } = game;
-  const sheetUrl = deps.resolveUrl(CARD_SHEET_PATH);
   const tableRef = useRef<HTMLDivElement>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [dialog, setDialog] = useState<DialogKind | undefined>();
-  const [dismissed, setDismissed] = useState<Card[][] | undefined>();
   const [drag, setDragState] = useState<Drag | undefined>();
   const dragRef = useRef<Drag | undefined>(undefined);
   const setDrag = (next: Drag | undefined) => {
     dragRef.current = next;
     setDragState(next);
   };
-
-  const cascading = state.status === "won" && dismissed !== state.foundations;
 
   const toTable = (clientX: number, clientY: number) => {
     const rect = tableRef.current?.getBoundingClientRect();
@@ -179,7 +167,131 @@ export function Solitaire({ initialState }: SolitaireProps) {
       window.removeEventListener("mouseup", onUp);
     };
   }, [dragging, state, game]);
-
+  return { tableRef, beginDrag, drag };
+}
+type TableCardsProps = {
+  game: Game;
+  sheetUrl: string;
+  drag: Drag | undefined;
+  beginDrag: ReturnType<typeof useCardDrag>["beginDrag"];
+};
+function Waste({ game, sheetUrl, drag, beginDrag }: TableCardsProps) {
+  const { state } = game;
+  const fan = wasteFan(state);
+  const wasteTop = fan.length - 1;
+  return (
+    <div role="group" aria-label="Waste">
+      {fan.map(({ card, x }, i) =>
+        inDrag(drag, WASTE, i, fan.length) ? null : (
+          <CardButton
+            key={`${card.suit}${card.rank}`}
+            card={card}
+            sheetUrl={sheetUrl}
+            x={x}
+            y={STOCK_POSITION.y}
+            onMouseDown={
+              i === wasteTop ? (event) => beginDrag(event, WASTE, 1) : undefined
+            }
+            onDoubleClick={
+              i === wasteTop ? () => game.autoMove(WASTE) : undefined
+            }
+          />
+        ),
+      )}
+    </div>
+  );
+}
+function Foundations({ game, sheetUrl, drag, beginDrag }: TableCardsProps) {
+  const { state } = game;
+  return (
+    <>
+      {state.foundations.map((pile, index) => {
+        const location: Location = { pile: "foundation", index };
+        const position = foundationPosition(index);
+        const shown = pile.filter(
+          (_, i) => !inDrag(drag, location, i, pile.length),
+        );
+        const topCard = shown[shown.length - 1];
+        return (
+          <div key={index} role="group" aria-label={`Foundation ${index + 1}`}>
+            <div style={placeholderStyle(position.x, position.y)} />
+            {topCard ? (
+              <CardButton
+                card={topCard}
+                sheetUrl={sheetUrl}
+                x={position.x}
+                y={position.y}
+                onMouseDown={(event) => beginDrag(event, location, 1)}
+              />
+            ) : null}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+function Tableau({ game, sheetUrl, drag, beginDrag }: TableCardsProps) {
+  const { state } = game;
+  return (
+    <>
+      {state.tableau.map((pile, index) => {
+        const location: Location = { pile: "tableau", index };
+        return (
+          <div key={index} role="group" aria-label={`Column ${index + 1}`}>
+            {pile.length === 0 ? (
+              <div
+                style={placeholderStyle(columnX(index), tableauCardY(pile, 0))}
+              />
+            ) : null}
+            {pile.map((card, i) => {
+              if (inDrag(drag, location, i, pile.length)) return null;
+              const y = tableauCardY(pile, i);
+              const isTop = i === pile.length - 1;
+              if (!card.faceUp)
+                return (
+                  <CardBack
+                    key={i}
+                    design={state.cardBack}
+                    style={{
+                      position: "absolute",
+                      left: columnX(index),
+                      top: y,
+                    }}
+                  />
+                );
+              return (
+                <CardButton
+                  key={`${card.suit}${card.rank}`}
+                  card={card}
+                  sheetUrl={sheetUrl}
+                  x={columnX(index)}
+                  y={y}
+                  onMouseDown={(event) =>
+                    beginDrag(event, location, pile.length - i)
+                  }
+                  onDoubleClick={
+                    isTop ? () => game.autoMove(location) : undefined
+                  }
+                />
+              );
+            })}
+          </div>
+        );
+      })}
+    </>
+  );
+}
+/** Windows 98 Solitaire: green table, stock and waste, four foundations, seven columns, a Game menu and the score. */
+export function Solitaire({ initialState }: SolitaireProps) {
+  const deps = useContext(GamesDepsContext);
+  const game = useSolitaireGame(initialState);
+  const { state } = game;
+  const sheetUrl = deps.resolveUrl(CARD_SHEET_PATH);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [dialog, setDialog] = useState<DialogKind | undefined>();
+  const [dismissed, setDismissed] = useState<Card[][] | undefined>();
+  const cascading = state.status === "won" && dismissed !== state.foundations;
+  const { tableRef, beginDrag, drag } = useCardDrag(game, cascading, dialog);
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (matchShortcut(event, "solitaire.newGame")) {
       event.preventDefault();
@@ -192,9 +304,7 @@ export function Solitaire({ initialState }: SolitaireProps) {
     action();
   };
 
-  const fan = wasteFan(state);
-  const wasteTop = fan.length - 1;
-
+  const cards = { game, sheetUrl, drag, beginDrag };
   return (
     <div
       className="flex min-h-0 flex-1 flex-col bg-[silver]"
@@ -255,100 +365,9 @@ export function Solitaire({ initialState }: SolitaireProps) {
         style={{ background: "#008000" }}
       >
         <StockPile state={state} onDraw={game.draw} cardBack={state.cardBack} />
-        <div role="group" aria-label="Waste">
-          {fan.map(({ card, x }, i) =>
-            inDrag(drag, WASTE, i, fan.length) ? null : (
-              <CardButton
-                key={`${card.suit}${card.rank}`}
-                card={card}
-                sheetUrl={sheetUrl}
-                x={x}
-                y={STOCK_POSITION.y}
-                onMouseDown={
-                  i === wasteTop
-                    ? (event) => beginDrag(event, WASTE, 1)
-                    : undefined
-                }
-                onDoubleClick={
-                  i === wasteTop ? () => game.autoMove(WASTE) : undefined
-                }
-              />
-            ),
-          )}
-        </div>
-        {state.foundations.map((pile, index) => {
-          const location: Location = { pile: "foundation", index };
-          const position = foundationPosition(index);
-          const shown = pile.filter(
-            (_, i) => !inDrag(drag, location, i, pile.length),
-          );
-          const topCard = shown[shown.length - 1];
-          return (
-            <div
-              key={index}
-              role="group"
-              aria-label={`Foundation ${index + 1}`}
-            >
-              <div style={placeholderStyle(position.x, position.y)} />
-              {topCard ? (
-                <CardButton
-                  card={topCard}
-                  sheetUrl={sheetUrl}
-                  x={position.x}
-                  y={position.y}
-                  onMouseDown={(event) => beginDrag(event, location, 1)}
-                />
-              ) : null}
-            </div>
-          );
-        })}
-        {state.tableau.map((pile, index) => {
-          const location: Location = { pile: "tableau", index };
-          return (
-            <div key={index} role="group" aria-label={`Column ${index + 1}`}>
-              {pile.length === 0 ? (
-                <div
-                  style={placeholderStyle(
-                    columnX(index),
-                    tableauCardY(pile, 0),
-                  )}
-                />
-              ) : null}
-              {pile.map((card, i) => {
-                if (inDrag(drag, location, i, pile.length)) return null;
-                const y = tableauCardY(pile, i);
-                const isTop = i === pile.length - 1;
-                if (!card.faceUp)
-                  return (
-                    <CardBack
-                      key={i}
-                      design={state.cardBack}
-                      style={{
-                        position: "absolute",
-                        left: columnX(index),
-                        top: y,
-                      }}
-                    />
-                  );
-                return (
-                  <CardButton
-                    key={`${card.suit}${card.rank}`}
-                    card={card}
-                    sheetUrl={sheetUrl}
-                    x={columnX(index)}
-                    y={y}
-                    onMouseDown={(event) =>
-                      beginDrag(event, location, pile.length - i)
-                    }
-                    onDoubleClick={
-                      isTop ? () => game.autoMove(location) : undefined
-                    }
-                  />
-                );
-              })}
-            </div>
-          );
-        })}
+        <Waste {...cards} />
+        <Foundations {...cards} />
+        <Tableau {...cards} />
         {drag && drag.moved ? (
           <div
             aria-label="Dragged cards"
@@ -544,147 +563,5 @@ function StockPile({ state, cardBack, onDraw }: StockPileProps) {
         <CardBack design={cardBack} />
       )}
     </button>
-  );
-}
-
-type DialogProps = { title: string; children: ReactNode };
-
-function Dialog({ title, children }: DialogProps) {
-  return (
-    <div
-      role="dialog"
-      aria-label={title}
-      className="window absolute left-1/2 top-1/2 z-20 -translate-x-1/2 -translate-y-1/2"
-      style={{ minWidth: 220 }}
-    >
-      <div className="title-bar">
-        <div className="title-bar-text">{title}</div>
-      </div>
-      <div className="window-body flex flex-col gap-3">{children}</div>
-    </div>
-  );
-}
-
-type DeckDialogProps = {
-  current: number;
-  onOk: (design: number) => void;
-  onCancel: () => void;
-};
-
-function DeckDialog({ current, onOk, onCancel }: DeckDialogProps) {
-  const [chosen, setChosen] = useState(current);
-  return (
-    <Dialog title="Select Card Back">
-      <div className="grid grid-cols-6 gap-1">
-        {CARD_BACKS.map((design, i) => (
-          <button
-            key={design.name}
-            type="button"
-            aria-label={design.name}
-            aria-pressed={chosen === i}
-            className="p-0"
-            style={{
-              minWidth: 0,
-              minHeight: 0,
-              padding: 2,
-              boxShadow: "none",
-              background: "transparent",
-              border: `2px solid ${chosen === i ? "#000" : "transparent"}`,
-            }}
-            onClick={() => setChosen(i)}
-            onDoubleClick={() => onOk(i)}
-          >
-            <CardBack design={i} />
-          </button>
-        ))}
-      </div>
-      <div className="flex justify-end gap-2">
-        <button type="button" className="default" onClick={() => onOk(chosen)}>
-          OK
-        </button>
-        <button type="button" onClick={onCancel}>
-          Cancel
-        </button>
-      </div>
-    </Dialog>
-  );
-}
-
-type OptionsDialogProps = {
-  current: SolitaireOptions;
-  onOk: (options: SolitaireOptions) => void;
-  onCancel: () => void;
-};
-
-const DRAW_CHOICES: { value: DrawCount; label: string }[] = [
-  { value: 1, label: "Draw one" },
-  { value: 3, label: "Draw three" },
-];
-const SCORING_CHOICES: { value: Scoring; label: string }[] = [
-  { value: "standard", label: "Standard" },
-  { value: "vegas", label: "Vegas" },
-  { value: "none", label: "None" },
-];
-
-function OptionsDialog({ current, onOk, onCancel }: OptionsDialogProps) {
-  const [draft, setDraft] = useState(current);
-  return (
-    <Dialog title="Options">
-      <div className="flex gap-4">
-        <fieldset>
-          <legend>Draw</legend>
-          {DRAW_CHOICES.map((choice) => (
-            <div key={choice.value} className="field-row">
-              <input
-                id={`solitaire-draw-${choice.value}`}
-                type="radio"
-                name="solitaire-draw"
-                checked={draft.draw === choice.value}
-                onChange={() => setDraft({ ...draft, draw: choice.value })}
-              />
-              <label htmlFor={`solitaire-draw-${choice.value}`}>
-                {choice.label}
-              </label>
-            </div>
-          ))}
-        </fieldset>
-        <fieldset>
-          <legend>Scoring</legend>
-          {SCORING_CHOICES.map((choice) => (
-            <div key={choice.value} className="field-row">
-              <input
-                id={`solitaire-scoring-${choice.value}`}
-                type="radio"
-                name="solitaire-scoring"
-                checked={draft.scoring === choice.value}
-                onChange={() => setDraft({ ...draft, scoring: choice.value })}
-              />
-              <label htmlFor={`solitaire-scoring-${choice.value}`}>
-                {choice.label}
-              </label>
-            </div>
-          ))}
-        </fieldset>
-      </div>
-      <div className="field-row">
-        <input
-          id="solitaire-timed"
-          type="checkbox"
-          checked={draft.timed}
-          onChange={(event) =>
-            setDraft({ ...draft, timed: event.target.checked })
-          }
-        />
-        <label htmlFor="solitaire-timed">Timed game</label>
-      </div>
-      <div className="flex justify-end gap-2">
-        <button type="button" className="default" onClick={() => onOk(draft)}>
-          OK
-        </button>
-        <button type="button" onClick={onCancel}>
-          Cancel
-        </button>
-      </div>
-    </Dialog>
   );
 }

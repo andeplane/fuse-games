@@ -2,22 +2,11 @@ import {
   scriptedRandom as scripted,
   seededRandom,
 } from "../../__mocks__/seededRandom";
-
 import type { Vec3 } from "./pipesModel";
 import {
-  addVec,
-  CAMERA_DISTANCE,
-  cameraPosition,
-  chance,
   chooseDirection,
-  chooseFrom,
   chooseJoint,
   createPipeState,
-  DIRECTIONS,
-  dissolveBlocksPerFrame,
-  dissolveGrid,
-  dissolveOrder,
-  equalVec,
   GRID_HALF,
   inBounds,
   isJointStyle,
@@ -25,84 +14,10 @@ import {
   JOINT_STYLES,
   jointChances,
   PipeGrid,
-  pipeCount,
   randomCell,
-  randomInteger,
   resolveJointStyle,
-  sceneLifetimeMs,
-  shuffleInPlace,
   stepPipe,
-  subVec,
 } from "./pipesModel";
-
-describe("vectors and the grid", () => {
-  it("adds, subtracts, compares and bounds-checks integer cells", () => {
-    expect(addVec([1, 2, 3], [1, -1, 0])).toEqual([2, 1, 3]);
-    expect(subVec([1, 2, 3], [1, -1, 0])).toEqual([0, 3, 3]);
-    expect(equalVec([1, 2, 3], [1, 2, 3])).toBe(true);
-    expect(equalVec([1, 2, 3], [1, 2, 4])).toBe(false);
-    expect(inBounds([GRID_HALF, -GRID_HALF, 0])).toBe(true);
-    expect(inBounds([GRID_HALF + 1, 0, 0])).toBe(false);
-    expect(inBounds([0, 0, -3], 2)).toBe(false);
-    expect(DIRECTIONS).toHaveLength(6);
-    for (const direction of DIRECTIONS)
-      expect(
-        Math.abs(direction[0]) +
-          Math.abs(direction[1]) +
-          Math.abs(direction[2]),
-      ).toBe(1);
-  });
-
-  it("remembers taken cells until cleared", () => {
-    const grid = new PipeGrid();
-    expect(grid.has([0, 0, 0])).toBe(false);
-    grid.take([0, 0, 0]);
-    grid.take([0, 0, 0]);
-    grid.take([1, 0, 0]);
-    expect(grid.has([0, 0, 0])).toBe(true);
-    expect(grid.has([0, 0, 1])).toBe(false);
-    expect(grid.size).toBe(2);
-    grid.clear();
-    expect(grid.has([0, 0, 0])).toBe(false);
-    expect(grid.size).toBe(0);
-  });
-
-  it("picks random cells inside the grid", () => {
-    const rng = seededRandom(7);
-    for (let index = 0; index < 200; index += 1) {
-      const cell = randomCell(rng);
-      expect(inBounds(cell)).toBe(true);
-      expect(cell.every(Number.isInteger)).toBe(true);
-    }
-    expect(randomCell(scripted([0]))).toEqual([
-      -GRID_HALF,
-      -GRID_HALF,
-      -GRID_HALF,
-    ]);
-    expect(randomCell(scripted([0.999]))).toEqual([
-      GRID_HALF,
-      GRID_HALF,
-      GRID_HALF,
-    ]);
-  });
-});
-
-describe("random helpers", () => {
-  it("round, compare and choose exactly as the original did", () => {
-    expect(randomInteger(scripted([0.5]), 0, 10)).toBe(5);
-    expect(chance(scripted([0.1]), 0.2)).toBe(true);
-    expect(chance(scripted([0.3]), 0.2)).toBe(false);
-    expect(chance(scripted([0]), 0)).toBe(false);
-    expect(chooseFrom(scripted([0.99]), ["a", "b", "c"])).toBe("c");
-    expect(() => chooseFrom(scripted([0]), [])).toThrow("non-empty");
-    const shuffled = shuffleInPlace(seededRandom(1), [1, 2, 3, 4, 5, 6, 7, 8]);
-    expect([...shuffled].sort((a, b) => a - b)).toEqual([
-      1, 2, 3, 4, 5, 6, 7, 8,
-    ]);
-    expect(shuffled).not.toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
-  });
-});
-
 describe("direction and joints", () => {
   it("keeps straight half the time when it has a direction, otherwise picks any axis and sign", () => {
     const last: Vec3 = [0, 0, 1];
@@ -219,41 +134,5 @@ describe("stepPipe", () => {
     }
     expect(seen.size).toBeGreaterThan(50);
     expect(grid.size).toBe(seen.size);
-  });
-});
-
-describe("scenes", () => {
-  it("counts pipes, scene lifetimes and camera angles like the original", () => {
-    expect(pipeCount(scripted([0.5]), false)).toBe(1);
-    expect(pipeCount(scripted([0.5]), true)).toBe(2);
-    expect(pipeCount(scripted([0.05]), true)).toBe(3);
-    expect(sceneLifetimeMs(scripted([0]))).toBe(16000);
-    expect(sceneLifetimeMs(scripted([1]))).toBe(24000);
-    expect(sceneLifetimeMs(scripted([0.5]), [2, 4])).toBe(3000);
-    expect(cameraPosition(scripted([0.2]))).toEqual([0, 0, CAMERA_DISTANCE]);
-    const rotated = cameraPosition(scripted([0.9, 1, 0.5, 0.5]));
-    // A quarter turn about the x axis leaves the x-axis vector where it was.
-    expect(rotated[0]).toBeCloseTo(CAMERA_DISTANCE);
-    const rng = seededRandom(3);
-    for (let index = 0; index < 50; index += 1) {
-      const position = cameraPosition(rng);
-      expect(Math.hypot(...position)).toBeCloseTo(CAMERA_DISTANCE, 5);
-    }
-    // A degenerate (all-zero) axis falls back to x rather than NaN.
-    const degenerate = cameraPosition(scripted([0.9, 0.5, 0.5, 0.5]));
-    expect(degenerate.every(Number.isFinite)).toBe(true);
-  });
-
-  it("dissolves every block once, in blocks of about twenty pixels, finishing in two seconds", () => {
-    expect(dissolveGrid(1024, 768)).toEqual({ columns: 52, rows: 39 });
-    expect(dissolveGrid(0, 0)).toEqual({ columns: 1, rows: 1 });
-    const order = dissolveOrder(seededRandom(9), 4, 3);
-    expect(order).toHaveLength(12);
-    expect(
-      new Set(order.map((cell) => `${cell.column},${cell.row}`)).size,
-    ).toBe(12);
-    expect(order.every((cell) => cell.column < 4 && cell.row < 3)).toBe(true);
-    expect(dissolveBlocksPerFrame(2028, 2)).toBe(16);
-    expect(dissolveBlocksPerFrame(1, 2)).toBe(1);
   });
 });

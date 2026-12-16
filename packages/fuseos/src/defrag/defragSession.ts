@@ -158,20 +158,8 @@ type Run = {
   ticks: number;
 };
 
-export function createDefragSession(
-  deps: DefragSessionDeps,
-  initial: { drive?: DefragDrive } = {},
-): DefragSession {
-  const listeners = new Set<() => void>();
-  let hardDrive: { files: readonly DefragFile[]; seed: number } | undefined;
-  let run: Run | undefined;
-  let tickTimer: DefragTimerHandle | undefined;
-  let noticeTimer: DefragTimerHandle | undefined;
-  let disposed = false;
-  // "Drive's contents have changed" happens once per sitting; a second run is spared.
-  let changeJokeSpent = false;
-
-  let snapshot: DefragSnapshot = {
+function initialSnapshot(initial: { drive?: DefragDrive }): DefragSnapshot {
+  return {
     stage: "select",
     choice: initial.drive ?? "C",
     drive: initial.drive ?? "C",
@@ -185,83 +173,113 @@ export function createDefragSession(
     dialog: undefined,
     exited: false,
   };
-
-  const update = (patch: Partial<DefragSnapshot>) => {
-    snapshot = { ...snapshot, ...patch };
-    [...listeners].forEach((listener) => listener());
-  };
-
-  const stopTicking = () => {
-    if (tickTimer !== undefined) deps.clearTimeout(tickTimer);
-    tickTimer = undefined;
-  };
-  const clearNotice = () => {
-    if (noticeTimer !== undefined) deps.clearTimeout(noticeTimer);
-    noticeTimer = undefined;
-  };
-
-  const schedule = () => {
-    stopTicking();
+}
+function winampRestart(active: Run, percent: number, deps: DefragSessionDeps) {
+  if (percent >= active.nextWinampCheck) {
+    active.nextWinampCheck += 25;
+    const track = deps.winampTrack();
+    if (track !== undefined && active.winampRestarts < MAX_WINAMP_RESTARTS) {
+      active.winampRestarts += 1;
+      return `Winamp is playing ${track}.`;
+    }
+  }
+  return undefined;
+}
+/** Own the run, timers and notices for one open Defragmenter window. */
+class DriveSession {
+  private readonly listeners = new Set<() => void>();
+  private hardDrive: { files: readonly DefragFile[]; seed: number } | undefined;
+  private run: Run | undefined;
+  private tickTimer: DefragTimerHandle | undefined;
+  private noticeTimer: DefragTimerHandle | undefined;
+  private disposed = false;
+  // "Drive's contents have changed" happens once per sitting; a second run is spared.
+  private changeJokeSpent = false;
+  private snapshot: DefragSnapshot;
+  constructor(
+    private readonly deps: DefragSessionDeps,
+    initial: { drive?: DefragDrive },
+  ) {
+    this.snapshot = initialSnapshot(initial);
+  }
+  private update(patch: Partial<DefragSnapshot>) {
+    this.snapshot = { ...this.snapshot, ...patch };
+    [...this.listeners].forEach((listener) => listener());
+  }
+  private stopTicking() {
+    if (this.tickTimer !== undefined) this.deps.clearTimeout(this.tickTimer);
+    this.tickTimer = undefined;
+  }
+  private clearNotice() {
+    if (this.noticeTimer !== undefined)
+      this.deps.clearTimeout(this.noticeTimer);
+    this.noticeTimer = undefined;
+  }
+  private schedule() {
+    this.stopTicking();
     if (
-      disposed ||
-      !run ||
-      snapshot.stage !== "running" ||
-      snapshot.paused ||
-      snapshot.dialog
+      this.disposed ||
+      !this.run ||
+      this.snapshot.stage !== "running" ||
+      this.snapshot.paused ||
+      this.snapshot.dialog
     )
       return;
-    tickTimer = deps.setTimeout(
-      tick,
-      deps.reducedMotion() ? REDUCED_TICK_MS : TICK_MS,
+    this.tickTimer = this.deps.setTimeout(
+      this.tick,
+      this.deps.reducedMotion() ? REDUCED_TICK_MS : TICK_MS,
     );
-  };
-
-  const fileStatus = (active: Run): string => {
+  }
+  private fileStatus(active: Run): string {
     if (active.restarting)
-      return `Drive ${snapshot.drive}'s contents have changed: restarting...`;
+      return `Drive ${this.snapshot.drive}'s contents have changed: restarting...`;
     const verb =
-      snapshot.options.rearrange && isProgramFile(active.disk.currentFile)
+      this.snapshot.options.rearrange && isProgramFile(active.disk.currentFile)
         ? "Rearranging program file"
         : "Defragmenting file";
     return `${verb}: ${active.disk.currentFile}`;
-  };
-
-  const restart = (active: Run, message: string, detail: string) => {
+  }
+  private restart(active: Run, message: string, detail: string) {
     active.disk.disturb(24);
     active.restarting = true;
-    update({
+    this.update({
       percent: 0,
       cells: active.disk.cells(false),
-      status: fileStatus(active),
+      status: this.fileStatus(active),
       dialog: { kind: "restart", message, detail },
     });
-    stopTicking();
-    noticeTimer = deps.setTimeout(dismissRestart, RESTART_NOTICE_MS);
-  };
-
-  function tick() {
-    tickTimer = undefined;
-    const active = run;
+    this.stopTicking();
+    this.noticeTimer = this.deps.setTimeout(
+      this.dismissRestart,
+      RESTART_NOTICE_MS,
+    );
+  }
+  private readonly tick = () => {
+    this.tickTimer = undefined;
+    const active = this.run;
     if (!active) return;
-    const reduced = deps.reducedMotion();
+    const reduced = this.deps.reducedMotion();
     active.ticks += 1;
-    if (snapshot.drive === "A" && active.ticks % FLOPPY_GRIND_TICKS === 0)
-      deps.floppySound?.();
+    if (this.snapshot.drive === "A" && active.ticks % FLOPPY_GRIND_TICKS === 0)
+      this.deps.floppySound?.();
 
     if (active.checking > 0) {
       active.checking -= reduced ? REDUCED_STEPS_PER_TICK : 1;
-      update({ status: "Checking drive for errors..." });
-      schedule();
+      this.update({ status: "Checking drive for errors..." });
+      this.schedule();
       return;
     }
 
+    this.advance(active, reduced);
+  };
+  private advance(active: Run, reduced: boolean) {
     for (let step = 0; step < (reduced ? REDUCED_STEPS_PER_TICK : 1); step += 1)
       active.disk.step();
     const percent = active.disk.percent;
     if (active.restarting && percent > 0) active.restarting = false;
 
     if (active.disk.done) {
-      update({
+      this.update({
         percent: 100,
         cells: active.disk.cells(false),
         status: "Defragmentation complete.",
@@ -271,77 +289,72 @@ export function createDefragSession(
     }
     if (active.changeAt !== undefined && percent >= active.changeAt) {
       active.changeAt = undefined;
-      changeJokeSpent = true;
-      restart(
+      this.changeJokeSpent = true;
+      this.restart(
         active,
-        CONTENTS_CHANGED(snapshot.drive),
-        BLAMES[Math.floor(deps.random() * BLAMES.length)] ?? "",
+        CONTENTS_CHANGED(this.snapshot.drive),
+        BLAMES[Math.floor(this.deps.random() * BLAMES.length)] ?? "",
       );
       return;
     }
-    if (percent >= active.nextWinampCheck) {
-      active.nextWinampCheck += 25;
-      const track = deps.winampTrack();
-      if (track !== undefined && active.winampRestarts < MAX_WINAMP_RESTARTS) {
-        active.winampRestarts += 1;
-        restart(active, ANOTHER_PROGRAM_WROTE, `Winamp is playing ${track}.`);
-        return;
-      }
+    const track = winampRestart(active, percent, this.deps);
+    if (track !== undefined) {
+      this.restart(active, ANOTHER_PROGRAM_WROTE, track);
+      return;
     }
-    update({
+    this.update({
       percent,
       cells: active.disk.cells(!reduced),
-      status: fileStatus(active),
+      status: this.fileStatus(active),
     });
-    schedule();
+    this.schedule();
   }
-
-  const begin = () => {
-    const drive = snapshot.drive;
+  private begin() {
+    const drive = this.snapshot.drive;
     const source =
-      drive === "A" ? { files: FLOPPY_FILES, seed: 1440 } : hardDrive;
+      drive === "A" ? { files: FLOPPY_FILES, seed: 1440 } : this.hardDrive;
     if (!source) {
-      update({ status: "Reading drive information..." });
+      this.update({ status: "Reading drive information..." });
       return;
     }
     const disk = new DefragDisk(source.files, {
       clusters: CLUSTERS,
       seed: source.seed,
       usedFraction: drive === "A" ? 0.9 : 0.62,
-      programsFirst: snapshot.options.rearrange ? isProgramFile : undefined,
+      programsFirst: this.snapshot.options.rearrange
+        ? isProgramFile
+        : undefined,
     });
-    run = {
+    this.run = {
       disk,
-      checking: snapshot.options.checkErrors ? CHECK_TICKS : 0,
-      changeAt: changeJokeSpent
+      checking: this.snapshot.options.checkErrors ? CHECK_TICKS : 0,
+      changeAt: this.changeJokeSpent
         ? undefined
-        : 20 + Math.floor(deps.random() * 40),
+        : 20 + Math.floor(this.deps.random() * 40),
       nextWinampCheck: 25,
       winampRestarts: 0,
       restarting: false,
       ticks: 0,
     };
-    if (drive === "A") deps.floppySound?.();
-    update({
+    if (drive === "A") this.deps.floppySound?.();
+    this.update({
       percent: 0,
       cells: disk.cells(false),
       status: "Reading drive information...",
     });
-    schedule();
-  };
-
-  function dismissRestart() {
-    if (snapshot.dialog?.kind !== "restart") return;
-    clearNotice();
-    update({ dialog: undefined });
-    schedule();
+    this.schedule();
   }
-
-  const toSelect = () => {
-    stopTicking();
-    clearNotice();
-    run = undefined;
-    update({
+  private readonly dismissRestart = () => {
+    if (this.snapshot.dialog?.kind !== "restart") return;
+    this.clearNotice();
+    this.update({ dialog: undefined });
+    this.schedule();
+  };
+  private toSelect() {
+    this.stopTicking();
+    this.clearNotice();
+    this.run = undefined;
+    this.update({
       stage: "select",
       details: false,
       legend: false,
@@ -351,84 +364,94 @@ export function createDefragSession(
       cells: new Uint8Array(0),
       dialog: undefined,
     });
-  };
-
-  const start = () => {
-    stopTicking();
-    clearNotice();
-    run = undefined;
-    update({
+  }
+  private start() {
+    this.stopTicking();
+    this.clearNotice();
+    this.run = undefined;
+    this.update({
       stage: "running",
-      drive: snapshot.choice === "all" ? "C" : snapshot.choice,
+      drive: this.snapshot.choice === "all" ? "C" : this.snapshot.choice,
       paused: false,
       legend: false,
       percent: 0,
       cells: new Uint8Array(0),
       dialog: undefined,
     });
-    begin();
-  };
-
-  const exit = () => {
-    stopTicking();
-    clearNotice();
-    update({ exited: true });
-  };
-
-  const session: DefragSession = {
-    getSnapshot: () => snapshot,
-    subscribe(listener) {
-      listeners.add(listener);
+    this.begin();
+  }
+  private exit() {
+    this.stopTicking();
+    this.clearNotice();
+    this.update({ exited: true });
+  }
+  readonly session: DefragSession = {
+    getSnapshot: () => this.snapshot,
+    subscribe: (listener) => {
+      this.listeners.add(listener);
       return () => {
-        listeners.delete(listener);
+        this.listeners.delete(listener);
       };
     },
-    setHardDrive(files, seed) {
-      hardDrive = { files: files.length > 0 ? files : FALLBACK_FILES, seed };
-      if (snapshot.stage === "running" && snapshot.drive === "C" && !run)
-        begin();
+    setHardDrive: (files, seed) => {
+      this.hardDrive = {
+        files: files.length > 0 ? files : FALLBACK_FILES,
+        seed,
+      };
+      if (
+        this.snapshot.stage === "running" &&
+        this.snapshot.drive === "C" &&
+        !this.run
+      )
+        this.begin();
     },
-    choose: (choice) => update({ choice }),
-    openSettings: () => update({ stage: "settings" }),
-    saveSettings: (options) => update({ stage: "select", options }),
-    cancelSettings: () => update({ stage: "select" }),
-    start,
-    exit,
-    togglePause() {
-      if (snapshot.stage !== "running") return;
-      update({ paused: !snapshot.paused });
-      schedule();
+    choose: (choice) => this.update({ choice }),
+    openSettings: () => this.update({ stage: "settings" }),
+    saveSettings: (options) => this.update({ stage: "select", options }),
+    cancelSettings: () => this.update({ stage: "select" }),
+    start: () => this.start(),
+    exit: () => this.exit(),
+    togglePause: () => {
+      if (this.snapshot.stage !== "running") return;
+      this.update({ paused: !this.snapshot.paused });
+      this.schedule();
     },
-    requestStop() {
-      if (snapshot.stage !== "running" || snapshot.dialog) return;
-      update({ dialog: { kind: "confirmStop" } });
-      stopTicking();
+    requestStop: () => {
+      if (this.snapshot.stage !== "running" || this.snapshot.dialog) return;
+      this.update({ dialog: { kind: "confirmStop" } });
+      this.stopTicking();
     },
-    answerStop(stop) {
-      if (snapshot.dialog?.kind !== "confirmStop") return;
+    answerStop: (stop) => {
+      if (this.snapshot.dialog?.kind !== "confirmStop") return;
       if (stop) {
-        exit();
+        this.exit();
         return;
       }
-      update({ dialog: undefined });
-      schedule();
+      this.update({ dialog: undefined });
+      this.schedule();
     },
-    toggleDetails: () => update({ details: !snapshot.details, legend: false }),
-    setLegend: (open) => update({ legend: open && snapshot.details }),
-    dismissRestart,
-    answerComplete(quit) {
-      if (snapshot.dialog?.kind !== "complete") return;
-      if (quit) exit();
-      else toSelect();
+    toggleDetails: () =>
+      this.update({ details: !this.snapshot.details, legend: false }),
+    setLegend: (open) => this.update({ legend: open && this.snapshot.details }),
+    dismissRestart: () => this.dismissRestart(),
+    answerComplete: (quit) => {
+      if (this.snapshot.dialog?.kind !== "complete") return;
+      if (quit) this.exit();
+      else this.toSelect();
     },
-    dispose() {
-      disposed = true;
-      stopTicking();
-      clearNotice();
-      listeners.clear();
+    dispose: () => {
+      this.disposed = true;
+      this.stopTicking();
+      this.clearNotice();
+      this.listeners.clear();
     },
   };
-
-  if (initial.drive) start();
+}
+export function createDefragSession(
+  deps: DefragSessionDeps,
+  initial: { drive?: DefragDrive } = {},
+): DefragSession {
+  const { session } = new DriveSession(deps, initial);
+  if (initial.drive) session.start();
   return session;
 }
