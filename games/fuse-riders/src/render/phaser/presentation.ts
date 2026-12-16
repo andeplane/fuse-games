@@ -38,43 +38,7 @@ export type GraphicsReport =
   | { kind: "ready"; renderer: string }
   | { kind: "failed"; stage: "startup" | "context" | "render" };
 
-/** One lazy Phaser scene. Graphics failure pauses the view; retry leaves the game connection intact. */
-export function mountArenaPresentation(
-  initialCanvas: HTMLCanvasElement,
-  replaced: (canvas: HTMLCanvasElement) => void,
-  report: (event: GraphicsReport) => void = () => {},
-  dependencies: PresentationDependencies = browserDependencies,
-): {
-  render(
-    snapshot: WorldView,
-    now: number,
-    theme: ThemeDefinition,
-    scope: string,
-    selfId?: string,
-    /** A replayed moment is not the round opening for the viewer, so it never points them out. */
-    replay?: boolean,
-    riderPoses?: RiderPoses,
-  ): void;
-  destroy(): void;
-} {
-  let canvas = initialCanvas;
-  let engine: PhaserArena | undefined;
-  let state: "idle" | "starting" | "running" | "failed" | "disposed" = "idle";
-  let generation = 0;
-  let metricsAt = 0;
-  let cancelStartup: (() => void) | undefined;
-  let cancelRestore: (() => void) | undefined;
-  let latest:
-    | {
-        snapshot: WorldView;
-        now: number;
-        theme: ThemeDefinition;
-        scope: string;
-        selfId?: string;
-        replay?: boolean;
-        riderPoses?: RiderPoses;
-      }
-    | undefined;
+function graphicsPanel() {
   const status = document.createElement("div");
   status.className = "graphics-status";
   status.hidden = true;
@@ -121,153 +85,230 @@ export function mountArenaPresentation(
     status.hidden = false;
     if (!status.isConnected) document.body.append(status);
   };
-  const clearTimers = () => {
-    cancelStartup?.();
-    cancelStartup = undefined;
-    cancelRestore?.();
-    cancelRestore = undefined;
-  };
-  const notify = (event: GraphicsReport) => {
+  return { status, retry, showStatus, showLoading };
+}
+
+type Picture = {
+  snapshot: WorldView;
+  now: number;
+  theme: ThemeDefinition;
+  scope: string;
+  selfId?: string;
+  replay?: boolean;
+  riderPoses?: RiderPoses;
+};
+class Presentation {
+  private engine: PhaserArena | undefined;
+  private state: "idle" | "starting" | "running" | "failed" | "disposed" =
+    "idle";
+  private generation = 0;
+  private metricsAt = 0;
+  private cancelStartup: (() => void) | undefined;
+  private cancelRestore: (() => void) | undefined;
+  private latest?: Picture;
+  private readonly panel = graphicsPanel();
+  constructor(
+    private canvas: HTMLCanvasElement,
+    private readonly dependencies: PresentationDependencies,
+    private readonly notifyReport: (event: GraphicsReport) => void,
+    replaced: (canvas: HTMLCanvasElement) => void,
+  ) {
+    this.panel.retry.onclick = () => {
+      if (this.state !== "failed") return;
+      // A canvas's context type is immutable. A new node also discards the failed GPU context.
+      const replacement = this.canvas.cloneNode(false) as HTMLCanvasElement;
+      delete replacement.dataset.renderer;
+      delete replacement.dataset.rendererStatus;
+      replacement.style.opacity = "1";
+      this.canvas.replaceWith(replacement);
+      this.canvas = replacement;
+      replaced(this.canvas);
+      this.metricsAt = 0;
+      this.panel.showStatus("");
+      this.state = "idle";
+      this.initialize();
+    };
+  }
+  private clearTimers() {
+    this.cancelStartup?.();
+    this.cancelStartup = undefined;
+    this.cancelRestore?.();
+    this.cancelRestore = undefined;
+  }
+  private notify(event: GraphicsReport) {
+    const report = this.notifyReport;
     try {
       report(event);
     } catch {
       /* reporting never breaks the view */
     }
-  };
-  const fail = (stage: "startup" | "context" | "render") => {
-    if (state === "disposed" || state === "failed") return;
-    state = "failed";
-    generation++; // Late imports, readiness and context events cannot revive this attempt.
-    clearTimers();
-    const previous = engine;
-    engine = undefined;
+  }
+  private fail(stage: "startup" | "context" | "render") {
+    if (this.state === "disposed" || this.state === "failed") return;
+    this.state = "failed";
+    this.generation++; // Late imports, readiness and context events cannot revive this attempt.
+    this.clearTimers();
+    const previous = this.engine;
+    this.engine = undefined;
     previous?.destroy();
-    canvas.dataset.rendererStatus = "failed";
-    delete canvas.dataset.rendererMetrics;
-    canvas.style.opacity = ".35";
-    showStatus(
+    this.canvas.dataset.rendererStatus = "failed";
+    delete this.canvas.dataset.rendererMetrics;
+    this.canvas.style.opacity = ".35";
+    this.panel.showStatus(
       "Graphics unavailable. The game continues while your view is paused.",
       true,
     );
-    notify({ kind: "failed", stage });
-  };
-  const paint = () => {
-    if (!engine || !latest || state !== "running") return;
+    this.notify({ kind: "failed", stage });
+  }
+  private paint() {
+    if (!this.engine || !this.latest || this.state !== "running") return;
     try {
-      engine.render(
-        latest.snapshot,
-        latest.now,
-        latest.theme,
-        latest.scope,
-        latest.selfId,
-        latest.replay,
-        latest.riderPoses,
+      this.engine.render(
+        this.latest.snapshot,
+        this.latest.now,
+        this.latest.theme,
+        this.latest.scope,
+        this.latest.selfId,
+        this.latest.replay,
+        this.latest.riderPoses,
       );
-      if (latest.now - metricsAt > 500) {
-        canvas.dataset.rendererMetrics = JSON.stringify(engine.metrics());
-        metricsAt = latest.now;
+      if (this.latest.now - this.metricsAt > 500) {
+        this.canvas.dataset.rendererMetrics = JSON.stringify(
+          this.engine.metrics(),
+        );
+        this.metricsAt = this.latest.now;
       }
     } catch {
-      fail("render");
+      this.fail("render");
     }
-  };
-  const initialize = () => {
-    if (state !== "idle") return;
-    state = "starting";
-    const attempt = ++generation;
-    const current = () => attempt === generation;
-    canvas.dataset.rendererStatus = "starting";
+  }
+  private initialize() {
+    if (this.state !== "idle") return;
+    this.state = "starting";
+    const attempt = ++this.generation;
+    const current = () => attempt === this.generation;
+    this.canvas.dataset.rendererStatus = "starting";
     let reported = -1;
-    cancelStartup = dependencies.schedule(STARTUP_DEADLINE_MS, () =>
-      fail("startup"),
+    this.cancelStartup = this.dependencies.schedule(STARTUP_DEADLINE_MS, () =>
+      this.fail("startup"),
     );
-    showLoading();
+    this.panel.showLoading();
     // Until the loader speaks, the deadline covers downloading the lazy module and booting Phaser, which report
     // nothing. From its first word the deadline becomes a stall: each step forward buys another `LOADING_STALL_MS`,
     // so a slow load finishes and only a stopped one fails.
     const advanced = (loaded: number) => {
-      if (!current() || state !== "starting" || loaded <= reported) return;
+      if (!current() || this.state !== "starting" || loaded <= reported) return;
       reported = loaded;
-      showLoading(loaded);
-      cancelStartup?.();
-      cancelStartup = dependencies.schedule(LOADING_STALL_MS, () =>
-        fail("startup"),
+      this.panel.showLoading(loaded);
+      this.cancelStartup?.();
+      this.cancelStartup = this.dependencies.schedule(LOADING_STALL_MS, () =>
+        this.fail("startup"),
       );
     };
-    void (async () => {
-      const module = await dependencies.loadArena();
-      if (!current()) return;
-      const arena = module.createPhaserArena(canvas, {
-        rotateToFit: canvas.classList.contains("online-arena"),
-        renderer:
-          new URLSearchParams(location.search).get("renderer") ===
-          "phaser-canvas"
-            ? "canvas"
-            : "auto",
-        quality: matchMedia("(max-width: 700px)").matches ? "low" : "high",
-        onProgress: advanced,
-        onStatus: (value) => {
-          if (!current()) return;
-          canvas.dataset.rendererStatus = value;
-          cancelRestore?.();
-          cancelRestore = undefined;
-          canvas.style.opacity = value === "context-lost" ? ".35" : "1";
-          if (value === "context-lost") {
-            showStatus("Graphics paused — restoring GPU context");
-            cancelRestore = dependencies.schedule(2000, () => fail("context"));
-          } else {
-            showStatus("");
-            if (value === "restored") paint();
-          }
-        },
-      });
-      engine = arena;
-      await arena.ready;
-      if (!current()) return;
-      cancelStartup?.();
-      cancelStartup = undefined;
-      showStatus("");
-      state = "running";
-      const renderer = arena.metrics().renderer;
-      canvas.dataset.renderer = `phaser-${renderer}`;
-      notify({ kind: "ready", renderer });
-      paint(); // Also paints a paused landing demo after startup or retry.
-    })().catch(() => {
-      if (current()) fail("startup");
+    void this.load(current, advanced).catch(() => {
+      if (current()) this.fail("startup");
     });
-  };
-  retry.onclick = () => {
-    if (state !== "failed") return;
-    // A canvas's context type is immutable. A new node also discards the failed GPU context.
-    const replacement = canvas.cloneNode(false) as HTMLCanvasElement;
-    delete replacement.dataset.renderer;
-    delete replacement.dataset.rendererStatus;
-    replacement.style.opacity = "1";
-    canvas.replaceWith(replacement);
-    canvas = replacement;
-    replaced(canvas);
-    metricsAt = 0;
-    showStatus("");
-    state = "idle";
-    initialize();
-  };
+  }
+  private async load(
+    current: () => boolean,
+    advanced: (loaded: number) => void,
+  ) {
+    const module = await this.dependencies.loadArena();
+    if (!current()) return;
+    const arena = module.createPhaserArena(this.canvas, {
+      rotateToFit: this.canvas.classList.contains("online-arena"),
+      renderer:
+        new URLSearchParams(location.search).get("renderer") === "phaser-canvas"
+          ? "canvas"
+          : "auto",
+      quality: matchMedia("(max-width: 700px)").matches ? "low" : "high",
+      onProgress: advanced,
+      onStatus: (value) => {
+        if (current()) this.graphicsStatus(value);
+      },
+    });
+    this.engine = arena;
+    await arena.ready;
+    if (!current()) return;
+    this.cancelStartup?.();
+    this.cancelStartup = undefined;
+    this.panel.showStatus("");
+    this.state = "running";
+    const renderer = arena.metrics().renderer;
+    this.canvas.dataset.renderer = `phaser-${renderer}`;
+    this.notify({ kind: "ready", renderer });
+    this.paint(); // Also paints a paused landing demo after startup or retry.
+  }
+  private graphicsStatus(value: "ready" | "context-lost" | "restored") {
+    this.canvas.dataset.rendererStatus = value;
+    this.cancelRestore?.();
+    this.cancelRestore = undefined;
+    this.canvas.style.opacity = value === "context-lost" ? ".35" : "1";
+    if (value === "context-lost") {
+      this.panel.showStatus("Graphics paused — restoring GPU context");
+      this.cancelRestore = this.dependencies.schedule(2000, () =>
+        this.fail("context"),
+      );
+    } else {
+      this.panel.showStatus("");
+      if (value === "restored") this.paint();
+    }
+  }
+  render(picture: Picture) {
+    if (this.state === "disposed") return;
+    this.latest = picture;
+    this.initialize();
+    this.paint();
+  }
+  destroy() {
+    if (this.state === "disposed") return;
+    this.state = "disposed";
+    this.generation++;
+    this.clearTimers();
+    this.panel.retry.onclick = null;
+    this.panel.status.remove();
+    this.engine?.destroy();
+    this.engine = undefined;
+    this.latest = undefined;
+  }
+}
+/** One lazy Phaser scene. Graphics failure pauses the view; retry leaves the game connection intact. */
+export function mountArenaPresentation(
+  initialCanvas: HTMLCanvasElement,
+  replaced: (canvas: HTMLCanvasElement) => void,
+  report: (event: GraphicsReport) => void = () => {},
+  dependencies: PresentationDependencies = browserDependencies,
+): {
+  render(
+    snapshot: WorldView,
+    now: number,
+    theme: ThemeDefinition,
+    scope: string,
+    selfId?: string,
+    /** A replayed moment is not the round opening for the viewer, so it never points them out. */
+    replay?: boolean,
+    riderPoses?: RiderPoses,
+  ): void;
+  destroy(): void;
+} {
+  const presentation = new Presentation(
+    initialCanvas,
+    dependencies,
+    report,
+    replaced,
+  );
   return {
     render(snapshot, now, theme, scope, selfId, replay, riderPoses) {
-      if (state === "disposed") return;
-      latest = { snapshot, now, theme, scope, selfId, replay, riderPoses };
-      initialize();
-      paint();
+      presentation.render({
+        snapshot,
+        now,
+        theme,
+        scope,
+        selfId,
+        replay,
+        riderPoses,
+      });
     },
-    destroy() {
-      if (state === "disposed") return;
-      state = "disposed";
-      generation++;
-      clearTimers();
-      retry.onclick = null;
-      status.remove();
-      engine?.destroy();
-      engine = undefined;
-      latest = undefined;
-    },
+    destroy: () => presentation.destroy(),
   };
 }
