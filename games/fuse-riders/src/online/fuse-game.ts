@@ -22,7 +22,7 @@ import {
   BotController,
   botDisplayName,
 } from "../engine/bot-controller.js";
-import { encodeRoom, decodeRoom } from "./room-checkpoint.js";
+import { encodeRoom, decodeRoom } from "../engine/codec/room-checkpoint.js";
 import { PRESS, isEntry, type Entry } from "../engine/input-log.js";
 import { MAX_RIDER_NAME, seatRiderName } from "../engine/rider-name.js";
 import {

@@ -1,21 +1,19 @@
-import { memberId, uint32 } from "fuse-netcode";
+import { memberId, uint32 } from "../input-log.js";
 import {
   MAX_SPECTATORS,
   readyPhase,
   type Fold,
   type RoomState,
   type Spectator,
-} from "../engine/apply-tick.js";
-import { BOT_ID_PREFIX } from "../engine/bot-controller.js";
-import {
-  decodeGameState,
-  encodeGameState,
-} from "../engine/codec/checkpoint.js";
-import { loggedRiderName } from "../engine/rider-name.js";
-import { parseRoomSettings } from "../engine/room-settings.js";
-import { stepsCover } from "../engine/tick-driver.js";
-import type { PlayerState } from "../engine/state.js";
-import { isRiderAvatarId } from "../engine/avatar-id.js";
+} from "../apply-tick.js";
+import { BOT_ID_PREFIX } from "../bot-controller.js";
+import { decodeGameState, encodeGameState } from "./checkpoint.js";
+import { loggedRiderName } from "../rider-name.js";
+import { parseRoomSettings } from "../room-settings.js";
+import { stepsCover } from "../tick-driver.js";
+import type { PlayerState } from "../state.js";
+import { isRiderAvatarId } from "../avatar-id.js";
+
 export function encodeRoom(state: RoomState) {
   return [
     encodeGameState(state.game),
@@ -122,6 +120,7 @@ function decodeFold(game: RoomState["game"], raw: unknown) {
   };
   return { id, fold };
 }
+
 function decodeFolds(
   game: RoomState["game"],
   rawFolds: unknown[],
@@ -159,6 +158,7 @@ function decodeSpectator(raw: unknown) {
   };
   return { id, watcher };
 }
+
 function decodeSpectators(game: RoomState["game"], rawSpectators: unknown[]) {
   const spectators = new Map<string, Spectator>();
   for (const raw of rawSpectators) {
