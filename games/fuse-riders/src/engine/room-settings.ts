@@ -53,9 +53,24 @@ export function classicSettings(
     ...overrides,
   };
 }
-export function parseRoomSettings(raw: unknown): RoomSettings | undefined {
+function parseWeights(raw: unknown): RoomSettings["weights"] | undefined {
   if (!raw || typeof raw !== "object") return;
-  const value = raw as RoomSettings;
+  const weights: RoomSettings["weights"] = {};
+  for (const [type, weight] of Object.entries(raw)) {
+    if (
+      !allowedPickupTypes.has(type) ||
+      typeof weight !== "number" ||
+      !Number.isFinite(weight) ||
+      weight < 0 ||
+      weight > 10000
+    )
+      return;
+    weights[type as PickupType] = weight;
+  }
+  return weights;
+}
+
+function readOptions(value: RoomSettings) {
   const bombChargeTicks =
     value.bombChargeTicks === undefined
       ? BOMB_MAX_CHARGE_TICKS
@@ -73,38 +88,31 @@ export function parseRoomSettings(raw: unknown): RoomSettings | undefined {
   // pinning every returning host to the classic arena for good.
   const map = value.map === undefined ? "rotate" : value.map;
   if (!(ARENA_MAP_CHOICES as readonly string[]).includes(map)) return;
+  return { bombChargeTicks, chainReaction, aimBounce, map };
+}
+
+export function parseRoomSettings(raw: unknown): RoomSettings | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const value = raw as RoomSettings;
+  const options = readOptions(value);
+  if (!options) return;
   if (
     value.version !== 1 ||
     !["shared", "devices"].includes(value.mode) ||
     value.match !== "rounds" ||
     !Number.isInteger(value.length) ||
     value.length < 1 ||
-    value.length > 20 ||
-    !value.weights ||
-    typeof value.weights !== "object"
+    value.length > 20
   )
     return;
-  const weights: RoomSettings["weights"] = {};
-  for (const [type, weight] of Object.entries(value.weights)) {
-    if (
-      !allowedPickupTypes.has(type) ||
-      typeof weight !== "number" ||
-      !Number.isFinite(weight) ||
-      weight < 0 ||
-      weight > 10000
-    )
-      return;
-    weights[type as PickupType] = weight;
-  }
+  const weights = parseWeights(value.weights);
+  if (!weights) return;
   return {
     version: 1,
     mode: value.mode,
     match: value.match,
     length: value.length,
-    bombChargeTicks,
-    chainReaction,
-    aimBounce,
-    map,
+    ...options,
     weights,
   };
 }

@@ -42,13 +42,49 @@ export const emptyCombat = (): CombatStats => ({
   roundPlaces: Array.from({ length: MAX_PLAYERS }, () => 0),
   selfDeaths: 0,
 });
+const object = (v: unknown): v is Record<string, unknown> =>
+  !!v && typeof v === "object" && !Array.isArray(v);
+const MAX_OPPONENTS = 128;
+const MAX_OPPONENT_ID_LENGTH = 128;
+function opponentCounts(
+  value: unknown,
+  count: (v: unknown) => boolean,
+): value is Record<string, number> {
+  return (
+    object(value) &&
+    Object.keys(value).length <= MAX_OPPONENTS &&
+    Object.entries(value).every(
+      ([id, n]) =>
+        id.length > 0 &&
+        id.length <= MAX_OPPONENT_ID_LENGTH &&
+        !["__proto__", "constructor", "prototype"].includes(id) &&
+        count(n),
+    )
+  );
+}
+function validVersus(
+  raw: unknown,
+  counts: (v: unknown, keys: readonly string[]) => boolean,
+) {
+  if (!object(raw) || Object.keys(raw).length !== 2) return false;
+  for (const kind of ["human", "ai"]) {
+    const split = raw[kind];
+    if (
+      !object(split) ||
+      Object.keys(split).length !== 2 ||
+      !counts(split.kills, KILL_METHODS) ||
+      !counts(split.deaths, KILL_METHODS)
+    )
+      return false;
+  }
+  return true;
+}
+
 /** Shared strict boundary for persisted match detail and peer checkpoints. */
 export function parseCombat(
   raw: unknown,
   max = Number.MAX_SAFE_INTEGER,
 ): CombatStats | undefined {
-  const object = (v: unknown): v is Record<string, unknown> =>
-    !!v && typeof v === "object" && !Array.isArray(v);
   const count = (v: unknown): v is number =>
     Number.isSafeInteger(v) && (v as number) >= 0 && (v as number) <= max;
   const counts = (
@@ -67,39 +103,10 @@ export function parseCombat(
     !count(raw.selfDeaths)
   )
     return;
-  if (!object(raw.versus) || Object.keys(raw.versus).length !== 2) return;
-  for (const kind of ["human", "ai"]) {
-    const split = raw.versus[kind];
-    if (
-      !object(split) ||
-      Object.keys(split).length !== 2 ||
-      !counts(split.kills, KILL_METHODS) ||
-      !counts(split.deaths, KILL_METHODS)
-    )
-      return;
-  }
   if (
-    !object(raw.victims) ||
-    Object.keys(raw.victims).length > 128 ||
-    !Object.entries(raw.victims).every(
-      ([id, n]) =>
-        id.length > 0 &&
-        id.length <= 128 &&
-        !["__proto__", "constructor", "prototype"].includes(id) &&
-        count(n),
-    )
-  )
-    return;
-  if (
-    !object(raw.killers) ||
-    Object.keys(raw.killers).length > 128 ||
-    !Object.entries(raw.killers).every(
-      ([id, n]) =>
-        id.length > 0 &&
-        id.length <= 128 &&
-        !["__proto__", "constructor", "prototype"].includes(id) &&
-        count(n),
-    )
+    !validVersus(raw.versus, counts) ||
+    !opponentCounts(raw.victims, count) ||
+    !opponentCounts(raw.killers, count)
   )
     return;
   if (

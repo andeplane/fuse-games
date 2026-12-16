@@ -56,17 +56,23 @@ export function detachTrail(
   return result;
 }
 
-/**
- * Apply geometry in history order. Every removed interval breaks the link to the head,
- * even when surviving coordinates touch. Uncut portal gaps keep that logical link.
- * The final chunk is active only if its original head-facing endpoint survived.
- */
-export function cutTrail(
+function changesGeometry(
+  segment: TrailSegment,
+  parts: readonly TrailSegment[],
+) {
+  return (
+    parts.length !== 1 ||
+    parts[0]!.x1 !== segment.x1 ||
+    parts[0]!.y1 !== segment.y1 ||
+    parts[0]!.x2 !== segment.x2 ||
+    parts[0]!.y2 !== segment.y2
+  );
+}
+
+function cutChunks(
   trail: readonly TrailSegment[],
-  tick: number,
   cut: (segment: TrailSegment) => readonly TrailSegment[],
-  allocate: AllocatePiece,
-): TrailSegment[] {
+) {
   const chunks: TrailSegment[][] = [];
   let chunk: TrailSegment[] = [],
     changed = false;
@@ -78,14 +84,7 @@ export function cutTrail(
   for (const segment of trail) {
     if (previous?.detached?.id !== segment.detached?.id) flush();
     const parts = cut(segment);
-    if (
-      parts.length !== 1 ||
-      parts[0]!.x1 !== segment.x1 ||
-      parts[0]!.y1 !== segment.y1 ||
-      parts[0]!.x2 !== segment.x2 ||
-      parts[0]!.y2 !== segment.y2
-    )
-      changed = true;
+    if (changesGeometry(segment, parts)) changed = true;
     if (!parts.length) flush();
     for (const part of parts) {
       if (part.x1 !== segment.x1 || part.y1 !== segment.y1) flush();
@@ -96,6 +95,21 @@ export function cutTrail(
   }
   const attached = chunk;
   flush();
+  return { chunks, attached, changed };
+}
+
+/**
+ * Apply geometry in history order. Every removed interval breaks the link to the head,
+ * even when surviving coordinates touch. Uncut portal gaps keep that logical link.
+ * The final chunk is active only if its original head-facing endpoint survived.
+ */
+export function cutTrail(
+  trail: readonly TrailSegment[],
+  tick: number,
+  cut: (segment: TrailSegment) => readonly TrailSegment[],
+  allocate: AllocatePiece,
+): TrailSegment[] {
+  const { chunks, attached, changed } = cutChunks(trail, cut);
   if (!changed) return [...trail];
   const counts = new Map<number, number>();
   for (const group of chunks) {

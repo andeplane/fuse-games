@@ -111,79 +111,135 @@ export function isManagementKind(kind: number): boolean {
   return kind >= JOIN && kind <= SPECTATOR;
 }
 
+// Sequence, tick and kind occupy three positions in every log entry.
+const HEADER_SIZE = 3;
+const SINGLE_VALUE_SIZE = HEADER_SIZE + 1;
+const MEMBER_ACTION_SIZE = HEADER_SIZE + 2;
+const STATUS_SIZE = HEADER_SIZE + 3;
+const NEW_SEAT_SIZE = HEADER_SIZE + 4;
+const JOIN_SIZE = HEADER_SIZE + 5;
+
+function validRiderInput(raw: readonly unknown[]) {
+  switch (raw[2]) {
+    case STEER:
+      return raw.length === SINGLE_VALUE_SIZE && uint32(raw[3]) && raw[3] <= 3;
+    case PRESS:
+    case RELEASE:
+    case CANCEL:
+      return raw.length === SINGLE_VALUE_SIZE && uint32(raw[3]) && raw[3] > 0;
+    default:
+      return false;
+  }
+}
+
+function validLobbyChoice(raw: readonly unknown[]) {
+  switch (raw[2]) {
+    case AVATAR:
+      return raw.length === SINGLE_VALUE_SIZE && isAvatarId(raw[3]);
+    case READY:
+      return (
+        raw.length === STATUS_SIZE &&
+        typeof raw[3] === "boolean" &&
+        matchId(raw[4]) &&
+        (raw[5] === "lobby" || raw[5] === "matchOver")
+      );
+    case COLOR:
+      return (
+        raw.length === SINGLE_VALUE_SIZE &&
+        uint32(raw[3]) &&
+        raw[3] < RIDER_COLORS.length
+      );
+    default:
+      return false;
+  }
+}
+
+function validJoin(raw: readonly unknown[]) {
+  return (
+    raw.length === JOIN_SIZE &&
+    memberId(raw[3]) &&
+    loggedRiderName(raw[4]) &&
+    slot(raw[5]) &&
+    isAvatarId(raw[6]) &&
+    uint32(raw[7])
+  );
+}
+
+function validMemberEntry(raw: readonly unknown[]) {
+  switch (raw[2]) {
+    case JOIN:
+      return validJoin(raw);
+    case LEAVE:
+      return raw.length === SINGLE_VALUE_SIZE && memberId(raw[3]);
+    case PRESENCE:
+      return (
+        raw.length === STATUS_SIZE &&
+        memberId(raw[3]) &&
+        typeof raw[4] === "boolean" &&
+        uint32(raw[5])
+      );
+    default:
+      return false;
+  }
+}
+function validRoomCommand(raw: readonly unknown[]) {
+  switch (raw[2]) {
+    case SETTINGS:
+      return (
+        raw.length === SINGLE_VALUE_SIZE &&
+        parseRoomSettings(raw[3]) !== undefined
+      );
+    case ACTION:
+      return (
+        raw.length === MEMBER_ACTION_SIZE &&
+        ["start", "rematch", "lobby"].includes(raw[3] as string) &&
+        matchId(raw[4])
+      );
+    default:
+      return false;
+  }
+}
+
+function validSeatChange(raw: readonly unknown[]) {
+  const bot = raw[2] === BOT;
+  if (!bot && raw[2] !== SPECTATOR) return false;
+  if (raw[3] === (bot ? "add" : "join"))
+    return (
+      raw.length === NEW_SEAT_SIZE &&
+      memberId(raw[4]) &&
+      loggedRiderName(raw[5]) &&
+      (bot ? slot(raw[6]) : uint32(raw[6]))
+    );
+  return (
+    raw[3] === (bot ? "remove" : "leave") &&
+    raw.length === MEMBER_ACTION_SIZE &&
+    memberId(raw[4])
+  );
+}
+
+function validPayload(raw: readonly unknown[]) {
+  return (
+    validRiderInput(raw) ||
+    validLobbyChoice(raw) ||
+    validMemberEntry(raw) ||
+    validRoomCommand(raw) ||
+    validSeatChange(raw)
+  );
+}
+
 /** Shape and bounds only. Sequence, tick order and gesture monotony are stream properties checked by the receiver. */
 export function isEntry(raw: unknown): raw is Entry {
   if (
     !Array.isArray(raw) ||
-    raw.length < 3 ||
-    raw.length > 8 ||
+    raw.length < HEADER_SIZE ||
+    raw.length > JOIN_SIZE ||
     !uint32(raw[0]) ||
     raw[0] === 0 ||
     !uint32(raw[1]) ||
     raw[1] === 0
   )
     return false;
-  switch (raw[2]) {
-    case STEER:
-      return raw.length === 4 && uint32(raw[3]) && raw[3] <= 3;
-    case PRESS:
-    case RELEASE:
-    case CANCEL:
-      return raw.length === 4 && uint32(raw[3]) && raw[3] > 0;
-    case AVATAR:
-      return raw.length === 4 && isAvatarId(raw[3]);
-    case READY:
-      return (
-        raw.length === 6 &&
-        typeof raw[3] === "boolean" &&
-        matchId(raw[4]) &&
-        (raw[5] === "lobby" || raw[5] === "matchOver")
-      );
-    case COLOR:
-      return raw.length === 4 && uint32(raw[3]) && raw[3] < RIDER_COLORS.length;
-    case JOIN:
-      return (
-        raw.length === 8 &&
-        memberId(raw[3]) &&
-        loggedRiderName(raw[4]) &&
-        slot(raw[5]) &&
-        isAvatarId(raw[6]) &&
-        uint32(raw[7])
-      );
-    case LEAVE:
-      return raw.length === 4 && memberId(raw[3]);
-    case PRESENCE:
-      return (
-        raw.length === 6 &&
-        memberId(raw[3]) &&
-        typeof raw[4] === "boolean" &&
-        uint32(raw[5])
-      );
-    case SETTINGS:
-      return raw.length === 4 && parseRoomSettings(raw[3]) !== undefined;
-    case ACTION:
-      return (
-        raw.length === 5 &&
-        ["start", "rematch", "lobby"].includes(raw[3] as string) &&
-        matchId(raw[4])
-      );
-    case BOT:
-      return raw[3] === "add"
-        ? raw.length === 7 &&
-            memberId(raw[4]) &&
-            loggedRiderName(raw[5]) &&
-            slot(raw[6])
-        : raw[3] === "remove" && raw.length === 5 && memberId(raw[4]);
-    case SPECTATOR:
-      return raw[3] === "join"
-        ? raw.length === 7 &&
-            memberId(raw[4]) &&
-            loggedRiderName(raw[5]) &&
-            uint32(raw[6])
-        : raw[3] === "leave" && raw.length === 5 && memberId(raw[4]);
-    default:
-      return false;
-  }
+  return validPayload(raw);
 }
 
 /** Per-player controls between entries; the reducer folds one tick of entries into an intent. */
