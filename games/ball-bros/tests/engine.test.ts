@@ -38,41 +38,65 @@ const playing = (count = 2): ArenaState => {
 
 test("sweeps hit thin blocks, reject padded false corners and reflect enclosing walls", () => {
   assert.equal(
-    block({ x: -100, y: 0, vx: 10000, vy: 0 }, 0, 0, 0.02)?.t,
+    block({ x: -100, y: 0, vx: 10000, vy: 0 }, { x: 0, y: 0 }, 0.02)?.t,
     0.0088,
   );
-  assert.equal(block({ x: -12, y: -11, vx: 1, vy: 0 }, 0, 0, 0.1), undefined);
-  assert.ok(block({ x: -20, y: -9, vx: 100, vy: 0 }, 0, 0, 1));
   assert.equal(
-    circle({ x: 0, y: 0, vx: 100, vy: 0 }, 0, 0, 10, 1, true)?.nx,
+    block({ x: -12, y: -11, vx: 1, vy: 0 }, { x: 0, y: 0 }, 0.1),
+    undefined,
+  );
+  assert.ok(block({ x: -20, y: -9, vx: 100, vy: 0 }, { x: 0, y: 0 }, 1));
+  assert.equal(
+    circle({ x: 0, y: 0, vx: 100, vy: 0 }, { x: 0, y: 0, radius: 10 }, 1, true)
+      ?.nx,
     -1,
   );
   assert.equal(
-    circle({ x: -20, y: 20, vx: 100, vy: 0 }, 0, 0, 10, 1),
+    circle({ x: -20, y: 20, vx: 100, vy: 0 }, { x: 0, y: 0, radius: 10 }, 1),
     undefined,
   );
-  assert.equal(circle({ x: 0, y: 0, vx: 0, vy: 0 }, 0, 0, 10, 1), undefined);
+  assert.equal(
+    circle({ x: 0, y: 0, vx: 0, vy: 0 }, { x: 0, y: 0, radius: 10 }, 1),
+    undefined,
+  );
 });
 
 test("curved paddles include endpoints, inner faces and motion into a stationary ball", () => {
-  assert.ok(paddle({ x: PADDLE + 23, y: 0, vx: -340, vy: 0 }, 0, 0, 0, 0, 0.1));
-  assert.ok(paddle({ x: PADDLE - 27, y: 0, vx: 340, vy: 0 }, 0, 0, 0, 0, 0.1));
+  assert.ok(
+    paddle(
+      { x: PADDLE + 23, y: 0, vx: -340, vy: 0 },
+      { x: 0, y: 0, angle: 0, omega: 0 },
+      0.1,
+    ),
+  );
+  assert.ok(
+    paddle(
+      { x: PADDLE - 27, y: 0, vx: 340, vy: 0 },
+      { x: 0, y: 0, angle: 0, omega: 0 },
+      0.1,
+    ),
+  );
   assert.equal(
-    paddle({ x: PADDLE + 23, y: 0, vx: 340, vy: 0 }, 0, 0, 0, 0, 0.1),
+    paddle(
+      { x: PADDLE + 23, y: 0, vx: 340, vy: 0 },
+      { x: 0, y: 0, angle: 0, omega: 0 },
+      0.1,
+    ),
     undefined,
   );
   assert.ok(
     paddle(
       { x: PADDLE * Math.cos(0.8), y: PADDLE * Math.sin(0.8), vx: 0, vy: 0 },
-      0,
-      0,
-      0,
-      3.2,
+      { x: 0, y: 0, angle: 0, omega: 3.2 },
       0.1,
     ),
   );
   assert.equal(
-    paddle({ x: PADDLE, y: 0, vx: 0, vy: 0 }, 0, 0, 0, 0, 0.1),
+    paddle(
+      { x: PADDLE, y: 0, vx: 0, vy: 0 },
+      { x: 0, y: 0, angle: 0, omega: 0 },
+      0.1,
+    ),
     undefined,
   );
 });
@@ -145,10 +169,26 @@ test("radial reach clamps, keeps held balls attached and leaves every base clear
 });
 
 test("moving radius catches stationary balls from either side and ignores receding faces", () => {
-  assert.ok(paddle({ x: 120, y: 0, vx: 0, vy: 0 }, 0, 0, 0, 0, 0.1, 104, 90));
-  assert.ok(paddle({ x: 88, y: 0, vx: 0, vy: 0 }, 0, 0, 0, 0, 0.1, 104, -90));
+  assert.ok(
+    paddle(
+      { x: 120, y: 0, vx: 0, vy: 0 },
+      { x: 0, y: 0, angle: 0, omega: 0, radius: 104, radialSpeed: 90 },
+      0.1,
+    ),
+  );
+  assert.ok(
+    paddle(
+      { x: 88, y: 0, vx: 0, vy: 0 },
+      { x: 0, y: 0, angle: 0, omega: 0, radius: 104, radialSpeed: -90 },
+      0.1,
+    ),
+  );
   assert.equal(
-    paddle({ x: 120, y: 0, vx: 0, vy: 0 }, 0, 0, 0, 0, 0.1, 104, -90),
+    paddle(
+      { x: 120, y: 0, vx: 0, vy: 0 },
+      { x: 0, y: 0, angle: 0, omega: 0, radius: 104, radialSpeed: -90 },
+      0.1,
+    ),
     undefined,
   );
 });

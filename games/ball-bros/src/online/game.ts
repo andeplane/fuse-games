@@ -146,6 +146,62 @@ const lifecycle: LifecycleHooks<BallRoom, Settings> = {
     r.finishers = null;
   },
 };
+function applyInputs(
+  room: BallRoom,
+  arena: ArenaState,
+  {
+    streams,
+    generations,
+    tick,
+  }: {
+    streams: ReadonlyMap<string, StreamEntries<BallEntry>>;
+    generations: ReadonlyMap<string, number | undefined>;
+    tick: number;
+  },
+) {
+  for (const base of arena.bases) {
+    const seat = room.seats.get(base.id);
+    // A refresh may replace a member before any disconnected tick. Never inherit
+    // held controls from that member's previous page into its new generation.
+    if (generations.get(base.id) !== seat?.generation) {
+      base.steer = 0;
+      base.radial = 0;
+      base.launch = false;
+    }
+    if (base.bot) {
+      control(arena, base.id, botControl(arena, base));
+      continue;
+    }
+    if (!seat?.connected) {
+      control(arena, base.id, { steer: 0, radial: 0, launch: false });
+      continue;
+    }
+    const stream = streams.get(base.id);
+    const entries = entriesForGeneration(stream, seat.generation);
+    for (const entry of entries) {
+      if (entry[1] === tick && entry[2] === 0 && entry[3] === room.matchId)
+        control(arena, base.id, {
+          steer: entry[4],
+          radial: entry[5],
+          launch: entry[6],
+        });
+    }
+  }
+}
+function finish(room: BallRoom, arena: ArenaState, tick: number) {
+  room.stage = "over";
+  room.finishers = arena.bases
+    .filter((base) => !base.bot && room.seats.get(base.id)?.connected)
+    .map((base) => base.id)
+    .sort();
+  const result = activityResult(ballGame.view(room));
+  if (result)
+    room.history = [
+      ...room.history,
+      { tick, result: { ...result, round: 1 } },
+      { tick, result },
+    ].slice(-18);
+}
 export function foldTick(
   room: BallRoom,
   creator: string,
@@ -159,49 +215,9 @@ export function foldTick(
   const arena = room.arena;
   let events: Impact[] = [];
   if (room.stage === "running" && arena) {
-    for (const base of arena.bases) {
-      const seat = room.seats.get(base.id);
-      // A refresh may replace a member before any disconnected tick. Never inherit
-      // held controls from that member's previous page into its new generation.
-      if (generations.get(base.id) !== seat?.generation) {
-        base.steer = 0;
-        base.radial = 0;
-        base.launch = false;
-      }
-      if (base.bot) {
-        control(arena, base.id, botControl(arena, base));
-        continue;
-      }
-      if (!seat?.connected) {
-        control(arena, base.id, { steer: 0, radial: 0, launch: false });
-        continue;
-      }
-      const stream = streams.get(base.id);
-      const entries = entriesForGeneration(stream, seat.generation);
-      for (const entry of entries) {
-        if (entry[1] === tick && entry[2] === 0 && entry[3] === room.matchId)
-          control(arena, base.id, {
-            steer: entry[4],
-            radial: entry[5],
-            launch: entry[6],
-          });
-      }
-    }
+    applyInputs(room, arena, { streams, generations, tick });
     events = step(arena);
-    if (arena.phase === "over") {
-      room.stage = "over";
-      room.finishers = arena.bases
-        .filter((base) => !base.bot && room.seats.get(base.id)?.connected)
-        .map((base) => base.id)
-        .sort();
-      const result = activityResult(ballGame.view(room));
-      if (result)
-        room.history = [
-          ...room.history,
-          { tick, result: { ...result, round: 1 } },
-          { tick, result },
-        ].slice(-18);
-    }
+    if (arena.phase === "over") finish(room, arena, tick);
   }
   room.tick = tick;
   return events;
@@ -226,25 +242,8 @@ export function encodeRoom(room: BallRoom): unknown[] {
     structuredClone(room.history),
   ];
 }
-export function decodeRoom(
-  fields: readonly unknown[],
-  tick: number,
-): BallRoom | undefined {
-  if (fields.length !== 7 || !uint32(tick)) return;
-  const [id, stage, rawSettings, rawSeats, rawArena, rawFinishers, rawHistory] =
-    fields;
-  const settings = parseSettings(rawSettings);
-  if (
-    !matchId(id) ||
-    !settings ||
-    (stage !== "lobby" && stage !== "running" && stage !== "over") ||
-    !Array.isArray(rawSeats) ||
-    rawSeats.length > 5
-  )
-    return;
-  const room = createRoom(id, settings);
-  room.tick = tick;
-  room.stage = stage;
+function restoreHistory(room: BallRoom, rawHistory: unknown) {
+  const tick = room.tick;
   if (!Array.isArray(rawHistory) || rawHistory.length > 18) return;
   for (const raw of rawHistory) {
     if (
@@ -277,36 +276,51 @@ export function decodeRoom(
       return;
     room.history.push({ tick: at, result });
   }
+  return true;
+}
+function validPresence([, , , bot, connected, generation, away]: unknown[]) {
+  return (
+    typeof bot === "boolean" &&
+    typeof connected === "boolean" &&
+    (bot ? generation === null : uint32(generation)) &&
+    typeof away === "boolean" &&
+    (!away || (!bot && !connected))
+  );
+}
+function decodeSeat(s: unknown): SeatRecord | undefined {
+  if (
+    !Array.isArray(s) ||
+    s.length !== 8 ||
+    !isAvatar(s[7]) ||
+    !validId(s[0]) ||
+    !validName(s[1]) ||
+    !integer(s[2], 4) ||
+    !validPresence(s)
+  )
+    return;
+  return {
+    id: s[0],
+    name: s[1],
+    slot: s[2],
+    bot: s[3],
+    connected: s[4],
+    avatarId: s[7],
+    ...(s[5] === null ? {} : { generation: s[5] }),
+    ...(s[6] ? { away: true } : {}),
+  };
+}
+function restoreSeats(room: BallRoom, rawSeats: unknown[]) {
   const slots = new Set<number>();
-  for (const s of rawSeats) {
-    if (
-      !Array.isArray(s) ||
-      s.length !== 8 ||
-      !isAvatar(s[7]) ||
-      !validId(s[0]) ||
-      !validName(s[1]) ||
-      !integer(s[2], 4) ||
-      typeof s[3] !== "boolean" ||
-      typeof s[4] !== "boolean" ||
-      (s[3] ? s[5] !== null : !uint32(s[5])) ||
-      typeof s[6] !== "boolean" ||
-      (s[6] && (s[3] || s[4])) ||
-      room.seats.has(s[0]) ||
-      slots.has(s[2])
-    )
-      return;
-    slots.add(s[2]);
-    room.seats.set(s[0], {
-      id: s[0],
-      name: s[1],
-      slot: s[2],
-      bot: s[3],
-      connected: s[4],
-      avatarId: s[7],
-      ...(s[5] === null ? {} : { generation: s[5] }),
-      ...(s[6] ? { away: true } : {}),
-    });
+  for (const raw of rawSeats) {
+    const seat = decodeSeat(raw);
+    if (!seat || room.seats.has(seat.id) || slots.has(seat.slot)) return;
+    slots.add(seat.slot);
+    room.seats.set(seat.id, seat);
   }
+  return true;
+}
+function restoreArena(room: BallRoom, rawArena: unknown) {
+  const { stage, tick } = room;
   if (stage === "lobby") {
     if (rawArena !== null) return;
   } else {
@@ -327,6 +341,10 @@ export function decodeRoom(
       return;
     room.arena = arena;
   }
+  return true;
+}
+function restoreFinishers(room: BallRoom, rawFinishers: unknown) {
+  const { stage } = room;
   if (stage === "over") {
     if (
       !Array.isArray(rawFinishers) ||
@@ -341,6 +359,34 @@ export function decodeRoom(
       return;
     room.finishers = [...rawFinishers];
   } else if (rawFinishers !== null) return;
+  return true;
+}
+export function decodeRoom(
+  fields: readonly unknown[],
+  tick: number,
+): BallRoom | undefined {
+  if (fields.length !== 7 || !uint32(tick)) return;
+  const [id, stage, rawSettings, rawSeats, rawArena, rawFinishers, rawHistory] =
+    fields;
+  const settings = parseSettings(rawSettings);
+  if (
+    !matchId(id) ||
+    !settings ||
+    (stage !== "lobby" && stage !== "running" && stage !== "over") ||
+    !Array.isArray(rawSeats) ||
+    rawSeats.length > 5
+  )
+    return;
+  const room = createRoom(id, settings);
+  room.tick = tick;
+  room.stage = stage;
+  if (
+    !restoreHistory(room, rawHistory) ||
+    !restoreSeats(room, rawSeats) ||
+    !restoreArena(room, rawArena) ||
+    !restoreFinishers(room, rawFinishers)
+  )
+    return;
   return room;
 }
 export function hashRoom(room: BallRoom): string {

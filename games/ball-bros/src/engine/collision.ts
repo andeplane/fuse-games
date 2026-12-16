@@ -38,9 +38,7 @@ export function wall(m: Motion, seconds: number): Contact | undefined {
 /** Moving point against a circle; inside=true is an enclosing arena. */
 export function circle(
   m: Motion,
-  x: number,
-  y: number,
-  r: number,
+  { x, y, radius: r }: { x: number; y: number; radius: number },
   seconds: number,
   inside = false,
 ): Contact | undefined {
@@ -64,8 +62,7 @@ export function circle(
 /** Circle vs square: flat faces and circular corners, not a padded AABB's false corners. */
 export function block(
   m: Motion,
-  x: number,
-  y: number,
+  { x, y }: { x: number; y: number },
   seconds: number,
 ): Contact | undefined {
   let best: Contact | undefined;
@@ -84,24 +81,41 @@ export function block(
         take({ t, nx: 0, ny: sign });
     }
     for (const sy of [-1, 1])
-      take(circle(m, x + sign * 6, y + sy * 6, BALL_RADIUS, seconds));
+      take(
+        circle(
+          m,
+          { x: x + sign * 6, y: y + sy * 6, radius: BALL_RADIUS },
+          seconds,
+        ),
+      );
   }
   return best;
 }
 
+interface PaddleSweep {
+  x: number;
+  y: number;
+  angle: number;
+  omega: number;
+  radius?: number;
+  radialSpeed?: number;
+  scale?: number;
+}
 /** Conservative advancement against a rotating thick arc, including its rounded endpoints.
  * The speed bound includes paddle rotation, so the arc cannot skip across a stationary ball.
  */
 export function paddle(
   m: Motion,
-  x: number,
-  y: number,
-  angle: number,
-  omega: number,
+  {
+    x,
+    y,
+    angle,
+    omega,
+    radius = PADDLE,
+    radialSpeed = 0,
+    scale = 1,
+  }: PaddleSweep,
   seconds: number,
-  radius = PADDLE,
-  radialSpeed = 0,
-  scale = 1,
 ): Contact | undefined {
   const bound =
     length(m.vx, m.vy) +
