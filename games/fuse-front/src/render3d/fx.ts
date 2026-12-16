@@ -12,20 +12,16 @@ import {
   type UnitKind,
 } from "../engine/view.js";
 
-const TILE = SUB * TILE_PX;
+import { Mode, type Rgb, type Particles } from "./particle-pool.js";
+export {
+  Mode,
+  Particles,
+  additive,
+  Frame,
+  type Spawn,
+} from "./particle-pool.js";
 
-/** How a particle draws: a camera-facing glow or smoke puff, a streak along its `d`, a ring or a decal on the ground. */
-export const Mode = {
-  Glow: 0,
-  Smoke: 1,
-  Streak: 2,
-  Ring: 3,
-  Decal: 4,
-} as const;
-export type Mode = (typeof Mode)[keyof typeof Mode];
-/** Additive modes go to the glow mesh; the rest blend over. */
-export const additive = (mode: number) =>
-  mode === Mode.Glow || mode === Mode.Streak || mode === Mode.Ring;
+const TILE = SUB * TILE_PX;
 
 /** One effect an event starts, in tiles. */
 export interface Cue {
@@ -53,146 +49,100 @@ export interface CueContext {
   factories(team: number): { x: number; z: number }[];
 }
 
+type Point = readonly [x: number, z: number];
+function makeCue(
+  kind: Cue["kind"],
+  at: Point,
+  size = 1,
+  team = -1,
+  to: Point = at,
+): Cue {
+  return { kind, x: at[0], z: at[1], x2: to[0], z2: to[1], size, team };
+}
+function castCues(
+  event: Extract<CombatEvent, { type: "cast" }>,
+  ctx: CueContext,
+  at: Point,
+): Cue[] {
+  // Self spells play on the caster, beams run from the caster to what they touched, the rest play where they land.
+  const e = event.effect,
+    team = ctx.heroAt(event.seat)?.team ?? -1,
+    to = [event.toX / TILE, event.toY / TILE] as const;
+  if (e === "overclock")
+    return ctx.factories(team).map((f) => makeCue(e, [f.x, f.z], 1, team));
+  if (
+    e === "shockwave" ||
+    e === "rally" ||
+    e === "ironHide" ||
+    e === "cloak" ||
+    e === "blitz"
+  )
+    return [makeCue(e, at, 3, team)];
+  if (e === "snipe" || e === "hijack" || e === "repair" || e === "dash")
+    return [makeCue(e, at, 1, team, to)];
+  if (e === "spotter") return [];
+  return [
+    makeCue(
+      e === "orbitalDrop" ? "drop" : e === "stickyMine" ? "mine" : e,
+      to,
+      3,
+      team,
+    ),
+  ];
+}
+
+function shotCue(
+  event: Extract<CombatEvent, { type: "shot" }>,
+  ctx: CueContext,
+): Cue[] {
+  const { from, to } = event,
+    kind = from.of === "unit" ? ctx.kindOf(from.id) : undefined;
+  const shape =
+    kind === "torch"
+      ? "flame"
+      : kind === "lightTank" || from.of === "building"
+        ? "shell"
+        : "tracer";
+  return [
+    makeCue(
+      shape,
+      [from.x / TILE, from.y / TILE],
+      from.of === "hero" ? 1.5 : 1,
+      ctx.teamOf(from),
+      [to.x / TILE, to.y / TILE],
+    ),
+  ];
+}
+
 /** The cues one (deduplicated) engine event starts: a torch's shot is a flame, a tank's or a building's a shell. */
-// prettier-ignore
 export function cuesOf(event: CombatEvent, ctx: CueContext): Cue[] {
-  const cue = (kind: Cue["kind"], x: number, z: number, size = 1, team = -1, x2 = x, z2 = z): Cue =>
-    ({ kind, x, z, x2, z2, size, team });
-  const at = "x" in event ? ([event.x / TILE, event.y / TILE] as const) : ([0, 0] as const);
+  const at =
+    "x" in event
+      ? ([event.x / TILE, event.y / TILE] as const)
+      : ([0, 0] as const);
   switch (event.type) {
-    case "shot": {
-      const { from, to } = event, kind = from.of === "unit" ? ctx.kindOf(from.id) : undefined;
-      const shape = kind === "torch" ? "flame" : kind === "lightTank" || from.of === "building" ? "shell" : "tracer";
-      return [cue(shape, from.x / TILE, from.y / TILE, from.of === "hero" ? 1.5 : 1, ctx.teamOf(from), to.x / TILE, to.y / TILE)];
-    }
-    case "death": return [cue("boom", ...at, event.kind === "lightTank" ? 1 : 0.55)];
-    case "heroDeath": return [cue("boom", ...at, 1.1)];
+    case "shot":
+      return shotCue(event, ctx);
+    case "death":
+      return [makeCue("boom", at, event.kind === "lightTank" ? 1 : 0.55)];
+    case "heroDeath":
+      return [makeCue("boom", at, 1.1)];
     case "destroyed": {
       const foot = ctx.site(event.building);
-      return foot ? [cue("boom", foot.x, foot.z, 1.8)] : [];
+      return foot ? [makeCue("boom", [foot.x, foot.z], 1.8)] : [];
     }
-    case "respawn": return [cue("respawn", ...at)];
+    case "respawn":
+      return [makeCue("respawn", at)];
     case "levelUp": {
       const hero = ctx.heroAt(event.seat);
-      return hero ? [cue("levelUp", hero.x, hero.z, 1, hero.team)] : [];
+      return hero ? [makeCue("levelUp", [hero.x, hero.z], 1, hero.team)] : [];
     }
-    case "cast": {
-      // Self spells play on the caster, beams run from the caster to what they touched, the rest play where they land.
-      const e = event.effect, team = ctx.heroAt(event.seat)?.team ?? -1, to = [event.toX / TILE, event.toY / TILE] as const;
-      if (e === "overclock") return ctx.factories(team).map((f) => cue(e, f.x, f.z, 1, team));
-      if (e === "shockwave" || e === "rally" || e === "ironHide" || e === "cloak" || e === "blitz") return [cue(e, ...at, 3, team)];
-      if (e === "snipe" || e === "hijack" || e === "repair" || e === "dash") return [cue(e, ...at, 1, team, ...to)];
-      if (e === "spotter") return [];
-      return [cue(e === "orbitalDrop" ? "drop" : e === "stickyMine" ? "mine" : e, ...to, 3, team)];
-    }
-    case "mine": return [cue("mineBlast", ...at, 0.8)];
-    default: return [];
-  }
-}
-
-/** Floats per particle: position, velocity, fall, birth, life, size from and to, colour, alpha, mode, streak. */
-const STRIDE = 19;
-// prettier-ignore
-const X = 0, Y = 1, Z = 2, VX = 3, VY = 4, VZ = 5, FALL = 6, BORN = 7, LIFE = 8, S0 = 9, S1 = 10, R = 11, A = 14,
-  MODE = 15, DX = 16;
-
-type Rgb = readonly [number, number, number];
-/** A particle to spawn; omitted fields are zero (no motion, no fall, no streak). */
-export interface Spawn {
-  x: number;
-  y: number;
-  z: number;
-  vx?: number;
-  vy?: number;
-  vz?: number;
-  /** Downward acceleration in tiles per second². */
-  fall?: number;
-  born: number;
-  life: number;
-  size: number;
-  grow?: number;
-  rgb: Rgb;
-  alpha: number;
-  mode: Mode;
-  dx?: number;
-  dy?: number;
-  dz?: number;
-}
-
-/** One frame's instances for a particle mesh: position, streak, (size, alpha, mode, age) and colour. */
-export class Frame {
-  count = 0;
-  constructor(
-    readonly capacity: number,
-    readonly pos = new Float32Array(capacity * 3),
-    readonly dir = new Float32Array(capacity * 3),
-    readonly data = new Float32Array(capacity * 4),
-    readonly rgb = new Float32Array(capacity * 3),
-  ) {}
-}
-
-/**
- * A fixed ring of particles: a spawn takes the next slot, so once full the oldest gives way. A particle born in the
- * future (a shell's trail, a delayed blast) waits unseen until its time.
- */
-export class Particles {
-  private readonly f: Float32Array;
-  private cursor = 0;
-  constructor(readonly capacity: number) {
-    this.f = new Float32Array(capacity * STRIDE);
-    this.clear();
-  }
-
-  // prettier-ignore
-  spawn(p: Spawn): void {
-    const o = this.cursor * STRIDE, f = this.f;
-    this.cursor = (this.cursor + 1) % this.capacity;
-    f[o + X] = p.x; f[o + Y] = p.y; f[o + Z] = p.z;
-    f[o + VX] = p.vx ?? 0; f[o + VY] = p.vy ?? 0; f[o + VZ] = p.vz ?? 0; f[o + FALL] = p.fall ?? 0;
-    f[o + BORN] = p.born; f[o + LIFE] = p.life; f[o + S0] = p.size; f[o + S1] = p.grow ?? p.size;
-    f[o + R] = p.rgb[0]; f[o + R + 1] = p.rgb[1]; f[o + R + 2] = p.rgb[2]; f[o + A] = p.alpha; f[o + MODE] = p.mode;
-    f[o + DX] = p.dx ?? 0; f[o + DX + 1] = p.dy ?? 0; f[o + DX + 2] = p.dz ?? 0;
-  }
-
-  /** Particles alive at `now` (born and not yet expired). */
-  live(now: number): number {
-    let n = 0;
-    for (let o = 0; o < this.f.length; o += STRIDE) if (this.alive(o, now)) n++;
-    return n;
-  }
-
-  clear(): void {
-    for (let o = 0; o < this.f.length; o += STRIDE) this.f[o + LIFE] = -1;
-  }
-
-  private alive(o: number, now: number): boolean {
-    const age = now - this.f[o + BORN]!;
-    return age >= 0 && age < this.f[o + LIFE]!;
-  }
-
-  /** Appends the live particles at `now` to `glow` (additive modes) or `blend`; a full frame drops the rest. */
-  // prettier-ignore
-  render(now: number, glow: Frame, blend: Frame): void {
-    const f = this.f;
-    for (let o = 0; o < f.length; o += STRIDE) {
-      if (!this.alive(o, now)) continue;
-      const out = additive(f[o + MODE]!) ? glow : blend;
-      if (out.count === out.capacity) continue;
-      const i = out.count++, age = now - f[o + BORN]!, t = age / 1000, k = age / f[o + LIFE]!;
-      out.pos[i * 3] = f[o + X]! + f[o + VX]! * t;
-      out.pos[i * 3 + 1] = f[o + Y]! + f[o + VY]! * t - 0.5 * f[o + FALL]! * t * t;
-      out.pos[i * 3 + 2] = f[o + Z]! + f[o + VZ]! * t;
-      for (let c = 0; c < 3; c++) {
-        out.dir[i * 3 + c] = f[o + DX + c]!;
-        out.rgb[i * 3 + c] = f[o + R + c]!;
-      }
-      // Smoke eases in, light starts at full, and both fade out; a decal stays until its slot is reused.
-      const mode = f[o + MODE]!, fade = mode === Mode.Decal ? 1 : (mode === Mode.Smoke ? Math.min(1, k * 6) : 1) * (1 - k) * (1 - k * 0.3);
-      out.data[i * 4] = f[o + S0]! + (f[o + S1]! - f[o + S0]!) * Math.sqrt(k);
-      out.data[i * 4 + 1] = f[o + A]! * fade;
-      out.data[i * 4 + 2] = f[o + MODE]!;
-      out.data[i * 4 + 3] = k;
-    }
+    case "cast":
+      return castCues(event, ctx, at);
+    case "mine":
+      return [makeCue("mineBlast", at, 0.8)];
+    default:
+      return [];
   }
 }
 
@@ -257,12 +207,8 @@ export interface Flash {
   life: number;
 }
 
-/**
- * Spawns a cue's particles at `now` into `pool`, and its lasting scorch decals into `scorch`. `rand` gives [0, 1)
- * (presentation only, so `Math.random` serves; tests pass a seeded one). Returns the light flashes the cue wants.
- */
 // prettier-ignore
-export function emit(cue: Cue, now: number, ground: GroundAt, pool: Particles, scorch: Particles, rand: () => number): Flash[] {
+function emission(cue: Cue, now: number, ground: GroundAt, pool: Particles, scorch: Particles, rand: () => number) {
   const flashes: Flash[] = [];
   const r = (lo: number, hi: number) => lo + (hi - lo) * rand();
   const y0 = ground(cue.x, cue.z);
@@ -314,77 +260,214 @@ export function emit(cue: Cue, now: number, ground: GroundAt, pool: Particles, s
       pool.spawn({ x: x + r(-0.15, 0.15), y, z: z + r(-0.15, 0.15), vx: r(-0.3, 0.3), vy: r(0.5, 1.5) * vy, vz: r(-0.3, 0.3),
         born: born + i * 60, life: r(900, 1600), size, grow: size * 3, rgb, alpha: 0.6, mode: Mode.Smoke });
   };
-  switch (cue.kind) {
-    case "tracer": case "shell": case "flame": {
-      const shell = cue.kind === "shell", ax = cue.x, az = cue.z, ay = ground(ax, az) + (shell ? 0.55 : cue.size > 1 ? 0.95 : 0.5);
-      const bx = cue.x2, bz = cue.z2, by = ground(bx, bz) + 0.4;
-      const dx = bx - ax, dy = by - ay, dz = bz - az, len = Math.hypot(dx, dz) || 1;
-      const mx = ax + (dx / len) * 0.35, mz = az + (dz / len) * 0.35;
-      flashes.push({ x: mx, y: ay, z: mz, power: shell ? 4 : 1.5 * cue.size, life: 90 });
-      if (cue.kind === "flame") {
-        for (let i = 0; i < 12; i++) {
-          const k = r(0.7, 1.15), t = r(0.18, 0.28);
-          pool.spawn({ x: mx, y: ay, z: mz, vx: (dx * k) / t, vy: (dy * k) / t + 0.6, vz: (dz * k) / t, born: now + i * 12,
-            life: t * 1000, size: 0.08, grow: r(0.35, 0.55), rgb: C.fire, alpha: 1, mode: Mode.Glow });
-        }
-        return flashes;
-      }
-      glow(mx, ay, mz, 0.18 * cue.size, shell ? 0.7 : 0.4 * cue.size, 70, C.flash);
-      let hit = now;
-      if (shell) {
-        // An arc at 18 tiles a second, with a trail of smoke puffs left where the shell has been.
-        const t = Math.max(0.08, len / 18), fall = 10, vy = dy / t + 0.5 * fall * t;
-        hit = now + t * 1000;
-        pool.spawn({ x: mx, y: ay, z: mz, vx: dx / t, vy, vz: dz / t, fall, born: now, life: t * 1000, size: 0.12,
-          rgb: C.spark, alpha: 1, mode: Mode.Glow });
-        for (let i = 1; i <= 5; i++) {
-          const s = (t * i) / 6;
-          pool.spawn({ x: mx + (dx * i) / 6, y: ay + vy * s - 0.5 * fall * s * s, z: mz + (dz * i) / 6, vy: 0.25,
-            born: now + s * 1000, life: 600, size: 0.08, grow: 0.3, rgb: C.smoke, alpha: 0.5, mode: Mode.Smoke });
-        }
-        glow(bx, by, bz, 0.3, 0.9, 160, C.fire, hit);
-      } else
-        // A streak two fifths of the shot long, running from the muzzle to the target.
-        pool.spawn({ x: mx, y: ay, z: mz, vx: (bx - mx) / 0.2, vy: dy / 0.2, vz: (bz - mz) / 0.2, born: now, life: 120,
-          size: 0.04 * cue.size, rgb: TEAM_GLOW[cue.team] ?? C.spark, alpha: 1, mode: Mode.Streak, dx: (bx - mx) * 0.4, dy: dy * 0.4, dz: (bz - mz) * 0.4 });
-      for (let i = 0; i < 5; i++)
-        pool.spawn({ x: bx, y: by, z: bz, vx: r(-2, 2), vy: r(0.5, 3), vz: r(-2, 2), fall: 12, born: hit,
-          life: r(160, 300), size: 0.05, grow: 0.01, rgb: C.spark, alpha: 1, mode: Mode.Glow });
-      pool.spawn({ x: bx, y: ground(bx, bz) + 0.1, z: bz, vy: 0.3, born: hit, life: 700, size: 0.12, grow: 0.5, rgb: C.dust,
-        alpha: 0.45, mode: Mode.Smoke });
-      return flashes;
+  return { cue, now, ground, pool, flashes, r, y0, glow, blast, ring, rise, beam, line, sparks, puffs };
+}
+
+type Emission = ReturnType<typeof emission>;
+
+function emitShot({
+  cue,
+  now,
+  ground,
+  pool,
+  flashes,
+  r,
+  glow,
+}: Emission): Flash[] {
+  const shell = cue.kind === "shell",
+    ax = cue.x,
+    az = cue.z,
+    ay = ground(ax, az) + (shell ? 0.55 : cue.size > 1 ? 0.95 : 0.5);
+  const bx = cue.x2,
+    bz = cue.z2,
+    by = ground(bx, bz) + 0.4;
+  const dx = bx - ax,
+    dy = by - ay,
+    dz = bz - az,
+    len = Math.hypot(dx, dz) || 1;
+  const mx = ax + (dx / len) * 0.35,
+    mz = az + (dz / len) * 0.35;
+  flashes.push({
+    x: mx,
+    y: ay,
+    z: mz,
+    power: shell ? 4 : 1.5 * cue.size,
+    life: 90,
+  });
+  if (cue.kind === "flame") {
+    for (let i = 0; i < 12; i++) {
+      const k = r(0.7, 1.15),
+        t = r(0.18, 0.28);
+      pool.spawn({
+        x: mx,
+        y: ay,
+        z: mz,
+        vx: (dx * k) / t,
+        vy: (dy * k) / t + 0.6,
+        vz: (dz * k) / t,
+        born: now + i * 12,
+        life: t * 1000,
+        size: 0.08,
+        grow: r(0.35, 0.55),
+        rgb: C.fire,
+        alpha: 1,
+        mode: Mode.Glow,
+      });
     }
-    case "boom":
-      blast(cue.x, cue.z, cue.size, now);
-      return flashes;
-    case "shockwave":
-      ring(C.gold, cue.size);
-      for (let i = 0; i < 18; i++) {
-        const a = (i / 18) * FULL_TURN;
-        pool.spawn({ x: cue.x, y: y0 + 0.15, z: cue.z, vx: Math.cos(a) * 6, vy: 0.4, vz: Math.sin(a) * 6, born: now,
-          life: 520, size: 0.2, grow: 0.8, rgb: C.dust, alpha: 0.7, mode: Mode.Smoke });
-      }
-      flashes.push({ x: cue.x, y: y0 + 1, z: cue.z, power: 6, life: 300 });
-      return flashes;
-    case "rally": case "fortify": case "blitz": case "ironHide": case "levelUp": {
-      const aura = AURAS[cue.kind], scale = aura.scaleRings ? cue.size : 1;
-      for (const { radius, delay } of aura.rings)
-        ring(aura.rgb, scale * radius, delay === undefined ? now : now + delay);
-      rise(aura.rgb, aura.rise);
-      if (aura.flash) {
-        const { height, power, life } = aura.flash;
-        flashes.push({ x: cue.x, y: y0 + height, z: cue.z, power, life });
-      }
-      return flashes;
+    return flashes;
+  }
+  glow(mx, ay, mz, 0.18 * cue.size, shell ? 0.7 : 0.4 * cue.size, 70, C.flash);
+  let hit = now;
+  if (shell) {
+    // An arc at 18 tiles a second, with a trail of smoke puffs left where the shell has been.
+    const t = Math.max(0.08, len / 18),
+      fall = 10,
+      vy = dy / t + 0.5 * fall * t;
+    hit = now + t * 1000;
+    pool.spawn({
+      x: mx,
+      y: ay,
+      z: mz,
+      vx: dx / t,
+      vy,
+      vz: dz / t,
+      fall,
+      born: now,
+      life: t * 1000,
+      size: 0.12,
+      rgb: C.spark,
+      alpha: 1,
+      mode: Mode.Glow,
+    });
+    for (let i = 1; i <= 5; i++) {
+      const s = (t * i) / 6;
+      pool.spawn({
+        x: mx + (dx * i) / 6,
+        y: ay + vy * s - 0.5 * fall * s * s,
+        z: mz + (dz * i) / 6,
+        vy: 0.25,
+        born: now + s * 1000,
+        life: 600,
+        size: 0.08,
+        grow: 0.3,
+        rgb: C.smoke,
+        alpha: 0.5,
+        mode: Mode.Smoke,
+      });
     }
+    glow(bx, by, bz, 0.3, 0.9, 160, C.fire, hit);
+  } else
+    // A streak two fifths of the shot long, running from the muzzle to the target.
+    pool.spawn({
+      x: mx,
+      y: ay,
+      z: mz,
+      vx: (bx - mx) / 0.2,
+      vy: dy / 0.2,
+      vz: (bz - mz) / 0.2,
+      born: now,
+      life: 120,
+      size: 0.04 * cue.size,
+      rgb: TEAM_GLOW[cue.team] ?? C.spark,
+      alpha: 1,
+      mode: Mode.Streak,
+      dx: (bx - mx) * 0.4,
+      dy: dy * 0.4,
+      dz: (bz - mz) * 0.4,
+    });
+  for (let i = 0; i < 5; i++)
+    pool.spawn({
+      x: bx,
+      y: by,
+      z: bz,
+      vx: r(-2, 2),
+      vy: r(0.5, 3),
+      vz: r(-2, 2),
+      fall: 12,
+      born: hit,
+      life: r(160, 300),
+      size: 0.05,
+      grow: 0.01,
+      rgb: C.spark,
+      alpha: 1,
+      mode: Mode.Glow,
+    });
+  pool.spawn({
+    x: bx,
+    y: ground(bx, bz) + 0.1,
+    z: bz,
+    vy: 0.3,
+    born: hit,
+    life: 700,
+    size: 0.12,
+    grow: 0.5,
+    rgb: C.dust,
+    alpha: 0.45,
+    mode: Mode.Smoke,
+  });
+  return flashes;
+}
+
+function emitAura(
+  kind: keyof typeof AURAS,
+  { cue, now, flashes, y0, ring, rise }: Emission,
+): Flash[] {
+  const aura = AURAS[kind],
+    scale = aura.scaleRings ? cue.size : 1;
+  for (const { radius, delay } of aura.rings)
+    ring(aura.rgb, scale * radius, delay === undefined ? now : now + delay);
+  rise(aura.rgb, aura.rise);
+  if (aura.flash) {
+    const { height, power, life } = aura.flash;
+    flashes.push({ x: cue.x, y: y0 + height, z: cue.z, power, life });
+  }
+  return flashes;
+}
+
+type SpellCue = Exclude<
+  Cue["kind"],
+  keyof typeof AURAS | "boom" | "shockwave" | "tracer" | "shell" | "flame"
+>;
+
+function emitSpell(
+  kind: SpellCue,
+  {
+    cue,
+    now,
+    ground,
+    pool,
+    flashes,
+    y0,
+    glow,
+    blast,
+    ring,
+    rise,
+    beam,
+    line,
+    sparks,
+    puffs,
+  }: Emission,
+): Flash[] {
+  switch (kind) {
     case "snipe": {
       // A hot line that hangs a moment, smoke along it, and a spray of sparks where it hits.
       const by = line(C.snipe, 0.03, 300, 0.95);
       for (let i = 1; i <= 4; i++)
-        puffs(cue.x + ((cue.x2 - cue.x) * i) / 5, y0 + 0.95 + ((by - y0 - 0.95) * i) / 5, cue.z + ((cue.z2 - cue.z) * i) / 5, 1, C.smoke, 0.2, 0.06);
+        puffs(
+          cue.x + ((cue.x2 - cue.x) * i) / 5,
+          y0 + 0.95 + ((by - y0 - 0.95) * i) / 5,
+          cue.z + ((cue.z2 - cue.z) * i) / 5,
+          1,
+          C.smoke,
+          0.2,
+          0.06,
+        );
       glow(cue.x2, by, cue.z2, 0.2, 0.9, 180, C.snipe);
       sparks(cue.x2, by, cue.z2, C.spark, 12, 4);
-      flashes.push({ x: cue.x, y: y0 + 1, z: cue.z, power: 3, life: 120 }, { x: cue.x2, y: by + 0.3, z: cue.z2, power: 4, life: 220 });
+      flashes.push(
+        { x: cue.x, y: y0 + 1, z: cue.z, power: 3, life: 120 },
+        { x: cue.x2, y: by + 0.3, z: cue.z2, power: 4, life: 220 },
+      );
       return flashes;
     }
     case "cloak":
@@ -429,7 +512,9 @@ export function emit(cue: Cue, now: number, ground: GroundAt, pool: Particles, s
       // The factory runs hot: an orange ring at its walls, embers and a burst of black smoke from the chimney.
       ring(C.ember, 1.6, now, 900);
       rise(C.ember, 16);
-      const cx = cue.x + 0.6, cy = y0 + 1.5, cz = cue.z - 0.5;
+      const cx = cue.x + 0.6,
+        cy = y0 + 1.5,
+        cz = cue.z - 0.5;
       puffs(cx, cy, cz, 8, C.smoke, 1.4, 0.2);
       sparks(cx, cy, cz, C.ember, 10, 5);
       flashes.push({ x: cue.x, y: y0 + 1.2, z: cue.z, power: 5, life: 900 });
@@ -437,15 +522,47 @@ export function emit(cue: Cue, now: number, ground: GroundAt, pool: Particles, s
     }
     case "dash": {
       // A speed streak from where Tally started to where it stopped, kicked-up dust along it.
-      pool.spawn({ x: cue.x2, y: y0 + 0.45, z: cue.z2, born: now, life: 260, size: 0.14, grow: 0.02, rgb: C.dash, alpha: 1,
-        mode: Mode.Streak, dx: cue.x - cue.x2, dz: cue.z - cue.z2 });
+      pool.spawn({
+        x: cue.x2,
+        y: y0 + 0.45,
+        z: cue.z2,
+        born: now,
+        life: 260,
+        size: 0.14,
+        grow: 0.02,
+        rgb: C.dash,
+        alpha: 1,
+        mode: Mode.Streak,
+        dx: cue.x - cue.x2,
+        dz: cue.z - cue.z2,
+      });
       for (let i = 0; i < 5; i++)
-        puffs(cue.x2 + ((cue.x - cue.x2) * i) / 4, y0 + 0.05, cue.z2 + ((cue.z - cue.z2) * i) / 4, 1, C.dust, 0.3, 0.12, now + i * 40);
+        puffs(
+          cue.x2 + ((cue.x - cue.x2) * i) / 4,
+          y0 + 0.05,
+          cue.z2 + ((cue.z - cue.z2) * i) / 4,
+          1,
+          C.dust,
+          0.3,
+          0.12,
+          now + i * 40,
+        );
       return flashes;
     }
     case "flare":
       // A flare arcs up over the tile and hangs there, burning red; the beacon on the ground is drawn while it lasts.
-      pool.spawn({ x: cue.x, y: y0 + 0.2, z: cue.z, vy: 5, born: now, life: 500, size: 0.12, rgb: C.flare, alpha: 1, mode: Mode.Glow });
+      pool.spawn({
+        x: cue.x,
+        y: y0 + 0.2,
+        z: cue.z,
+        vy: 5,
+        born: now,
+        life: 500,
+        size: 0.12,
+        rgb: C.flare,
+        alpha: 1,
+        mode: Mode.Glow,
+      });
       glow(cue.x, y0 + 2.5, cue.z, 0.4, 0.25, 2600, C.flare, now + 500);
       ring(C.flare, 1, now + 500);
       flashes.push({ x: cue.x, y: y0 + 2.4, z: cue.z, power: 7, life: 3000 });
@@ -459,6 +576,61 @@ export function emit(cue: Cue, now: number, ground: GroundAt, pool: Particles, s
       beam(C.beam, 0.3, 600);
       ring(C.beam, 1.4);
       return flashes;
+  }
+}
+
+/**
+ * Spawns a cue's particles at `now` into `pool`, and its lasting scorch decals into `scorch`. `rand` gives [0, 1)
+ * (presentation only, so `Math.random` serves; tests pass a seeded one). Returns the light flashes the cue wants.
+ */
+export function emit(
+  cue: Cue,
+  now: number,
+  ground: GroundAt,
+  pool: Particles,
+  scorch: Particles,
+  rand: () => number,
+): Flash[] {
+  const fx = emission(cue, now, ground, pool, scorch, rand);
+  const { flashes, blast, ring, y0 } = fx;
+  switch (cue.kind) {
+    case "tracer":
+    case "shell":
+    case "flame":
+      return emitShot(fx);
+    case "rally":
+    case "fortify":
+    case "blitz":
+    case "ironHide":
+    case "levelUp":
+      return emitAura(cue.kind, fx);
+    case "boom":
+      blast(cue.x, cue.z, cue.size, now);
+      return flashes;
+    case "shockwave":
+      ring(C.gold, cue.size);
+      for (let i = 0; i < 18; i++) {
+        const a = (i / 18) * FULL_TURN;
+        pool.spawn({
+          x: cue.x,
+          y: y0 + 0.15,
+          z: cue.z,
+          vx: Math.cos(a) * 6,
+          vy: 0.4,
+          vz: Math.sin(a) * 6,
+          born: now,
+          life: 520,
+          size: 0.2,
+          grow: 0.8,
+          rgb: C.dust,
+          alpha: 0.7,
+          mode: Mode.Smoke,
+        });
+      }
+      flashes.push({ x: cue.x, y: y0 + 1, z: cue.z, power: 6, life: 300 });
+      return flashes;
+    default:
+      return emitSpell(cue.kind, fx);
   }
 }
 

@@ -89,8 +89,9 @@ function vix(r: Rig): void {
     .add("dark", new THREE.ConeGeometry(0.13, 0.34, h.far ? 6 : 12, 1, true), [0, 0.17, -0.13], [-0.75, 0, 0])
     .add("team", torus(h, 0.15, 0.017).scale(1, 1.25, 1), [0, -0.02, 0.16]).add("dark", h.sphere(0.16), [0, -0.02, -0.01])
     .add("gun", h.box(0.2, 0.14, 0.1, 0.045), [0, -0.05, 0.08]).add("eye", h.sphere(0.055), [0, 0, 0.15]);
-  arm(r, [0.2, 1.42, 0], [0.1, 1.06, 0.16], 0.07, [0.16, 0.1, 0.2], 0.08);
-  arm(r, [-0.2, 1.42, 0], [-0.08, 0.95, 0.56], 0.07, [0.16, 0.1, 0.2], 0.08);
+  const reach = (shoulderX: number, hand: V3) => arm(r, [shoulderX, 1.42, 0], hand, 0.07, [0.16, 0.1, 0.2], 0.08);
+  reach(0.2, [0.1, 1.06, 0.16]);
+  reach(-0.2, [-0.08, 0.95, 0.56]);
   const g = r.sub([0.1, 1.08, 0.2], [0.35, -0.45, 0]);
   g.add("gun", g.box(0.06, 0.1, 0.6, 0.015), [0, 0, 0.1]).add("steel", g.cylinder({ radius: 0.018, height: 1.1, segments: 8 }), [0, 0.02, 0.95], X)
     .add("gun", g.cylinder({ radius: 0.032, height: 0.3, segments: 8 }), [0, 0.02, 1.4], X)

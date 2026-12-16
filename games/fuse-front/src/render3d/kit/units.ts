@@ -128,8 +128,8 @@ function lightTank(r: Rig): void {
     for (const z of [-0.8, -0.4, 0, 0.4, 0.8])
       r.add("dark", r.cylinder({ radius: 0.15, height: 0.04 }), [s * 0.77, 0.17, z], Z).add("steel", r.cylinder({ radius: 0.06, height: 0.06, segments: 8 }), [s * 0.79, 0.17, z], Z);
   });
-  r.add("hazard", r.box(0.8, 0.12, 0.02, 0), [0, 0.42, -1.04]).add("dark", r.box(0.3, 0.1, 0.4, 0.02), [-0.3, 0.75, -0.6])
-    .add("orange", r.box(0.18, 0.24, 0.1, 0.02), [0.25, 0.82, -0.82]).add("orange", r.box(0.18, 0.24, 0.1, 0.02), [0.05, 0.82, -0.82]);
+  r.add("hazard", r.box(0.8, 0.12, 0.02, 0), [0, 0.42, -1.04]).add("dark", r.box(0.3, 0.1, 0.4, 0.02), [-0.3, 0.75, -0.6]);
+  for (const x of [0.25, 0.05]) r.add("orange", r.box(0.18, 0.24, 0.1, 0.02), [x, 0.82, -0.82]);
 }
 
 /** The tank's turret on its ring at the origin, so it turns toward what it shoots and kicks back along its barrel. */
@@ -160,12 +160,13 @@ function sentry(r: Rig): void {
   }
   r.add("steel", r.cylinder({ topRadius: 0.1, bottomRadius: 0.11, height: 0.14 }), [0, 0.43, 0]).add("hazard", r.cylinder({ radius: 0.115, height: 0.05 }), [0, 0.4, 0])
     .add("dark", r.cylinder({ radius: 0.08, height: 0.1, segments: 10 }), [0, 0.54, 0]);
+  const hub: V3 = [0.25, -0.02, -0.04];
   const h = r.sub([0, 0.7, 0]);
   h.add("team", h.box(0.38, 0.24, 0.42, 0.07)).add("team", h.box(0.42, 0.06, 0.34, 0.02), [0, 0.14, -0.03])
     .add("dark", h.box(0.26, 0.18, 0.08, 0.03), [0, -0.01, 0.22]).add("eye", h.sphere(0.035), [0, 0.09, 0.25])
     .pair((s) => h.add("dark", h.cylinder({ radius: 0.03, height: 0.5, segments: 8 }), [s * 0.07, -0.03, 0.45], X).add("dark", h.cylinder({ radius: 0.045, height: 0.12, segments: 8 }), [s * 0.07, -0.03, 0.66], X)
       .add("steel", h.cylinder({ radius: 0.048, height: 0.03, segments: 8 }), [s * 0.07, -0.03, 0.32], X))
-    .add("orange", h.cylinder({ radius: 0.12, height: 0.12 }), [0.25, -0.02, -0.04], Z).add("dark", h.cylinder({ radius: 0.06, height: 0.13, segments: 8 }), [0.25, -0.02, -0.04], Z)
+    .add("orange", h.cylinder({ radius: 0.12, height: 0.12 }), hub, Z).add("dark", h.cylinder({ radius: 0.06, height: 0.13, segments: 8 }), hub, Z)
     .decal("S3", 0.18, [-0.192, 0, -0.05], [0, -H, 0]);
 }
 

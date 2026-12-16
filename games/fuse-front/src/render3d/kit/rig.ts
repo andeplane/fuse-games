@@ -6,7 +6,8 @@
  */
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { bakePaintGroups, type Model, type Paint } from "../models.js";
+import { bakePaintGroups, type Model } from "../geometry.js";
+import type { Paint } from "../paints.js";
 import { labelAspect, labelUv, type Label } from "./decals.js";
 
 export type Detail = "near" | "far";

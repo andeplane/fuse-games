@@ -38,10 +38,30 @@ function sandbags(r: Rig, cx: number, cz: number, rad: number, from: number, to:
     }
 }
 
+const PAD_HEIGHT = 0.3;
+const FORT = {
+  edge: 9.6,
+  corner: 3.9,
+  tower: { topRadius: 1, bottomRadius: 1.15 },
+};
+
+/** The same slab under a fort, the charred remains of a fort, and both factories. */
+function foundation(
+  r: Rig,
+  paint: "concrete" | "char",
+  [width, depth]: readonly [number, number],
+) {
+  return r.add(paint, r.box(width, PAD_HEIGHT, depth, 0.05), [
+    0,
+    PAD_HEIGHT / 2,
+    0,
+  ]);
+}
+
 /** A round tower `h` high at (x, z) with a team band and a crenellated crown, a light on top. */
 // prettier-ignore
 function tower(r: Rig, x: number, z: number, h: number): void {
-  r.add("concrete", r.cylinder({ topRadius: 1, bottomRadius: 1.15, height: h, segments: 16 }), [x, h / 2, z]).add("team", r.cylinder({ radius: 1.03, height: 0.4, segments: 16 }), [x, h * 0.72, z])
+  r.add("concrete", r.cylinder({ ...FORT.tower, height: h, segments: 16 }), [x, h / 2, z]).add("team", r.cylinder({ radius: 1.03, height: 0.4, segments: 16 }), [x, h * 0.72, z])
     .add("concrete", r.cylinder({ topRadius: 1.25, bottomRadius: 1.1, height: 0.5, segments: 16 }), [x, h + 0.25, z]).add("dark", r.cylinder({ radius: 1, height: 0.08, segments: 16 }), [x, h + 0.5, z])
     .add("amber", r.sphere(0.14), [x, h + 0.65, z]);
   for (let k = 0; k < 8; k++) r.add("concrete", r.box(0.45, 0.4, 0.3, 0.05), [x + Math.sin((k * PI) / 4) * 1.1, h + 0.7, z + Math.cos((k * PI) / 4) * 1.1], [0, (k * PI) / 4, 0]);
@@ -56,7 +76,7 @@ function door(r: Rig, w: number, h: number, z: number, lamps = true): void {
 
 // prettier-ignore
 function fort(r: Rig): void {
-  r.add("concrete", r.box(9.6, 0.3, 9.6, 0.05), [0, 0.15, 0]);
+  foundation(r, "concrete", [FORT.edge, FORT.edge]);
   // The courtyard the hero respawns in stays open to the camera: low walls at the sides and the gate, the keep behind.
   r.pair((s) => r.add("concrete", r.box(0.5, 2, 6.4, 0.05), [s * 3.7, 1.3, 0.6]).add("team", r.box(0.56, 0.35, 6.4, 0.03), [s * 3.7, 2.1, 0.6])
     .add("concrete", r.box(2.3, 2, 0.5, 0.05), [s * 2.45, 1.3, 3.8]).add("team", r.box(2.3, 0.35, 0.56, 0.03), [s * 2.45, 2.1, 3.8])
@@ -68,7 +88,7 @@ function fort(r: Rig): void {
   for (const [y, z, n] of [[2.6, -1.75, 4], [4.7, -1.95, 2]] as const)
     for (let i = 0; i < n; i++)
       r.add("dark", r.box(0.6, 0.22, 0.2, 0.04), [(i - (n - 1) / 2) * 1.2, y, z]).add("amber", r.box(0.46, 0.08, 0.05, 0.01), [(i - (n - 1) / 2) * 1.2, y, z + 0.1]);
-  for (const x of [-1, 1]) for (const z of [-1, 1]) tower(r, x * 3.9, z * 3.9, 4.6);
+  for (const x of [-1, 1]) for (const z of [-1, 1]) tower(r, x * FORT.corner, z * FORT.corner, 4.6);
   r.add("steel", r.cylinder({ topRadius: 0.12, bottomRadius: 0.18, height: 1.6, segments: 8 }), [1.2, 6.2, -3]).add("dark", r.box(0.8, 0.4, 0.8, 0.06), [1.2, 5.7, -3])
     .add("steel", r.cylinder({ radius: 0.04, height: 2.4, segments: 6 }), [-1.4, 6.6, -3.4]).add("eye", r.sphere(0.12), [-1.4, 7.85, -3.4])
     .add("orange", r.box(0.8, 0.6, 0.6, 0.05), [-2.6, 0.6, 2]).add("dark", r.box(0.6, 0.5, 0.6, 0.05), [-2.5, 0.55, 2.8]);
@@ -112,17 +132,19 @@ interface FactorySize {
 
 /** A factory's concrete foundation and the walls underneath its own roof. */
 // prettier-ignore
-function factoryWalls(r: Rig, { w, d, h }: FactorySize): Rig {
-  return r.add("concrete", r.box(w + 0.6, 0.3, d + 0.6, 0.05), [0, 0.15, 0])
-    .add("concrete", r.box(w, h, d, 0.08), [0, h / 2 + 0.3, 0]);
+function factoryWalls(r: Rig, { w, d, h }: FactorySize, band: { height: number; y: number }): Rig {
+  return foundation(r, "concrete", [w + 0.6, d + 0.6])
+    .add("concrete", r.box(w, h, d, 0.08), [0, h / 2 + PAD_HEIGHT, 0])
+    .add("team", r.box(w + 0.06, band.height, d + 0.06, 0.03), [0, band.y, 0]);
 }
 
 const RF = { w: 7, d: 5.4, h: 3 };
+const STACK = { x: RF.w / 2 - 1, z: -RF.d / 2 + 0.9, smokeY: RF.h + 4.8 };
 // prettier-ignore
 function robotFactory(r: Rig): void {
   const { w, d, h } = RF;
-  factoryWalls(r, RF)
-    .add("team", r.box(w + 0.06, 0.4, d + 0.06, 0.03), [0, h - 0.2, 0]).add("dark", r.box(w + 0.1, 0.12, d + 0.1, 0.02), [0, h + 0.3, 0]);
+  factoryWalls(r, RF, { height: 0.4, y: h - 0.2 })
+    .add("dark", r.box(w + 0.1, 0.12, d + 0.1, 0.02), [0, h + PAD_HEIGHT, 0]);
   sawtooth(r, w - 0.2, d - 0.2, h + 0.36, 4);
   door(r, 3, 2.1, d / 2 + 0.05);
   // The ramp: rollers in a dark frame out of the door.
@@ -130,7 +152,7 @@ function robotFactory(r: Rig): void {
   for (let i = 0; i < 6; i++) r.add("steel", r.cylinder({ radius: 0.07, height: 2.4, segments: 8 }), [0, 0.38, d / 2 + 0.35 + i * 0.3], Z);
   r.add("dark", r.box(2.8, 0.6, 0.08, 0.02), [0, h - 0.6, d / 2 + 0.05]).decal("ROBOTS", 2.4, [0, h - 0.6, d / 2 + 0.1])
     .add("team", r.extrude(BOLT(1.3), 0.05, 0.01), [w / 2 + 0.02, 1.8, 0.8], [0, H, 0]);
-  chimney(r, w / 2 - 1, h + 0.3, -d / 2 + 0.9);
+  chimney(r, STACK.x, h + PAD_HEIGHT, STACK.z);
   r.add("orange", r.capsule(0.55, 1.4), [-w / 2 - 0.9, 1.25, -1], X).pair((s) => r.add("dark", r.box(0.3, 0.9, 0.3, 0.03), [-w / 2 - 0.9, 0.45, -1 + s * 0.4]))
     .add("steel", r.beam([-w / 2 - 0.15, 0.4, 1.8], [-w / 2 - 0.15, 2.7, 1.8], 0.2, true)).add("steel", r.beam([-w / 2 - 0.15, 2.7, 1.8], [-w / 2 - 0.15, 2.7, -1.6], 0.2, true));
   for (const x of [-2.2, 2.2]) {
@@ -142,9 +164,8 @@ function robotFactory(r: Rig): void {
 const VF = { w: 8, d: 6.4, h: 2.4, arc: PI * 0.36 };
 // prettier-ignore
 function vehicleFactory(r: Rig): void {
-  const { w, d, h, arc } = VF, base = h + 0.3 - (w / 2) * Math.cos(arc), top = base + w / 2;
-  factoryWalls(r, VF)
-    .add("team", r.box(w + 0.06, 0.35, d + 0.06, 0.03), [0, h + 0.05, 0])
+  const { w, d, h, arc } = VF, base = h + PAD_HEIGHT - (w / 2) * Math.cos(arc), top = base + w / 2;
+  factoryWalls(r, VF, { height: 0.35, y: h + 0.05 })
     .add("steel", new THREE.CylinderGeometry(w / 2, w / 2, d, r.far ? 10 : 28, 1, true, -arc, arc * 2), [0, base, 0], X);
   for (let i = -6; i <= 6; i += r.far ? 3 : 1) {
     const a = (i / 6) * arc;
@@ -229,7 +250,7 @@ export function conceptBuilding(kind: BuildingKind, detail: Detail = "near"): Bu
   const s = SCALE[kind], body = built(s, detail, BUILDERS[kind]);
   if (kind === "fort") return { body, pivot: { model: built(s, detail, dish, -1, 1), x: 1.2 * s, y: 7.2 * s, z: -3 * s, aims: false }, height: 1.2 };
   if (kind === "turret") return { body, pivot: { model: built(s, detail, turretHead, -0.3, 0.6), x: 0, y: 1.5 * s, z: 0, aims: true }, height: 0.6 };
-  if (kind === "robotFactory") return { body, smoke: [(RF.w / 2 - 1) * s, (RF.h + 4.8) * s, (-RF.d / 2 + 0.9) * s], height: (RF.h + 4.8) * s };
+  if (kind === "robotFactory") return { body, smoke: [STACK.x * s, STACK.smokeY * s, STACK.z * s], height: STACK.smokeY * s };
   return { body, height: (VF.h + 0.9 + (VF.w / 2) * (1 - Math.cos(VF.arc))) * s };
 }
 
@@ -241,10 +262,10 @@ export const FLAG_CLOTH = { y: 5.2 * SCALE.flag, w: 0.7, h: 0.45 };
 /** The fort's ruin: broken tower stumps, the keep caved in to slabs, rubble and bent rebar. */
 // prettier-ignore
 function fortRuin(r: Rig): void {
-  r.add("char", r.box(9.6, 0.3, 9.6, 0.05), [0, 0.15, 0]);
+  foundation(r, "char", [FORT.edge, FORT.edge]);
   [1.4, 2.6, 0.9, 1.9].forEach((h, i) => {
-    const x = (i % 2 ? 1 : -1) * 3.9, z = (i < 2 ? -1 : 1) * 3.9;
-    r.add(i % 2 ? "concrete" : "char", r.cylinder({ topRadius: 1, bottomRadius: 1.15, height: h }), [x, h / 2 + 0.3, z]).add("concrete", r.box(0.6, 0.4, 0.5, 0.05), [x + 0.9, 0.5, z + 1], [0.3, i, 0.2]);
+    const x = (i % 2 ? 1 : -1) * FORT.corner, z = (i < 2 ? -1 : 1) * FORT.corner;
+    r.add(i % 2 ? "concrete" : "char", r.cylinder({ ...FORT.tower, height: h }), [x, h / 2 + 0.3, z]).add("concrete", r.box(0.6, 0.4, 0.5, 0.05), [x + 0.9, 0.5, z + 1], [0.3, i, 0.2]);
   });
   r.add("concrete", r.box(6, 0.5, 2.6, 0.05), [0, 1, -2.3], [0.25, 0, 0.12]).add("char", r.box(4, 0.4, 2, 0.05), [-0.5, 1.7, -2.5], [-0.2, 0.3, -0.15])
     .add("concrete", r.box(0.5, 1, 5, 0.05), [-3.7, 0.8, 0.8], [0, 0, 0.2]).add("char", r.box(0.5, 0.7, 4, 0.05), [3.7, 0.6, 0.4], [0, 0.1, -0.3])
