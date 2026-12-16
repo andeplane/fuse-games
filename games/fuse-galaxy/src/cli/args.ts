@@ -62,20 +62,14 @@ const WORDS: readonly Flag[] = ["mode", "bots"];
 const isFlag = (name: string): name is Flag =>
   FLAGS.some((flag) => flag === name);
 
-const error = (message: string): Args => ({ mode: "error", message });
+type ArgumentError = Extract<Args, { mode: "error" }>;
+const error = (message: string): ArgumentError => ({ mode: "error", message });
 
 /** A whole number of 0 or more written in digits, or undefined. */
 export const wholeNumber = (text: string): number | undefined =>
   /^\d{1,15}$/.test(text) ? Number(text) : undefined;
 
-export function parseArgs(argv: readonly string[], defaults: Rules): Args {
-  const [mode = "help", ...rest] = argv;
-  // Asking for help anywhere on the line gets it, as `bots --help` should.
-  if (mode === "help" || argv.includes("--help") || argv.includes("-h"))
-    return { mode: "help" };
-  if (mode !== "bots" && mode !== "play")
-    return error(`unknown mode "${mode}"`);
-
+function readFlags(rest: readonly string[]) {
   const given = new Map<Flag, string>();
   for (let index = 0; index < rest.length; index += 2) {
     const name = rest[index]!.replace(/^--/, "");
@@ -93,7 +87,13 @@ export function parseArgs(argv: readonly string[], defaults: Rules): Args {
       return error(`--${name} must be a whole number of 0 or more`);
     numbers.set(name, number);
   }
-
+  return { given, numbers };
+}
+function matchArgs(
+  given: ReadonlyMap<Flag, string>,
+  numbers: ReadonlyMap<Flag, number>,
+  defaults: Rules,
+): MatchArgs | ArgumentError {
   const size = given.get("mode") ?? "2v2";
   const base = Object.keys(MODES).includes(size) ? MODES[size] : undefined;
   if (!base) return error(`--mode must be 2v2, 3v3 or 2v2v2`);
@@ -110,8 +110,22 @@ export function parseArgs(argv: readonly string[], defaults: Rules): Args {
     ticks === undefined
       ? defaults
       : { ...defaults, match: { ...defaults.match, tickLimit: ticks } };
-  const match = { seed: numbers.get("seed") ?? 1, setup, rules, bots };
+  return { seed: numbers.get("seed") ?? 1, setup, rules, bots };
+}
+export function parseArgs(argv: readonly string[], defaults: Rules): Args {
+  const [mode = "help", ...rest] = argv;
+  // Asking for help anywhere on the line gets it, as `bots --help` should.
+  if (mode === "help" || argv.includes("--help") || argv.includes("-h"))
+    return { mode: "help" };
+  if (mode !== "bots" && mode !== "play")
+    return error(`unknown mode "${mode}"`);
 
+  const flags = readFlags(rest);
+  if ("mode" in flags) return flags;
+  const { given, numbers } = flags;
+  const match = matchArgs(given, numbers, defaults);
+  if ("mode" in match) return match;
+  const { setup } = match;
   if (mode === "bots") {
     if (given.has("seat")) return error("--seat is for play");
     const matches = numbers.get("matches") ?? 1;

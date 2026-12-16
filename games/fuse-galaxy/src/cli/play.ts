@@ -37,21 +37,63 @@ export interface PlayOptions {
   readonly terminal: Terminal;
 }
 
+function begin(options: PlayOptions) {
+  const { seed, setup, rules, seat, policy, terminal } = options;
+  const env = createEnv({ rules, neutralPolicy: policy });
+  const queued: Command[] = [];
+  return {
+    terminal,
+    env,
+    rules,
+    seat,
+    policy,
+    step: env.reset(seed, setup),
+    queued,
+  };
+}
+type Session = ReturnType<typeof begin>;
+function queue(session: Session, command: Command) {
+  const { step, seat, terminal, rules, queued } = session;
+  const problem = commandProblemFor(step.views[seat]!, command, rules);
+  if (problem) terminal.write(`Cannot do that: ${problem}`);
+  else {
+    queued.push(command);
+    terminal.write(`Queued for the next tick: ${command.type}`);
+  }
+}
+function advance(session: Session, ticks: number) {
+  const { terminal, seat, rules, policy, env } = session;
+  const mine = () => session.step.views[seat]!;
+  // What the player was told on the ticks that pass without a view being shown.
+  const missed: string[] = [];
+  for (let played = 0; played < ticks && !session.step.done; played++) {
+    for (const event of played > 0 ? mine().events : [])
+      missed.push(`Tick ${session.step.tick}: ${eventLine(event)}`);
+    const commands = new Map<number, readonly Command[]>();
+    for (const view of session.step.views)
+      commands.set(
+        view.self,
+        view.self === seat ? session.queued : policy(view, rules),
+      );
+    session.queued = [];
+    session.step = env.step(commands);
+  }
+  if (missed.length > 0) terminal.write(missed.join("\n"));
+  terminal.write(renderView(mine(), rules));
+}
+
 /**
  * Plays until the match ends or the player leaves; returns the world it stopped in, which is the caller's to keep
  * from the player while the match is unfinished.
  */
 export async function playSession(options: PlayOptions): Promise<World> {
-  const { seed, setup, rules, seat, policy, terminal } = options;
-  const env = createEnv({ rules, neutralPolicy: policy });
-  let step = env.reset(seed, setup);
-  let queued: Command[] = [];
-  const mine = () => step.views[seat]!;
-
+  const session = begin(options);
+  const { env, terminal, rules, seat } = session;
+  const mine = () => session.step.views[seat]!;
   terminal.write(HELP);
   terminal.write(renderView(mine(), rules));
-  while (!step.done) {
-    const line = await terminal.readLine(`tick ${step.tick}> `);
+  while (!session.step.done) {
+    const line = await terminal.readLine(`tick ${session.step.tick}> `);
     if (line === undefined) break;
     const input = parseInput(line);
     if (input.kind === "quit") break;
@@ -70,42 +112,20 @@ export async function playSession(options: PlayOptions): Promise<World> {
       case "error":
         terminal.write(`Not understood: ${input.message}`);
         break;
-      case "command": {
-        const problem = commandProblemFor(mine(), input.command, rules);
-        if (problem) terminal.write(`Cannot do that: ${problem}`);
-        else {
-          queued.push(input.command);
-          terminal.write(`Queued for the next tick: ${input.command.type}`);
-        }
+      case "command":
+        queue(session, input.command);
         break;
-      }
-      case "next": {
-        // What the player was told on the ticks that pass without a view being shown.
-        const missed: string[] = [];
-        for (let played = 0; played < input.ticks && !step.done; played++) {
-          for (const event of played > 0 ? mine().events : [])
-            missed.push(`Tick ${step.tick}: ${eventLine(event)}`);
-          const commands = new Map<number, readonly Command[]>();
-          for (const view of step.views)
-            commands.set(
-              view.self,
-              view.self === seat ? queued : policy(view, rules),
-            );
-          queued = [];
-          step = env.step(commands);
-        }
-        if (missed.length > 0) terminal.write(missed.join("\n"));
-        terminal.write(renderView(mine(), rules));
+      case "next":
+        advance(session, input.ticks);
         break;
-      }
     }
   }
   // The whole world is shown only once the match is over. A player who leaves early has seen their view and gets
   // nothing more, or leaving would be a way to look through the fog.
   terminal.write(
-    step.done
+    session.step.done
       ? renderStandings(env.world(), rules)
-      : `Stopped at tick ${step.tick}, no result`,
+      : `Stopped at tick ${session.step.tick}, no result`,
   );
   return env.world();
 }
