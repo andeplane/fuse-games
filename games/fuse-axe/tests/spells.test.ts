@@ -98,16 +98,36 @@ const drawn = (s: spells.Spells<FakeImage>, view: V.WorldView, frame = 0) => {
   return pen.calls;
 };
 const screenSized = ({ image }: Call) => image?.w === VIEW_W && image.h === VIEW_H; // prettier-ignore
+type Rect = readonly [x: number, y: number, width: number, height: number];
+function screenContains(rect: Rect) {
+  const [x, y, w, h] = rect;
+  return (
+    [x, y, w, h].every(Number.isInteger) &&
+    w > 0 &&
+    h > 0 &&
+    x >= 0 &&
+    y >= 0 &&
+    x + w <= VIEW_W &&
+    y + h <= VIEW_H
+  );
+}
+function validSource({ src, image }: Call, [, , w, h]: Rect) {
+  const [sx, sy, sw, sh] = (src ?? [0, 0, w, h]) as Rect;
+  return (
+    sw === w &&
+    sh === h &&
+    sx >= 0 &&
+    sy >= 0 &&
+    (!image || (sx + w <= image.w && sy + h <= image.h))
+  );
+}
 /** Every call lands inside the screen, on whole pixels; a blit unscaled and from inside its image. */
 function assertOnScreen(calls: readonly Call[], what: string) {
-  for (const { at, src, image } of calls) {
-    const [x, y, w, h] = at as [number, number, number, number];
-    const [sx, sy, sw, sh] = (src ?? [0, 0, w, h]) as [number, number, number, number]; // prettier-ignore
-    const ok =
-      [x, y, w, h].every(Number.isInteger) && w > 0 && h > 0 && x >= 0 && y >= 0 &&
-      x + w <= VIEW_W && y + h <= VIEW_H && sw === w && sh === h && sx >= 0 && sy >= 0 &&
-      (!image || (sx + w <= image.w && sy + h <= image.h)); // prettier-ignore
-    if (!ok) assert.fail(`${what}: ${JSON.stringify([at, src, image?.w, image?.h])}`); // prettier-ignore
+  for (const call of calls) {
+    const { at, src, image } = call;
+    const rect = at as Rect;
+    if (!screenContains(rect) || !validSource(call, rect))
+      assert.fail(`${what}: ${JSON.stringify([at, src, image?.w, image?.h])}`);
   }
 }
 

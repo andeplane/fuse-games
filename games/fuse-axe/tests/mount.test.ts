@@ -7,9 +7,11 @@ import {
   LEFT,
   MAGIC,
   RIGHT,
+  UP,
+} from "../src/engine/input.js";
+import {
   STAGE_1,
   STAGE_2,
-  UP,
   botInput,
   carryOf,
   createWorld,
@@ -24,17 +26,21 @@ import {
   waveSpawns,
   type Enemy,
   type Hero,
-  type HeroKind,
   type Mount,
   type World,
 } from "../src/engine/index.js";
 import { saddle } from "../src/engine/mount.js";
 import * as T from "../src/engine/tuning.js";
 
+import {
+  hero,
+  kept,
+  ridingParty as party,
+  run,
+  waitForState,
+  verifyRollback,
+} from "./world-fixture.js";
 const { px } = T;
-const party = (...kinds: HeroKind[]) =>
-  createWorld({ seed: 5, heroes: kinds.map((kind, seat) => ({ seat, kind })) });
-const hero = (world: World, index = 0) => world.heroes[index]!;
 const beast = (world: World, index = 0) => world.mounts[index]!;
 const rider = (world: World) => world.enemies.find((e) => e.state === "ride");
 const hps = (world: World) => world.heroes.map((h) => h.hp);
@@ -42,17 +48,8 @@ const moved = (world: World, index: number, x: number, y: number) => ({
   ...world,
   heroes: world.heroes.map((h, i) => (i === index ? { ...h, x, y } : h)),
 });
-function run(world: World, steps: number, held: readonly number[] = []) {
-  for (let index = 0; index < steps; index++) world = step(world, held);
-  return world;
-}
-function until(world: World, done: (w: World) => boolean, limit = 400) {
-  for (let i = 0; i < limit && !done(world); i++) world = step(world, []);
-  assert.ok(done(world), "never happened");
-  return world;
-}
-const kept = (world: World) =>
-  assert.deepEqual(decodeWorld(structuredClone(encodeWorld(world))), world);
+const until = (world: World, done: (w: World) => boolean, limit = 400) =>
+  waitForState(world, done, limit);
 /** A ravager of `tier` riding a clawbeak `dx` px along the road and `dy` in depth from hero `index`, facing it. */
 function mounted(
   world: World,
@@ -212,22 +209,15 @@ test("a bot breaks off a rider's tail or steps out of it, then knocks the rider 
   assert.equal(hero(tick(world)).state, "jump");
 });
 
-test("a rollback or a checkpoint mid-walk, mid-sweep, mid-hop, while a hero rides and with a beast riderless replays to the same world", () => {
-  // A rider far off and one by Rhea, whom her bot fights; Brakka climbs on a beast beside him, sweeps, hops, walks and
-  // climbs off.
-  let opening = mounted(party("brakka", "rhea"), 200, 6, 1);
-  opening = loose(mounted(opening, 40, 0, 0, 1), px(10));
-  const script = (i: number) =>
-    i === 1 ? JUMP
-    : i === 4 ? ATTACK
-    : i === 20 ? JUMP
-    : i > 33 && i < 39 ? RIGHT | UP
-    : i === 40 ? DOWN | JUMP
-    : 0; // prettier-ignore
-  const held = (w: World, i: number) => [script(i), botInput(w, 2)];
-  const trail = [opening];
-  while (trail.length < 260) trail.push(stepTick(trail.at(-1)!, held(trail.at(-1)!, trail.length))); // prettier-ignore
-  const end = trail.at(-1)!;
+function mountingInputs(world: World, tick: number) {
+  let held = 0;
+  if (tick === 1 || tick === 20) held = JUMP;
+  if (tick === 4) held = ATTACK;
+  if (tick > 33 && tick < 39) held = RIGHT | UP;
+  if (tick === 40) held = DOWN | JUMP;
+  return [held, botInput(world, 2)];
+}
+function mountCuts(trail: World[]) {
   const first = (found: (m: Mount, heroes: boolean) => boolean) => {
     const cut = trail.findIndex((w) =>
       w.mounts.some((m) =>
@@ -240,7 +230,7 @@ test("a rollback or a checkpoint mid-walk, mid-sweep, mid-hop, while a hero ride
     assert.ok(cut > 0, String(found));
     return cut;
   };
-  for (const cut of [
+  return [
     first((m, ours) => m.rider > 0 && !ours && m.state === "walk"),
     first((m, ours) => ours && m.state === "walk"),
     first((m) => m.state === "hop" && m.z > 0),
@@ -248,13 +238,16 @@ test("a rollback or a checkpoint mid-walk, mid-sweep, mid-hop, while a hero ride
     first((m, ours) => !ours && m.state === "sweep" && m.timer > 0),
     first((m) => m.state === "flee"),
     first((m) => m.state === "leave"),
-  ])
-    for (const from of [trail[cut]!, decodeWorld(encodeWorld(trail[cut]!))!]) {
-      let world = from;
-      for (let i = cut; i < trail.length - 1; i++)
-        world = stepTick(world, held(world, i + 1));
-      assert.deepEqual(world, end);
-    }
+  ];
+}
+test("a rollback or a checkpoint mid-walk, mid-sweep, mid-hop, while a hero rides and with a beast riderless replays to the same world", () => {
+  // A rider far off and one by Rhea, whom her bot fights; Brakka climbs on a beast beside him, sweeps, hops, walks and
+  // climbs off.
+  let opening = mounted(party("brakka", "rhea"), 200, 6, 1);
+  opening = loose(mounted(opening, 40, 0, 0, 1), px(10));
+  const trail = [opening];
+  while (trail.length < 260) trail.push(stepTick(trail.at(-1)!, mountingInputs(trail.at(-1)!, trail.length))); // prettier-ignore
+  verifyRollback(trail, mountingInputs, mountCuts(trail));
 });
 
 test("the checkpoint refuses riders and beasts where the rules never put them", () => {
@@ -532,6 +525,29 @@ test("a hop carries the walk the beast has on the step it leaves the floor, as a
   assert.deepEqual([beast(world).state, beast(world).vx, beast(world).vy], ["idle", 0, 0]); // prettier-ignore
 });
 
+interface RideTick {
+  world: World;
+  held: number[];
+  sent?: number[];
+}
+function replayRide(trail: RideTick[], world: World) {
+  // A rollback from the oldest of the trail replays the same inputs, and the same spawns, to the same world.
+  let replay = decodeWorld(encodeWorld(trail[0]!.world))!;
+  for (const { held: bits, sent: at } of trail) {
+    if (at) replay = spawnMount(replay, at[0]!, at[1]!);
+    replay = stepTick(replay, bits);
+  }
+  assert.deepEqual(replay, world, `rollback at step ${world.step}`);
+}
+function checkRide(world: World, seen: Set<string>) {
+  const raw = decodeWorld(structuredClone(encodeWorld(world)));
+  assert.deepEqual(raw, world, `refused at step ${world.step}`);
+  for (const h of world.heroes) {
+    seen.add(h.state);
+    const mount = world.mounts.find((m) => m.rider === h.id);
+    if (mount) seen.add(`beast ${mount.state}`);
+  }
+}
 test("no world heroes reach riding is refused by the checkpoint, and a rollback from any of them replays to the same one", () => {
   // Three heroes, two steered by pseudo-random presses (Jump, Attack, Magic and every direction), through Wyrmbone Pass,
   // with riderless beasts sent in beside them now and then, so the party boards, sweeps, hops, climbs off and is thrown off.
@@ -553,7 +569,7 @@ test("no world heroes reach riding is refused by the checkpoint, and a rollback 
   const seen = new Set<string>();
   let world = base;
   const held = [0, 0, 0];
-  const trail: { world: World; held: number[]; sent?: number[] }[] = [];
+  const trail: RideTick[] = [];
   for (let tick = 0; tick < 1500; tick++) {
     if (tick % 4 === 0) held[0] = presses[roll(presses.length)]!;
     if (tick % 4 === 2) held[1] = presses[roll(presses.length)]!;
@@ -567,22 +583,8 @@ test("no world heroes reach riding is refused by the checkpoint, and a rollback 
     world = stepTick(world, held);
     trail.push({ world: before, held: [...held], sent });
     if (trail.length > 30) trail.shift();
-    const raw = decodeWorld(structuredClone(encodeWorld(world)));
-    assert.deepEqual(raw, world, `refused at step ${world.step}`);
-    for (const h of world.heroes) {
-      seen.add(h.state);
-      const mount = world.mounts.find((m) => m.rider === h.id);
-      if (mount) seen.add(`beast ${mount.state}`);
-    }
-    if (tick % 60 === 59) {
-      // A rollback from the oldest of the trail replays the same inputs, and the same spawns, to the same world.
-      let replay = decodeWorld(encodeWorld(trail[0]!.world))!;
-      for (const { held: bits, sent: at } of trail) {
-        if (at) replay = spawnMount(replay, at[0]!, at[1]!);
-        replay = stepTick(replay, bits);
-      }
-      assert.deepEqual(replay, world, `rollback at step ${world.step}`);
-    }
+    checkRide(world, seen);
+    if (tick % 60 === 59) replayRide(trail, world);
   }
   for (const covered of [
     "ride",

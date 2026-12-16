@@ -220,7 +220,7 @@ test("scrolling the camera a pixel moves every ripple, wisp, flame and drip a pi
       );
 });
 
-test("the fog keeps above the causeway and the ripples to the water, where the drips fall from the dead trees", () => {
+function collectWeather() {
   const [fog, rings, drops]: [Fill[], Fill[], Fill[]] = [[], [], []];
   for (let camX = 0; camX <= END; camX += 9)
     for (const step of [0, 90, 400, 777, 1234, 3000, 9001])
@@ -229,6 +229,10 @@ test("the fog keeps above the causeway and the ripples to the water, where the d
         else if (f.style === "#9cc4c4") drops.push(f);
         else if (["#6a8e92", "#41606a", "#273c44"].includes(f.style))
           rings.push(f);
+  return { fog, rings, drops };
+}
+test("the fog keeps above the causeway and the ripples to the water, where the drips fall from the dead trees", () => {
+  const { fog, rings, drops } = collectWeather();
   assert.ok(fog.length > 1000 && rings.length > 1000 && drops.length > 0);
   for (const f of fog) assert.ok(f.y + f.h <= FLOOR_TOP_PX, JSON.stringify(f));
   const onWater = (y: number) => (y >= BANK && y < FLOOR_TOP_PX) || y >= SHORE;

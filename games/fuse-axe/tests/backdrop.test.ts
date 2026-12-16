@@ -56,17 +56,8 @@ class RecordingPen implements Pen<FakeSurface> {
   fillRect(x: number, y: number, w: number, h: number) {
     this.calls.push({ style: String(this.fillStyle), x, y, w, h });
   }
-  drawImage(
-    surface: FakeSurface,
-    sx: number,
-    sy: number,
-    sw: number,
-    sh: number,
-    dx: number,
-    dy: number,
-    dw: number,
-    dh: number,
-  ) {
+  drawImage(...args: Parameters<Pen<FakeSurface>["drawImage"]>) {
+    const [surface, sx, sy, sw, sh, dx, dy, dw, dh] = args;
     this.calls.push({ surface, sx, sy, sw, sh, dx, dy, dw, dh });
   }
   get blits() {
@@ -84,7 +75,7 @@ function made(
   create: (make: MakeSurface<FakeSurface>) => Backdrop<FakeSurface>,
 ) {
   const surfaces: FakeSurface[] = [];
-  // The fast path keeps each layer's own pixels; `scene.test.ts` checks the painted fallback draws the same ones.
+  // The fast path keeps each layer's own pixels; `scene-backdrops.test.ts` checks the painted fallback draws the same ones.
   const make: MakeSurface<FakeSurface> = (width, height) => {
     const surface = {
       id: surfaces.length,
@@ -259,26 +250,25 @@ test("the flames move with the frame, and the layers do not", () => {
   }
 });
 
+function checkFill(f: Fill, camX: number, step: number) {
+  const where = `camX ${camX} step ${step}: ${JSON.stringify(f)}`;
+  assert.ok(f.w > 0 && f.h > 0 && f.x >= 0 && f.y >= 0, where);
+  assert.ok(f.x + f.w <= VIEW_W && f.y + f.h <= VIEW_H, where);
+}
+function checkBlit(b: Blit) {
+  const { surface, sx, sy, sw, sh, dx, dy, dw, dh } = b;
+  assert.ok(
+    sx >= 0 && sy >= 0 && sx + sw <= surface.width && sy + sh <= surface.height,
+  );
+  assert.ok(dx >= 0 && dy >= 0 && dx + dw <= VIEW_W && dy + dh <= VIEW_H);
+  assert.ok(sw === dw && sh === dh, "blits are never scaled");
+}
 test("nothing is drawn outside the 320 × 180 screen", () => {
   for (let camX = 0; camX <= CAMERA_END_PX; camX += 3)
     for (const step of [0, 11, 59, 1234]) {
       const { back, blits } = frame(camX, step);
-      for (const f of back.fills) {
-        const where = `camX ${camX} step ${step}: ${JSON.stringify(f)}`;
-        assert.ok(f.w > 0 && f.h > 0 && f.x >= 0 && f.y >= 0, where);
-        assert.ok(f.x + f.w <= VIEW_W && f.y + f.h <= VIEW_H, where);
-      }
-      for (const b of blits) {
-        const { surface, sx, sy, sw, sh, dx, dy, dw, dh } = b;
-        assert.ok(
-          sx >= 0 &&
-            sy >= 0 &&
-            sx + sw <= surface.width &&
-            sy + sh <= surface.height,
-        );
-        assert.ok(dx >= 0 && dy >= 0 && dx + dw <= VIEW_W && dy + dh <= VIEW_H);
-        assert.ok(sw === dw && sh === dh, "blits are never scaled");
-      }
+      for (const fill of back.fills) checkFill(fill, camX, step);
+      for (const blit of blits) checkBlit(blit);
     }
 });
 

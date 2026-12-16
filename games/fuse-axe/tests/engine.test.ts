@@ -3,26 +3,27 @@ import assert from "node:assert/strict";
 import {
   ATTACK,
   DOWN,
-  ENEMY_STATES,
-  decodeWorld,
-  encodeWorld,
-  HERO_KINDS,
-  HERO_STATES,
   INPUT_MASK,
   JUMP,
   LEFT,
   MAGIC,
   RIGHT,
-  RULES,
-  STAGE_1,
   UP,
-  carryOf,
-  createWorld,
   isInput,
   pressed,
   released,
+} from "../src/engine/input.js";
+import {
+  ENEMY_STATES,
+  decodeWorld,
+  encodeWorld,
+  HERO_KINDS,
+  HERO_STATES,
+  RULES,
+  STAGE_1,
+  carryOf,
+  createWorld,
   seedOf,
-  sendImp,
   spawnEnemy,
   step,
   stepTick,
@@ -35,15 +36,11 @@ import { div } from "../src/engine/math.js";
 import { next } from "../src/engine/rng.js";
 import * as T from "../src/engine/tuning.js";
 import * as Kit from "../src/engine/view-kit.js";
+import { hero, run } from "./world-fixture.js";
 
 const { SUB, px } = T;
 const solo = (kind: HeroKind = "brakka", seat = 0): World =>
   createWorld({ seed: 7, heroes: [{ seat, kind }] });
-function run(world: World, held: readonly number[], steps: number): World {
-  for (let index = 0; index < steps; index++) world = step(world, held);
-  return world;
-}
-const hero = (world: World, index = 0) => world.heroes[index]!;
 /** Steps since a spell's blow landed: below 0 while its freeze holds. */
 const sinceBlow = (world: World, spell: World["spells"][number]) =>
   world.step -
@@ -60,7 +57,7 @@ test("presses and releases come from the previous step's held bits", () => {
   for (const bad of [-1, INPUT_MASK + 1, 1.5, "1", 2 ** 32])
     assert.ok(!isInput(bad), String(bad));
   // A held button presses once: holding JUMP from the start jumps once, then stands.
-  const world = run(solo(), [JUMP], 120);
+  const world = run(solo(), 120, [JUMP]);
   assert.equal(hero(world).state, "idle");
   assert.equal(hero(world).held, JUMP);
   // A tap shorter than a tick is folded into the tick's first step, and still presses.
@@ -212,8 +209,8 @@ test("heroes walk in eight directions, slower in depth, and no diagonal beats st
 test("facing follows horizontal input and holds otherwise", () => {
   let world = step(solo(), [LEFT]);
   assert.equal(hero(world).facing, -1);
-  world = run(world, [UP], 3);
-  world = run(world, [0], 3);
+  world = run(world, 3, [UP]);
+  world = run(world, 3, [0]);
   assert.equal(hero(world).facing, -1);
   assert.equal(hero(world).state, "idle");
   world = step(world, [RIGHT | DOWN]);
@@ -221,9 +218,9 @@ test("facing follows horizontal input and holds otherwise", () => {
 });
 
 test("heroes keep to the floor band and the screen", () => {
-  assert.equal(hero(run(solo(), [UP], 200)).y, T.FLOOR_TOP);
-  assert.equal(hero(run(solo(), [DOWN], 200)).y, T.FLOOR_BOTTOM);
-  const left = run(solo(), [LEFT], 200);
+  assert.equal(hero(run(solo(), 200, [UP])).y, T.FLOOR_TOP);
+  assert.equal(hero(run(solo(), 200, [DOWN])).y, T.FLOOR_BOTTOM);
+  const left = run(solo(), 200, [LEFT]);
   assert.equal(hero(left).x, T.HERO_MARGIN);
   assert.equal(hero(left).state, "walk");
   // The idle seat-1 hero holds the camera, so the leader walks into the screen's right edge.
@@ -234,12 +231,12 @@ test("heroes keep to the floor band and the screen", () => {
       { seat: 1, kind: "gorm" },
     ],
   });
-  const pushed = run(pair, [RIGHT], 400);
+  const pushed = run(pair, 400, [RIGHT]);
   assert.equal(pushed.camX, hero(pair, 1).x - T.HERO_MARGIN);
   assert.equal(hero(pushed, 1).x, hero(pair, 1).x);
   assert.equal(hero(pushed).x, pushed.camX + T.VIEW_W * SUB - T.HERO_MARGIN);
   // Once the straggler walks on, the camera follows the leader again.
-  const caught = run(pushed, [RIGHT, RIGHT], 200);
+  const caught = run(pushed, 200, [RIGHT, RIGHT]);
   assert.ok(caught.camX > pushed.camX);
 });
 
@@ -280,13 +277,13 @@ test("the camera follows forward only, never leaves the leftmost hero and stops 
   }
   assert.ok(world.camX > 0);
   assert.equal(hero(world).x - world.camX, T.CAMERA_LEAD);
-  const back = run(world, [LEFT], 400);
+  const back = run(world, 400, [LEFT]);
   assert.equal(back.camX, world.camX, "the camera never scrolls back");
   assert.equal(hero(back).x, back.camX + T.HERO_MARGIN);
   // The stage's end, past every wave, is in waves.test.ts.
-  const on = run(world, [RIGHT], div(T.STAGE_LENGTH, T.WALK.brakka.x));
+  const on = run(world, div(T.STAGE_LENGTH, T.WALK.brakka.x), [RIGHT]);
   assert.equal(on.camX, STAGE_1.waves[0]!.at);
-  assert.equal(run(createWorld({ seed: 1, heroes: [] }), [], 5).camX, 0);
+  assert.equal(run(createWorld({ seed: 1, heroes: [] }), 5, []).camX, 0);
 });
 
 /** Held bits that change every few steps, from a seeded stream, for every seat. */
@@ -403,7 +400,7 @@ test("the same seed and inputs fold to the same world, and a step leaves its inp
   const before = JSON.stringify(a);
   const tick = stepTick(a, [JUMP, 0, RIGHT]);
   assert.equal(JSON.stringify(a), before);
-  assert.deepEqual(tick, run(a, [JUMP, 0, RIGHT], T.STEPS_PER_TICK));
+  assert.deepEqual(tick, run(a, T.STEPS_PER_TICK, [JUMP, 0, RIGHT]));
   assert.equal(tick.step, a.step + T.STEPS_PER_TICK);
 });
 
@@ -513,7 +510,7 @@ test("the seeded stream and the seed hash are stable", () => {
 });
 
 test("the view gives whole pixels, the anim and its step count", () => {
-  const world = run(solo("rhea"), [RIGHT | DOWN], 3);
+  const world = run(solo("rhea"), 3, [RIGHT | DOWN]);
   const view = toView(world);
   const [h] = view.heroes;
   assert.deepEqual(
