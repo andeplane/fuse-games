@@ -131,6 +131,40 @@ function mobileScreen(
   };
 }
 
+function layoutFlags(
+  input: RoomScreenInput,
+  joining: boolean,
+  mobile: MobileScreen,
+  arena: ReturnType<typeof arenaView>,
+): ScreenFlags {
+  // A phone in the lobby always gets the lobby card (#134), and so does a solo run: its room is the same room, on one
+  // device. Elsewhere a shared-TV controller and a phone playing as the thirds controller have none. Once the recap
+  // is ready the room is back in the lobby it started from.
+  const lobbyCard =
+    (input.phase === "lobby" || input.recapReady) &&
+    !joining &&
+    (mobile.lobby || !(arena.controller || mobile.active));
+  const controllerOnly = arena.controller && !mobile.lobby;
+  const desktop =
+    input.device.desktopPointer &&
+    !mobile.active &&
+    !controllerOnly &&
+    !joining &&
+    !lobbyCard;
+  return {
+    booting: false,
+    joining,
+    ended: false,
+    lobbyCard,
+    controllerOnly,
+    sceneBackground: arena.sceneBackground,
+    arenaHidden: arena.hidden,
+    arenaController: arena.controller,
+    desktop,
+    sideStandings: desktop && !arena.hidden && !arena.sceneBackground,
+    mobile,
+  };
+}
 /** The screen of a live room (not ended). A pure function of its input. */
 export function roomScreen(input: RoomScreenInput): RoomScreen {
   const displayOnly = input.role === "display";
@@ -181,33 +215,7 @@ export function roomScreen(input: RoomScreenInput): RoomScreen {
     phase: input.phase,
     recapReady: input.recapReady,
   });
-  // A phone in the lobby always gets the lobby card (#134), and so does a solo run: its room is the same room, on one
-  // device. Elsewhere a shared-TV controller and a phone playing as the thirds controller have none. Once the recap
-  // is ready the room is back in the lobby it started from.
-  const lobbyCard =
-    (input.phase === "lobby" || input.recapReady) &&
-    !joining &&
-    (mobile.lobby || !(arena.controller || mobile.active));
-  const controllerOnly = arena.controller && !mobile.lobby;
-  const desktop =
-    input.device.desktopPointer &&
-    !mobile.active &&
-    !controllerOnly &&
-    !joining &&
-    !lobbyCard;
-  const flags: ScreenFlags = {
-    booting: false,
-    joining,
-    ended: false,
-    lobbyCard,
-    controllerOnly,
-    sceneBackground: arena.sceneBackground,
-    arenaHidden: arena.hidden,
-    arenaController: arena.controller,
-    desktop,
-    sideStandings: desktop && !arena.hidden && !arena.sceneBackground,
-    mobile,
-  };
+  const flags = layoutFlags(input, joining, mobile, arena);
   if (joining) return { ...flags, kind: "join" };
   // Seating itself: the room has answered but does not list this device yet, so it holds the boot card for that one
   // round trip. Neither the join card (it is not waiting for anything from the player) nor the lobby (it has no seat
@@ -221,8 +229,8 @@ export function roomScreen(input: RoomScreenInput): RoomScreen {
       controllerOnly: false,
     };
   if (input.recapReady) return { ...flags, kind: "recap" };
-  if (lobbyCard) return { ...flags, kind: "lobby" };
-  if (controllerOnly) return { ...flags, kind: "controller" };
+  if (flags.lobbyCard) return { ...flags, kind: "lobby" };
+  if (flags.controllerOnly) return { ...flags, kind: "controller" };
   return { ...flags, kind: "arena" };
 }
 
