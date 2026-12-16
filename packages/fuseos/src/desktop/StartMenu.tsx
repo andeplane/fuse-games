@@ -25,14 +25,14 @@ type MenuListProps = {
   onCloseSubmenu?: () => void;
 };
 
-function MenuList({ items, depth, focusFirst, onCloseSubmenu }: MenuListProps) {
+function useMenuKeyboard(
+  focusFirst: boolean,
+  onCloseSubmenu: MenuListProps["onCloseSubmenu"],
+) {
   const listRef = useRef<HTMLUListElement>(null);
   const [open, setOpen] = useState<{ id: string; byKeyboard: boolean } | null>(
     null,
   );
-  // Only leaf lists may scroll: an overflow container would clip nested submenus.
-  const isLeaf = items.every((item) => !item.children);
-
   useEffect(() => {
     if (focusFirst) itemButtons(listRef.current)[0]?.focus();
   }, [focusFirst]);
@@ -69,6 +69,16 @@ function MenuList({ items, depth, focusFirst, onCloseSubmenu }: MenuListProps) {
     }
     // Enter on a leaf is the button's own click; Escape bubbles to the Start menu root.
   };
+
+  return { listRef, open, setOpen, onKeyDown };
+}
+function MenuList({ items, depth, focusFirst, onCloseSubmenu }: MenuListProps) {
+  const { listRef, open, setOpen, onKeyDown } = useMenuKeyboard(
+    focusFirst,
+    onCloseSubmenu,
+  );
+  // Only leaf lists may scroll: an overflow container would clip nested submenus.
+  const isLeaf = items.every((item) => !item.children);
 
   return (
     <ul

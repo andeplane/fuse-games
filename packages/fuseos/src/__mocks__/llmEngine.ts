@@ -38,6 +38,55 @@ export type FakeEngineFactory = {
   loadGate: Promise<void> | undefined;
 };
 
+function loadedEngine(
+  modelId: string,
+  factory: FakeEngineFactory,
+): FakeLlmEngine {
+  const engine: FakeLlmEngine = {
+    modelId,
+    requests: [],
+    completions: [],
+    unloaded: false,
+    async *stream(messages, signal) {
+      engine.requests.push([...messages]);
+      const pieces = await factory.reply(messages);
+      for (const piece of pieces) {
+        if (signal.aborted) return;
+        yield piece;
+      }
+      if (factory.failStream) {
+        const error = factory.failStream;
+        factory.failStream = undefined;
+        throw error;
+      }
+    },
+    async complete({ messages, signal, jsonSchema, tools }) {
+      engine.completions.push({
+        messages: [...messages],
+        jsonSchema,
+        tools,
+      });
+      if (factory.completionGate)
+        await Promise.race([
+          factory.completionGate,
+          new Promise<void>((resolve) =>
+            signal.addEventListener("abort", () => resolve(), {
+              once: true,
+            }),
+          ),
+        ]);
+      if (signal.aborted) throw new Error("interrupted");
+      const scripted = factory.script.shift();
+      if (scripted === undefined)
+        return { text: (await factory.reply(messages)).join("") };
+      return typeof scripted === "string" ? { text: scripted } : scripted;
+    },
+    async unload() {
+      engine.unloaded = true;
+    },
+  };
+  return engine;
+}
 /** A typed stand-in for `webLlmEngineFactory`: no worker, no download, no WebGPU. */
 export function createFakeEngineFactory(): FakeEngineFactory {
   const factory: FakeEngineFactory = {
@@ -64,49 +113,7 @@ export function createFakeEngineFactory(): FakeEngineFactory {
         factory.failLoad = undefined;
         throw error;
       }
-      const engine: FakeLlmEngine = {
-        modelId,
-        requests: [],
-        completions: [],
-        unloaded: false,
-        async *stream(messages, signal) {
-          engine.requests.push([...messages]);
-          const pieces = await factory.reply(messages);
-          for (const piece of pieces) {
-            if (signal.aborted) return;
-            yield piece;
-          }
-          if (factory.failStream) {
-            const error = factory.failStream;
-            factory.failStream = undefined;
-            throw error;
-          }
-        },
-        async complete({ messages, signal, jsonSchema, tools }) {
-          engine.completions.push({
-            messages: [...messages],
-            jsonSchema,
-            tools,
-          });
-          if (factory.completionGate)
-            await Promise.race([
-              factory.completionGate,
-              new Promise<void>((resolve) =>
-                signal.addEventListener("abort", () => resolve(), {
-                  once: true,
-                }),
-              ),
-            ]);
-          if (signal.aborted) throw new Error("interrupted");
-          const scripted = factory.script.shift();
-          if (scripted === undefined)
-            return { text: (await factory.reply(messages)).join("") };
-          return typeof scripted === "string" ? { text: scripted } : scripted;
-        },
-        async unload() {
-          engine.unloaded = true;
-        },
-      };
+      const engine = loadedEngine(modelId, factory);
       factory.engines.push(engine);
       return engine;
     },
