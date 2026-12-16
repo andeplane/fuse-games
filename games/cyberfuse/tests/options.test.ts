@@ -79,56 +79,60 @@ test("ordinary enemy density scales independently of mission objectives and stat
   assert.equal(enemyCount(1, 25), 1);
   assert.equal(scaledHp(15, 125), 18);
 });
+function checkPanelTransitions(doc: Document) {
+  let settings: CyberfuseSettings = { display: false, mode: "campaign" };
+  let events = 0;
+  const panel = createDifficulty(
+    settings,
+    (next) => {
+      settings = next;
+      events++;
+      panel.update(next, true);
+    },
+    doc,
+  );
+  doc.body.append(panel.element);
+  const control = <T extends HTMLElement>(name: string) =>
+    panel.element.querySelector<T>('[name="' + name + '"]')!;
+  const ai = control<HTMLSelectElement>("difficulty"),
+    hp = control<HTMLSelectElement>("npcHp"),
+    friendly = control<HTMLInputElement>("friendlyFire");
+  const dispatch = (input: HTMLElement) => {
+    const event = doc.createEvent("Event");
+    event.initEvent("change", true, false);
+    input.dispatchEvent(event);
+  };
+  ai.value = "very hard";
+  dispatch(ai);
+  hp.value = "175";
+  dispatch(hp);
+  friendly.checked = true;
+  dispatch(friendly);
+  assert.equal(events, 3);
+  assert.deepEqual(settings.gameplay, {
+    ...DEFAULT_GAMEPLAY,
+    difficulty: "very hard",
+    npcHp: 175,
+    friendlyFire: true,
+  });
+  panel.update(settings, false);
+  assert.ok(ai.disabled && hp.disabled && friendly.disabled);
+  ai.value = "easy";
+  dispatch(ai);
+  assert.equal(events, 3);
+  panel.update({ ...settings, mode: "dogfight" }, true);
+  assert.equal(panel.element.hidden, true);
+  panel.update({ display: true, mode: "campaign" }, true);
+  assert.equal(ai.value, "normal");
+  assert.equal(hp.value, "100");
+  assert.equal(friendly.checked, false);
+}
+
 test("the shared difficulty panel emits host choices and reflects read-only guests and dogfights", async () => {
   const window = new Window();
   try {
     const doc = window.document as unknown as Document;
-    let settings: CyberfuseSettings = { display: false, mode: "campaign" };
-    let events = 0;
-    const panel = createDifficulty(
-      settings,
-      (next) => {
-        settings = next;
-        events++;
-        panel.update(next, true);
-      },
-      doc,
-    );
-    doc.body.append(panel.element);
-    const control = <T extends HTMLElement>(name: string) =>
-      panel.element.querySelector<T>('[name="' + name + '"]')!;
-    const ai = control<HTMLSelectElement>("difficulty"),
-      hp = control<HTMLSelectElement>("npcHp"),
-      friendly = control<HTMLInputElement>("friendlyFire");
-    const dispatch = (input: HTMLElement) => {
-      const event = doc.createEvent("Event");
-      event.initEvent("change", true, false);
-      input.dispatchEvent(event);
-    };
-    ai.value = "very hard";
-    dispatch(ai);
-    hp.value = "175";
-    dispatch(hp);
-    friendly.checked = true;
-    dispatch(friendly);
-    assert.equal(events, 3);
-    assert.deepEqual(settings.gameplay, {
-      ...DEFAULT_GAMEPLAY,
-      difficulty: "very hard",
-      npcHp: 175,
-      friendlyFire: true,
-    });
-    panel.update(settings, false);
-    assert.ok(ai.disabled && hp.disabled && friendly.disabled);
-    ai.value = "easy";
-    dispatch(ai);
-    assert.equal(events, 3);
-    panel.update({ ...settings, mode: "dogfight" }, true);
-    assert.equal(panel.element.hidden, true);
-    panel.update({ display: true, mode: "campaign" }, true);
-    assert.equal(ai.value, "normal");
-    assert.equal(hp.value, "100");
-    assert.equal(friendly.checked, false);
+    checkPanelTransitions(doc);
   } finally {
     await window.happyDOM.close();
   }

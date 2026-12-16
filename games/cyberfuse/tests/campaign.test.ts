@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   CAMPAIGNS,
+  type Campaign,
+  type Mission,
   DOGFIGHTS,
   MISSION_COUNT,
   PICKUP_SPRITES,
@@ -47,28 +49,30 @@ test("mission selection retains DOS campaign bounds, ordering and objectives", (
   assert.throws(() => getCampaignForMission(0, 5), RangeError);
 });
 
+function assertMissionReferences(campaign: Campaign, mission: Mission) {
+  for (const character of [...mission.enemies, ...mission.specials])
+    assert.ok(campaign.characters[character], mission.title);
+  for (const item of mission.items)
+    assert.ok(PROP_DEFS[item.index], mission.title);
+  for (const o of mission.objectives) {
+    assert.ok(o.required <= o.count);
+    if (o.kind === "destroy") assert.ok(PROP_DEFS[o.index]);
+    if (o.kind === "collect") assert.ok(PICKUP_SPRITES[o.index]);
+    if (o.kind === "rescue") assert.ok(campaign.characters[o.index]);
+  }
+  assert.ok(
+    mission.allowedWeapons.length >= 1 && mission.allowedWeapons.length <= 11,
+  );
+  for (const id of mission.allowedWeapons) assert.equal(WEAPONS[id]?.id, id);
+}
+
 test("every live mission reference resolves within its authored bank", () => {
   for (const [index, campaign] of CAMPAIGNS.entries()) {
     assert.equal(campaign.author, "Ronny Wester");
     for (const [local, mission] of campaign.missions.entries()) {
       assert.equal(getMission(local, index), mission);
       assert.equal(getCampaignForMission(local, index), campaign);
-      for (const character of [...mission.enemies, ...mission.specials])
-        assert.ok(campaign.characters[character], mission.title);
-      for (const item of mission.items)
-        assert.ok(PROP_DEFS[item.index], mission.title);
-      for (const o of mission.objectives) {
-        assert.ok(o.required <= o.count);
-        if (o.kind === "destroy") assert.ok(PROP_DEFS[o.index]);
-        if (o.kind === "collect") assert.ok(PICKUP_SPRITES[o.index]);
-        if (o.kind === "rescue") assert.ok(campaign.characters[o.index]);
-      }
-      assert.ok(
-        mission.allowedWeapons.length >= 1 &&
-          mission.allowedWeapons.length <= 11,
-      );
-      for (const id of mission.allowedWeapons)
-        assert.equal(WEAPONS[id]?.id, id);
+      assertMissionReferences(campaign, mission);
     }
   }
 });
