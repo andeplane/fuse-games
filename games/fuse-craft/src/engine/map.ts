@@ -70,10 +70,7 @@ export function weaponCells(
   return cells;
 }
 
-export function loadMap(raw: unknown): MapDefinition {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw))
-    throw new Error("map: expected object");
-  const m = raw as Record<string, unknown>;
+function checkSchema(m: Record<string, unknown>) {
   if (
     Object.keys(m).some(
       (k) =>
@@ -96,6 +93,8 @@ export function loadMap(raw: unknown): MapDefinition {
     !/^[a-z0-9-]{1,64}$/.test(m.id)
   )
     throw new Error("map: unsupported schema, layout or id");
+}
+function checkDimensions(m: Record<string, unknown>) {
   if (
     !Number.isInteger(m.width) ||
     !Number.isInteger(m.height) ||
@@ -105,6 +104,10 @@ export function loadMap(raw: unknown): MapDefinition {
     Number(m.height) > 64
   )
     throw new Error("map: dimensions must be integers 1..64");
+}
+function checkCells(
+  m: Record<string, unknown>,
+): asserts m is Record<string, unknown> & Pick<MapDefinition, "cells"> {
   if (
     !Array.isArray(m.cells) ||
     m.cells.length !== Number(m.width) * Number(m.height)
@@ -118,22 +121,33 @@ export function loadMap(raw: unknown): MapDefinition {
       !["open", "blocked", "deposit"].includes(c.terrain)
     )
       throw new Error(`map.cells[${i}]: invalid terrain`);
-    const keys =
-      c.terrain === "open"
-        ? ["terrain", "towerSite", "variant"]
-        : c.terrain === "deposit"
-          ? ["terrain", "resourceKind", "variant"]
-          : ["terrain", "variant"];
-    if (
-      Object.keys(c).some((k) => !keys.includes(k)) ||
-      (c.variant !== undefined &&
-        (typeof c.variant !== "string" || c.variant.length > 64)) ||
-      (c.towerSite !== undefined && typeof c.towerSite !== "boolean") ||
-      (c.terrain === "deposit" &&
-        !["biomass", "insight"].includes(c.resourceKind))
-    )
-      throw new Error(`map.cells[${i}]: invalid fields`);
+    checkCellFields(c, i);
   }
+}
+function checkCellFields(c: Record<string, unknown>, i: number) {
+  const keys =
+    c.terrain === "open"
+      ? ["terrain", "towerSite", "variant"]
+      : c.terrain === "deposit"
+        ? ["terrain", "resourceKind", "variant"]
+        : ["terrain", "variant"];
+  if (
+    Object.keys(c).some((k) => !keys.includes(k)) ||
+    (c.variant !== undefined &&
+      (typeof c.variant !== "string" || c.variant.length > 64)) ||
+    (c.towerSite !== undefined && typeof c.towerSite !== "boolean") ||
+    (c.terrain === "deposit" &&
+      c.resourceKind !== "biomass" &&
+      c.resourceKind !== "insight")
+  )
+    throw new Error(`map.cells[${i}]: invalid fields`);
+}
+function inRange(n: unknown, limit: number): n is number {
+  return typeof n === "number" && Number.isInteger(n) && n >= 0 && n < limit;
+}
+function checkSpawns(
+  m: Record<string, unknown> & Pick<MapDefinition, "cells">,
+) {
   if (
     !Array.isArray(m.spawns) ||
     m.spawns.length < 1 ||
@@ -147,13 +161,9 @@ export function loadMap(raw: unknown): MapDefinition {
       !s ||
       typeof s !== "object" ||
       Object.keys(s).some((k) => !["slot", "cellIndex"].includes(k)) ||
-      !Number.isInteger(s.slot) ||
-      s.slot < 0 ||
-      s.slot >= RULES.maxPlayers ||
-      !Number.isInteger(s.cellIndex) ||
-      s.cellIndex < 0 ||
-      s.cellIndex >= m.cells.length ||
-      m.cells[s.cellIndex].terrain !== "open" ||
+      !inRange(s.slot, RULES.maxPlayers) ||
+      !inRange(s.cellIndex, m.cells.length) ||
+      m.cells[s.cellIndex]!.terrain !== "open" ||
       slots.has(s.slot) ||
       cells.has(s.cellIndex)
     )
@@ -161,8 +171,8 @@ export function loadMap(raw: unknown): MapDefinition {
     slots.add(s.slot);
     cells.add(s.cellIndex);
   }
-  const map = structuredClone(raw) as MapDefinition;
-  map.spawns.sort((a, b) => a.slot - b.slot);
+}
+function checkConnections(map: MapDefinition) {
   const open = map.cells.flatMap((c, i) => (c.terrain === "open" ? [i] : [])),
     reached = new Set<number>([open[0]!]),
     queue = [open[0]!];
@@ -181,5 +191,17 @@ export function loadMap(raw: unknown): MapDefinition {
       )
     )
       throw new Error("map: spawn has no expansion neighbor");
+}
+export function loadMap(raw: unknown): MapDefinition {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw))
+    throw new Error("map: expected object");
+  const m = raw as Record<string, unknown>;
+  checkSchema(m);
+  checkDimensions(m);
+  checkCells(m);
+  checkSpawns(m);
+  const map = structuredClone(raw) as MapDefinition;
+  map.spawns.sort((a, b) => a.slot - b.slot);
+  checkConnections(map);
   return map;
 }
