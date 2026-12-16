@@ -93,20 +93,31 @@ export function pressText(presses: readonly PressRecord[]): string {
   return [head, ...rows].join("\n");
 }
 
+function clockSource(clock: ClockView, game: boolean) {
+  return clock.source === "paired"
+    ? "the browser's clock pair (getOutputTimestamp)"
+    : clock.source === "reported"
+      ? "the stepped audio clock and reported latency"
+      : game
+        ? "the room clock (no sound)"
+        : "the page's clock (no sound)";
+}
+
+function roomPresses(view: TimingView) {
+  return view.totalPresses === 0
+    ? "room clock: no presses yet"
+    : view.bent === 0
+      ? `room clock: moved 0 of ${view.totalPresses} presses (least room ${Math.round(view.leastSlackMs ?? 0)} ms)`
+      : `room clock: MOVED ${view.bent} of ${view.totalPresses} presses`;
+}
+
 /** What the clocks section says. */
 export function clockText(view: TimingView): string {
   const { clock, context } = view;
   const known = (value: number | undefined) =>
     value === undefined ? "not reported" : `${value.toFixed(1)} ms`;
   const game = view.mode === "game";
-  const source =
-    clock.source === "paired"
-      ? "the browser's clock pair (getOutputTimestamp)"
-      : clock.source === "reported"
-        ? "the stepped audio clock and reported latency"
-        : game
-          ? "the room clock (no sound)"
-          : "the page's clock (no sound)";
+  const source = clockSource(clock, game);
   return [
     `${game ? "song" : "click"} position from ${source}`,
     `heard ${clock.lagMs.toFixed(1)} ms behind the audio clock` +
@@ -122,16 +133,18 @@ export function clockText(view: TimingView): string {
         ]
       : []),
     `display ${clock.hz ? clock.hz.toFixed(0) : "?"} Hz, picture drawn ${clock.leadMs.toFixed(1)} ms ahead for it`,
-    ...(game
-      ? [
-          view.totalPresses === 0
-            ? "room clock: no presses yet"
-            : view.bent === 0
-              ? `room clock: moved 0 of ${view.totalPresses} presses (least room ${Math.round(view.leastSlackMs ?? 0)} ms)`
-              : `room clock: MOVED ${view.bent} of ${view.totalPresses} presses`,
-        ]
-      : []),
+    ...(game ? [roomPresses(view)] : []),
   ].join("\n");
+}
+
+function micAdvice(report: MicReport, offsets: TimingView["offsets"]) {
+  return micUsable(report)
+    ? Math.abs(report.residualMs.median) < 3
+      ? `offsets are right for this device (input ${whole(offsets.inputMs)}, audio ${whole(offsets.audioMs)})`
+      : `the game places presses ${Math.abs(report.residualMs.median).toFixed(0)} ms ${report.residualMs.median > 0 ? "later" : "earlier"} than you made them`
+    : report.residualMs.n < MIC_MIN_PRESSES
+      ? `${MIC_MIN_PRESSES - report.residualMs.n} more presses to trust it`
+      : "too scattered to act on";
 }
 
 /** What the microphone section says. */
@@ -162,15 +175,7 @@ export function micText(mic: MicView, offsets: TimingView["offsets"]): string {
       `game − microphone:            ${signed(report.residualMs.median)} ms ±${report.residualMs.spread.toFixed(1)}  (n=${report.residualMs.n})`,
       `input path jitter (stamp vs key sound): ±${report.stampMs.spread.toFixed(1)} ms`,
     );
-    lines.push(
-      micUsable(report)
-        ? Math.abs(report.residualMs.median) < 3
-          ? `offsets are right for this device (input ${whole(offsets.inputMs)}, audio ${whole(offsets.audioMs)})`
-          : `the game places presses ${Math.abs(report.residualMs.median).toFixed(0)} ms ${report.residualMs.median > 0 ? "later" : "earlier"} than you made them`
-        : report.residualMs.n < MIC_MIN_PRESSES
-          ? `${MIC_MIN_PRESSES - report.residualMs.n} more presses to trust it`
-          : "too scattered to act on",
-    );
+    lines.push(micAdvice(report, offsets));
   }
   return lines.join("\n");
 }

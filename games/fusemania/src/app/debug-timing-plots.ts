@@ -33,7 +33,10 @@ interface Bars {
     more?: { values: readonly number[]; colour: string },
   ): void;
 }
-export function bars(doc: Document, width: number, height: number): Bars {
+export function bars(
+  doc: Document,
+  { width, height }: { width: number; height: number },
+): Bars {
   const canvas = doc.createElement("canvas");
   canvas.width = width * 2;
   canvas.height = height * 2;

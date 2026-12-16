@@ -80,15 +80,36 @@ function drawBurst(
   last: Run["last"],
   now: number,
 ) {
-  if (last && now - last.at < BURST_MS) {
-    const t = (now - last.at) / BURST_MS;
-    pen.globalCompositeOperation = "lighter";
-    blit(pen, sprites.glows[last.judgment]!, x, target, (1 - t) * 0.65, 1, 0);
-    blit(pen, sprites.bursts[last.judgment]!, x, target, 1 - t, 1 + 0.5 * t, 0);
-    pen.globalCompositeOperation = "source-over";
-  }
+  if (!last || !(now - last.at < BURST_MS)) return;
+  const t = (now - last.at) / BURST_MS;
+  pen.globalCompositeOperation = "lighter";
+  blit(pen, sprites.glows[last.judgment]!, x, target, (1 - t) * 0.65, 1, 0);
+  blit(pen, sprites.bursts[last.judgment]!, x, target, 1 - t, 1 + 0.5 * t, 0);
+  pen.globalCompositeOperation = "source-over";
 }
 
+function drawReceptor(
+  pen: Pen,
+  sprites: SpriteSet,
+  { width, height, cell }: NonNullable<ReturnType<typeof sizeLane>>,
+  { x, target }: ReturnType<typeof laneLayout>,
+  lit: boolean,
+) {
+  pen.setTransform(1, 0, 0, 1, 0, 0);
+  pen.globalAlpha = 1;
+  pen.clearRect(0, 0, width, height);
+  pen.fillStyle = hexA(CYAN, 0.07);
+  pen.fillRect(x - cell * 0.62, 0, cell * 1.24, height);
+  blit(
+    pen,
+    (lit ? sprites.lit : sprites.receptors)[ARROW]!,
+    x,
+    target,
+    1,
+    1,
+    0,
+  );
+}
 export function createTimingLane(
   deps: TimingScreenDeps,
   canvas: HTMLCanvasElement,
@@ -96,31 +117,18 @@ export function createTimingLane(
   state: TimingState,
 ) {
   let sprites: SpriteSet | undefined;
-  return (heard: number | undefined, now: number) => {
+  return function drawLane(heard: number | undefined, now: number) {
     const pen: Pen | null = canvas.getContext("2d");
     if (!pen) return;
     const size = sizeLane(canvas, deps.win);
     if (!size) return;
-    const { width, height, cell } = size;
+    const { cell } = size;
     if (sprites?.cell !== Math.max(2, cell))
       sprites = createSprites(deps.createCanvas, cell);
     const layout = laneLayout(size, deps.prefs());
-    const { x, target, prefs } = layout;
+    const { prefs } = layout;
     const { litUntil, run } = state;
-    pen.setTransform(1, 0, 0, 1, 0, 0);
-    pen.globalAlpha = 1;
-    pen.clearRect(0, 0, width, height);
-    pen.fillStyle = hexA(CYAN, 0.07);
-    pen.fillRect(x - cell * 0.62, 0, cell * 1.24, height);
-    blit(
-      pen,
-      (now < litUntil ? sprites.lit : sprites.receptors)[ARROW]!,
-      x,
-      target,
-      1,
-      1,
-      0,
-    );
+    drawReceptor(pen, sprites, size, layout, now < litUntil);
     if (run && heard !== undefined) {
       // The frame is seen a refresh after it starts: the arrows are drawn where the sound will be then.
       drawArrows(

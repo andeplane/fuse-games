@@ -72,8 +72,7 @@ export interface GraphOptions {
 }
 
 function graphScales(
-  width: number,
-  height: number,
+  { width, height }: { width: number; height: number },
   log: RunLog,
   options: GraphOptions,
 ) {
@@ -108,7 +107,7 @@ export function drawTimingGraph(
   log: RunLog,
   options: GraphOptions,
 ): void {
-  const scales = graphScales(width, height, log, options);
+  const scales = graphScales({ width, height }, log, options);
   ctx.clearRect(0, 0, width, height);
   ctx.globalAlpha = 1;
   ctx.setLineDash([]);
@@ -243,26 +242,25 @@ function drawCombo(ctx: GraphContext, { combo, xOf }: Scales, log: RunLog) {
   // The combo over the song.
   let best = 0;
   for (const [, value] of log.combo) best = Math.max(best, value);
-  if (best > 0) {
-    const floor = combo.y + combo.h,
-      cy = (value: number) => floor - (value / best) * (combo.h - 2);
-    ctx.fillStyle = "#16e7ff";
-    ctx.globalAlpha = 0.35;
-    ctx.beginPath();
-    ctx.moveTo(combo.x, floor);
-    let level = 0;
-    for (const [at, value] of log.combo) {
-      // A break drops straight down; a combo that grows climbs to its new height.
-      if (value < level) ctx.lineTo(xOf(at), cy(level));
-      ctx.lineTo(xOf(at), cy(value));
-      level = value;
-    }
-    ctx.lineTo(combo.x + combo.w, cy(level));
-    ctx.lineTo(combo.x + combo.w, floor);
-    ctx.closePath();
-    ctx.fill();
-    ctx.globalAlpha = 1;
+  if (!(best > 0)) return;
+  const floor = combo.y + combo.h,
+    cy = (value: number) => floor - (value / best) * (combo.h - 2);
+  ctx.fillStyle = "#16e7ff";
+  ctx.globalAlpha = 0.35;
+  ctx.beginPath();
+  ctx.moveTo(combo.x, floor);
+  let level = 0;
+  for (const [at, value] of log.combo) {
+    // A break drops straight down; a combo that grows climbs to its new height.
+    if (value < level) ctx.lineTo(xOf(at), cy(level));
+    ctx.lineTo(xOf(at), cy(value));
+    level = value;
   }
+  ctx.lineTo(combo.x + combo.w, cy(level));
+  ctx.lineTo(combo.x + combo.w, floor);
+  ctx.closePath();
+  ctx.fill();
+  ctx.globalAlpha = 1;
 }
 function drawLabels(
   ctx: GraphContext,

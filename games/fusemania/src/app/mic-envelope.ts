@@ -18,9 +18,7 @@ interface Biquad {
 }
 function biquad(
   kind: "low" | "high" | "band",
-  hz: number,
-  q: number,
-  sampleRate: number,
+  { hz, q, sampleRate }: { hz: number; q: number; sampleRate: number },
 ): Biquad {
   const w = (2 * Math.PI * hz) / sampleRate,
     cos = Math.cos(w),
@@ -119,7 +117,10 @@ function bandEnvelope(filters: Biquad[], size: number) {
   };
 }
 
-function readBins(ring: Float32Array, start: number, end: number) {
+function readBins(
+  ring: Float32Array,
+  { start, end }: { start: number; end: number },
+) {
   if (end < start) return new Float32Array(0);
   const out = new Float32Array(end - start + 1);
   for (let index = start; index <= end; index++)
@@ -153,8 +154,7 @@ function sampleStream(
 }
 
 function binRange(
-  size: number,
-  binS: number,
+  { size, binS }: { size: number; binS: number },
   rings: Record<Band, Float32Array>,
   advance: (elapsed: number) => void,
 ) {
@@ -185,7 +185,7 @@ function binRange(
       if (bin < 0) return new Float32Array(0);
       const start = Math.max(first, Math.ceil(from / binS)),
         end = Math.min(bin, Math.floor(to / binS));
-      return readBins(rings[band], start, end);
+      return readBins(rings[band], { start, end });
     },
   };
 }
@@ -201,20 +201,20 @@ export function createMicAnalyser(config: {
     size = Math.ceil(KEEP_S / binS);
   const filters = {
     click: [
-      biquad("band", config.clickHz, 3, sampleRate),
-      biquad("band", config.clickHz, 3, sampleRate),
+      biquad("band", { hz: config.clickHz, q: 3, sampleRate }),
+      biquad("band", { hz: config.clickHz, q: 3, sampleRate }),
     ],
     key: [
-      biquad("high", KEY_LOW_HZ, 0.707, sampleRate),
-      biquad("low", KEY_HIGH_HZ, 0.707, sampleRate),
-      biquad("low", KEY_HIGH_HZ, 0.707, sampleRate),
+      biquad("high", { hz: KEY_LOW_HZ, q: 0.707, sampleRate }),
+      biquad("low", { hz: KEY_HIGH_HZ, q: 0.707, sampleRate }),
+      biquad("low", { hz: KEY_HIGH_HZ, q: 0.707, sampleRate }),
     ],
   };
   const click = bandEnvelope(filters.click, size);
   const key = bandEnvelope(filters.key, size);
   const rings = { click: click.ring, key: key.ring };
   const { blockPeak, advance, noise } = trackNoise(binS);
-  const bins = binRange(size, binS, rings, advance);
+  const bins = binRange({ size, binS }, rings, advance);
   let peak = 0;
   const sample = (x: number, at: number) => {
     bins.enter(at);

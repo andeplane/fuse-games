@@ -139,13 +139,49 @@ function screenLab(
   });
 }
 
+function judgePress(
+  run: Run,
+  press: Parameters<TimingLab["press"]>[0],
+  lab: TimingLab,
+  { heard, soundOn }: { heard: number; soundOn: () => boolean },
+) {
+  const { songMs: ms, handled: now } = press;
+  const judged = judgeTap(run.bpm, ms),
+    // The lead-in is for finding the pulse, and nothing after the last counted tick is a tick.
+    counted =
+      judged.index >= RUN_COUNT_IN && judged.index < RUN_COUNT_IN + run.ticks,
+    fresh = judged.judgment >= 0 && !run.hit.has(judged.index);
+  lab.press(press, fresh && counted ? judged : undefined);
+  if (!fresh) return;
+  run.hit.add(judged.index);
+  run.last = { offMs: judged.offMs, judgment: judged.judgment, at: now };
+  if (!counted) return;
+  run.taps.push(heard - RUN_COUNT_IN * beatS(run.bpm) * 1000);
+  run.errors.push(judged.offMs);
+  run.tapStats = meanOf(run.errors);
+  lab.judged({
+    at: ms,
+    judgment: judged.judgment,
+    offMs: judged.offMs,
+    by: run.kind === "ear" && soundOn() ? "ear" : "eye",
+  });
+}
+
 function tapHandler(
   deps: TimingScreenDeps,
   probe: Clocks["probe"],
   lab: TimingLab,
   { state, soundOn, position }: TimingRuns,
 ) {
-  return (source: "key" | "touch", column: number, stamp: number) => {
+  return function tap({
+    source,
+    column,
+    stamp,
+  }: {
+    source: "key" | "touch";
+    column: number;
+    stamp: number;
+  }) {
     const now = deps.now(),
       // A browser's stamp is used when it is one: not zero, and within half a second of now.
       used = stamp > 0 && Math.abs(stamp - now) < 500,
@@ -154,29 +190,19 @@ function tapHandler(
     state.litUntil = now + LIT_MS;
     const { run } = state;
     if (!run || heard === undefined) return;
-    const ms = heard - deps.prefs().offsetMs,
-      judged = judgeTap(run.bpm, ms),
-      // The lead-in is for finding the pulse, and nothing after the last counted tick is a tick.
-      counted =
-        judged.index >= RUN_COUNT_IN && judged.index < RUN_COUNT_IN + run.ticks,
-      fresh = judged.judgment >= 0 && !run.hit.has(judged.index);
-    lab.press(
-      { source, column, stamp, handled: now, used, songMs: ms },
-      fresh && counted ? judged : undefined,
+    judgePress(
+      run,
+      {
+        source,
+        column,
+        stamp,
+        handled: now,
+        used,
+        songMs: heard - deps.prefs().offsetMs,
+      },
+      lab,
+      { heard, soundOn },
     );
-    if (!fresh) return;
-    run.hit.add(judged.index);
-    run.last = { offMs: judged.offMs, judgment: judged.judgment, at: now };
-    if (!counted) return;
-    run.taps.push(heard - RUN_COUNT_IN * beatS(run.bpm) * 1000);
-    run.errors.push(judged.offMs);
-    run.tapStats = meanOf(run.errors);
-    lab.judged({
-      at: ms,
-      judgment: judged.judgment,
-      offMs: judged.offMs,
-      by: run.kind === "ear" && soundOn() ? "ear" : "eye",
-    });
   };
 }
 
@@ -204,7 +230,14 @@ function playKey(
   if (!action || (control && column < 0)) return;
   // An arrow key would scroll the page, and so would the power-up's key (Space): that one is not a tap.
   event.preventDefault();
-  if (column >= 0) tap("key", column, event.timeStamp);
+  if (column >= 0) tap({ source: "key", column, stamp: event.timeStamp });
+}
+
+function nextRun(
+  { advice, note, lastKind }: TimingRuns["state"],
+  audio: GameAudio,
+) {
+  return advice || note ? lastKind : audio.clock() ? "ear" : "eye";
 }
 
 function keyboard(
@@ -217,14 +250,14 @@ function keyboard(
   const { start, stop, state } = runs;
   return (event: KeyboardEvent) => {
     if (ignoreKey(doc, event)) return;
-    const { run, advice, note, lastKind } = state;
+    const { run } = state;
     const target = event.target;
     // Enter on a link or a button is that control's.
     const control =
       target instanceof Element && target.closest("a, button, summary");
     if (event.code === "Enter" && !run && !control) {
       event.preventDefault();
-      start(advice || note ? lastKind : audio.clock() ? "ear" : "eye");
+      start(nextRun(state, audio));
       return readout();
     }
     if (event.code === "Escape" && run) {
@@ -277,8 +310,7 @@ function checkLastTick(
 
 function sampleClocks(
   { songClock, frameLead, probe }: Clocks,
-  timestamp: number,
-  began: number,
+  { timestamp, began }: { timestamp: number; began: number },
 ) {
   probe.frameStart(timestamp, began);
   frameLead.frame(timestamp);
@@ -288,6 +320,27 @@ function sampleClocks(
   if (mapping?.pairedMs !== undefined) probe.pair(mapping.pairedMs);
   return mapping;
 }
+
+function frameState(
+  { state, soundOn }: TimingRuns,
+  live: Run | undefined,
+  heard: number | undefined,
+  mapping: ReturnType<typeof sampleClocks>,
+) {
+  return {
+    mine: undefined,
+    running: heard !== undefined,
+    audible:
+      live?.kind === "ear" &&
+      soundOn() &&
+      live.loop?.origin !== undefined &&
+      mapping !== undefined,
+    epoch: state.generation,
+    song: `ticks-${state.bpm}`,
+    title: `STEADY CLICK ${state.bpm / 60} / s`,
+  };
+}
+
 function screenFrames(
   deps: TimingScreenDeps,
   clocks: Clocks,
@@ -301,15 +354,15 @@ function screenFrames(
   const { win, audio } = deps;
   const { probe } = clocks;
   const { draw, lab, readout } = view;
-  const { state, position, soundOn } = runs;
+  const { state, position } = runs;
   let shown = 0,
     raf = 0;
-  const frame = (timestamp: number) => {
+  function frame(timestamp: number) {
     if (state.disposed) return;
     // Asked first, so one bad frame cannot stop the drawing for good.
     raf = win.requestAnimationFrame(frame);
     const began = deps.now();
-    const mapping = sampleClocks(clocks, timestamp, began);
+    const mapping = sampleClocks(clocks, { timestamp, began });
     const live = state.run;
     if (live) {
       const step = stepLoop(live, audio);
@@ -325,25 +378,14 @@ function screenFrames(
     draw(heard, began);
     const done = deps.now();
     probe.frameEnd(done);
-    lab.frame(began, done, {
-      mine: undefined,
-      running: heard !== undefined,
-      audible:
-        live?.kind === "ear" &&
-        soundOn() &&
-        live.loop?.origin !== undefined &&
-        mapping !== undefined,
-      epoch: state.generation,
-      song: `ticks-${state.bpm}`,
-      title: `STEADY CLICK ${state.bpm / 60} / s`,
-    });
+    lab.frame(began, done, frameState(runs, live, heard, mapping));
     if (live && heard !== undefined && checkLastTick(live, heard, runs))
       shown = 0;
     if (done - shown > 100) {
       shown = done;
       readout();
     }
-  };
+  }
   readout();
   raf = win.requestAnimationFrame(frame);
   return () => win.cancelAnimationFrame(raf);
@@ -384,7 +426,7 @@ export function createTimingScreen(deps: TimingScreenDeps): TimingScreen {
     // Any finger or the main mouse button; a right click is not a tap.
     if (event.button > 0) return;
     event.preventDefault();
-    tap("touch", ARROW, event.timeStamp);
+    tap({ source: "touch", column: ARROW, stamp: event.timeStamp });
   };
   doc.addEventListener("keydown", onKey);
   canvas.addEventListener("pointerdown", onPointer);

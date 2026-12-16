@@ -199,8 +199,7 @@ function trackLead() {
 function findSound(
   analyser: MicAnalyser,
   band: Band,
-  from: number,
-  to: number,
+  { from, to }: { from: number; to: number },
   floor: () => number,
 ) {
   const start = onset(
@@ -291,7 +290,7 @@ function trackClicks(
   const reach = Math.min(Math.max(0.05, beatS - 0.03), 0.6);
   const clickFloor = () =>
     Math.max(analyser.noise("click") * CLICK_OVER_NOISE, 1e-5);
-  const recordClick = (index: number, at: number, arrival: number) => {
+  const recordClick = ({ index, at }: ExpectedClick, arrival: number) => {
     found++;
     trips.push(arrival - at);
     if (trips.length > 64) trips.shift();
@@ -300,13 +299,13 @@ function trackClicks(
   };
   const settleClicks = () => {
     for (const [index, at] of [...clicks].sort((a, b) => a[1] - b[1])) {
-      const { from, to } = clickWindow(at, settledTrip(), reach);
-      if (to + 0.045 > analyser.until) break;
+      const window = clickWindow(at, settledTrip(), reach);
+      if (window.to + 0.045 > analyser.until) break;
       clicks.delete(index);
-      if (from < analyser.from) continue;
+      if (window.from < analyser.from) continue;
       looked++;
-      const arrival = findSound(analyser, "click", from, to, clickFloor);
-      if (arrival !== undefined) recordClick(index, at, arrival);
+      const arrival = findSound(analyser, "click", window, clickFloor);
+      if (arrival !== undefined) recordClick({ index, at }, arrival);
     }
   };
   return {
@@ -354,8 +353,7 @@ export function createMicSession(
   const { schedule, settledTrip, settleClicks, expectClick } = ticks;
   const recordPress = (
     press: RegisteredPress,
-    keyAt: number,
-    tickAt: number,
+    { keyAt, tickAt }: { keyAt: number; tickAt: number },
   ) => {
     lead.record(press, keyAt);
     const found: HeardPress = {
@@ -372,18 +370,22 @@ export function createMicSession(
   const settlePresses = () => {
     while (pending.length > 0) {
       const press = pending[0]!;
-      const { from, to } = lead.window(press);
-      if (to + 0.01 > analyser.until) break;
+      const window = lead.window(press);
+      if (window.to + 0.01 > analyser.until) break;
       pending.shift();
       const scheduled = schedule.get(press.click),
         trip = settledTrip();
-      if (from < analyser.from || scheduled === undefined || trip === undefined)
+      if (
+        window.from < analyser.from ||
+        scheduled === undefined ||
+        trip === undefined
+      )
         continue;
       presses++;
-      const keyAt = findSound(analyser, "key", from, to, keyFloor);
+      const keyAt = findSound(analyser, "key", window, keyFloor);
       if (keyAt === undefined) lead.miss();
       // Match against the settled round trip. A single tick's detection may include a key.
-      else recordPress(press, keyAt, scheduled + trip);
+      else recordPress(press, { keyAt, tickAt: scheduled + trip });
     }
   };
   return {

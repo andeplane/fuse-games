@@ -143,7 +143,7 @@ function hitErrors(
   actions: TimingActions,
 ) {
   // ---- hit error ----
-  const errors = bars(doc, 340, 84),
+  const errors = bars(doc, { width: 340, height: 84 }),
     errorLines = pre(),
     centre = button("CENTRE BY EAR", () => actions.centre()),
     eyeNote = el("p", "", "fm-dt-note"),
@@ -296,7 +296,7 @@ export function createTimingPanel(
   const errors = hitErrors(elements, actions);
   // ---- press chain ----
   const chain = pre(),
-    toFrame = bars(doc, 340, 44),
+    toFrame = bars(doc, { width: 340, height: 44 }),
     recent = pre();
 
   // ---- clocks ----

@@ -147,7 +147,7 @@ function captureInput(
     micNote = "";
     return { context, media, turn };
   }
-  const startMic = async (device?: string) => {
+  async function startMic(device?: string) {
     const ready = prepare();
     if (!ready) return;
     const { context, media, turn } = ready;
@@ -179,7 +179,7 @@ function captureInput(
       if (turn !== micTurn) return;
       failed(error);
     }
-  };
+  }
   return {
     startMic,
     stopMic,
@@ -210,7 +210,7 @@ export function createTimingMic(deps: TimingLabDeps, log: TimingLog) {
     named = -1;
   });
   /** Tells the microphone which ticks are coming, a few seconds ahead, on the schedule the click was started with. */
-  const nameClicks = (track: TickTrack) => {
+  function nameClicks(track: TickTrack) {
     const bpm = track.bpm,
       heardMs = track.heardMs();
     const { analyser } = input;
@@ -236,7 +236,7 @@ export function createTimingMic(deps: TimingLabDeps, log: TimingLog) {
       micSession.expectClick({ index, at });
       named = index;
     }
-  };
+  }
   let scoped = 0;
   return {
     stopMic: input.stopMic,
