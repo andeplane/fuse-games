@@ -69,35 +69,43 @@ export function rest(world: World, enemy: Enemy): void {
 export const reachOf = (enemy: Enemy): number =>
   enemy.kind === "bonewalker" ? T.BONE_REACH[enemy.tier] : T.MACE_REACH;
 
+function approach(world: World, enemy: Enemy, target: Hero | undefined) {
+  const towards = target ?? nearestHero(world, enemy);
+  if (towards) face(enemy, towards.x);
+  // A hero who walks up into its lane is met at once; one lying there is waited out, not re-decided every step.
+  if (
+    world.step >= enemy.thinkAt ||
+    (towards && linedUp(enemy, towards) && !FLOORED.includes(towards.state))
+  )
+    decide(world, enemy);
+}
+
 /**
  * One step of a ravager, or a bonewalker (its own fighter and reach), that thinks (`thinks`): an ogre and a lancer
  * have their own (`ogreAct`, `lancerAct`), which share `decide`, `stride` and `rest` with it.
  */
 export function act(world: World, enemy: Enemy): void {
-  const stats = fighter(enemy),
-    target = world.heroes.find((hero) => hero.id === enemy.target);
+  const target = world.heroes.find((hero) => hero.id === enemy.target);
   if (enemy.target && !(target && present(target))) enemy.target = 0;
   if (enemy.state === "idle") {
-    const towards = target ?? nearestHero(world, enemy);
-    if (towards) face(enemy, towards.x);
-    // A hero who walks up into its lane is met at once; one lying there is waited out, not re-decided every step.
-    if (
-      world.step >= enemy.thinkAt ||
-      (towards && linedUp(enemy, towards) && !FLOORED.includes(towards.state))
-    )
-      decide(world, enemy);
+    approach(world, enemy, target);
   } else if (enemy.state === "walk") stride(world, enemy);
   else if (enemy.state === "windup") {
-    if (enemy.timer === T.FEINT_AT && roll(world, 256) < stats.feint) {
-      enemy.target = 0;
-      walkTo(world, enemy, enemy.x - enemy.facing * T.BACKSTEP, enemy.y);
-    } else if (enemy.timer >= stats.windup) {
-      setState(enemy, "attack");
-      mace(world, enemy, stats.damage, reachOf(enemy));
-    }
+    windup(world, enemy);
   } else if (enemy.state === "attack") {
     if (enemy.timer >= T.ATTACK_STEPS) setState(enemy, "recover");
   } else if (enemy.timer >= T.RECOVER_STEPS) rest(world, enemy);
+}
+
+function windup(world: World, enemy: Enemy) {
+  const stats = fighter(enemy);
+  if (enemy.timer === T.FEINT_AT && roll(world, 256) < stats.feint) {
+    enemy.target = 0;
+    walkTo(world, enemy, enemy.x - enemy.facing * T.BACKSTEP, enemy.y);
+  } else if (enemy.timer >= stats.windup) {
+    setState(enemy, "attack");
+    mace(world, enemy, stats.damage, reachOf(enemy));
+  }
 }
 
 /** A hero within reach of an attacker's stand-off along the road and in its lane. */
@@ -150,6 +158,32 @@ export function walkTo(world: World, enemy: Enemy, x: number, y: number) {
   setState(enemy, "walk");
 }
 
+function crowding(world: World, enemy: Enemy, hero: Hero, own: 1 | -1) {
+  let crowded = 0;
+  for (const other of world.enemies)
+    if (
+      other.id < enemy.id &&
+      other.state !== "dead" &&
+      !isImp(other) &&
+      (other.target === hero.id || Math.abs(other.x - hero.x) < T.HOVER_X)
+    )
+      crowded += (other.x < hero.x ? -1 : 1) === own ? 1 : -1;
+  return crowded;
+}
+
+function approachSide(world: World, enemy: Enemy, hero: Hero) {
+  // Enemies going for the hero or close by claim their sides in id order: it takes the side fewer of the earlier
+  // ones are on, its own on a tie, so a crowd surrounds the hero. A sack imp passing by claims nothing.
+  const own = enemy.x < hero.x ? -1 : 1;
+  const crowded = crowding(world, enemy, hero, own);
+  let side = crowded > 0 ? -own : own;
+  // A hero swinging its blade or dashing is gone round to its back. Crossing to the far side, it walks round
+  // `DODGE` out of the hero's lane, toward the middle of the floor band.
+  if (side === hero.facing && BLOWS.includes(hero.state)) side = -side;
+  const dodge = hero.y * 2 < T.FLOOR_TOP + T.FLOOR_BOTTOM ? T.DODGE : -T.DODGE;
+  return { side, own, dodge };
+}
+
 /**
  * A walking step. One going for a hero heads for its side of it, `reach` away (a ravager's `ENGAGE_X`) and in its lane,
  * and winds up once `lined` up with the hero on its feet (lying, it waits); one hovering or backing off faces the
@@ -163,24 +197,7 @@ export function stride(
 ): void {
   const hero = world.heroes.find((each) => each.id === enemy.target);
   if (hero) {
-    // Enemies going for the hero or close by claim their sides in id order: it takes the side fewer of the earlier
-    // ones are on, its own on a tie, so a crowd surrounds the hero. A sack imp passing by claims nothing.
-    const own = enemy.x < hero.x ? -1 : 1;
-    let crowded = 0;
-    for (const other of world.enemies)
-      if (
-        other.id < enemy.id &&
-        other.state !== "dead" &&
-        !isImp(other) &&
-        (other.target === hero.id || Math.abs(other.x - hero.x) < T.HOVER_X)
-      )
-        crowded += (other.x < hero.x ? -1 : 1) === own ? 1 : -1;
-    let side = crowded > 0 ? -own : own;
-    // A hero swinging its blade or dashing is gone round to its back. Crossing to the far side, it walks round
-    // `DODGE` out of the hero's lane, toward the middle of the floor band.
-    if (side === hero.facing && BLOWS.includes(hero.state)) side = -side;
-    const dodge =
-      hero.y * 2 < T.FLOOR_TOP + T.FLOOR_BOTTOM ? T.DODGE : -T.DODGE;
+    const { side, own, dodge } = approachSide(world, enemy, hero);
     walkTo(
       world,
       enemy,

@@ -28,34 +28,45 @@ import {
  */
 export const isOgre = (enemy: Enemy): boolean => enemy.kind === "ogre";
 
+function waitForHero(world: World, ogre: Enemy, target: Hero | undefined) {
+  const towards = target ?? nearest(world, ogre);
+  // A hero who walks up into its lane in front is met at once, as a ravager meets one.
+  if (
+    world.step >= ogre.thinkAt ||
+    (towards && lined(ogre, towards) && !FLOORED.includes(towards.state))
+  )
+    decide(world, ogre);
+  else if (towards) face(ogre, towards.x);
+}
 /** One step of an ogre that thinks (`thinks`), in place of a ravager's `act`. */
 export function ogreAct(world: World, ogre: Enemy): void {
   const target = world.heroes.find((hero) => hero.id === ogre.target);
   if (ogre.target && !(target && present(target))) ogre.target = 0;
-  if (ogre.state === "idle") {
-    const towards = target ?? nearest(world, ogre);
-    // A hero who walks up into its lane in front is met at once, as a ravager meets one.
-    if (
-      world.step >= ogre.thinkAt ||
-      (towards && lined(ogre, towards) && !FLOORED.includes(towards.state))
-    )
-      decide(world, ogre);
-    else if (towards) face(ogre, towards.x);
-  } else if (ogre.state === "walk") stride(world, ogre);
-  else if (ogre.state === "windup") {
-    if (ogre.timer >= fighter(ogre).windup) {
-      setState(ogre, "slam");
-      slam(world, ogre);
-    }
-  } else if (ogre.state === "slam") {
-    quake(world, ogre);
-    if (ogre.timer >= T.SLAM_STEPS) setState(ogre, "recover");
-  } else if (ogre.state === "sweep") {
-    if (ogre.timer === T.SWEEP_WINDUP) sweep(world, ogre);
-    if (ogre.timer >= T.SWEEP_STEPS) setState(ogre, "recover");
-  } else if (ogre.state === "stagger") {
-    if (ogre.timer >= T.STAGGER_STEPS) decide(world, ogre);
-  } else if (ogre.timer >= T.OGRE_RECOVER) rest(world, ogre);
+  switch (ogre.state) {
+    case "idle":
+      return waitForHero(world, ogre, target);
+    case "walk":
+      return stride(world, ogre);
+    case "windup":
+      if (ogre.timer >= fighter(ogre).windup) {
+        setState(ogre, "slam");
+        slam(world, ogre);
+      }
+      return;
+    case "slam":
+      quake(world, ogre);
+      if (ogre.timer >= T.SLAM_STEPS) setState(ogre, "recover");
+      return;
+    case "sweep":
+      if (ogre.timer === T.SWEEP_WINDUP) sweep(world, ogre);
+      if (ogre.timer >= T.SWEEP_STEPS) setState(ogre, "recover");
+      return;
+    case "stagger":
+      if (ogre.timer >= T.STAGGER_STEPS) decide(world, ogre);
+      return;
+    default:
+      if (ogre.timer >= T.OGRE_RECOVER) rest(world, ogre);
+  }
 }
 
 /** The hero in the fight nearest the ogre, one another living ogre goes for counting `HOVER_X` further. */
