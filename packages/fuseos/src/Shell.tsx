@@ -1,20 +1,15 @@
 import type { ReactNode } from "react";
 
-import { AssistantToolsProvider } from "./assistant/assistantToolsContext";
-import { BsodProvider } from "./bsod/BsodProvider";
+import { DesktopServices } from "./desktop/DesktopServices";
 import { Desktop } from "./desktop/Desktop";
-import { DesktopBridgeProvider } from "./fusegames/DesktopBridgeProvider";
 import { DesktopUiProvider } from "./desktop/DesktopUiProvider";
 import { DisplayViewportProvider } from "./desktop/DisplayViewportProvider";
 import { DisplayEffectsProvider } from "./display/effects/DisplayEffectsProvider";
 import { ScreenSaverOverlay } from "./screensaver/ScreenSaverOverlay";
 import { ScreenSaverProvider } from "./screensaver/ScreenSaverProvider";
-import { SystemSoundTriggers } from "./sounds/SystemSoundTriggers";
 import type { WindowContent } from "./state/appState";
 import { AppStateProvider } from "./state/AppStateProvider";
 import type { StateStore } from "./state/stateStore";
-import { RunAgentProvider } from "./run/RunAgentProvider";
-import { System32BsodProvider } from "./system32/System32BsodProvider";
 import { WindowManagerProvider } from "./windows/WindowManagerProvider";
 
 export type ShellProps = {
@@ -33,18 +28,7 @@ export function Shell({ store, initialOpen, children }: ShellProps) {
           <DisplayViewportProvider>
             <DisplayEffectsProvider>
               <WindowManagerProvider>
-                <SystemSoundTriggers />
-                <BsodProvider>
-                  <AssistantToolsProvider>
-                    <System32BsodProvider>
-                      <RunAgentProvider>
-                        <DesktopBridgeProvider>
-                          {children ?? <Desktop />}
-                        </DesktopBridgeProvider>
-                      </RunAgentProvider>
-                    </System32BsodProvider>
-                  </AssistantToolsProvider>
-                </BsodProvider>
+                <DesktopServices>{children ?? <Desktop />}</DesktopServices>
               </WindowManagerProvider>
             </DisplayEffectsProvider>
           </DisplayViewportProvider>

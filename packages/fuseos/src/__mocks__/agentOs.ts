@@ -169,40 +169,16 @@ function folderEntry(location: string): DiskEntry {
 function locationOf(path: string): string {
   return /^[A-Z]:/.test(path) ? path : `C:/${path}`;
 }
-
-export function createFakeAgentOs(
-  options: {
-    files?: Readonly<Record<string, string>>;
-    /** Sizes for files that are not text, by location: `{ "C:/public/theme.mp3": 2048 }`. */
-    binaries?: Readonly<Record<string, number>>;
-    withRun?: boolean;
-    /** A Winamp without a volume control, as an older player would be. */
-    noVolume?: boolean;
-  } = {},
-): FakeAgentOs {
-  const log: string[] = [];
-  const files: Record<string, string> = { ...(options.files ?? FAKE_FILES) };
+type AgentOptions = {
+  files?: Readonly<Record<string, string>>;
+  /** Sizes for files that are not text, by location: `{ "C:/public/theme.mp3": 2048 }`. */
+  binaries?: Readonly<Record<string, number>>;
+  withRun?: boolean;
+  /** A Winamp without a volume control, as an older player would be. */
+  noVolume?: boolean;
+};
+function fakeWindows(state: FakeAgentOs["state"], log: string[]) {
   let nextId = 1;
-  const state: FakeAgentOs["state"] = {
-    windows: [],
-    startMenuOpen: false,
-    display: {
-      colorMode: "true-color",
-      resolution: "current",
-      crt: "off",
-      curvature: false,
-      scheme: "windows-standard",
-      largeFonts: false,
-    },
-    backgroundColor: "#008080",
-    hasPicture: false,
-    launchMode: "window",
-    screenSaverActive: false,
-    winamp: undefined,
-    saved: {},
-    opened: [],
-    dialogs: [],
-  };
   const refocus = () => {
     const top = [...state.windows]
       .reverse()
@@ -246,6 +222,49 @@ export function createFakeAgentOs(
     if (content.kind === "winamp" && !state.winamp)
       state.winamp = { playing: false, track: 0 };
   };
+  const windows: AgentOs["windows"] = {
+    list: () => state.windows,
+    open: (content) => {
+      log.push(`open ${titleOf(content, FAKE_TARGETS)}`);
+      openWindow(content);
+    },
+    close: (id) => {
+      log.push(`close ${id}`);
+      const closed = state.windows.find((window) => window.id === id);
+      state.windows = state.windows.filter((window) => window.id !== id);
+      if (closed?.kind === "winamp") state.winamp = undefined;
+      refocus();
+    },
+    focus: (id) => {
+      log.push(`focus ${id}`);
+      toFront(id);
+    },
+    minimize: (id) => {
+      log.push(`minimize ${id}`);
+      state.windows = state.windows.map((window) =>
+        window.id === id ? { ...window, minimized: true } : window,
+      );
+      refocus();
+    },
+    toggleMaximize: (id) => {
+      log.push(`toggleMaximize ${id}`);
+      state.windows = state.windows.map((window) =>
+        window.id === id ? { ...window, maximized: !window.maximized } : window,
+      );
+    },
+    showInfo: (title, message) => {
+      log.push(`showInfo ${title}: ${message}`);
+      state.dialogs.push({ title, message });
+      openWindow({ kind: "dialog", title, message, icon: "info" });
+    },
+  };
+  return { openWindow, windows };
+}
+function playerControls(
+  state: FakeAgentOs["state"],
+  log: string[],
+  options: AgentOptions,
+) {
   const winampControls = (): WinampControls | undefined => {
     const winamp = state.winamp;
     if (!winamp) return undefined;
@@ -290,6 +309,12 @@ export function createFakeAgentOs(
       },
     };
   };
+  return winampControls;
+}
+function fakeDisk(
+  files: Record<string, string>,
+  options: AgentOptions,
+): AgentOs["disk"] {
   const allLocations = (): { location: string; size: number }[] => [
     ...Object.entries(files).map(([path, text]) => ({
       location: locationOf(path),
@@ -332,48 +357,38 @@ export function createFakeAgentOs(
       entries: [...[...folders].sort().map(folderEntry), ...entries],
     };
   };
+  return { stat: async (location) => stat(location) };
+}
+export function createFakeAgentOs(options: AgentOptions = {}): FakeAgentOs {
+  const log: string[] = [];
+  const files: Record<string, string> = { ...(options.files ?? FAKE_FILES) };
+  const state: FakeAgentOs["state"] = {
+    windows: [],
+    startMenuOpen: false,
+    display: {
+      colorMode: "true-color",
+      resolution: "current",
+      crt: "off",
+      curvature: false,
+      scheme: "windows-standard",
+      largeFonts: false,
+    },
+    backgroundColor: "#008080",
+    hasPicture: false,
+    launchMode: "window",
+    screenSaverActive: false,
+    winamp: undefined,
+    saved: {},
+    opened: [],
+    dialogs: [],
+  };
+  const { openWindow, windows } = fakeWindows(state, log);
+  const winampControls = playerControls(state, log, options);
   const os: FakeAgentOs = {
     log,
     state,
     files,
-    windows: {
-      list: () => state.windows,
-      open: (content) => {
-        log.push(`open ${titleOf(content, FAKE_TARGETS)}`);
-        openWindow(content);
-      },
-      close: (id) => {
-        log.push(`close ${id}`);
-        const closed = state.windows.find((window) => window.id === id);
-        state.windows = state.windows.filter((window) => window.id !== id);
-        if (closed?.kind === "winamp") state.winamp = undefined;
-        refocus();
-      },
-      focus: (id) => {
-        log.push(`focus ${id}`);
-        toFront(id);
-      },
-      minimize: (id) => {
-        log.push(`minimize ${id}`);
-        state.windows = state.windows.map((window) =>
-          window.id === id ? { ...window, minimized: true } : window,
-        );
-        refocus();
-      },
-      toggleMaximize: (id) => {
-        log.push(`toggleMaximize ${id}`);
-        state.windows = state.windows.map((window) =>
-          window.id === id
-            ? { ...window, maximized: !window.maximized }
-            : window,
-        );
-      },
-      showInfo: (title, message) => {
-        log.push(`showInfo ${title}: ${message}`);
-        state.dialogs.push({ title, message });
-        openWindow({ kind: "dialog", title, message, icon: "info" });
-      },
-    },
+    windows,
     startMenu: {
       isOpen: () => state.startMenuOpen,
       setOpen: (open) => {
@@ -393,7 +408,7 @@ export function createFakeAgentOs(
         return chosen;
       },
     },
-    disk: { stat: async (location) => stat(location) },
+    disk: fakeDisk(files, options),
     editor: {
       open: (path) => {
         log.push(`edit-open ${path}`);

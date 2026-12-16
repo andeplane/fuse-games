@@ -1,40 +1,15 @@
 import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
-import { AboutDialog } from "../about/AboutDialog";
-import { DcppWindow } from "../dcpp/DcppWindow";
 import { DefragRunner } from "../defrag/DefragRunner";
-import { DefragWindow } from "../defrag/DefragWindow";
-import { ControlPanelWindow } from "../controlpanel/ControlPanelWindow";
-import { ExplorerWindow } from "../explorer/ExplorerWindow";
-import { WallpaperWindow } from "../controlpanel/WallpaperWindow";
-import { FriendsWindow } from "../friends/FriendsWindow";
-import { InstantMessageWindow } from "../friends/InstantMessageWindow";
 import {
-  FuseGameWindow,
   POP_OUT_HINT,
   POP_OUT_LABEL,
   useGamePopOut,
 } from "../fusegames/FuseGameWindow";
 import { FuseGamesContext } from "../fusegames/registry";
-import { LauncherWindow } from "../launcher/LauncherWindow";
-import { MircWindow } from "../mirc/MircWindow";
-import { NapsterWindow } from "../napster/NapsterWindow";
-import { NotepadPlusPlusWindow } from "../notepadpp/NotepadPlusPlusWindow";
-import { MediaPlayerWindow } from "../mediaplayer/MediaPlayerWindow";
-import { NetworkWindow } from "../network/NetworkWindow";
-import { RoomGameWindow } from "../network/RoomGameWindow";
-import { HallOfFameWindow } from "../halloffame/HallOfFameWindow";
-import { PaintWindow } from "../paint/PaintWindow";
-import { RecycleBinWindow } from "../recyclebin/RecycleBinWindow";
-import { GameWindow } from "../retro/GameWindow";
-import { RetroFolderWindow } from "../retro/RetroFolderWindow";
-import { RunWindow } from "../run/RunWindow";
-import { DialUpWindow } from "../sounds/dialup/DialUpWindow";
 import type { WindowState } from "../state/appState";
-import { TaskManagerWindow } from "../taskmanager/TaskManagerWindow";
 import { WinampPlayer } from "../winamp/WinampPlayer";
-import { MessageBox } from "../windows/MessageBox";
-import { ModalDialogLayer } from "../windows/ModalDialogLayer";
+import { DesktopDialogs } from "./DesktopDialogs";
 import { useWindowCommands } from "../windows/useWindowCommands";
 import { WindowChrome } from "../windows/WindowChrome";
 import { assignSlots, clampRect } from "../windows/windowManager";
@@ -44,132 +19,19 @@ import { WindowsDepsContext } from "../windows/windowsDepsContext";
 import { DisplayViewportContext } from "./displayViewportContext";
 import { FRIENDS_WINDOW_SIZE, windowMeta } from "./windowMeta";
 
-function WindowContent({
-  window,
-  active,
-  onGameFrame,
-}: {
-  window: WindowState;
-  active: boolean;
-  onGameFrame: (windowId: string, element: HTMLIFrameElement | null) => void;
-}) {
-  const commands = useWindowCommands();
-  switch (window.kind) {
-    case "fusegame":
-      return (
-        <FuseGameWindow
-          gameId={window.gameId}
-          room={window.room}
-          active={active}
-          onActivate={() => commands.focus(window.id)}
-          onFrame={(element) => onGameFrame(window.id, element)}
-        />
-      );
-    case "roomgame":
-      return (
-        <RoomGameWindow
-          gameId={window.gameId}
-          code={window.code}
-          active={active}
-          onActivate={() => commands.focus(window.id)}
-        />
-      );
-    case "network":
-      return <NetworkWindow windowId={window.id} />;
-    case "retro":
-      return (
-        <GameWindow
-          windowId={window.id}
-          game={window.game}
-          active={active}
-          onActivate={() => commands.focus(window.id)}
-        />
-      );
-    case "retroFolder":
-      return <RetroFolderWindow windowId={window.id} />;
-    case "controlpanel":
-      return <ControlPanelWindow windowId={window.id} />;
-    case "wallpaper":
-      return <WallpaperWindow windowId={window.id} />;
-    case "about":
-      return <AboutDialog windowId={window.id} />;
-    case "dialog":
-      // Drawn by the modal layer in `WindowHost`, never in a window frame.
-      return null;
-    case "paint":
-      return <PaintWindow windowId={window.id} />;
-    case "winamp":
-      // Frameless: `WinampPlayer` draws it on the desktop layer, not in a frame.
-      return null;
-    case "explorer":
-      return <ExplorerWindow windowId={window.id} location={window.location} />;
-    case "notepadpp":
-      return (
-        <NotepadPlusPlusWindow
-          windowId={window.id}
-          paths={window.paths}
-          activePath={window.activePath}
-        />
-      );
-    case "launcher":
-      return <LauncherWindow windowId={window.id} active={active} />;
-    case "napster":
-      return <NapsterWindow windowId={window.id} />;
-    case "run":
-      return <RunWindow windowId={window.id} />;
-    case "recyclebin":
-      return <RecycleBinWindow windowId={window.id} />;
-    case "mediaplayer":
-      return (
-        <MediaPlayerWindow
-          windowId={window.id}
-          file={window.file}
-          launches={window.launches}
-          stream={window.stream}
-        />
-      );
-    case "dialup":
-      return <DialUpWindow windowId={window.id} then={window.then} />;
-    case "friends":
-      return <FriendsWindow windowId={window.id} />;
-    case "im":
-      return (
-        <InstantMessageWindow
-          windowId={window.id}
-          accountId={window.accountId}
-          visible={!window.minimized}
-          buddyId={window.buddyId}
-          name={window.name}
-        />
-      );
-    case "defrag":
-      return <DefragWindow windowId={window.id} />;
-    case "halloffame":
-      return <HallOfFameWindow windowId={window.id} gameId={window.gameId} />;
-    case "taskmanager":
-      return <TaskManagerWindow windowId={window.id} />;
-    case "mirc":
-      return <MircWindow windowId={window.id} />;
-    case "dcpp":
-      return <DcppWindow windowId={window.id} />;
-  }
-}
-
-/** Above the taskbar (40) and the Start menu (50), below the confirm dialog portal (80). */
-const MODAL_Z_INDEX = 60;
+import { WindowContent } from "./WindowContent";
 
 export type WindowHostProps = {
   windows: WindowState[];
   activeId: string | null;
 };
 
-/** Renders every open window inside its frame and chrome. */
-export function WindowHost({ windows, activeId }: WindowHostProps) {
+function useFrameEnvironment(windows: WindowState[], activeId: string | null) {
   const display = useContext(DisplayViewportContext);
   const games = useContext(FuseGamesContext);
   const { WindowFrame } = useContext(WindowsDepsContext);
-  const { rectFor, setRect, pruneRects, compact, rects, viewport } =
-    useContext(WindowManagerContext);
+  const manager = useContext(WindowManagerContext);
+  const { pruneRects } = manager;
   const commands = useWindowCommands();
   // Each game window's iframe, so the title bar's Pop out can read where the game has navigated to.
   const gameFrames = useRef(new Map<string, HTMLIFrameElement>());
@@ -224,123 +86,158 @@ export function WindowHost({ windows, activeId }: WindowHostProps) {
   const modalId = dialogs[dialogs.length - 1]?.id;
   const focusedId = modalId ?? activeId;
 
+  return {
+    windows,
+    display,
+    games,
+    WindowFrame,
+    manager,
+    commands,
+    setGameFrame,
+    popOut,
+    winampIndex,
+    winamp,
+    slots,
+    frames,
+    dialogs,
+    modalId,
+    focusedId,
+  };
+}
+type FrameEnvironment = ReturnType<typeof useFrameEnvironment>;
+type Frame = FrameEnvironment["frames"][number];
+function frameRect(
+  { windows, slots, manager }: FrameEnvironment,
+  { window, index }: Frame,
+  meta: ReturnType<typeof windowMeta>,
+) {
+  const { rectFor, compact, rects, viewport } = manager;
+  let rect = rectFor(
+    window.id,
+    slots[window.id] ?? index,
+    meta.size,
+    !meta.resizable,
+  );
+  if (window.kind === "im" && !compact && !rects[window.id]) {
+    const contactIndex = windows.findIndex((entry) => entry.kind === "friends");
+    const contacts = windows[contactIndex];
+    if (contacts) {
+      const list = rectFor(
+        contacts.id,
+        slots[contacts.id] ?? contactIndex,
+        FRIENDS_WINDOW_SIZE,
+      );
+      rect = clampRect(
+        { ...rect, x: list.x + list.width + 8, y: list.y },
+        viewport,
+      );
+    }
+  }
+  return rect;
+}
+function renderFrame(environment: FrameEnvironment, entry: Frame) {
+  const {
+    display,
+    games,
+    WindowFrame,
+    manager,
+    commands,
+    setGameFrame,
+    popOut,
+    focusedId,
+    modalId,
+  } = environment;
+  const { window, index } = entry;
+  const { setRect, compact } = manager;
+  if (
+    (window.minimized && window.kind !== "im") ||
+    window.kind === "winamp" ||
+    window.kind === "dialog"
+  )
+    return null;
+  const meta = windowMeta(window, games);
+  const active = window.id === focusedId;
+  const activate = () => {
+    if (!active && modalId === undefined) commands.focus(window.id);
+  };
+  // On a phone every resizable window fills the screen; the stored `maximized` flag is left
+  // alone so the window floats again where there is room (a rotated tablet, a desktop).
+  const maximized = meta.resizable && (window.maximized || compact);
+  const resizable = meta.resizable && !compact;
+  const rect = frameRect(environment, entry, meta);
+  const frame = (
+    <WindowFrame
+      key={window.id}
+      id={window.id}
+      rect={rect}
+      maximized={maximized}
+      resizable={resizable}
+      scale={display?.scale ?? 1}
+      active={active}
+      zIndex={10 + index}
+      onFocus={activate}
+      onRectChange={(rect) => setRect(window.id, rect)}
+    >
+      <WindowChrome
+        title={meta.title}
+        icon={meta.icon}
+        active={active}
+        maximized={maximized}
+        resizable={resizable}
+        onMinimize={() => commands.minimize(window.id)}
+        onToggleMaximize={() => commands.toggleMaximize(window.id)}
+        onClose={() => commands.close(window.id)}
+        onActivate={activate}
+        extraTitleButtons={
+          window.kind === "fusegame" && games.find(window.gameId) ? (
+            <button
+              type="button"
+              className="title-pop-out"
+              aria-label={POP_OUT_LABEL}
+              title={POP_OUT_HINT}
+              onClick={() => popOut(window.id, window.gameId)}
+            >
+              ↗
+            </button>
+          ) : undefined
+        }
+      >
+        <WindowContent
+          window={window}
+          active={active}
+          onGameFrame={setGameFrame}
+        />
+      </WindowChrome>
+    </WindowFrame>
+  );
+  // Keep private drafts and account guards alive while minimized. react-rnd's
+  // bounds="parent" needs a real desktop-sized box, including after restore.
+  return window.kind === "im" ? (
+    <div
+      key={window.id}
+      className="pointer-events-none absolute inset-0"
+      style={{ display: window.minimized ? "none" : undefined }}
+    >
+      {frame}
+    </div>
+  ) : (
+    frame
+  );
+}
+/** Renders every open window inside its frame and chrome. */
+export function WindowHost({ windows, activeId }: WindowHostProps) {
+  const environment = useFrameEnvironment(windows, activeId);
+  const { games, commands, winampIndex, winamp, frames, dialogs, modalId } =
+    environment;
   return (
     <>
-      {frames.map(({ window, index }) => {
-        if (
-          (window.minimized && window.kind !== "im") ||
-          window.kind === "winamp" ||
-          window.kind === "dialog"
-        )
-          return null;
-        const meta = windowMeta(window, games);
-        const active = window.id === focusedId;
-        const activate = () => {
-          if (!active && modalId === undefined) commands.focus(window.id);
-        };
-        // On a phone every resizable window fills the screen; the stored `maximized` flag is left
-        // alone so the window floats again where there is room (a rotated tablet, a desktop).
-        const maximized = meta.resizable && (window.maximized || compact);
-        const resizable = meta.resizable && !compact;
-        let rect = rectFor(
-          window.id,
-          slots[window.id] ?? index,
-          meta.size,
-          !meta.resizable,
-        );
-        if (window.kind === "im" && !compact && !rects[window.id]) {
-          const contactIndex = windows.findIndex(
-            (entry) => entry.kind === "friends",
-          );
-          const contacts = windows[contactIndex];
-          if (contacts) {
-            const list = rectFor(
-              contacts.id,
-              slots[contacts.id] ?? contactIndex,
-              FRIENDS_WINDOW_SIZE,
-            );
-            rect = clampRect(
-              { ...rect, x: list.x + list.width + 8, y: list.y },
-              viewport,
-            );
-          }
-        }
-        const frame = (
-          <WindowFrame
-            key={window.id}
-            id={window.id}
-            rect={rect}
-            maximized={maximized}
-            resizable={resizable}
-            scale={display?.scale ?? 1}
-            active={active}
-            zIndex={10 + index}
-            onFocus={activate}
-            onRectChange={(rect) => setRect(window.id, rect)}
-          >
-            <WindowChrome
-              title={meta.title}
-              icon={meta.icon}
-              active={active}
-              maximized={maximized}
-              resizable={resizable}
-              onMinimize={() => commands.minimize(window.id)}
-              onToggleMaximize={() => commands.toggleMaximize(window.id)}
-              onClose={() => commands.close(window.id)}
-              onActivate={activate}
-              extraTitleButtons={
-                window.kind === "fusegame" && games.find(window.gameId) ? (
-                  <button
-                    type="button"
-                    className="title-pop-out"
-                    aria-label={POP_OUT_LABEL}
-                    title={POP_OUT_HINT}
-                    onClick={() => popOut(window.id, window.gameId)}
-                  >
-                    ↗
-                  </button>
-                ) : undefined
-              }
-            >
-              <WindowContent
-                window={window}
-                active={active}
-                onGameFrame={setGameFrame}
-              />
-            </WindowChrome>
-          </WindowFrame>
-        );
-        // Keep private drafts and account guards alive while minimized. react-rnd's
-        // bounds="parent" needs a real desktop-sized box, including after restore.
-        return window.kind === "im" ? (
-          <div
-            key={window.id}
-            className="pointer-events-none absolute inset-0"
-            style={{ display: window.minimized ? "none" : undefined }}
-          >
-            {frame}
-          </div>
-        ) : (
-          frame
-        );
-      })}
-      {dialogs.map((dialog, index) => (
-        <ModalDialogLayer
-          key={dialog.id}
-          title={windowMeta(dialog, games).title}
-          icon={dialog.icon}
-          zIndex={MODAL_Z_INDEX + index}
-          active={dialog.id === modalId}
-          onClose={() => commands.close(dialog.id)}
-        >
-          <MessageBox
-            message={dialog.message}
-            icon={dialog.icon}
-            active={dialog.id === modalId}
-            onOk={() => commands.close(dialog.id)}
-          />
-        </ModalDialogLayer>
-      ))}
+      {frames.map((entry) => renderFrame(environment, entry))}
+      <DesktopDialogs
+        dialogs={dialogs}
+        games={games}
+        commands={commands}
+        modalId={modalId}
+      />
       {/* Disk Defragmenter's run outlives its minimized window: the runner is mounted for as long as the window exists. */}
       {windows.map((window) =>
         window.kind === "defrag" ? (
