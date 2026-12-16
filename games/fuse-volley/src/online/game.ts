@@ -1,20 +1,10 @@
 import {
-  encodeCheckpointBase,
   orderedSeats,
-  createCheckpointRoundDecoder,
-  hashCheckpointJson,
   applyManagementTick,
   foldHeldInput,
-  createRosterDecoder,
-  decodeSingleWinner as decodeDecided,
-  createSeatListDecoder,
-  createHeldInputDecoder,
-  createCheckpointBaseDecoder,
-  CHECKPOINT_HEADER_FIELDS,
   defaultText,
   hasLogPosition,
   isManagementEntry,
-  uint32,
   type LifecycleHooks,
   type ManagedRoom,
   type ManagementEntry,
@@ -28,15 +18,9 @@ import {
   LEFT,
   RIGHT,
   RULES,
-  SCORINGS,
   STEPS_PER_TICK,
-  blobsFor,
   botInput,
   createWorld,
-  isFormat,
-  decodeWorld,
-  encodeWorld,
-  isBotLevel,
   isInput,
   seedOf,
   stepWorld,
@@ -44,10 +28,24 @@ import {
   winnerOf,
   type BotLevel,
   type Format,
-  type Scoring,
   type World,
   type WorldView,
 } from "../engine/index.js";
+import { encode, decode, hash } from "./checkpoint.js";
+import {
+  MAX_WATCHERS,
+  parseSettings,
+  seatsFor,
+  type Settings,
+} from "./settings.js";
+export { encode, decode, hash } from "./checkpoint.js";
+export {
+  MAX_WATCHERS,
+  DEFAULT_SETTINGS,
+  parseSettings,
+  seatsFor,
+  type Settings,
+} from "./settings.js";
 import { BOT_PREFIX, GAME_ID, validName } from "../basics.js";
 import {
   AVATAR,
@@ -64,49 +62,6 @@ import {
  * each blob's held controls and the bots' answers, then runs the tick's six steps. A match is one world from 0–0 to
  * its winning point: serves and rallies are the engine's, so there are no rounds.
  */
-export interface Settings {
-  /** One shared screen with phones as controllers. */
-  display: boolean;
-  /** `rally`: every rally scores, first to 11. `classic`: only the serving side scores, first to 15. */
-  scoring: Scoring;
-  /** How well bots play: 0 easy, 1 normal, 2 hard. */
-  bot: BotLevel;
-  /**
-   * One on one (two seats), two a side on the wide court (four), three a side on the big court (six), or three teams of
-   * two playing king of the court (six).
-   */
-  format: Format;
-}
-export const DEFAULT_SETTINGS: Settings = {
-  display: false,
-  scoring: "rally",
-  bot: 1,
-  format: "1v1",
-};
-const SETTING_KEYS = ["display", "scoring", "bot", "format"];
-/** Seats a match under `settings` takes: one a blob. */
-export const seatsFor = (settings: Settings): number =>
-  blobsFor(settings.format);
-/** The settings boundary, for a logged entry, a command and a checkpoint alike: exactly the four fields, each checked. */
-export function parseSettings(raw: unknown): Settings | undefined {
-  if (!plain(raw)) return;
-  const keys = Object.keys(raw);
-  if (
-    keys.length !== SETTING_KEYS.length ||
-    !SETTING_KEYS.every((key) => Object.hasOwn(raw, key))
-  )
-    return;
-  const { display, scoring, bot, format } = raw;
-  if (
-    typeof display !== "boolean" ||
-    !isFormat(format) ||
-    !SCORINGS.some((known) => known === scoring) ||
-    !isBotLevel(bot)
-  )
-    return;
-  return { display, scoring: scoring as Scoring, bot, format };
-}
-
 export const PLAY = 0;
 /** A seat's held control bits from this tick on, for the match it names. A new serve keeps what is held. */
 export type PlayEntry = [
@@ -118,7 +73,6 @@ export type PlayEntry = [
 ];
 export type Entry = ManagementEntry<Settings> | PlayEntry;
 
-export const MAX_WATCHERS = 5;
 /** A room is in its lobby, in a match, or looking at a finished one; a match has no break between rounds. */
 export type RoomStage = "lobby" | "running" | "over";
 
@@ -195,9 +149,6 @@ export interface View {
   winner: string;
   world: WorldView | null;
 }
-
-const plain = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 
 const payloads = {
   name: validName,
@@ -359,100 +310,6 @@ export function foldTick(
   room.tick = tick;
   room.simulationTick += count;
   return [];
-}
-
-// ---- checkpoint ----
-const STAGES: readonly RoomStage[] = ["lobby", "running", "over"];
-const FIELDS = 10;
-
-export function encode(room: Room): unknown[] {
-  const checkpoint = encodeCheckpointBase(room);
-  checkpoint.push(
-    room.decided
-      ? [room.decided.clock, room.decided.winner, [...room.decided.finishers]]
-      : null,
-    room.world ? encodeWorld(room.world) : null,
-    room.simulationTick,
-  );
-  return checkpoint;
-}
-
-const decodeSeats = createSeatListDecoder({
-  capacity: CAPACITY,
-  maxWatchers: MAX_WATCHERS,
-  playerKey,
-  validName,
-  validAvatar: isAvatar,
-});
-
-const decodeHeld = createHeldInputDecoder({
-  capacity: CAPACITY,
-  playerKey,
-  isInput,
-});
-
-const decodeRoster = createRosterDecoder({
-  validLength: (length) =>
-    length === 0 || length === 2 || length === 4 || length === 6,
-  playerKey,
-  validName,
-  slotAt: (index) => index,
-});
-
-const decodeBase = createCheckpointBaseDecoder({
-  stages: STAGES,
-  minStepsPerTick: STEPS_PER_TICK,
-  validMatchId,
-  parseSettings,
-  decodeSeats,
-  decodeHeld,
-  decodeRoster,
-});
-
-const decodeRound = createCheckpointRoundDecoder({
-  decodeDecided,
-  decodeWorld,
-  players: (world) => world.blobs,
-});
-
-/**
- * The room a checkpoint describes, or nothing: every field is checked on its own and against the others, and the
- * room is built only once all of them hold, so a refused checkpoint leaves no half-read state behind.
- */
-export function decode(
-  fields: readonly unknown[],
-  tick: number,
-): Room | undefined {
-  if (fields.length !== FIELDS || !uint32(tick)) return;
-  const [rawDecided, rawWorld, rawSimulationTick] = fields.slice(
-    CHECKPOINT_HEADER_FIELDS,
-  );
-  const base = decodeBase(fields, rawSimulationTick, tick);
-  if (!base) return;
-  const { roster, play, simulationTick } = base;
-  const roundState = decodeRound(base, rawDecided, rawWorld);
-  if (!roundState) return;
-  const { decided, world } = roundState;
-  if (
-    world &&
-    (roster.length !== seatsFor(play) ||
-      world.scoring !== play.scoring ||
-      world.format !== play.format ||
-      (decided &&
-        (decided.clock > simulationTick ||
-          decided.winner !== roster[Math.max(winnerOf(world), 0)]!.id)))
-  )
-    return;
-  return {
-    tick,
-    ...base,
-    decided,
-    world,
-  };
-}
-
-export function hash(room: Room): string {
-  return hashCheckpointJson([room.tick, ...encode(room)]);
 }
 
 export function view(room: Room): View {
