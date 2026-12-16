@@ -508,6 +508,30 @@ function fakeAudio(state: "running" | "suspended" = "running") {
   return { deps, made, timers, stopped, opened: () => opened, context };
 }
 
+test("a refused audio context stays silent across further gestures", () => {
+  const fake = fakeAudio();
+  const prefs = loadPrefs(
+    safeStore(() => memory()),
+    false,
+  );
+  let attempts = 0;
+  const audio = createAudio(false, prefs, {
+    ...fake.deps,
+    open() {
+      attempts++;
+      throw new Error("Audio unavailable");
+    },
+  });
+  audio.mood("round");
+  audio.resume();
+  audio.play("go");
+  audio.resume();
+  assert.equal(attempts, 1);
+  assert.equal(audio.running(), false);
+  assert.deepEqual(fake.made, []);
+  assert.deepEqual(fake.timers, []);
+});
+
 test("sound: nothing at all under ?mute; effects per cue; music runs only while it is wanted and allowed", async () => {
   const silent = fakeAudio();
   const muted = createAudio(
