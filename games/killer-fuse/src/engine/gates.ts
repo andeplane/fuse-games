@@ -37,6 +37,76 @@ export function gateOpenTo(state: Round, index: number, unit: Unit): boolean {
   );
 }
 
+function claimGate(state: Round, i: number, order: readonly number[]) {
+  const arena = arenaOf(state.mapId);
+  const def = arena.gates[i]!,
+    gate = state.gates[i]!;
+  for (const slot of order.slice(0, 2)) {
+    const queen = state.units[slot]!;
+    if (
+      queen.dead ||
+      gate.owner === queen.team ||
+      !unitTouches(queen, def.x, def.y, GATE_HALF, GATE_HEIGHT)
+    )
+      continue;
+    gate.owner = queen.team;
+    // Tagging a gate ends the invulnerability she hatched with.
+    queen.invuln = 0;
+    state.events.push({
+      type: "gateClaim",
+      slot,
+      gate: i,
+      team: queen.team,
+    });
+  }
+}
+
+function upgrade(state: Round, i: number, user: Unit) {
+  const arena = arenaOf(state.mapId);
+  const def = arena.gates[i]!;
+  release(state, user);
+  settle(user);
+  if (def.kind === "warrior") user.kind = "warrior";
+  else user.speed = true;
+  user.x = def.x;
+  user.y = def.y;
+  user.ground = standingOn(arena, def.x, def.y);
+  user.invuln = GATE_INVULN;
+  state.events.push({
+    type: "gateUse",
+    slot: user.slot,
+    gate: i,
+    kind: def.kind,
+    x: Math.trunc(user.x / S),
+    y: Math.trunc(user.y / S),
+  });
+}
+
+function useGate(
+  state: Round,
+  i: number,
+  user: Unit,
+  offering: (unit: Unit) => boolean,
+) {
+  const gate = state.gates[i]!;
+  if (user.gateProgress >= GATE_OFFER) {
+    // Locked in: nothing cancels it now, not even the gate changing hands.
+    user.gateProgress += 1;
+    if (user.gateProgress >= GATE_STEPS) {
+      upgrade(state, i, user);
+    }
+  } else if (gate.owner === 1 - user.team || !offering(user))
+    release(state, user);
+  else {
+    user.gateProgress += 1;
+    if (user.gateProgress >= GATE_OFFER) {
+      user.carrying = false;
+      settle(user);
+      state.events.push({ type: "gateLock", slot: user.slot, gate: i });
+    }
+  }
+}
+
 export function stepGates(state: Round): void {
   const arena = arenaOf(state.mapId);
   const order = turnOrder(state);
@@ -49,57 +119,11 @@ export function stepGates(state: Round): void {
       unit.ground >= 0 &&
       unit.vx === 0 &&
       within(unit, def.x, def.y, GATE_HALF, GATE_HEIGHT);
-    for (const slot of order.slice(0, 2)) {
-      const queen = state.units[slot]!;
-      if (
-        queen.dead ||
-        gate.owner === queen.team ||
-        !unitTouches(queen, def.x, def.y, GATE_HALF, GATE_HEIGHT)
-      )
-        continue;
-      gate.owner = queen.team;
-      // Tagging a gate ends the invulnerability she hatched with.
-      queen.invuln = 0;
-      state.events.push({
-        type: "gateClaim",
-        slot,
-        gate: i,
-        team: queen.team,
-      });
-    }
+
+    claimGate(state, i, order);
     const user = state.units[gate.user];
     if (user) {
-      if (user.gateProgress >= GATE_OFFER) {
-        // Locked in: nothing cancels it now, not even the gate changing hands.
-        user.gateProgress += 1;
-        if (user.gateProgress >= GATE_STEPS) {
-          release(state, user);
-          settle(user);
-          if (def.kind === "warrior") user.kind = "warrior";
-          else user.speed = true;
-          user.x = def.x;
-          user.y = def.y;
-          user.ground = standingOn(arena, def.x, def.y);
-          user.invuln = GATE_INVULN;
-          state.events.push({
-            type: "gateUse",
-            slot: user.slot,
-            gate: i,
-            kind: def.kind,
-            x: Math.trunc(user.x / S),
-            y: Math.trunc(user.y / S),
-          });
-        }
-      } else if (gate.owner === 1 - user.team || !offering(user))
-        release(state, user);
-      else {
-        user.gateProgress += 1;
-        if (user.gateProgress >= GATE_OFFER) {
-          user.carrying = false;
-          settle(user);
-          state.events.push({ type: "gateLock", slot: user.slot, gate: i });
-        }
-      }
+      useGate(state, i, user, offering);
       continue;
     }
     for (const slot of order) {

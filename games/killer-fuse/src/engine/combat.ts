@@ -176,51 +176,57 @@ function stomp(state: Round, upper: Unit, lower: Unit): void {
   });
 }
 
-export function resolveCombat(state: Round): void {
-  const arena = arenaOf(state.mapId);
-  const units = state.units;
-  const glances: [Unit, Unit][] = [],
-    kills: [victim: Unit, killer: Unit][] = [],
-    bodies: [Unit, Unit, 1 | 2 | 3][] = [];
+interface Contacts {
+  glances: [Unit, Unit][];
+  kills: [victim: Unit, killer: Unit][];
+  bodies: [Unit, Unit, 1 | 2 | 3][];
+}
+function hitsOpponent(a: Unit, b: Unit) {
+  return fronts(a, b) && touch(a, weaponOf(a), b, hitBoxesOf(b));
+}
+function clash(arena: Arena, a: Unit, b: Unit, { glances, kills }: Contacts) {
+  const aArmed = lethal(a),
+    bArmed = lethal(b);
+  if (!(aArmed || bArmed) || walled(arena, a, b)) return false;
+  if (
+    aArmed &&
+    bArmed &&
+    fronts(a, b) &&
+    fronts(b, a) &&
+    touch(a, weaponOf(a), b, weaponOf(b))
+  ) {
+    glances.push([a, b]);
+    return true;
+  }
+  const aHits = aArmed && hitsOpponent(a, b),
+    bHits = bArmed && hitsOpponent(b, a);
+  if (aHits) kills.push([b, a]);
+  if (bHits) kills.push([a, b]);
+  return aHits || bHits;
+}
+
+function contacts(arena: Arena, units: Unit[]): Contacts {
+  const pairs: Contacts = { glances: [], kills: [], bodies: [] };
   for (let i = 0; i < units.length; i += 1)
     for (let j = i + 1; j < units.length; j += 1) {
       const a = units[i]!,
         b = units[j]!;
       if (a.team === b.team || !exposed(a) || !exposed(b)) continue;
-      const aArmed = lethal(a),
-        bArmed = lethal(b);
-      if (aArmed || bArmed) {
-        const clear = !walled(arena, a, b);
-        if (
-          clear &&
-          aArmed &&
-          bArmed &&
-          fronts(a, b) &&
-          fronts(b, a) &&
-          touch(a, weaponOf(a), b, weaponOf(b))
-        ) {
-          glances.push([a, b]);
-          continue;
-        }
-        const aHits =
-          clear &&
-          aArmed &&
-          fronts(a, b) &&
-          touch(a, weaponOf(a), b, hitBoxesOf(b));
-        const bHits =
-          clear &&
-          bArmed &&
-          fronts(b, a) &&
-          touch(b, weaponOf(b), a, hitBoxesOf(a));
-        if (aHits) kills.push([b, a]);
-        if (bHits) kills.push([a, b]);
-        if (aHits || bHits) continue;
-      }
+
+      if (clash(arena, a, b, pairs)) continue;
       // A snail rider is carried: it neither bumps nor is bumped.
       if (a.riding || b.riding) continue;
       const kind = contact(a, b);
-      if (kind !== 0) bodies.push([a, b, kind]);
+      if (kind !== 0) pairs.bodies.push([a, b, kind]);
     }
+
+  return pairs;
+}
+
+export function resolveCombat(state: Round): void {
+  const arena = arenaOf(state.mapId);
+
+  const { glances, kills, bodies } = contacts(arena, state.units);
   for (const [a, b] of glances) glance(state, arena, a, b);
   // Kills land in the step's turn order, so two killers of one victim credit the one the step serves first.
   for (const slot of turnOrder(state))

@@ -4,231 +4,42 @@
  * same function the round uses (nav.ts). The order within a step is fixed: the attack press, facing,
  * jump or take-off, flaps and gravity, the dash or horizontal steering, then the move.
  */
-import { WIDTH, wrapDelta, wrapX, type Arena, type Rect } from "./maps.js";
-import { COLLIDERS, colliderOf, uprightOf, type Collider } from "./shapes.js";
+import { wrapDelta, wrapX, type Arena, type Rect } from "./maps.js";
+import { COLLIDERS, colliderOf, type Collider } from "./shapes.js";
 import {
   ATTACK_BUFFER,
   BOUNCE,
   CEILING_BOUNCE_MAX,
   COYOTE_STEPS,
   DASH_DROP,
-  DIVE_ACCEL_X,
   DIVE_NUDGE,
   DIVE_NUDGE_SPEED,
-  DIVE_SPEED,
-  FLAP_STEPS,
-  FLAP_THRUST,
-  FLY_ACCEL,
-  FLY_DRAG,
-  FLY_GRAVITY,
-  FLY_GRAVITY_LIGHT,
-  FLY_MAX_RISE,
-  FLY_SPEED,
-  FLY_TERMINAL,
-  JUMP_CUT_FORCE,
-  JUMP_CUT_STEPS,
-  JUMP_EASE,
-  JUMP_HOLD_FORCE,
-  JUMP_HOLD_STEPS,
-  JUMP_RELIEF,
-  JUMP_SPEED,
-  PRESS_BUFFER,
   QUEEN_DASH,
   QUEEN_LETHAL,
   QUEEN_PERIOD,
-  REST_SPEED,
-  RUN_SPEED,
   S,
-  SPEED_RISE,
-  STUN_DRAG,
-  STUN_SPEED,
-  TAKEOFF_STEPS,
-  TAKEOFF_THRUST,
   WARRIOR_DASH,
   WARRIOR_LETHAL,
   WARRIOR_PERIOD,
-  WING_WALK_ACCEL,
-  WING_WALK_DRAG,
-  WING_WALK_SPEED,
-  WORKER_ACCEL,
-  WORKER_AIR_DRAG,
-  WORKER_GRAVITY,
-  WORKER_GRAVITY_LEDGE,
-  WORKER_GROUND_DRAG,
-  WORKER_TERMINAL,
-  speedy,
-  type Ratio,
 } from "./tuning.js";
-import type { Input, Unit, UnitKind } from "./types.js";
+import type { Input, Unit } from "./types.js";
+import { type Body, type Contact, fits, moveBody, dirOf } from "./body.js";
+import { fly, steerWings } from "./flight.js";
+import { moveWorker } from "./worker-motion.js";
+import { drift, share, fold } from "./motion-controls.js";
 
-export const NEUTRAL: Input = {
-  left: false,
-  right: false,
-  down: false,
-  held: false,
-  pressed: false,
-  attack: false,
-};
-
-/** Half the width and the height of a kind's upright movement box. */
-export const halfOf = (kind: UnitKind): number => uprightOf(kind).half;
-export const heightOf = (kind: UnitKind): number => uprightOf(kind).height;
-
-/** `value` moved toward `target` by at most `by`. */
-export function approach(value: number, target: number, by: number): number {
-  if (value < target) return Math.min(target, value + by);
-  return Math.max(target, value - by);
-}
-
-export const dirOf = (input: Input): -1 | 0 | 1 =>
-  input.right === input.left ? 0 : input.right ? 1 : -1;
-
-/** A box by its centre x and bottom y against one solid shifted by `shift` for the wrap. Touching is not overlap. */
-function hits(
-  x: number,
-  y: number,
-  half: number,
-  height: number,
-  solid: Rect,
-  shift: number,
-): boolean {
-  const left = solid.x + shift;
-  return (
-    x + half > left &&
-    x - half < left + solid.w &&
-    y > solid.y &&
-    y - height < solid.y + solid.h
-  );
-}
-
-const SHIFTS = [0, -WIDTH, WIDTH] as const;
-
-export interface Body {
-  x: number;
-  y: number;
-  vx: number;
-  vy: number;
-}
-
-/** What a move ran into: a wall (the solid's index, or -1), the ceiling or a platform top (`ground`, its index). */
-export interface Contact {
-  wall: number;
-  ceiling: boolean;
-  ground: number;
-}
-
-/** Whether a body at (x, feet y) facing `facing` is below the top of the screen and clear of every platform. */
-export function fits(
-  arena: Arena,
-  x: number,
-  y: number,
-  box: Collider,
-  facing: number,
-): boolean {
-  const cx = x + box.shift * facing,
-    bottom = y - box.lift;
-  if (bottom - box.height < 0) return false;
-  for (const solid of arena.solids)
-    for (const shift of SHIFTS)
-      if (hits(cx, bottom, box.half, box.height, solid, shift)) return false;
-  return true;
-}
-
-/**
- * Moves a body by its velocity, horizontally and then vertically, stopping it at the first solid on each axis. Every
- * speed is below the thinnest platform, so nothing tunnels.
- */
-export function moveBody(
-  body: Body,
-  box: Collider,
-  facing: number,
-  arena: Arena,
-): Contact {
-  const contact: Contact = { wall: -1, ceiling: false, ground: -1 };
-  const off = box.shift * facing;
-  const feet = body.y - box.lift;
-  let x = body.x + off + body.vx;
-  for (let i = 0; i < arena.solids.length; i += 1) {
-    const solid = arena.solids[i]!;
-    for (const shift of SHIFTS)
-      if (hits(x, feet, box.half, box.height, solid, shift)) {
-        x =
-          body.vx > 0
-            ? solid.x + shift - box.half
-            : solid.x + shift + solid.w + box.half;
-        contact.wall = i;
-      }
-  }
-  let y = feet + body.vy;
-  for (let i = 0; i < arena.solids.length; i += 1) {
-    const solid = arena.solids[i]!;
-    for (const shift of SHIFTS)
-      if (hits(x, y, box.half, box.height, solid, shift)) {
-        if (body.vy > 0) {
-          y = solid.y;
-          contact.ground = i;
-        } else {
-          y = solid.y + solid.h + box.height;
-          contact.ceiling = true;
-        }
-      }
-  }
-  if (y - box.height < 0) {
-    y = box.height;
-    contact.ceiling = true;
-  }
-  body.x = wrapX(x - off);
-  body.y = y + box.lift;
-  return contact;
-}
-
-/** `value` scaled by a ratio, truncated toward zero. */
-export const share = (value: number, [num, den]: Ratio): number =>
-  Math.trunc((value * num) / den);
-
-/**
- * Horizontal speed after one step of steering: `accel` toward `dir` up to `top`, and `drag` whenever the unit is not
- * pushing along its motion (coasting, turning, or faster than `top` after a bounce).
- */
-export function steer(
-  vx: number,
-  dir: -1 | 0 | 1,
-  accel: number,
-  top: number,
-  drag: Ratio,
-): number {
-  const along = dir !== 0 && vx * dir >= 0 && vx * dir <= top;
-  let next = along ? vx : vx - share(vx, drag);
-  if (dir === 0) return Math.abs(next) < REST_SPEED ? 0 : next;
-  if (next * dir < top) next = dir * Math.min(top, next * dir + accel);
-  return next;
-}
-
-/** A stunned unit's horizontal speed: capped and slowly dragged down. It cannot steer. */
-function drift(vx: number): number {
-  const capped = Math.max(-STUN_SPEED, Math.min(STUN_SPEED, vx));
-  return capped - share(capped, STUN_DRAG);
-}
-
-/** Ends every flap and the take-off push. */
-export function fold(unit: Unit): void {
-  unit.flaps.fill(0);
-  unit.takeoff = 0;
-}
-
-/**
- * Whether a press takes effect this step. A press that comes while it cannot (`legal` false) is remembered for
- * PRESS_BUFFER steps and fires as soon as it can.
- */
-function buffered(unit: Unit, input: Input, legal: boolean): boolean {
-  const wants = input.pressed || unit.buffer > 0;
-  if (wants && legal) {
-    unit.buffer = 0;
-    return true;
-  }
-  unit.buffer = input.pressed ? PRESS_BUFFER : Math.max(0, unit.buffer - 1);
-  return false;
-}
+export {
+  NEUTRAL,
+  halfOf,
+  heightOf,
+  approach,
+  dirOf,
+  type Body,
+  type Contact,
+  fits,
+  moveBody,
+} from "./body.js";
+export { steer, share, fold } from "./motion-controls.js";
 
 /** How far a unit whose box just grew back is moved to stand clear: up, then down, in art pixels. */
 const REFIT_UP = 10,
@@ -327,98 +138,6 @@ function strike(unit: Unit, input: Input, arena: Arena): void {
       : Math.max(0, unit.attackBuffer - 1);
 }
 
-/** A Warrior's or Queen's vertical controls for one step: take-off, flaps, dive and gravity. */
-function fly(unit: Unit, input: Input, grounded: boolean): void {
-  const mayDive =
-    unit.kind === "queen" &&
-    !grounded &&
-    input.down &&
-    !unit.dashing &&
-    !(unit.stun > 0 && unit.regular);
-  if (mayDive) {
-    if (!unit.diving && !unit.downHeld) {
-      fold(unit);
-      unit.diving = true;
-    }
-  } else unit.diving = false;
-  const press = buffered(unit, input, unit.stun === 0 && !unit.diving);
-  if (unit.diving) {
-    // No onset: she falls at the dive speed from its first step.
-    unit.vy = DIVE_SPEED;
-    return;
-  }
-  if (press && grounded) {
-    // A take-off is not a flap, and it ends any that were running.
-    fold(unit);
-    unit.takeoff = TAKEOFF_STEPS;
-    unit.light = true;
-    unit.flapped = true;
-  } else if (press) {
-    const free = unit.flaps.indexOf(0);
-    if (free >= 0) {
-      unit.flaps[free] = FLAP_STEPS;
-      unit.flapped = true;
-    }
-  }
-  let thrust = 0;
-  if (unit.takeoff > 0) {
-    thrust += TAKEOFF_THRUST;
-    unit.takeoff -= 1;
-  }
-  for (let i = 0; i < unit.flaps.length; i += 1)
-    if (unit.flaps[i]! > 0) {
-      thrust += FLAP_THRUST;
-      unit.flaps[i] = unit.flaps[i]! - 1;
-    }
-  const rise =
-    unit.speed && unit.kind === "warrior"
-      ? share(FLY_MAX_RISE, SPEED_RISE)
-      : FLY_MAX_RISE;
-  const gravity = unit.light ? FLY_GRAVITY_LIGHT : FLY_GRAVITY;
-  unit.vy = Math.max(-rise, Math.min(FLY_TERMINAL, unit.vy + gravity - thrust));
-}
-
-/** A Worker's jump for one step: the launch, the push while the button stays held, and gravity. */
-function jump(unit: Unit, input: Input, grounded: boolean): void {
-  if (buffered(unit, input, unit.stun === 0 && (grounded || unit.coyote > 0))) {
-    unit.vy = -JUMP_SPEED;
-    unit.jumping = true;
-    unit.jumpStep = 1;
-    unit.light = false;
-    unit.flapped = true;
-    unit.coyote = 0;
-  }
-  if (unit.coyote > 0) unit.coyote -= 1;
-  let force = 0;
-  if (unit.jumping) {
-    const k = unit.jumpStep - 1;
-    if (input.held || k === 0) {
-      force =
-        k < JUMP_HOLD_STEPS
-          ? JUMP_HOLD_FORCE
-          : (JUMP_RELIEF[k - JUMP_HOLD_STEPS] ?? 0);
-      unit.jumpStep += 1;
-    } else {
-      // Let go: a short hop early on, a quick fade later in the hold, nothing once the push was easing anyway.
-      unit.jumping = false;
-      unit.jumpStep = 0;
-      if (k <= JUMP_CUT_STEPS) force = -JUMP_CUT_FORCE;
-      else if (k < JUMP_HOLD_STEPS) {
-        force = JUMP_EASE[0];
-        unit.jumpStep = -1;
-      }
-    }
-  } else if (unit.jumpStep < 0) {
-    force = JUMP_EASE[1];
-    unit.jumpStep = 0;
-  }
-  const gravity = unit.light ? WORKER_GRAVITY_LEDGE : WORKER_GRAVITY;
-  unit.vy = Math.max(
-    -JUMP_SPEED,
-    Math.min(WORKER_TERMINAL, unit.vy + gravity - force),
-  );
-}
-
 /**
  * A dash met a wall. It ends when the body is within the wall's height. A body that sticks out below slips under
  * (a Warrior only when its lower quarter is below the wall's middle), and a Queen that sticks out above is lifted
@@ -477,62 +196,36 @@ function nudged(
   return true;
 }
 
-/** One step of a Worker's, Warrior's or Queen's own motion under `input`. */
-export function moveUnit(unit: Unit, input: Input, arena: Arena): void {
-  unit.flapped = false;
-  tickAttack(unit, arena);
-  const worker = unit.kind === "worker";
-  if (!worker) strike(unit, input, arena);
-  const stunned = unit.stun > 0;
-  const dir = stunned ? 0 : dirOf(input);
-  // Facing is locked through a dash and a stun.
-  if (dir !== 0 && !unit.dashing) unit.facing = dir;
-  const grounded = unit.ground >= 0;
-  if (worker) {
-    unit.diving = false;
-    unit.vx = stunned
-      ? drift(unit.vx)
-      : steer(
-          unit.vx,
-          dir,
-          WORKER_ACCEL,
-          speedy(RUN_SPEED, unit.speed),
-          grounded ? WORKER_GROUND_DRAG : WORKER_AIR_DRAG,
-        );
-    jump(unit, input, grounded);
-  } else {
-    fly(unit, input, grounded);
-    if (unit.dashing)
-      unit.vx =
-        unit.facing *
-        (unit.kind === "queen"
-          ? QUEEN_DASH
-          : (WARRIOR_DASH[unit.attack - 1] ?? 0));
-    else if (stunned) unit.vx = drift(unit.vx);
-    else
-      unit.vx = steer(
-        unit.vx,
-        dir,
-        unit.diving ? DIVE_ACCEL_X : grounded ? WING_WALK_ACCEL : FLY_ACCEL,
-        speedy(grounded ? WING_WALK_SPEED : FLY_SPEED, unit.speed),
-        grounded ? WING_WALK_DRAG : FLY_DRAG,
-      );
-  }
-  if (unit.stun > 0) {
-    unit.stun -= 1;
-    if (unit.stun === 0) unit.regular = false;
-  }
-  unit.downHeld = input.down;
+function steerFlyer(
+  unit: Unit,
+  input: Input,
+  {
+    dir,
+    grounded,
+    stunned,
+  }: { dir: -1 | 0 | 1; grounded: boolean; stunned: boolean },
+) {
+  fly(unit, input, grounded);
+  if (unit.dashing)
+    unit.vx =
+      unit.facing *
+      (unit.kind === "queen"
+        ? QUEEN_DASH
+        : (WARRIOR_DASH[unit.attack - 1] ?? 0));
+  else if (stunned) unit.vx = drift(unit.vx);
+  else steerWings(unit, dir, grounded);
+}
 
-  // A standing Queen is taller than a flying one; under a low ceiling she keeps the box she flew in with.
-  const tall =
-    unit.kind === "queen" &&
-    grounded &&
-    !unit.dashing &&
-    fits(arena, unit.x, unit.y, COLLIDERS.queen, unit.facing);
-  const box = colliderOf(unit, tall);
-  const from: Body = { x: unit.x, y: unit.y, vx: unit.vx, vy: unit.vy };
-  const contact = moveBody(unit, box, unit.facing, arena);
+interface Motion {
+  unit: Unit;
+  arena: Arena;
+  box: Collider;
+  from: Body;
+  contact: Contact;
+  grounded: boolean;
+}
+
+function sideContact({ unit, box, from, arena, grounded, contact }: Motion) {
   if (contact.wall >= 0) {
     const wall = arena.solids[contact.wall]!;
     if (
@@ -548,6 +241,9 @@ export function moveUnit(unit: Unit, input: Input, arena: Arena): void {
         unit.kind === "warrior" && !grounded ? -share(from.vx, BOUNCE) : 0;
     }
   }
+}
+
+function verticalContact({ unit, box, from, arena, contact }: Motion) {
   // A dash ends on a floor or ceiling only when it flew more into it than along it.
   if (
     (contact.ground >= 0 || contact.ceiling) &&
@@ -568,6 +264,9 @@ export function moveUnit(unit: Unit, input: Input, arena: Arena): void {
     nudged(unit, from, box, arena.solids[contact.ground]!, arena)
   )
     contact.ground = -1;
+}
+
+function land({ unit, contact, grounded }: Motion, worker: boolean) {
   if (contact.ground >= 0) {
     unit.vy = 0;
     unit.jumping = false;
@@ -581,4 +280,40 @@ export function moveUnit(unit: Unit, input: Input, arena: Arena): void {
     unit.light = true;
   }
   unit.ground = contact.ground;
+}
+
+/** One step of a Worker's, Warrior's or Queen's own motion under `input`. */
+export function moveUnit(unit: Unit, input: Input, arena: Arena): void {
+  unit.flapped = false;
+  tickAttack(unit, arena);
+  const worker = unit.kind === "worker";
+  if (!worker) strike(unit, input, arena);
+  const stunned = unit.stun > 0;
+  const dir = stunned ? 0 : dirOf(input);
+  // Facing is locked through a dash and a stun.
+  if (dir !== 0 && !unit.dashing) unit.facing = dir;
+  const grounded = unit.ground >= 0;
+
+  if (worker) moveWorker(unit, input, { dir, grounded, stunned });
+  else steerFlyer(unit, input, { dir, grounded, stunned });
+  if (unit.stun > 0) {
+    unit.stun -= 1;
+    if (unit.stun === 0) unit.regular = false;
+  }
+  unit.downHeld = input.down;
+
+  // A standing Queen is taller than a flying one; under a low ceiling she keeps the box she flew in with.
+  const tall =
+    unit.kind === "queen" &&
+    grounded &&
+    !unit.dashing &&
+    fits(arena, unit.x, unit.y, COLLIDERS.queen, unit.facing);
+  const box = colliderOf(unit, tall);
+  const from: Body = { x: unit.x, y: unit.y, vx: unit.vx, vy: unit.vy };
+  const contact = moveBody(unit, box, unit.facing, arena);
+
+  const frame = { unit, box, from, arena, contact, grounded };
+  sideContact(frame);
+  verticalContact(frame);
+  land(frame, worker);
 }
