@@ -1,6 +1,9 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useRef, useState } from "react";
 
-import { AssistantDepsContext } from "./assistantDepsContext";
+import {
+  AssistantDepsContext,
+  type AssistantDeps,
+} from "./assistantDepsContext";
 import type { AnimationRequest } from "./assistantState";
 import { WORKING_ANIMATIONS } from "./assistantState";
 import type { SpriteAgent } from "./spritePlayer";
@@ -33,6 +36,66 @@ export const BUSY_DELAY_MS = 250;
 
 const REST_POSE = "RestPose";
 
+function useAnimationFrame(
+  {
+    agent,
+    animate,
+    sounds,
+    playSounds,
+  }: Pick<ClippySpriteProps, "agent" | "animate" | "sounds" | "playSounds">,
+  playing: Playing | null,
+  exiting: { current: boolean },
+  deps: AssistantDeps,
+  setPlaying: (value: Playing | null) => void,
+) {
+  // Step through the frames of the current animation.
+  useEffect(() => {
+    if (!agent || !animate || !playing) return undefined;
+    const animation = agent.animations[playing.name];
+    const frame = animation?.frames[playing.index];
+    if (!animation || !frame) return undefined;
+    const sound = frame.sound ? sounds?.[frame.sound] : undefined;
+    if (sound && playSounds) deps.playSound(sound);
+    const handle = deps.setTimeout(() => {
+      const next = nextFrameIndex(
+        animation,
+        playing.index,
+        exiting.current,
+        deps.random,
+      );
+      setPlaying(
+        next === undefined ? null : { name: playing.name, index: next },
+      );
+    }, frame.duration);
+    return () => deps.clearTimeout(handle);
+  }, [agent, animate, playing, playSounds, sounds, deps, exiting, setPlaying]);
+}
+
+function useAnimationDelay(
+  {
+    agent,
+    animate,
+    busy,
+  }: Pick<ClippySpriteProps, "agent" | "animate" | "busy">,
+  playing: Playing | null,
+  deps: AssistantDeps,
+  start: (name: string) => void,
+) {
+  // Nothing playing: think while busy, otherwise fidget now and then.
+  useEffect(() => {
+    if (!agent || !animate || playing) return undefined;
+    const name = busy
+      ? pickRandom(WORKING_ANIMATIONS, deps.random)
+      : pickRandom(idleAnimations(agent), deps.random);
+    if (!name) return undefined;
+    const delay = busy
+      ? BUSY_DELAY_MS
+      : IDLE_DELAY_MIN_MS + Math.floor(deps.random() * IDLE_DELAY_SPREAD_MS);
+    const handle = deps.setTimeout(() => start(name), delay);
+    return () => deps.clearTimeout(handle);
+  }, [agent, animate, playing, busy, deps, start]);
+}
+
 /**
  * Plays the Office Assistant frame table: the requested animation, then the
  * thinking loops while the assistant works, otherwise an idle animation now and then.
@@ -57,10 +120,13 @@ export function ClippySprite({
       ? requested
       : null;
 
-  const start = (name: string) => {
-    exiting.current = false;
-    setPlaying(agent?.animations[name] ? { name, index: 0 } : null);
-  };
+  const start = useCallback(
+    (name: string) => {
+      exiting.current = false;
+      setPlaying(agent?.animations[name] ? { name, index: 0 } : null);
+    },
+    [agent],
+  );
 
   // A new request interrupts whatever plays.
   useEffect(() => {
@@ -68,49 +134,21 @@ export function ClippySprite({
       return;
     lastRequest.current = request.seq;
     start(request.name);
-  }, [agent, animate, request]);
+  }, [agent, animate, request, start]);
 
   // When the assistant starts or stops working, let the current loop find its exit.
   useEffect(() => {
     exiting.current = true;
   }, [busy]);
 
-  // Step through the frames of the current animation.
-  useEffect(() => {
-    if (!agent || !animate || !playing) return undefined;
-    const animation = agent.animations[playing.name];
-    const frame = animation?.frames[playing.index];
-    if (!animation || !frame) return undefined;
-    const sound = frame.sound ? sounds?.[frame.sound] : undefined;
-    if (sound && playSounds) deps.playSound(sound);
-    const handle = deps.setTimeout(() => {
-      const next = nextFrameIndex(
-        animation,
-        playing.index,
-        exiting.current,
-        deps.random,
-      );
-      setPlaying(
-        next === undefined ? null : { name: playing.name, index: next },
-      );
-    }, frame.duration);
-    return () => deps.clearTimeout(handle);
-  }, [agent, animate, playing, playSounds, sounds, deps]);
-
-  // Nothing playing: think while busy, otherwise fidget now and then.
-  useEffect(() => {
-    if (!agent || !animate || playing) return undefined;
-    const name = busy
-      ? pickRandom(WORKING_ANIMATIONS, deps.random)
-      : pickRandom(idleAnimations(agent), deps.random);
-    if (!name) return undefined;
-    const delay = busy
-      ? BUSY_DELAY_MS
-      : IDLE_DELAY_MIN_MS + Math.floor(deps.random() * IDLE_DELAY_SPREAD_MS);
-    const handle = deps.setTimeout(() => start(name), delay);
-    return () => deps.clearTimeout(handle);
-  }, [agent, animate, playing, busy, deps]);
-
+  useAnimationFrame(
+    { agent, animate, sounds, playSounds },
+    playing,
+    exiting,
+    deps,
+    setPlaying,
+  );
+  useAnimationDelay({ agent, animate, busy }, playing, deps, start);
   const [width, height] = agent?.framesize ?? [124, 93];
   const frame = playing
     ? agent?.animations[playing.name]?.frames[playing.index]

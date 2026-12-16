@@ -30,6 +30,55 @@ function option<T extends string>(
   return undefined;
 }
 
+function changeColorsAndSize(
+  os: Pick<AgentOs, "display">,
+  args: ToolArgs,
+  changed: string[],
+) {
+  const colorMode = option<ColorMode>(args, "color_mode", COLOR_MODES);
+  if (colorMode) {
+    os.display.setColorMode(colorMode);
+    changed.push(`colours ${colorMode}`);
+  }
+  const area = areaOf(stringArg(args, "resolution") ?? "");
+  if (area) {
+    os.display.setResolution(area);
+    changed.push(`resolution ${area === "current" ? "native" : area}`);
+  }
+  const scheme = option<ColorSchemeId>(args, "scheme", COLOR_SCHEMES);
+  if (scheme) {
+    os.display.setScheme(scheme);
+    changed.push(`scheme ${scheme}`);
+  }
+}
+
+function changeMonitor(
+  os: Pick<AgentOs, "display">,
+  args: ToolArgs,
+  changed: string[],
+) {
+  const crt = option<CrtMode>(args, "crt", CRT_MODES);
+  if (crt) {
+    os.display.setCrt(crt);
+    changed.push(`CRT ${crt}`);
+  }
+  const curvature = booleanArg(args, "curvature");
+  if (curvature !== undefined) {
+    // The tube only bends with the whole CRT on, as the Effects tab has it.
+    if (curvature && (crt ?? os.display.get().crt) !== "full") {
+      os.display.setCrt("full");
+      changed.push("CRT full");
+    }
+    os.display.setCurvature(curvature);
+    changed.push(`curvature ${curvature ? "on" : "off"}`);
+  }
+  const largeFonts = booleanArg(args, "large_fonts");
+  if (largeFonts !== undefined) {
+    os.display.setLargeFonts(largeFonts);
+    changed.push(`large fonts ${largeFonts ? "on" : "off"}`);
+  }
+}
+
 /**
  * Display Properties without the dialog: the colour depth and resolution (Settings), the colour scheme
  * (Appearance) and the CRT monitor (Effects). Every parameter is optional; only the ones given change.
@@ -79,41 +128,8 @@ export function createSetDisplayTool(os: Pick<AgentOs, "display">): AgentTool {
     sentence: () => "Changing the display",
     run: (args) => {
       const changed: string[] = [];
-      const colorMode = option<ColorMode>(args, "color_mode", COLOR_MODES);
-      if (colorMode) {
-        os.display.setColorMode(colorMode);
-        changed.push(`colours ${colorMode}`);
-      }
-      const area = areaOf(stringArg(args, "resolution") ?? "");
-      if (area) {
-        os.display.setResolution(area);
-        changed.push(`resolution ${area === "current" ? "native" : area}`);
-      }
-      const scheme = option<ColorSchemeId>(args, "scheme", COLOR_SCHEMES);
-      if (scheme) {
-        os.display.setScheme(scheme);
-        changed.push(`scheme ${scheme}`);
-      }
-      const crt = option<CrtMode>(args, "crt", CRT_MODES);
-      if (crt) {
-        os.display.setCrt(crt);
-        changed.push(`CRT ${crt}`);
-      }
-      const curvature = booleanArg(args, "curvature");
-      if (curvature !== undefined) {
-        // The tube only bends with the whole CRT on, as the Effects tab has it.
-        if (curvature && (crt ?? os.display.get().crt) !== "full") {
-          os.display.setCrt("full");
-          changed.push("CRT full");
-        }
-        os.display.setCurvature(curvature);
-        changed.push(`curvature ${curvature ? "on" : "off"}`);
-      }
-      const largeFonts = booleanArg(args, "large_fonts");
-      if (largeFonts !== undefined) {
-        os.display.setLargeFonts(largeFonts);
-        changed.push(`large fonts ${largeFonts ? "on" : "off"}`);
-      }
+      changeColorsAndSize(os, args, changed);
+      changeMonitor(os, args, changed);
       return changed.length === 0
         ? {
             ok: false,

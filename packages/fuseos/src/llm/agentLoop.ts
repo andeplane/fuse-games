@@ -10,6 +10,8 @@ import {
   stepSchema,
 } from "../agenttools/agentTool";
 
+import { stepsOf, type Step } from "./agentSteps";
+export { extractJsonObject, parseJsonSteps } from "./agentSteps";
 import type { LlmMessage } from "./llmChat";
 import type { ToolCallEvent } from "./tools";
 
@@ -132,100 +134,6 @@ export const CONFUSED_REPLY =
 export const TIMEOUT_REPLY = "That took too long, so I stopped.";
 export const CANCELLED_REPLY = "Stopped.";
 
-type Step =
-  | { kind: "call"; name: string; args: unknown }
-  | { kind: "answer"; text: string }
-  | { kind: "malformed" };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** The first balanced `{...}` in a reply, so JSON wrapped in prose or a code fence still parses. */
-export function extractJsonObject(text: string): string | undefined {
-  const start = text.indexOf("{");
-  if (start < 0) return undefined;
-  let depth = 0;
-  let inString = false;
-  let escaped = false;
-  for (let index = start; index < text.length; index += 1) {
-    const char = text[index];
-    if (inString) {
-      if (escaped) escaped = false;
-      else if (char === "\\") escaped = true;
-      else if (char === '"') inString = false;
-    } else if (char === '"') inString = true;
-    else if (char === "{") depth += 1;
-    else if (char === "}") {
-      depth -= 1;
-      if (depth === 0) return text.slice(start, index + 1);
-    }
-  }
-  return undefined;
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-}
-
-function stepOf(value: unknown): Step {
-  if (!isRecord(value)) return { kind: "malformed" };
-  // `{"tool","args"}` is the format asked for; `{"name","arguments"}` is what tool-trained models often write.
-  const name = value.tool ?? value.name;
-  const given = value.args ?? value.arguments ?? value.parameters ?? {};
-  // Arguments as a JSON string are what OpenAI-style calls carry; any other string is the answer's own words.
-  const args = typeof given === "string" ? (parseJson(given) ?? given) : given;
-  if (typeof name !== "string" || name.trim() === "") {
-    const answer = value.answer ?? value.text;
-    return typeof answer === "string"
-      ? { kind: "answer", text: answer }
-      : { kind: "malformed" };
-  }
-  if (name === ANSWER_TOOL) {
-    const text = isRecord(args) ? args.text : args;
-    return typeof text === "string"
-      ? { kind: "answer", text }
-      : { kind: "malformed" };
-  }
-  return { kind: "call", name: name.trim(), args };
-}
-
-/**
- * One reply of a JSON-style model as a step. A reply with no JSON object at all is taken as the answer in
- * plain words (a model that just talks is not an error); an object that does not parse or has no tool is malformed.
- */
-export function parseJsonSteps(text: string): Step[] {
-  const trimmed = text.trim();
-  if (!trimmed.includes("{"))
-    return [
-      trimmed === ""
-        ? { kind: "malformed" }
-        : { kind: "answer", text: trimmed },
-    ];
-  const candidate = extractJsonObject(trimmed);
-  if (candidate === undefined) return [{ kind: "malformed" }];
-  return [stepOf(parseJson(candidate))];
-}
-
-function stepsOf(style: AgentLoopStyle, completion: AgentCompletion): Step[] {
-  if (style === "json") return parseJsonSteps(completion.text);
-  const calls = completion.toolCalls ?? [];
-  if (calls.length === 0) {
-    const text = completion.text.trim();
-    return [text === "" ? { kind: "malformed" } : { kind: "answer", text }];
-  }
-  return calls.map((call) => {
-    const args = parseJson(call.arguments || "{}");
-    return args === undefined
-      ? { kind: "malformed" }
-      : { kind: "call", name: call.name, args };
-  });
-}
-
 export function functionToolDefs(
   tools: readonly AgentTool[],
 ): FunctionToolDef[] {
@@ -285,53 +193,20 @@ function summary(done: readonly string[], lead: string): string {
   return done.length === 0 ? lead : `${lead} So far: ${done.join("; ")}.`;
 }
 
-export async function runAgentLoop(
-  options: AgentLoopOptions,
-): Promise<AgentOutcome> {
-  const {
+function completionReader(
+  transcript: LlmMessage[],
+  {
     style,
     complete,
-    tools,
     signal,
-    onStep,
-    onProgress,
+    tools,
     timers,
-    settle = () => Promise.resolve(),
-    maxSteps = MAX_AGENT_STEPS,
-    checklist = [],
-    generationTimeoutMs = GENERATION_TIMEOUT_MS,
-    toolTimeoutMs = TOOL_TIMEOUT_MS,
-  } = options;
-  // web-llm takes no system prompt next to native `tools`, so there the instructions lead the first request.
-  const transcript: LlmMessage[] =
-    style === "json"
-      ? [{ role: "system", content: options.system }, ...options.messages]
-      : options.messages.map((message, index) =>
-          index === 0
-            ? { ...message, content: `${options.system}\n\n${message.content}` }
-            : message,
-        );
-  const done: string[] = [];
-  let steps = 0;
-  let lastCall = "";
-  let repeats = 0;
-  /** The tools that ran, in order, and the parts the model has already been reminded of. */
-  const called: string[] = [];
-  const reminded = new Set<AgentChecklistItem>();
-  /** The tools of a part that this desktop has, as the reminder names them. */
-  const hint = (item: AgentChecklistItem): string => {
-    const names = item.tools.filter((name) =>
-      tools.some((tool) => tool.name === name),
-    );
-    return names.length === 0 ? "the tool" : names.slice(0, 2).join(" or ");
-  };
-  const outcome = (text: string, stopped: AgentStopReason): AgentOutcome => ({
-    text,
-    steps,
-    stopped,
-  });
-  const cancelled = () => outcome(summary(done, CANCELLED_REPLY), "cancelled");
-
+    generationTimeoutMs,
+  }: Pick<
+    AgentLoopOptions,
+    "style" | "complete" | "signal" | "tools" | "timers"
+  > & { generationTimeoutMs: number },
+) {
   /** One reply of the model, cut off after the timeout; a cancel or a timeout interrupts the generation. */
   const generate = (answerOnly: boolean): Promise<AgentCompletion> => {
     const turn = new AbortController();
@@ -370,7 +245,14 @@ export async function runAgentLoop(
     }
     return [{ kind: "malformed" }];
   };
+  return next;
+}
 
+function toolRunner({
+  timers,
+  toolTimeoutMs,
+  onStep,
+}: Pick<AgentLoopOptions, "timers" | "onStep"> & { toolTimeoutMs: number }) {
   const runTool = async (
     tool: AgentTool,
     args: Parameters<AgentTool["run"]>[0],
@@ -403,97 +285,250 @@ export async function runAgentLoop(
     });
     return result;
   };
+  return runTool;
+}
 
-  try {
-    while (steps < maxSteps) {
-      if (signal.aborted) return cancelled();
-      onProgress(
-        steps === 0
-          ? "Thinking"
-          : `Thinking (step ${steps + 1} of ${maxSteps})`,
-      );
-      // A model stuck on one call gets a reply that can only be an answer.
-      const parsed = await next(repeats >= MAX_REPEATS);
-      if (signal.aborted) return cancelled();
-      for (const step of parsed) {
-        if (step.kind === "malformed")
-          return outcome(summary(done, CONFUSED_REPLY), "confused");
-        if (step.kind === "answer") {
-          // Each part is asked for once: a model that still will not do it has its answer taken.
-          const missing = missingParts(checklist, called).find(
-            (item) => !reminded.has(item),
-          );
-          if (missing && repeats < MAX_REPEATS) {
-            reminded.add(missing);
-            transcript.push(
-              {
-                role: "assistant",
-                content: JSON.stringify({
-                  tool: ANSWER_TOOL,
-                  args: { text: step.text },
-                }),
-              },
-              {
-                role: "user",
-                content: `Not finished: you have not done "${missing.part}" yet. Call ${hint(missing)} for it now; ${ANSWER_TOOL} comes after.`,
-              },
-            );
-            steps += 1;
-            break;
-          }
-          return outcome(
+/** Bookkeeping is synchronous. A rejected call still uses a step but never waits for the UI. */
+function planCalls(tools: readonly AgentTool[]) {
+  let lastCall = "";
+  let repeats = 0;
+  const prepare = (step: Extract<Step, { kind: "call" }>) => {
+    const call = JSON.stringify({ tool: step.name, args: step.args });
+    const tool = tools.find((candidate) => candidate.name === step.name);
+    repeats = call === lastCall ? repeats + 1 : 0;
+    lastCall = call;
+    if (repeats >= MAX_REPEATS) {
+      // A small model can get stuck asking for the same thing; the third time it is told instead of obeyed.
+      return {
+        call,
+        problem: `You already did exactly that ${repeats} times. Do not repeat it.`,
+      } as const;
+    }
+    if (!tool) {
+      return {
+        call,
+        problem: `There is no tool "${step.name}". The tools are: ${tools.map((candidate) => candidate.name).join(", ")}, ${ANSWER_TOOL}.`,
+      } as const;
+    }
+    const coerced = coerceArgs(tool, step.args);
+    if (!coerced.ok)
+      return { call, problem: `Not done: ${coerced.error}.` } as const;
+    return { call, tool, args: coerced.args } as const;
+  };
+  return { prepare, answerOnly: () => repeats >= MAX_REPEATS };
+}
+
+function trackChecklist(
+  checklist: readonly AgentChecklistItem[],
+  tools: readonly AgentTool[],
+  transcript: LlmMessage[],
+) {
+  /** The tools that ran, in order, and the parts the model has already been reminded of. */
+  const called: string[] = [];
+  const reminded = new Set<AgentChecklistItem>();
+  /** The tools of a part that this desktop has, as the reminder names them. */
+  const hint = (item: AgentChecklistItem): string => {
+    const names = item.tools.filter((name) =>
+      tools.some((tool) => tool.name === name),
+    );
+    return names.length === 0 ? "the tool" : names.slice(0, 2).join(" or ");
+  };
+  const remind = (
+    step: Extract<Step, { kind: "answer" }>,
+    answerOnly: boolean,
+  ) => {
+    // Each part is asked for once: a model that still will not do it has its answer taken.
+    const missing = missingParts(checklist, called).find(
+      (item) => !reminded.has(item),
+    );
+    if (!missing || answerOnly) return false;
+    reminded.add(missing);
+    transcript.push(
+      {
+        role: "assistant",
+        content: JSON.stringify({
+          tool: ANSWER_TOOL,
+          args: { text: step.text },
+        }),
+      },
+      {
+        role: "user",
+        content: `Not finished: you have not done "${missing.part}" yet. Call ${hint(missing)} for it now; ${ANSWER_TOOL} comes after.`,
+      },
+    );
+    return true;
+  };
+  return { called, remind };
+}
+
+function observe(
+  tool: AgentTool,
+  result: AgentToolResult,
+  called: string[],
+  done: string[],
+) {
+  called.push(tool.name);
+  if (result.ok) done.push(result.sentence);
+  return `${result.ok ? "Done" : "Failed"}: ${result.observation ?? result.sentence}`;
+}
+
+function wrapUp(last: Step | undefined, done: string[], maxSteps: number) {
+  return last?.kind === "answer" && last.text.trim() !== ""
+    ? last.text.trim()
+    : summary(done, `I stopped after ${maxSteps} steps.`);
+}
+
+function initialTranscript(style: AgentLoopStyle, options: AgentLoopOptions) {
+  // web-llm takes no system prompt next to native `tools`, so there the instructions lead the first request.
+  const transcript: LlmMessage[] =
+    style === "json"
+      ? [{ role: "system", content: options.system }, ...options.messages]
+      : options.messages.map((message, index) =>
+          index === 0
+            ? { ...message, content: `${options.system}\n\n${message.content}` }
+            : message,
+        );
+  return transcript;
+}
+
+/** Keep step accounting, checklist progress and the outcome summary together. */
+function turnProgress(
+  transcript: LlmMessage[],
+  {
+    checklist,
+    tools,
+    maxSteps,
+  }: {
+    checklist: readonly AgentChecklistItem[];
+    tools: readonly AgentTool[];
+    maxSteps: number;
+  },
+) {
+  const done: string[] = [];
+  let steps = 0;
+  const outcome = (text: string, stopped: AgentStopReason): AgentOutcome => ({
+    text,
+    steps,
+    stopped,
+  });
+  const cancelled = () => outcome(summary(done, CANCELLED_REPLY), "cancelled");
+
+  const { called, remind } = trackChecklist(checklist, tools, transcript);
+  const { prepare, answerOnly } = planCalls(tools);
+
+  const record = (name: string, call: string, observation: string) => {
+    steps += 1;
+    transcript.push(
+      { role: "assistant", content: call },
+      {
+        role: "user",
+        content: `Result of ${name}: ${clip(observation)}\n${NEXT}`,
+      },
+    );
+  };
+
+  // Inspect one step synchronously. Only tools that actually run need to wait for the desktop.
+  const inspect = (step: Step) => {
+    if (step.kind === "malformed")
+      return {
+        kind: "stop",
+        outcome: outcome(summary(done, CONFUSED_REPLY), "confused"),
+      } as const;
+    if (step.kind === "answer") {
+      if (!remind(step, answerOnly()))
+        return {
+          kind: "stop",
+          outcome: outcome(
             step.text.trim() || summary(done, "Done!"),
             "answered",
-          );
-        }
-        const call = JSON.stringify({ tool: step.name, args: step.args });
-        const tool = tools.find((candidate) => candidate.name === step.name);
-        repeats = call === lastCall ? repeats + 1 : 0;
-        lastCall = call;
-        let observation: string;
-        if (repeats >= MAX_REPEATS) {
-          // A small model can get stuck asking for the same thing; the third time it is told instead of obeyed.
-          observation = `You already did exactly that ${repeats} times. Do not repeat it.`;
-        } else if (!tool) {
-          observation = `There is no tool "${step.name}". The tools are: ${tools.map((candidate) => candidate.name).join(", ")}, ${ANSWER_TOOL}.`;
-        } else {
-          const coerced = coerceArgs(tool, step.args);
-          if (!coerced.ok) observation = `Not done: ${coerced.error}.`;
-          else {
-            const result = await runTool(tool, coerced.args);
-            called.push(tool.name);
-            if (result.ok) done.push(result.sentence);
-            observation = `${result.ok ? "Done" : "Failed"}: ${result.observation ?? result.sentence}`;
-            await settle();
-          }
-        }
-        steps += 1;
-        transcript.push(
-          { role: "assistant", content: call },
-          {
-            role: "user",
-            content: `Result of ${step.name}: ${clip(observation)}\n${NEXT}`,
-          },
-        );
-        if (signal.aborted) return cancelled();
-        if (steps >= maxSteps) break;
+          ),
+        } as const;
+      steps += 1;
+      return { kind: "retry" } as const;
+    }
+    const action = prepare(step);
+    if (action.problem !== undefined) {
+      record(step.name, action.call, action.problem);
+      return { kind: "retry" } as const;
+    }
+    return { kind: "tool", name: step.name, ...action } as const;
+  };
+
+  return {
+    hasSteps: () => steps < maxSteps,
+    thinking: () =>
+      steps === 0 ? "Thinking" : `Thinking (step ${steps + 1} of ${maxSteps})`,
+    answerOnly,
+    inspect,
+    observe: (tool: AgentTool, result: AgentToolResult) =>
+      observe(tool, result, called, done),
+    record,
+    cancelled,
+    cap: (last: Step | undefined) =>
+      outcome(wrapUp(last, done, maxSteps), "step-cap"),
+    timeout: () => outcome(summary(done, TIMEOUT_REPLY), "timeout"),
+  };
+}
+export async function runAgentLoop(
+  options: AgentLoopOptions,
+): Promise<AgentOutcome> {
+  const {
+    style,
+    complete,
+    tools,
+    signal,
+    onStep,
+    onProgress,
+    timers,
+    settle = () => Promise.resolve(),
+    maxSteps = MAX_AGENT_STEPS,
+    checklist = [],
+    generationTimeoutMs = GENERATION_TIMEOUT_MS,
+    toolTimeoutMs = TOOL_TIMEOUT_MS,
+  } = options;
+  const transcript = initialTranscript(style, options);
+  const next = completionReader(transcript, {
+    style,
+    complete,
+    tools,
+    signal,
+    timers,
+    generationTimeoutMs,
+  });
+  const runTool = toolRunner({ timers, toolTimeoutMs, onStep });
+  const turn = turnProgress(transcript, { checklist, tools, maxSteps });
+  // Native responses can contain several calls. Keep processing those calls before requesting another turn.
+  let batch: Step[] = [];
+  let cursor = 0;
+  try {
+    while (turn.hasSteps()) {
+      if (signal.aborted) return turn.cancelled();
+      const step = batch[cursor++];
+      if (!step) {
+        onProgress(turn.thinking());
+        batch = await next(turn.answerOnly());
+        cursor = 0;
+        continue;
       }
+      const action = turn.inspect(step);
+      if (action.kind === "stop") return action.outcome;
+      if (action.kind === "tool") {
+        const result = await runTool(action.tool, action.args);
+        const observation = turn.observe(action.tool, result);
+        await settle();
+        turn.record(action.name, action.call, observation);
+      }
+      if (signal.aborted) return turn.cancelled();
     }
     // Out of steps: one last reply that can only be an answer.
     onProgress("Wrapping up");
     transcript.push({ role: "user", content: WRAP_UP });
     const [last] = await next(true);
-    if (signal.aborted) return cancelled();
-    return outcome(
-      last?.kind === "answer" && last.text.trim() !== ""
-        ? last.text.trim()
-        : summary(done, `I stopped after ${maxSteps} steps.`),
-      "step-cap",
-    );
+    if (signal.aborted) return turn.cancelled();
+    return turn.cap(last);
   } catch (error) {
-    if (signal.aborted) return cancelled();
-    if (error instanceof StepTimeout)
-      return outcome(summary(done, TIMEOUT_REPLY), "timeout");
+    if (signal.aborted) return turn.cancelled();
+    if (error instanceof StepTimeout) return turn.timeout();
     throw error;
   }
 }

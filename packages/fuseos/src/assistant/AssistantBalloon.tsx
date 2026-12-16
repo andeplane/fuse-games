@@ -89,11 +89,92 @@ function Message({ message }: { message: ChatMessage }) {
   );
 }
 
+type BalloonProps = { vm: OfficeAssistantViewModel };
+function TryTip({ vm }: BalloonProps) {
+  if (!vm.tipSuggestion) return null;
+  const { chat } = vm;
+  return (
+    <button
+      type="button"
+      className="default"
+      onClick={vm.tryTip}
+      disabled={!chat.available || chat.isStreaming}
+    >
+      Try this
+    </button>
+  );
+}
+
+function Speech({ vm }: BalloonProps) {
+  return (
+    <>
+      {vm.speech ? (
+        <p
+          className="assistant-speech"
+          role="status"
+          data-kind={vm.speech.kind}
+        >
+          {vm.speech.text}
+        </p>
+      ) : null}
+      {vm.greeting ? (
+        <div
+          className="flex flex-wrap gap-1"
+          role="group"
+          aria-label="Greeting options"
+        >
+          <TryTip vm={vm} />
+          <button
+            type="button"
+            className={vm.tipSuggestion ? undefined : "default"}
+            onClick={() => vm.answerGreeting("yes")}
+          >
+            Yes, help me
+          </button>
+          <button type="button" onClick={() => vm.answerGreeting("tip")}>
+            Show me a tip
+          </button>
+          <button type="button" onClick={() => vm.answerGreeting("no")}>
+            No thanks
+          </button>
+        </div>
+      ) : null}
+      {vm.speech?.kind === "tip" ? (
+        <div className="flex gap-1">
+          <TryTip vm={vm} />
+          <button type="button" onClick={vm.nextTip}>
+            Next tip
+          </button>
+          <button type="button" onClick={vm.dismissSpeech}>
+            Close tip
+          </button>
+        </div>
+      ) : null}
+    </>
+  );
+}
+
+function ChatStatus({ chat }: { chat: OfficeAssistantViewModel["chat"] }) {
+  return (
+    <>
+      {chat.error ? <p className="text-[maroon]">{chat.error}</p> : null}
+      {!chat.available && chat.unavailableReason ? (
+        <p className="text-[grey]">{chat.unavailableReason}</p>
+      ) : null}
+      {chat.available && chat.backend.kind === "rules" ? (
+        <p className="text-[grey]" data-testid="chat-backend-notice">
+          {chat.backend.reason}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
 /**
  * The Office Assistant's speech balloon: the classic yellow bubble with a tail pointing at the character,
  * carrying the greeting, tips and the chat.
  */
-export function AssistantBalloon({ vm }: { vm: OfficeAssistantViewModel }) {
+export function AssistantBalloon({ vm }: BalloonProps) {
   const [draft, setDraft] = useState("");
   const log = useRef<HTMLUListElement>(null);
   const { chat } = vm;
@@ -127,67 +208,7 @@ export function AssistantBalloon({ vm }: { vm: OfficeAssistantViewModel }) {
         </button>
       </header>
 
-      {vm.speech ? (
-        <p
-          className="assistant-speech"
-          role="status"
-          data-kind={vm.speech.kind}
-        >
-          {vm.speech.text}
-        </p>
-      ) : null}
-      {vm.greeting ? (
-        <div
-          className="flex flex-wrap gap-1"
-          role="group"
-          aria-label="Greeting options"
-        >
-          {vm.tipSuggestion ? (
-            <button
-              type="button"
-              className="default"
-              onClick={vm.tryTip}
-              disabled={!chat.available || chat.isStreaming}
-            >
-              Try this
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className={vm.tipSuggestion ? undefined : "default"}
-            onClick={() => vm.answerGreeting("yes")}
-          >
-            Yes, help me
-          </button>
-          <button type="button" onClick={() => vm.answerGreeting("tip")}>
-            Show me a tip
-          </button>
-          <button type="button" onClick={() => vm.answerGreeting("no")}>
-            No thanks
-          </button>
-        </div>
-      ) : null}
-      {vm.speech?.kind === "tip" ? (
-        <div className="flex gap-1">
-          {vm.tipSuggestion ? (
-            <button
-              type="button"
-              className="default"
-              onClick={vm.tryTip}
-              disabled={!chat.available || chat.isStreaming}
-            >
-              Try this
-            </button>
-          ) : null}
-          <button type="button" onClick={vm.nextTip}>
-            Next tip
-          </button>
-          <button type="button" onClick={vm.dismissSpeech}>
-            Close tip
-          </button>
-        </div>
-      ) : null}
-
+      <Speech vm={vm} />
       {chat.messages.length > 0 || chat.isStreaming ? (
         <ul
           ref={log}
@@ -214,15 +235,7 @@ export function AssistantBalloon({ vm }: { vm: OfficeAssistantViewModel }) {
           ) : null}
         </ul>
       ) : null}
-      {chat.error ? <p className="text-[maroon]">{chat.error}</p> : null}
-      {!chat.available && chat.unavailableReason ? (
-        <p className="text-[grey]">{chat.unavailableReason}</p>
-      ) : null}
-      {chat.available && chat.backend.kind === "rules" ? (
-        <p className="text-[grey]" data-testid="chat-backend-notice">
-          {chat.backend.reason}
-        </p>
-      ) : null}
+      <ChatStatus chat={chat} />
 
       <form className="flex gap-1" onSubmit={submit}>
         <input
