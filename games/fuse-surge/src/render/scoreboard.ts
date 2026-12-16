@@ -1,6 +1,5 @@
 import type { WorldView } from "../engine/view.js";
 import { STEPS_PER_SECOND, secondsLeft } from "../engine/view-kit.js";
-import type { Cue } from "./cues.js";
 import {
   DANGER,
   DECK_LINE,
@@ -17,11 +16,9 @@ import {
   laneColor,
 } from "./palette.js";
 
-export const BOARD_WIDTH = 960;
-export const BOARD_HEIGHT = 540;
-export const clamp01 = (value: number) =>
-  value < 0 ? 0 : value > 1 ? 1 : value;
-
+import { BOARD_WIDTH, clamp01, ink, riderLabel } from "./board-text.js";
+export { BOARD_HEIGHT, BOARD_WIDTH, clamp01, ink } from "./board-text.js";
+export { createRoundBanner } from "./round-banner.js";
 export interface BoardSkin {
   low: string;
   high: string;
@@ -29,55 +26,37 @@ export interface BoardSkin {
   flip: string;
 }
 
-const riderLabel = (names: readonly string[], slot: number) =>
-  (names[slot] || `RIDER ${slot + 1}`).toUpperCase();
-
 /** A dark plate, so the text reads on a bright sky as well as a dark one. */
 const plate = (
   c: CanvasRenderingContext2D,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  alpha = 0.62,
+  {
+    x,
+    y,
+    w,
+    h,
+    alpha = 0.62,
+  }: { x: number; y: number; w: number; h: number; alpha?: number },
 ) => {
   c.fillStyle = hexA(INK, alpha);
   c.beginPath();
   c.roundRect(x, y, w, h, 8);
   c.fill();
 };
-/** Text with a dark edge. */
-export const ink = (
-  c: CanvasRenderingContext2D,
-  text: string,
-  x: number,
-  y: number,
-  fill: string,
-) => {
-  c.lineJoin = "round";
-  c.lineWidth = 4;
-  c.strokeStyle = hexA(INK, 0.85);
-  c.strokeText(text, x, y);
-  c.fillStyle = fill;
-  c.fillText(text, x, y);
-};
-
-export function drawBoard(
-  c: CanvasRenderingContext2D,
-  view: WorldView,
-  now: number,
-  local: number,
-  names: readonly string[],
-  overlay?: BoardSkin,
-): void {
+const right = BOARD_WIDTH - 24;
+interface Board {
+  view: WorldView;
+  now: number;
+  overlay?: BoardSkin;
+}
+function drawClock(c: CanvasRenderingContext2D, { view, now, overlay }: Board) {
   // Endless rounds show elapsed time. Only the 3D overlay also labels the mode.
   const seconds = view.endless
     ? Math.floor(view.elapsed / STEPS_PER_SECOND)
     : secondsLeft(view.clock);
   const urgent = view.phase === "play" && !view.endless && seconds <= 10;
   const center = BOARD_WIDTH / 2;
-  const right = BOARD_WIDTH - 24;
-  if (overlay) plate(c, center - 118, 12, 236, 64);
+
+  if (overlay) plate(c, { x: center - 118, y: 12, w: 236, h: 64 });
   c.textAlign = "center";
   c.font = `28px ${PIXEL_FONT}`;
   c.fillStyle = urgent ? hexA(DANGER, 0.7 + 0.3 * Math.sin(now / 90)) : TEXT;
@@ -101,11 +80,13 @@ export function drawBoard(
     ink(c, "TALL NEXT: DOUBLE JUMP", right, 96, overlay.tall);
     c.textAlign = "center";
   }
-
+  return tallWarning;
+}
+function drawSpeed(c: CanvasRenderingContext2D, { view, overlay }: Board) {
   const times = view.speedStart > 0 ? view.speed / view.speedStart : 1;
   const fill = clamp01((times - 1) / 2);
   const barY = overlay ? 40 : 38;
-  if (overlay) plate(c, BOARD_WIDTH - 182, 12, 170, 64);
+  if (overlay) plate(c, { x: BOARD_WIDTH - 182, y: 12, w: 170, h: 64 });
   c.textAlign = "right";
   c.fillStyle = TEXT_DIM;
   c.fillText("SURGE SPEED", right, barY - 8);
@@ -121,8 +102,19 @@ export function drawBoard(
   );
   c.fillStyle = TEXT;
   c.fillText(`x${times.toFixed(1)}`, right, barY + 26);
-
-  if (overlay) plate(c, 12, 12, view.tall ? 214 : 158, view.tall ? 88 : 64);
+}
+function drawLegend(
+  c: CanvasRenderingContext2D,
+  { view, overlay }: Board,
+  tallWarning: boolean,
+) {
+  if (overlay)
+    plate(c, {
+      x: 12,
+      y: 12,
+      w: view.tall ? 214 : 158,
+      h: view.tall ? 88 : 64,
+    });
   c.textAlign = "left";
   const legend = (row: number, color: string, up: boolean, text: string) => {
     c.fillStyle = color;
@@ -153,155 +145,93 @@ export function drawBoard(
     c.fillText("TALL NEXT: DOUBLE JUMP", right, 84);
     c.textAlign = "left";
   }
-
+}
+interface Card extends Board {
+  x: number;
+  top: number;
+  width: number;
+  local: number;
+  names: readonly string[];
+}
+type Rider = WorldView["riders"][number];
+function drawCard(c: CanvasRenderingContext2D, each: Rider, card: Card) {
+  const { overlay, x, top, width, local } = card;
+  const color = laneColor(each.slot);
+  if (overlay) {
+    plate(c, { x, y: top, w: width, h: 56, alpha: 0.72 });
+    c.fillStyle = hexA(color, each.out ? 0.35 : 1);
+    c.beginPath();
+    c.roundRect(x, top, 6, 56, [8, 0, 0, 8]);
+    c.fill();
+  } else {
+    c.fillStyle = hexA(INK, 0.78);
+    c.fillRect(x, top, width, 56);
+    c.fillStyle = hexA(color, each.out ? 0.35 : 1);
+    c.fillRect(x, top, 5, 56);
+  }
+  if (each.slot === local) {
+    c.strokeStyle = hexA(WHITE, overlay ? 0.85 : 0.8);
+    c.lineWidth = 2;
+    if (overlay) {
+      c.beginPath();
+      c.roundRect(x + 1, top + 1, width - 2, 54, 8);
+      c.stroke();
+    } else {
+      c.strokeRect(x + 1, top + 1, width - 2, 54);
+    }
+  }
+  drawScore(c, each, card);
+}
+function drawScore(
+  c: CanvasRenderingContext2D,
+  each: Rider,
+  { view, overlay, x, top, names }: Card,
+) {
+  const textX = x + (overlay ? 16 : 14);
+  const color = laneColor(each.slot);
+  c.textAlign = "left";
+  c.font = `9px ${PIXEL_FONT}`;
+  c.fillStyle = each.out ? TEXT_DIM : TEXT;
+  const name = riderLabel(names, each.slot);
+  c.fillText(
+    name.length > 12 ? `${name.slice(0, 11)}…` : name,
+    textX,
+    top + 18,
+  );
+  for (let i = 0; i < view.target; i++) {
+    c.fillStyle = i < each.wins ? "#ffe46b" : hexA(TEXT_DIM, 0.35);
+    c.fillRect(textX + i * 12, top + 26, 9, 9);
+  }
+  if (each.out) {
+    c.fillStyle = DANGER;
+    c.fillText("OUT", textX, top + 50);
+  } else {
+    const hitsLeft = view.maxHits - each.hits;
+    const size = view.maxHits > 6 ? 7 : 10;
+    for (let i = 0; i < view.maxHits; i++) {
+      c.fillStyle = i < hitsLeft ? color : hexA(DANGER, 0.3);
+      c.fillRect(textX + i * (size + 3), top + 41, size, 6);
+    }
+  }
+}
+export function drawBoard(
+  c: CanvasRenderingContext2D,
+  view: WorldView,
+  now: number,
+  local: number,
+  names: readonly string[],
+  overlay?: BoardSkin,
+): void {
+  const board = { view, now, overlay };
+  const warning = drawClock(c, board);
+  drawSpeed(c, board);
+  drawLegend(c, board, warning);
   const count = view.riders.length;
   const width = Math.min(176, (BOARD_WIDTH - 48 - (count - 1) * 10) / count);
   const left = (BOARD_WIDTH - (count * width + (count - 1) * 10)) / 2;
   const top = overlay ? 474 : 470;
   for (const each of view.riders) {
     const x = left + each.slot * (width + 10);
-    const textX = x + (overlay ? 16 : 14);
-    const color = laneColor(each.slot);
-    if (overlay) {
-      plate(c, x, top, width, 56, 0.72);
-      c.fillStyle = hexA(color, each.out ? 0.35 : 1);
-      c.beginPath();
-      c.roundRect(x, top, 6, 56, [8, 0, 0, 8]);
-      c.fill();
-    } else {
-      c.fillStyle = hexA(INK, 0.78);
-      c.fillRect(x, top, width, 56);
-      c.fillStyle = hexA(color, each.out ? 0.35 : 1);
-      c.fillRect(x, top, 5, 56);
-    }
-    if (each.slot === local) {
-      c.strokeStyle = hexA(WHITE, overlay ? 0.85 : 0.8);
-      c.lineWidth = 2;
-      if (overlay) {
-        c.beginPath();
-        c.roundRect(x + 1, top + 1, width - 2, 54, 8);
-        c.stroke();
-      } else {
-        c.strokeRect(x + 1, top + 1, width - 2, 54);
-      }
-    }
-    c.textAlign = "left";
-    c.font = `9px ${PIXEL_FONT}`;
-    c.fillStyle = each.out ? TEXT_DIM : TEXT;
-    const name = riderLabel(names, each.slot);
-    c.fillText(
-      name.length > 12 ? `${name.slice(0, 11)}…` : name,
-      textX,
-      top + 18,
-    );
-    for (let i = 0; i < view.target; i++) {
-      c.fillStyle = i < each.wins ? "#ffe46b" : hexA(TEXT_DIM, 0.35);
-      c.fillRect(textX + i * 12, top + 26, 9, 9);
-    }
-    if (each.out) {
-      c.fillStyle = DANGER;
-      c.fillText("OUT", textX, top + 50);
-    } else {
-      const hitsLeft = view.maxHits - each.hits;
-      const size = view.maxHits > 6 ? 7 : 10;
-      for (let i = 0; i < view.maxHits; i++) {
-        c.fillStyle = i < hitsLeft ? color : hexA(DANGER, 0.3);
-        c.fillRect(textX + i * (size + 3), top + 41, size, 6);
-      }
-    }
+    drawCard(c, each, { ...board, x, top, width, local, names });
   }
-}
-
-interface Banner {
-  text: string;
-  sub: string;
-  color: string;
-  at: number;
-  ms: number;
-}
-
-export function createRoundBanner(calm: boolean, style: "classic" | "overlay") {
-  const overlay = style === "overlay";
-  const neutral = overlay ? WHITE : TEXT;
-  const x = BOARD_WIDTH / 2;
-  const y = overlay ? 176 : 170;
-  let banner: Banner | undefined;
-  return {
-    react(
-      cues: readonly Cue[],
-      round: number,
-      now: number,
-      names: readonly string[],
-      goColor: string,
-    ) {
-      const say = (text: string, sub: string, color: string, ms: number) => {
-        banner = { text, sub, color, at: now, ms };
-      };
-      for (const cue of cues) {
-        switch (cue.kind) {
-          case "count":
-            if (cue.seconds > 0)
-              say(String(cue.seconds), `ROUND ${round}`, neutral, 900);
-            break;
-          case "go":
-            say("GO!", "", goColor, 700);
-            break;
-          case "round": {
-            const who = cue.winners.map((slot) => riderLabel(names, slot));
-            if (cue.reason === "time")
-              say("TIME!", `${who.join(" · ")} DRAW THE ROUND`, neutral, 2600);
-            else if (cue.reason === "wipe")
-              say(
-                "DOUBLE KO",
-                `${who.join(" · ")} DRAW THE ROUND`,
-                DANGER,
-                2600,
-              );
-            else if (cue.winners.length === 1)
-              say(
-                who[0]!,
-                "LAST ONE STANDING",
-                laneColor(cue.winners[0]!),
-                2600,
-              );
-            break;
-          }
-        }
-      }
-    },
-    draw(c: CanvasRenderingContext2D, now: number) {
-      if (!banner) return;
-      const age = now - banner.at;
-      if (age > banner.ms) {
-        banner = undefined;
-        return;
-      }
-      const pop = calm ? 1 : 1 + 0.5 * Math.max(0, 1 - age / 160);
-      const alpha = clamp01((banner.ms - age) / 250);
-      c.textAlign = "center";
-      c.font = `${Math.round((banner.text.length > 9 ? 34 : 56) * pop)}px ${PIXEL_FONT}`;
-      if (overlay) {
-        c.globalAlpha = alpha;
-        c.lineJoin = "round";
-        c.lineWidth = 10;
-        c.strokeStyle = hexA(INK, 0.85);
-        c.strokeText(banner.text, x, y);
-        c.fillStyle = banner.color;
-      } else {
-        c.fillStyle = hexA(INK, 0.7 * alpha);
-        c.fillText(banner.text, x + 4, y + 4);
-        c.fillStyle = hexA(banner.color, alpha);
-      }
-      c.fillText(banner.text, x, y);
-      if (banner.sub) {
-        c.font = `12px ${PIXEL_FONT}`;
-        if (overlay) ink(c, banner.sub, x, y + 32, TEXT);
-        else {
-          c.fillStyle = hexA(TEXT, alpha);
-          c.fillText(banner.sub, x, y + 32);
-        }
-      }
-      if (overlay) c.globalAlpha = 1;
-    },
-  };
 }
