@@ -2,19 +2,33 @@ import {
   LEGACY_GAME_ID,
   ROOM_RECONNECT_GRACE_MS,
   validGameId,
-  validRoomCode,
   reserveRoomCode,
   generateRoomCode,
 } from "fuse-network-protocol";
 import { createHash } from "node:crypto";
 import {
   LEASE_MS,
-  isAuthorityGrant,
   reserveAuthority,
   renewAuthority,
   type AuthorityGrant,
   type GrantIdentity,
 } from "fuse-network-protocol";
+import {
+  validCode,
+  validPartyRoster,
+  roomGameId,
+  roomGuestLimits,
+  type GuestLimits,
+} from "./room-record.js";
+export {
+  validCode,
+  roomGameId,
+  roomGuestLimits,
+  roomGuestLimit,
+  DEFAULT_MAX_GUESTS,
+  parseRoomRecord,
+  type GuestLimits,
+} from "./room-record.js";
 
 export interface Member {
   id: string;
@@ -75,39 +89,6 @@ export interface RoomDatabase {
     consume?: boolean,
   ): Promise<boolean>;
 }
-/** A room seats its creator plus this many other members unless the store is told otherwise. */
-export const DEFAULT_MAX_GUESTS = 5;
-/** Validate configuration once, keeping admission and stored metadata bounded by the same limit. */
-export function roomGuestLimit(maxGuests: number = DEFAULT_MAX_GUESTS): number {
-  if (
-    !Number.isSafeInteger(maxGuests) ||
-    maxGuests < 0 ||
-    maxGuests >= Number.MAX_SAFE_INTEGER
-  )
-    throw new RangeError(
-      "maxGuests must be a non-negative safe integer below Number.MAX_SAFE_INTEGER",
-    );
-  return maxGuests;
-}
-/** How many members besides the creator a room of `gameId` seats. */
-export type GuestLimits = (gameId: string) => number;
-/**
- * One limit per game over a default, validated once. A game sizes its room for its own seats, watching list and
- * shared screen; a game with no entry of its own gets `maxGuests`.
- */
-export function roomGuestLimits(
-  maxGuests?: number,
-  gameMaxGuests: Readonly<Record<string, number>> = {},
-): GuestLimits {
-  const fallback = roomGuestLimit(maxGuests),
-    games = new Map<string, number>();
-  for (const [gameId, limit] of Object.entries(gameMaxGuests)) {
-    if (!validGameId(gameId))
-      throw new RangeError("gameMaxGuests must be keyed by valid game ids");
-    games.set(gameId, roomGuestLimit(limit));
-  }
-  return (gameId) => games.get(gameId) ?? fallback;
-}
 export interface RoomStoreDependencies {
   now: () => number;
   id: () => string;
@@ -152,26 +133,6 @@ export const digest = (token: string): string =>
 export const peerId = (token: string): string => digest(token).slice(0, 24);
 export const validToken = (token: string): boolean =>
   /^[a-f0-9]{64}$/.test(token);
-export const validCode = validRoomCode;
-/** Two to five players and at most one display. Only the assigned child identities belong here. */
-function validPartyRoster(
-  ids: unknown,
-  hostId: string,
-  guests: number,
-): ids is string[] {
-  if (
-    !Array.isArray(ids) ||
-    ids.length < 2 ||
-    ids.length > Math.min(6, guests + 1)
-  )
-    return false;
-  for (const id of ids)
-    if (typeof id !== "string" || !/^[a-f0-9]{24}$/.test(id)) return false;
-  return ids.includes(hostId) && new Set(ids).size === ids.length;
-}
-/** The game a stored room serves; a room from before rooms carried a game is a `LEGACY_GAME_ID` room. */
-export const roomGameId = (room: Pick<RoomRecord, "gameId">): string =>
-  room.gameId ?? LEGACY_GAME_ID;
 /** Party rooms accept only their assigned peers and have no public invites or rated results. */
 export const isPartyRoom = (room: RoomRecord) => room.version === 3;
 /** Validate configuration once: every id well formed, and at least one. */
@@ -245,6 +206,70 @@ export function renewalDue(
       !!renewAuthority(room.grant, renew, now))
   );
 }
+interface SeatRequest {
+  id: string;
+  gatewayId: string;
+  connectionId: string;
+  host: boolean;
+  resume?: string;
+}
+
+function attachMember(
+  room: RoomRecord,
+  { id, gatewayId, connectionId, host, resume }: SeatRequest,
+  now: number,
+) {
+  const held = room.members[id],
+    resumed = resume !== undefined && held?.connectionId === resume;
+  const member: Member = resumed
+    ? {
+        ...held,
+        gatewayId,
+        expiresAt: now + CONNECTION_TTL_MS,
+        resumes: (held.resumes ?? 0) + 1,
+      }
+    : {
+        id,
+        ...(held?.presence ? { presence: held.presence } : {}),
+        connectionId,
+        gatewayId,
+        host,
+        expiresAt: now + CONNECTION_TTL_MS,
+      };
+  return { member, resumed };
+}
+
+interface HostAdmission {
+  resumed: boolean;
+  grantId: string;
+  now: number;
+}
+function updateHostGrant(
+  room: RoomRecord,
+  member: Member,
+  { resumed, grantId, now }: HostAdmission,
+) {
+  // The same connection goes on holding the lease it has, current or still to begin; only one that ran out
+  // is reserved again, which a lease of its own never makes it wait for.
+  const kept =
+    resumed &&
+    room.grant?.holder === member.connectionId &&
+    now < room.grant.expiresAt
+      ? room.grant
+      : undefined;
+  room.grant = kept
+    ? (renewAuthority(kept, kept, now) ?? kept)
+    : reserveAuthority(
+        room.grant,
+        {
+          incarnation: room.incarnation,
+          holder: member.connectionId,
+          grantId,
+        },
+        now,
+      );
+}
+
 export class RoomStore {
   /** Members besides the creator, per game. */
   readonly guestLimit: GuestLimits;
@@ -413,47 +438,15 @@ export class RoomStore {
         capacity = host || room.members[room.hostId] ? guests + 1 : guests;
       if (Object.keys(room.members).length >= capacity && !room.members[id])
         throw new RoomFullError(this.dependencies.fullMessage ?? "Room full");
-      const held = room.members[id],
-        resumed = resume !== undefined && held?.connectionId === resume;
-      const member: Member = resumed
-        ? {
-            ...held,
-            gatewayId,
-            expiresAt: now + CONNECTION_TTL_MS,
-            resumes: (held.resumes ?? 0) + 1,
-          }
-        : {
-            id,
-            ...(held?.presence ? { presence: held.presence } : {}),
-            connectionId,
-            gatewayId,
-            host,
-            expiresAt: now + CONNECTION_TTL_MS,
-          };
+      const { member, resumed } = attachMember(
+        room,
+        { id, gatewayId, connectionId, host, resume },
+        now,
+      );
       room.members[id] = member;
       room.revision++;
       room.expiresAt = now + ROOM_TTL_MS;
-      if (host) {
-        // The same connection goes on holding the lease it has, current or still to begin; only one that ran out
-        // is reserved again, which a lease of its own never makes it wait for.
-        const kept =
-          resumed &&
-          room.grant?.holder === member.connectionId &&
-          now < room.grant.expiresAt
-            ? room.grant
-            : undefined;
-        room.grant = kept
-          ? (renewAuthority(kept, kept, now) ?? kept)
-          : reserveAuthority(
-              room.grant,
-              {
-                incarnation: room.incarnation,
-                holder: member.connectionId,
-                grantId,
-              },
-              now,
-            );
-      }
+      if (host) updateHostGrant(room, member, { resumed, grantId, now });
       return { room, result: { room: clone(room), member, resumed } };
     });
   }
@@ -559,104 +552,6 @@ export class RoomStore {
   async get(code: string): Promise<RoomRecord> {
     return live(await this.database.read(code), this.dependencies.now());
   }
-}
-/**
- * Runtime boundary: reject incompatible/corrupt stored metadata before authority decisions. `maxGuests` bounds the
- * members: one number for every room, or the limit of the room's own game (`roomGuestLimits`).
- */
-export function parseRoomRecord(
-  raw: unknown,
-  maxGuests: number | GuestLimits = DEFAULT_MAX_GUESTS,
-): RoomRecord | undefined {
-  const limits =
-    typeof maxGuests === "function" ? maxGuests : roomGuestLimits(maxGuests);
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return;
-  const r = raw as Record<string, unknown>,
-    members = r.members;
-  if (
-    (r.version !== 2 && r.version !== 3) ||
-    typeof r.code !== "string" ||
-    !validCode(r.code) ||
-    (r.gameId !== undefined && !validGameId(r.gameId)) ||
-    typeof r.incarnation !== "string" ||
-    r.incarnation.length > 128 ||
-    typeof r.hostHash !== "string" ||
-    !/^[a-f0-9]{64}$/.test(r.hostHash) ||
-    typeof r.hostId !== "string" ||
-    !/^[a-f0-9]{24}$/.test(r.hostId) ||
-    typeof r.expiresAt !== "number" ||
-    !Number.isFinite(r.expiresAt) ||
-    r.expiresAt < 0 ||
-    !Number.isSafeInteger(r.revision) ||
-    Number(r.revision) < 1 ||
-    !members ||
-    typeof members !== "object" ||
-    Array.isArray(members) ||
-    Object.keys(members).length >
-      limits(roomGameId({ gameId: r.gameId as string | undefined })) + 1 ||
-    (r.grant !== undefined && !isAuthorityGrant(r.grant))
-  )
-    return;
-  if (r.version === 3) {
-    if (
-      !validGameId(r.gameId) ||
-      !/^[a-f0-9]{32}$/.test(r.incarnation) ||
-      r.hostId !== r.hostHash.slice(0, 24) ||
-      !validPartyRoster(r.partyPeerIds, r.hostId, limits(r.gameId))
-    )
-      return;
-    for (const id of Object.keys(members))
-      if (!r.partyPeerIds.includes(id)) return;
-  } else if (r.partyPeerIds !== undefined) return;
-  for (const [id, value] of Object.entries(members)) {
-    if (!value || typeof value !== "object") return;
-    const m = value as Record<string, unknown>;
-    if (
-      id !== m.id ||
-      !/^[a-f0-9]{24}$/.test(id) ||
-      !["connectionId", "gatewayId"].every(
-        (key) =>
-          typeof m[key] === "string" &&
-          m[key].length > 0 &&
-          m[key].length <= 128,
-      ) ||
-      typeof m.host !== "boolean" ||
-      m.host !== (id === r.hostId) ||
-      typeof m.expiresAt !== "number" ||
-      !Number.isFinite(m.expiresAt) ||
-      m.expiresAt < 0 ||
-      (m.presence !== undefined &&
-        (!m.presence ||
-          typeof m.presence !== "object" ||
-          Array.isArray(m.presence) ||
-          typeof (m.presence as Member["presence"])?.owner !== "string" ||
-          !/^[a-f0-9]{20}$/.test(
-            (m.presence as NonNullable<Member["presence"]>).owner,
-          ) ||
-          typeof (m.presence as NonNullable<Member["presence"]>).session !==
-            "string" ||
-          !/^[a-f0-9]{32}$/.test(
-            (m.presence as NonNullable<Member["presence"]>).session,
-          ) ||
-          !Array.isArray(
-            (m.presence as NonNullable<Member["presence"]>).retired,
-          ) ||
-          (m.presence as NonNullable<Member["presence"]>).retired.length >
-            128 ||
-          !(m.presence as NonNullable<Member["presence"]>).retired.every(
-            (id) => typeof id === "string" && /^[a-f0-9]{32}$/.test(id),
-          ))) ||
-      (m.resumes !== undefined &&
-        !(Number.isSafeInteger(m.resumes) && Number(m.resumes) >= 0))
-    )
-      return;
-  }
-  if (
-    r.grant !== undefined &&
-    (r.grant as AuthorityGrant).incarnation !== r.incarnation
-  )
-    return;
-  return r as unknown as RoomRecord;
 }
 
 export function isGrantIdentity(raw: unknown): raw is GrantIdentity {
