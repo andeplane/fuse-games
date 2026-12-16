@@ -104,6 +104,79 @@ function validPlayer(
   );
 }
 
+function validRoundInfo(
+  round: unknown,
+  length: unknown,
+  roundDuration: unknown,
+) {
+  if (
+    round !== undefined &&
+    (!Number.isSafeInteger(round) ||
+      (round as number) < 1 ||
+      (round as number) > 1_000_000 ||
+      length !== 1)
+  )
+    return false;
+  if (
+    roundDuration !== undefined &&
+    (round === undefined ||
+      !plain(roundDuration) ||
+      Object.keys(roundDuration).length !== 2 ||
+      roundDuration.version !== 1 ||
+      !Number.isSafeInteger(roundDuration.ticks) ||
+      (roundDuration.ticks as number) < 0 ||
+      (roundDuration.ticks as number) > 0xffffffff)
+  )
+    return false;
+  return true;
+}
+function resultPlayers<P extends PlayerResult>(
+  game: GameRegistration<P, object, unknown>,
+  account: AccountRules,
+  rawPlayers: unknown,
+  length: number,
+  round: unknown,
+) {
+  if (
+    !Array.isArray(rawPlayers) ||
+    rawPlayers.length < 1 ||
+    rawPlayers.length > MAX_MATCH_PARTICIPANTS ||
+    (round !== undefined && rawPlayers.length > MAX_RATED_PLAYERS)
+  )
+    return;
+  const players: P[] = [];
+  for (const entry of rawPlayers) {
+    const player = game.parseStats(entry, length);
+    if (!player || !validPlayer(game, account, player, length)) return;
+    players.push(player);
+  }
+  const ids = new Set(players.map((player) => player.playerId));
+  if (ids.size !== players.length) return;
+  if (game.validField && !game.validField(players)) return;
+  if (players.some((player) => player.matchPlacement > players.length)) return;
+  return { players, ids };
+}
+function validFinishers(
+  finishers: unknown,
+  ids: Set<string>,
+  game: AnyGame,
+): finishers is string[] {
+  return !(
+    !Array.isArray(finishers) ||
+    finishers.length > MAX_RATED_PLAYERS ||
+    new Set(finishers).size !== finishers.length ||
+    !finishers.every(
+      (id) => typeof id === "string" && ids.has(id) && !game.isBot(id),
+    )
+  );
+}
+function matchLength(length: unknown): length is number {
+  return (
+    Number.isSafeInteger(length) &&
+    (length as number) >= 1 &&
+    (length as number) <= MAX_ROUNDS
+  );
+}
 /** Runtime boundary for a reported result and for a stored one: unknown fields are refused, not ignored. */
 export function parseMatchResult<P extends PlayerResult>(
   game: GameRegistration<P, object, unknown>,
@@ -134,65 +207,19 @@ export function parseMatchResult<P extends PlayerResult>(
     finishers,
     players: rawPlayers,
   } = raw;
-  if (
-    round !== undefined &&
-    (!Number.isSafeInteger(round) ||
-      (round as number) < 1 ||
-      (round as number) > 1_000_000 ||
-      length !== 1)
-  )
-    return;
-  if (
-    roundDuration !== undefined &&
-    (round === undefined ||
-      !plain(roundDuration) ||
-      Object.keys(roundDuration).length !== 2 ||
-      roundDuration.version !== 1 ||
-      !Number.isSafeInteger(roundDuration.ticks) ||
-      (roundDuration.ticks as number) < 0 ||
-      (roundDuration.ticks as number) > 0xffffffff)
-  )
-    return;
+  if (!validRoundInfo(round, length, roundDuration)) return;
   if (typeof matchId !== "string" || !/^[\x21-\x7e]{1,128}$/.test(matchId))
     return;
-  if (
-    !Number.isSafeInteger(length) ||
-    (length as number) < 1 ||
-    (length as number) > MAX_ROUNDS
-  )
-    return;
-  if (
-    !Array.isArray(rawPlayers) ||
-    rawPlayers.length < 1 ||
-    rawPlayers.length > MAX_MATCH_PARTICIPANTS ||
-    (round !== undefined && rawPlayers.length > MAX_RATED_PLAYERS)
-  )
-    return;
-  const players: P[] = [];
-  for (const entry of rawPlayers) {
-    const player = game.parseStats(entry, length as number);
-    if (!player || !validPlayer(game, account, player, length as number))
-      return;
-    players.push(player);
-  }
-  const ids = new Set(players.map((player) => player.playerId));
-  if (ids.size !== players.length) return;
-  if (game.validField && !game.validField(players)) return;
-  if (players.some((player) => player.matchPlacement > players.length)) return;
+  if (!matchLength(length)) return;
+  const field = resultPlayers(game, account, rawPlayers, length, round);
+  if (!field) return;
+  const { players, ids } = field;
   if (
     winnerId !== undefined &&
     (typeof winnerId !== "string" || !ids.has(winnerId))
   )
     return;
-  if (
-    !Array.isArray(finishers) ||
-    finishers.length > MAX_RATED_PLAYERS ||
-    new Set(finishers).size !== finishers.length ||
-    !finishers.every(
-      (id) => typeof id === "string" && ids.has(id) && !game.isBot(id),
-    )
-  )
-    return;
+  if (!validFinishers(finishers, ids, game)) return;
   players.sort((a, b) => a.slot - b.slot || (a.playerId < b.playerId ? -1 : 1));
   return {
     matchId,
@@ -205,33 +232,30 @@ export function parseMatchResult<P extends PlayerResult>(
             ticks: (roundDuration as { ticks: number }).ticks,
           },
         }),
-    length: length as number,
+    length,
     finishers: [...finishers].sort(),
     ...(winnerId === undefined ? {} : { winnerId }),
     players,
   };
 }
 
-/** Storage boundary for a match record of any registered game; a record of an unregistered game does not parse. */
-export function parseMatchRecord(
-  platform: Platform,
+type Stored = Record<string, unknown>;
+function validHeader(
   raw: unknown,
-): MatchRecord | undefined {
-  if (
+): raw is Stored & Pick<MatchRecord, "id" | "roomCode"> {
+  return !(
     !plain(raw) ||
     raw.version !== 1 ||
     typeof raw.id !== "string" ||
     !/^[a-f0-9]{40}$/.test(raw.id) ||
     typeof raw.roomCode !== "string" ||
     !(validCode(raw.roomCode) || /^[A-Z]{2}[0-9]{2}$/.test(raw.roomCode))
-  )
-    return;
-  // No backfill: every record from before match records carried a game is the legacy game's.
-  const gameId = raw.gameId === undefined ? LEGACY_GAME_ID : raw.gameId;
-  const game =
-    typeof gameId === "string" ? platform.games.get(gameId) : undefined;
-  if (!game) return;
-  if (raw.status !== "pending" && raw.status !== "confirmed") return;
+  );
+}
+function validMode(
+  raw: Stored,
+): raw is Stored & Pick<MatchRecord, "status" | "playMode" | "groupScope"> {
+  if (raw.status !== "pending" && raw.status !== "confirmed") return false;
   if (
     (raw.playMode !== undefined &&
       raw.playMode !== "solo" &&
@@ -240,10 +264,15 @@ export function parseMatchRecord(
       (typeof raw.groupScope !== "string" ||
         !/^[a-f0-9]{40}$/.test(raw.groupScope)))
   )
-    return;
-  const result = parseMatchResult(game, platform.account, raw.result);
+    return false;
+  return true;
+}
+function validTimes(
+  raw: Stored,
+  result: MatchResult,
+): raw is Stored &
+  Pick<MatchRecord, "createdAt" | "endedAt" | "expiresAt" | "feedAt"> {
   if (
-    !result ||
     !counterLike(raw.createdAt) ||
     (raw.endedAt !== undefined && !counterLike(raw.endedAt)) ||
     (raw.expiresAt !== undefined && !counterLike(raw.expiresAt)) ||
@@ -253,36 +282,52 @@ export function parseMatchRecord(
         raw.status !== "confirmed" ||
         result.round !== undefined))
   )
-    return;
-  if ((raw.status === "confirmed") !== (raw.endedAt !== undefined)) return;
-  const humans = new Set(humansOf(game, result));
+    return false;
+  if ((raw.status === "confirmed") !== (raw.endedAt !== undefined))
+    return false;
+  return true;
+}
+function validAttesters(
+  raw: Stored,
+  humans: Set<string>,
+): raw is Stored & Pick<MatchRecord, "attesters" | "uidByPlayer"> {
   if (
     !Array.isArray(raw.attesters) ||
     raw.attesters.length > humans.size ||
     new Set(raw.attesters).size !== raw.attesters.length ||
     !raw.attesters.every((id) => typeof id === "string" && humans.has(id))
   )
-    return;
+    return false;
   if (
     !plain(raw.uidByPlayer) ||
     !Object.entries(raw.uidByPlayer).every(
       ([id, uid]) => humans.has(id) && validUid(uid),
     )
   )
-    return;
+    return false;
+  return true;
+}
+function validAccounts(
+  raw: Stored,
+  humans: Set<string>,
+  platform: Platform,
+): raw is Stored & Pick<MatchRecord, "avatars" | "participantUids"> {
   if (
     !plain(raw.avatars) ||
     !Object.entries(raw.avatars).every(
       ([id, avatar]) => humans.has(id) && platform.account.validAvatar(avatar),
     )
   )
-    return;
+    return false;
   if (
     !Array.isArray(raw.participantUids) ||
     raw.participantUids.length > humans.size ||
     !raw.participantUids.every(validUid)
   )
-    return;
+    return false;
+  return true;
+}
+function matchRatings(raw: Stored, humans: Set<string>) {
   if (
     raw.ratingScope !== undefined &&
     (typeof raw.ratingScope !== "string" ||
@@ -305,38 +350,82 @@ export function parseMatchRecord(
       ratings[id] = parsed.points[0]!;
     }
   }
-  if (
+  return ratings;
+}
+function validPairs(
+  raw: Stored,
+): raw is Stored & Pick<MatchRecord, "rivalryPairs"> {
+  return !(
     raw.rivalryPairs !== undefined &&
     (!Array.isArray(raw.rivalryPairs) ||
       raw.rivalryPairs.length > 8128 ||
       !raw.rivalryPairs.every(
         (p) => typeof p === "string" && /^[a-f0-9]{24}:[a-f0-9]{24}$/.test(p),
       ))
-  )
+  );
+}
+/** Storage boundary for a match record of any registered game; a record of an unregistered game does not parse. */
+export function parseMatchRecord(
+  platform: Platform,
+  raw: unknown,
+): MatchRecord | undefined {
+  if (!validHeader(raw)) return;
+  // No backfill: every record from before match records carried a game is the legacy game's.
+  const gameId = raw.gameId === undefined ? LEGACY_GAME_ID : raw.gameId;
+  const game =
+    typeof gameId === "string" ? platform.games.get(gameId) : undefined;
+  if (!game) return;
+  if (!validMode(raw)) return;
+  const result = parseMatchResult(game, platform.account, raw.result);
+  if (!result || !validTimes(raw, result)) return;
+  const humans = new Set(humansOf(game, result));
+  if (!validAttesters(raw, humans) || !validAccounts(raw, humans, platform))
     return;
+  const ratings = matchRatings(raw, humans);
+  if (!ratings || !validPairs(raw)) return;
+  return storedMatch(raw, game, result, ratings);
+}
+type VerifiedRecord = Stored &
+  Pick<
+    MatchRecord,
+    | "status"
+    | "id"
+    | "roomCode"
+    | "playMode"
+    | "groupScope"
+    | "attesters"
+    | "uidByPlayer"
+    | "avatars"
+    | "participantUids"
+    | "createdAt"
+    | "endedAt"
+    | "expiresAt"
+    | "feedAt"
+    | "rivalryPairs"
+  >;
+function storedMatch(
+  raw: VerifiedRecord,
+  game: AnyGame,
+  result: MatchResult,
+  ratings: Record<string, RatingPoint>,
+): MatchRecord {
   // Rebuilt rather than passed through, so a storage-only field (Firestore's cleanupAt) never rides along into a rewrite.
   return {
     gameId: game.id,
-    ...(raw.playMode === undefined
-      ? {}
-      : { playMode: raw.playMode as "solo" | "multiplayer" }),
-    ...(raw.groupScope === undefined
-      ? {}
-      : { groupScope: raw.groupScope as string }),
+    ...(raw.playMode === undefined ? {} : { playMode: raw.playMode }),
+    ...(raw.groupScope === undefined ? {} : { groupScope: raw.groupScope }),
     ...(raw.ratingScope ? { ratingScope: raw.ratingScope as string } : {}),
     ...(raw.ratings ? { ratings } : {}),
-    ...(raw.rivalryPairs
-      ? { rivalryPairs: [...raw.rivalryPairs] as string[] }
-      : {}),
+    ...(raw.rivalryPairs ? { rivalryPairs: [...raw.rivalryPairs] } : {}),
     version: 1,
     id: raw.id,
     roomCode: raw.roomCode,
     status: raw.status,
     result,
-    attesters: [...raw.attesters] as string[],
-    uidByPlayer: { ...raw.uidByPlayer } as Record<string, string>,
-    avatars: { ...raw.avatars } as Record<string, string>,
-    participantUids: [...raw.participantUids] as string[],
+    attesters: [...raw.attesters],
+    uidByPlayer: { ...raw.uidByPlayer },
+    avatars: { ...raw.avatars },
+    participantUids: [...raw.participantUids],
     createdAt: raw.createdAt,
     ...(raw.endedAt === undefined ? {} : { endedAt: raw.endedAt }),
     ...(raw.feedAt === undefined ? {} : { feedAt: raw.feedAt }),

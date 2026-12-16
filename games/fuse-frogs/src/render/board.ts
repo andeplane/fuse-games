@@ -193,42 +193,61 @@ function sameState(a: BoardState | undefined, b: BoardState): boolean {
   );
 }
 
-export function createBoardView(deps: BoardViewDeps): BoardView {
-  const element = document.createElement("div");
-  element.className = "ffr-board";
-  const canvas = document.createElement("canvas");
-  canvas.className = "ffr-board-canvas";
-  canvas.setAttribute("role", "img");
-  canvas.setAttribute(
-    "aria-label",
-    "Frogs glowing amber (dot) or cyan (stripe); tap one to flip its colour",
-  );
-  element.append(canvas);
-  const ctx = canvas.getContext("2d");
+function drawDecor(ctx: CanvasRenderingContext2D, decor: Decor[]) {
+  for (const item of decor) {
+    if (item.kind === "reed") {
+      ctx.strokeStyle = "rgba(60, 150, 120, 0.35)";
+      ctx.lineWidth = Math.max(1.5, item.size * 0.04);
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      ctx.moveTo(item.x, item.y);
+      ctx.quadraticCurveTo(
+        item.x,
+        item.y - item.size * 0.6,
+        item.x + item.lean * item.size * 0.5,
+        item.y - item.size,
+      );
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = `rgba(255, 236, 150, ${0.18 + item.lean * 0.3})`;
+      ctx.beginPath();
+      ctx.arc(item.x, item.y, item.size, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
 
-  let shown: BoardState | undefined;
-  let width = 0;
-  let height = 0;
-  let dpr = 1;
+function drawWater(
+  ctx: CanvasRenderingContext2D,
+  width: number,
+  height: number,
+  dpr: number,
+) {
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const sky = ctx.createRadialGradient(
+    width / 2,
+    height * 0.45,
+    0,
+    width / 2,
+    height * 0.45,
+    Math.hypot(width, height) / 2,
+  );
+  sky.addColorStop(0, "#0d1d47");
+  sky.addColorStop(1, "#050c22");
+  ctx.fillStyle = sky;
+  ctx.fillRect(0, 0, width, height);
+}
+
+function layoutCache() {
   let layout: BoardLayout | undefined;
   let layoutKey = "";
   let decor: Decor[] = [];
-  /** Frog index -> press time, for the current board only. */
-  const pulses = new Map<number, number>();
-  let fadeFrom = -Infinity;
-  let frame = 0;
-  const taps: ((board: number, frog: number) => void)[] = [];
 
-  const ratio = () =>
-    Math.min(
-      3,
-      Math.max(
-        1,
-        deps.devicePixelRatio?.() ?? globalThis.devicePixelRatio ?? 1,
-      ),
-    );
-
-  function currentLayout(): BoardLayout | undefined {
+  function currentLayout(
+    shown: BoardState | undefined,
+    width: number,
+    height: number,
+  ) {
     if (!shown || width <= 0 || height <= 0) return undefined;
     const key = `${shown.count}|${shown.shape}|${shown.layoutSeed}|${width}|${height}|${shown.small ? 1 : 0}`;
     if (key !== layoutKey || !layout) {
@@ -245,126 +264,32 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
     }
     return layout;
   }
+  return {
+    currentLayout,
+    get decor() {
+      return decor;
+    },
+  };
+}
 
-  function measure(): boolean {
-    const nextWidth = Math.round(element.clientWidth);
-    const nextHeight = Math.round(element.clientHeight);
-    const nextDpr = ratio();
-    if (nextWidth === width && nextHeight === height && nextDpr === dpr)
-      return false;
-    width = nextWidth;
-    height = nextHeight;
-    dpr = nextDpr;
-    canvas.width = Math.max(1, Math.round(width * dpr));
-    canvas.height = Math.max(1, Math.round(height * dpr));
-    return true;
-  }
-
-  function animating(now: number): boolean {
-    if (deps.reducedMotion()) return false;
-    if (now - fadeFrom < FADE_MS) return true;
-    for (const at of pulses.values()) if (now - at < PULSE_MS) return true;
-    return false;
-  }
-
-  function draw(): void {
-    if (!ctx || width <= 0 || height <= 0) return;
-    const now = deps.now();
-    const reduced = deps.reducedMotion();
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const sky = ctx.createRadialGradient(
-      width / 2,
-      height * 0.45,
-      0,
-      width / 2,
-      height * 0.45,
-      Math.hypot(width, height) / 2,
-    );
-    sky.addColorStop(0, "#0d1d47");
-    sky.addColorStop(1, "#050c22");
-    ctx.fillStyle = sky;
-    ctx.fillRect(0, 0, width, height);
-    const current = currentLayout();
-    if (!shown || !current) return;
-    for (const item of decor) {
-      if (item.kind === "reed") {
-        ctx.strokeStyle = "rgba(60, 150, 120, 0.35)";
-        ctx.lineWidth = Math.max(1.5, item.size * 0.04);
-        ctx.lineCap = "round";
-        ctx.beginPath();
-        ctx.moveTo(item.x, item.y);
-        ctx.quadraticCurveTo(
-          item.x,
-          item.y - item.size * 0.6,
-          item.x + item.lean * item.size * 0.5,
-          item.y - item.size,
-        );
-        ctx.stroke();
-      } else {
-        ctx.fillStyle = `rgba(255, 236, 150, ${0.18 + item.lean * 0.3})`;
-        ctx.beginPath();
-        ctx.arc(item.x, item.y, item.size, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-    const fade = reduced
-      ? 1
-      : Math.min(1, Math.max(0, (now - fadeFrom) / FADE_MS));
-    ctx.globalAlpha = 0.35 + 0.65 * fade;
-    const turn = random(shown.layoutSeed ^ 0x51f15e);
-    current.frogs.forEach((frog, i) => {
-      const cyan = ((shown!.bits >>> i) & 1) === 1;
-      const pressed = pulses.get(i);
-      const t =
-        pressed === undefined || reduced ? 1 : (now - pressed) / PULSE_MS;
-      const pulse = t < 1 ? 1 + 0.06 * Math.sin(Math.PI * t) : 1;
-      const r = frog.r * pulse;
-      ctx.save();
-      ctx.translate(frog.x, frog.y);
-      ctx.rotate((turn() - 0.5) * 0.7);
-      ctx.scale(r, r);
-      // shadowBlur is in device pixels and ignores the transform: a tight glow, about a quarter of the radius.
-      drawFrog(
-        ctx,
-        cyan ? CYAN : AMBER,
-        cyan,
-        shown!.small ? 0 : frog.r * 0.28 * dpr,
-      );
-      ctx.restore();
-    });
-    ctx.globalAlpha = 1;
-  }
-
-  function tick(): void {
-    frame = 0;
-    draw();
-    if (animating(deps.now())) schedule();
-  }
-
-  function schedule(): void {
-    if (frame === 0 && typeof requestAnimationFrame === "function")
-      frame = requestAnimationFrame(tick);
-  }
-
-  function redraw(): void {
-    draw();
-    if (animating(deps.now())) schedule();
-  }
-
-  function framePoint(event: PointerEvent): { x: number; y: number } {
-    const rect = canvas.getBoundingClientRect();
-    const sx = rect.width > 0 ? width / rect.width : 1;
-    const sy = rect.height > 0 ? height / rect.height : 1;
-    return {
-      x: (event.clientX - rect.left) * sx,
-      y: (event.clientY - rect.top) * sy,
-    };
-  }
-
+interface BoardEvents {
+  framePoint: (e: PointerEvent) => { x: number; y: number };
+  currentLayout: () => BoardLayout | undefined;
+  readonly shown: BoardState | undefined;
+  pulses: Map<number, number>;
+  schedule: () => void;
+  taps: ((board: number, frog: number) => void)[];
+}
+function bindEvents(
+  canvas: HTMLCanvasElement,
+  deps: BoardViewDeps,
+  events: BoardEvents,
+) {
+  const { framePoint, currentLayout, pulses, taps, schedule } = events;
   const onPointerDown = (event: PointerEvent) => {
     event.preventDefault();
     if (event.pointerType === "mouse" && event.button !== 0) return;
-    const state = shown;
+    const state = events.shown;
     const current = currentLayout();
     if (!state || !current || !state.interactive || state.small) return;
     const { x, y } = framePoint(event);
@@ -380,7 +305,7 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
     if (event.pointerType !== "mouse") return;
     const current = currentLayout();
     let over = false;
-    if (current && shown?.interactive && !shown.small) {
+    if (current && events.shown?.interactive && !events.shown.small) {
       const { x, y } = framePoint(event);
       over = hitFrog(current, x, y) >= 0;
     }
@@ -401,51 +326,205 @@ export function createBoardView(deps: BoardViewDeps): BoardView {
   canvas.addEventListener("contextmenu", prevent);
   canvas.addEventListener("touchstart", onTouchStart, { passive: false });
 
+  return () => {
+    canvas.removeEventListener("pointerdown", onPointerDown);
+    canvas.removeEventListener("pointermove", onPointerMove);
+    canvas.removeEventListener("pointerleave", onPointerLeave);
+    canvas.removeEventListener("gesturestart", prevent);
+    canvas.removeEventListener("contextmenu", prevent);
+    canvas.removeEventListener("touchstart", onTouchStart);
+  };
+}
+
+class BoardPainter {
+  constructor(
+    private readonly deps: BoardViewDeps,
+    private readonly element: HTMLDivElement,
+    private readonly canvas: HTMLCanvasElement,
+    private readonly ctx: CanvasRenderingContext2D | null,
+  ) {}
+  shown: BoardState | undefined;
+  private width = 0;
+  private height = 0;
+  private dpr = 1;
+  private readonly cache = layoutCache();
+  /** Frog index -> press time, for the current board only. */
+  readonly pulses = new Map<number, number>();
+  private fadeFrom = -Infinity;
+  private frame = 0;
+  readonly taps: ((board: number, frog: number) => void)[] = [];
+
+  private ratio = () =>
+    Math.min(
+      3,
+      Math.max(
+        1,
+        this.deps.devicePixelRatio?.() ?? globalThis.devicePixelRatio ?? 1,
+      ),
+    );
+
+  readonly currentLayout = () =>
+    this.cache.currentLayout(this.shown, this.width, this.height);
+  measure(): boolean {
+    const nextWidth = Math.round(this.element.clientWidth);
+    const nextHeight = Math.round(this.element.clientHeight);
+    const nextDpr = this.ratio();
+    if (
+      nextWidth === this.width &&
+      nextHeight === this.height &&
+      nextDpr === this.dpr
+    )
+      return false;
+    this.width = nextWidth;
+    this.height = nextHeight;
+    this.dpr = nextDpr;
+    this.canvas.width = Math.max(1, Math.round(this.width * this.dpr));
+    this.canvas.height = Math.max(1, Math.round(this.height * this.dpr));
+    return true;
+  }
+
+  private animating(now: number): boolean {
+    if (this.deps.reducedMotion()) return false;
+    if (now - this.fadeFrom < FADE_MS) return true;
+    for (const at of this.pulses.values()) if (now - at < PULSE_MS) return true;
+    return false;
+  }
+
+  private draw(): void {
+    const ctx = this.ctx;
+    if (!ctx || this.width <= 0 || this.height <= 0) return;
+    const now = this.deps.now();
+    const reduced = this.deps.reducedMotion();
+    drawWater(ctx, this.width, this.height, this.dpr);
+    const current = this.currentLayout();
+    if (!this.shown || !current) return;
+    drawDecor(ctx, this.cache.decor);
+    const fade = reduced
+      ? 1
+      : Math.min(1, Math.max(0, (now - this.fadeFrom) / FADE_MS));
+    ctx.globalAlpha = 0.35 + 0.65 * fade;
+    const turn = random(this.shown.layoutSeed ^ 0x51f15e);
+    current.frogs.forEach((frog, i) => {
+      const cyan = ((this.shown!.bits >>> i) & 1) === 1;
+      const pressed = this.pulses.get(i);
+      const t =
+        pressed === undefined || reduced ? 1 : (now - pressed) / PULSE_MS;
+      const pulse = t < 1 ? 1 + 0.06 * Math.sin(Math.PI * t) : 1;
+      const r = frog.r * pulse;
+      ctx.save();
+      ctx.translate(frog.x, frog.y);
+      ctx.rotate((turn() - 0.5) * 0.7);
+      ctx.scale(r, r);
+      // shadowBlur is in device pixels and ignores the transform: a tight glow, about a quarter of the radius.
+      drawFrog(
+        ctx,
+        cyan ? CYAN : AMBER,
+        cyan,
+        this.shown!.small ? 0 : frog.r * 0.28 * this.dpr,
+      );
+      ctx.restore();
+    });
+    ctx.globalAlpha = 1;
+  }
+
+  private tick = () => {
+    this.frame = 0;
+    this.draw();
+    if (this.animating(this.deps.now())) this.schedule();
+  };
+
+  readonly schedule = () => {
+    if (this.frame === 0 && typeof requestAnimationFrame === "function")
+      this.frame = requestAnimationFrame(this.tick);
+  };
+
+  redraw(): void {
+    this.draw();
+    if (this.animating(this.deps.now())) this.schedule();
+  }
+
+  framePoint(event: PointerEvent): { x: number; y: number } {
+    const rect = this.canvas.getBoundingClientRect();
+    const sx = rect.width > 0 ? this.width / rect.width : 1;
+    const sy = rect.height > 0 ? this.height / rect.height : 1;
+    return {
+      x: (event.clientX - rect.left) * sx,
+      y: (event.clientY - rect.top) * sy,
+    };
+  }
+
+  render(state: BoardState) {
+    if (sameState(this.shown, state)) return;
+    const first = this.shown === undefined;
+    if (
+      first ||
+      this.shown!.board !== state.board ||
+      this.shown!.layoutSeed !== state.layoutSeed
+    ) {
+      this.pulses.clear();
+      this.fadeFrom =
+        first || this.deps.reducedMotion() ? -Infinity : this.deps.now();
+    }
+    this.shown = { ...state };
+    if (!state.interactive || state.small) this.canvas.style.cursor = "";
+    if (this.width === 0 || this.height === 0) this.measure();
+    this.redraw();
+  }
+  stop() {
+    if (this.frame !== 0 && typeof cancelAnimationFrame === "function")
+      cancelAnimationFrame(this.frame);
+    this.frame = 0;
+  }
+}
+
+export function createBoardView(deps: BoardViewDeps): BoardView {
+  const element = document.createElement("div");
+  element.className = "ffr-board";
+  const canvas = document.createElement("canvas");
+  canvas.className = "ffr-board-canvas";
+  canvas.setAttribute("role", "img");
+  canvas.setAttribute(
+    "aria-label",
+    "Frogs glowing amber (dot) or cyan (stripe); tap one to flip its colour",
+  );
+  element.append(canvas);
+  const ctx = canvas.getContext("2d");
+
+  const painter = new BoardPainter(deps, element, canvas, ctx);
+  const unbind = bindEvents(canvas, deps, {
+    framePoint: (event) => painter.framePoint(event),
+    currentLayout: painter.currentLayout,
+    get shown() {
+      return painter.shown;
+    },
+    pulses: painter.pulses,
+    taps: painter.taps,
+    schedule: painter.schedule,
+  });
   const observer =
     typeof ResizeObserver === "function"
       ? new ResizeObserver(() => {
-          if (measure()) redraw();
+          if (painter.measure()) painter.redraw();
         })
       : undefined;
   observer?.observe(element);
 
   return {
     element,
-    render(state) {
-      if (sameState(shown, state)) return;
-      const first = shown === undefined;
-      if (
-        first ||
-        shown!.board !== state.board ||
-        shown!.layoutSeed !== state.layoutSeed
-      ) {
-        pulses.clear();
-        fadeFrom = first || deps.reducedMotion() ? -Infinity : deps.now();
-      }
-      shown = { ...state };
-      if (!state.interactive || state.small) canvas.style.cursor = "";
-      if (width === 0 || height === 0) measure();
-      redraw();
-    },
+
+    render: (state) => painter.render(state),
     onTap(cb) {
-      taps.push(cb);
+      painter.taps.push(cb);
     },
     resize() {
-      measure();
-      redraw();
+      painter.measure();
+      painter.redraw();
     },
     destroy() {
       observer?.disconnect();
-      if (frame !== 0 && typeof cancelAnimationFrame === "function")
-        cancelAnimationFrame(frame);
-      frame = 0;
-      canvas.removeEventListener("pointerdown", onPointerDown);
-      canvas.removeEventListener("pointermove", onPointerMove);
-      canvas.removeEventListener("pointerleave", onPointerLeave);
-      canvas.removeEventListener("gesturestart", prevent);
-      canvas.removeEventListener("contextmenu", prevent);
-      canvas.removeEventListener("touchstart", onTouchStart);
-      taps.length = 0;
+      painter.stop();
+      unbind();
+      painter.taps.length = 0;
       element.remove();
     },
   };

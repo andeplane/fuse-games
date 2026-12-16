@@ -4,11 +4,10 @@ import {
   type SeatRecord,
   type Stage,
 } from "fuse-netcode";
-import { MAX_SWARMS, MAX_TAPS } from "./basics.js";
-import { TICK_MS, boardAt } from "./board.js";
-import { solved, type Run } from "./model.js";
+import { readRuns } from "./checkpoint-runs.js";
+import { TICK_MS } from "./board.js";
+import type { Run } from "./model.js";
 import {
-  BOT_READ_TICKS,
   CAPACITY,
   MAX_WATCHERS,
   isAvatar,
@@ -17,11 +16,9 @@ import {
   players,
   ranking,
   runOrder,
-  seedOf,
   validMatchId,
   validName,
   type FuseFrogsRoom,
-  type RosterEntry,
 } from "./rules.js";
 import { TUNING } from "./tuning.js";
 
@@ -32,8 +29,6 @@ import { TUNING } from "./tuning.js";
  * not carried but derived again.
  */
 const STAGES: readonly Stage[] = ["lobby", "running", "over"];
-const MAX_BONUS_MS = Math.max(...TUNING.bands.map((band) => band.bonusMs));
-
 export function encodeRoom(room: FuseFrogsRoom): unknown[] {
   return [
     [
@@ -81,6 +76,12 @@ export function encodeRoom(room: FuseFrogsRoom): unknown[] {
 const optionalId = (value: unknown): value is string =>
   value === "" || playerKey(value);
 
+function validPosition(watcher: boolean, slot: unknown, avatarId: unknown) {
+  return watcher
+    ? slot === -1 && avatarId === ""
+    : uint32(slot) && slot < CAPACITY && isAvatar(avatarId);
+}
+
 function decodeSeat(raw: unknown): SeatRecord | undefined {
   if (!Array.isArray(raw) || raw.length !== 7) return;
   const [id, name, slot, avatarId, connected, role, generation] = raw;
@@ -88,8 +89,7 @@ function decodeSeat(raw: unknown): SeatRecord | undefined {
   if (
     !playerKey(id) ||
     !validName(name) ||
-    !(watcher ? slot === -1 : uint32(slot) && slot < CAPACITY) ||
-    !(watcher ? avatarId === "" : isAvatar(avatarId)) ||
+    !validPosition(watcher, slot, avatarId) ||
     typeof connected !== "boolean" ||
     (!watcher && typeof role !== "boolean") ||
     // A bot follows no stream; every human seat and watcher follows one.
@@ -127,23 +127,7 @@ function idList(
   return [...(raw as string[])];
 }
 
-export function decodeRoom(
-  fields: readonly unknown[],
-  tick: number,
-): FuseFrogsRoom | undefined {
-  if (fields.length !== 5 || !uint32(tick)) return;
-  const [header, rawSeats, rawSettings, rawRuns, rawEnd] = fields;
-  if (
-    !Array.isArray(header) ||
-    header.length !== 7 ||
-    !Array.isArray(rawSeats) ||
-    rawSeats.length > CAPACITY + MAX_WATCHERS ||
-    !Array.isArray(rawRuns) ||
-    rawRuns.length > CAPACITY ||
-    !Array.isArray(rawEnd) ||
-    rawEnd.length !== 2
-  )
-    return;
+function readHeader(header: readonly unknown[], rawSettings: unknown) {
   const [matchId, stage, solo, startTick, startMs, winner, endTick] = header;
   const settings = parseSettings(rawSettings);
   if (
@@ -157,6 +141,25 @@ export function decodeRoom(
     !settings
   )
     return;
+  return {
+    matchId,
+    stage: stage as Stage,
+    solo,
+    startTick,
+    startMs,
+    winner,
+    endTick,
+    settings,
+  };
+}
+
+type Header = NonNullable<ReturnType<typeof readHeader>>;
+
+function validClock(
+  { stage, startTick, startMs, endTick, solo }: Header,
+  rawRuns: readonly unknown[],
+  tick: number,
+) {
   const lobby = stage === "lobby",
     over = stage === "over";
   if (
@@ -167,11 +170,15 @@ export function decodeRoom(
         startMs !==
           (startTick - 1) * TICK_MS + (solo ? 0 : TUNING.roomCountdownMs)
   )
-    return;
-  if (over ? endTick < startTick || endTick > tick : endTick !== 0) return;
+    return false;
+  if (over ? endTick < startTick || endTick > tick : endTick !== 0)
+    return false;
   // A running match has runs: one without any ends on the tick it starts.
-  if (stage === "running" && rawRuns.length === 0) return;
+  if (stage === "running" && rawRuns.length === 0) return false;
+  return true;
+}
 
+function readSeats(rawSeats: readonly unknown[]) {
   const seats = new Map<string, SeatRecord>(),
     slots = new Set<number>();
   let watchers = 0;
@@ -184,97 +191,14 @@ export function decodeRoom(
     seats.set(seat.id, seat);
   }
   if (watchers > MAX_WATCHERS) return;
+  return seats;
+}
 
-  const seed = seedOf(matchId),
-    // The tick a run's clock was last judged at: the end of the match, or now.
-    judged = (over ? endTick : tick) * TICK_MS,
-    firstDeadline = startMs + TUNING.startMs;
-  const runs: Record<string, Run> = {},
-    roster: Record<string, RosterEntry> = {},
-    botNext: Record<string, number> = {},
-    rosterSlots = new Set<number>();
-  for (const raw of rawRuns) {
-    if (!Array.isArray(raw) || raw.length !== 11) return;
-    const [
-      id,
-      name,
-      slot,
-      board,
-      bits,
-      deadlineMs,
-      taps,
-      lastClearMs,
-      lastBonusMs,
-      done,
-      next,
-    ] = raw;
-    if (
-      !playerKey(id) ||
-      Object.hasOwn(runs, id) ||
-      !validName(name) ||
-      !uint32(slot) ||
-      slot >= CAPACITY ||
-      rosterSlots.has(slot) ||
-      !uint32(board) ||
-      board > MAX_SWARMS ||
-      !uint32(bits) ||
-      !uint32(deadlineMs) ||
-      !uint32(taps) ||
-      taps > MAX_TAPS ||
-      taps < board ||
-      !uint32(lastClearMs) ||
-      !uint32(lastBonusMs) ||
-      typeof done !== "boolean"
-    )
-      return;
-    const dealt = boardAt(seed, board);
-    if (
-      bits >= 2 ** dealt.count ||
-      solved(dealt.count, bits) ||
-      // The clock starts full, only ever grows, and never past the cap from the last clear.
-      deadlineMs < firstDeadline ||
-      deadlineMs > tick * TICK_MS + TUNING.capMs ||
-      (board === 0
-        ? lastClearMs !== 0 || lastBonusMs !== 0 || deadlineMs !== firstDeadline
-        : lastClearMs < startMs ||
-          lastClearMs > judged ||
-          lastClearMs >= deadlineMs ||
-          // One tick of slack: a member may log same-tick taps whose ms are not in seq order.
-          deadlineMs >
-            Math.max(firstDeadline, lastClearMs + TUNING.capMs + TICK_MS) ||
-          lastBonusMs > MAX_BONUS_MS) ||
-      // A run is done exactly when its deadline has passed by the tick it was last judged at.
-      done !== deadlineMs <= judged
-    )
-      return;
-    const seat = seats.get(id);
-    if (next !== null) {
-      // A bot removed mid-run keeps its last next-act tick; a bot seated with a run always has one.
-      if (
-        !uint32(next) ||
-        next >
-          Math.max(tick, Math.ceil(startMs / TICK_MS)) + 1 + BOT_READ_TICKS[1]
-      )
-        return;
-      botNext[id] = next;
-    } else if (seat?.bot) return;
-    rosterSlots.add(slot);
-    roster[id] = { name, slot };
-    runs[id] = {
-      board,
-      count: dealt.count,
-      bits,
-      shape: dealt.shape,
-      layoutSeed: dealt.layoutSeed,
-      deadlineMs,
-      swarms: board,
-      taps,
-      lastClearMs,
-      lastBonusMs,
-      done,
-    };
-  }
-
+function readEnd(
+  rawEnd: readonly unknown[],
+  runs: Record<string, Run>,
+  over: boolean,
+) {
   const known = new Set(Object.keys(runs));
   const present = idList(rawEnd[0], known),
     finishers = idList(rawEnd[1], known);
@@ -285,6 +209,53 @@ export function decodeRoom(
     (!over && (present.length > 0 || finishers.length > 0))
   )
     return;
+  return { present, finishers };
+}
+function readFields(fields: readonly unknown[]) {
+  const [header, rawSeats, rawSettings, rawRuns, rawEnd] = fields;
+  if (
+    !Array.isArray(header) ||
+    header.length !== 7 ||
+    !Array.isArray(rawSeats) ||
+    rawSeats.length > CAPACITY + MAX_WATCHERS ||
+    !Array.isArray(rawRuns) ||
+    rawRuns.length > CAPACITY ||
+    !Array.isArray(rawEnd) ||
+    rawEnd.length !== 2
+  )
+    return;
+  return { header, rawSeats, rawSettings, rawRuns, rawEnd };
+}
+
+export function decodeRoom(
+  fields: readonly unknown[],
+  tick: number,
+): FuseFrogsRoom | undefined {
+  if (fields.length !== 5 || !uint32(tick)) return;
+  const parts = readFields(fields);
+  if (!parts) return;
+  const { header, rawSeats, rawSettings, rawRuns, rawEnd } = parts;
+  const head = readHeader(header, rawSettings);
+  if (!head || !validClock(head, rawRuns, tick)) return;
+  const {
+    matchId,
+    stage,
+    solo,
+    startTick,
+    startMs,
+    winner,
+    endTick,
+    settings,
+  } = head;
+  const seats = readSeats(rawSeats);
+  if (!seats) return;
+  const state = readRuns(rawRuns, seats, head, tick);
+  if (!state) return;
+  const { seed, runs, botNext, roster } = state;
+  const over = stage === "over";
+  const results = readEnd(rawEnd, runs, over);
+  if (!results) return;
+  const { present, finishers } = results;
   const room: FuseFrogsRoom = {
     tick,
     matchId,
