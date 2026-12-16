@@ -220,13 +220,11 @@ function teamsConsistent(world: World): boolean {
 function phaseConsistent(world: World): boolean {
   const { phase, phaseSteps } = world;
   // Timers: a serve counts up to its timeout, the settle counts down, nothing else has one.
-  if (phase === "serve" && phaseSteps >= T.SERVE_TIMEOUT) return false;
-  if (phase === "dead" && phaseSteps > T.DEAD_STEPS) return false;
-  if ((phase === "rally" || phase === "over") && phaseSteps !== 0) return false;
+  if (phase === "serve") return phaseSteps < T.SERVE_TIMEOUT;
+  if (phase === "rally") return phaseSteps === 0;
   // A settle and a finished match always follow a rally lost by someone.
-  if ((phase === "dead" || phase === "over") && world.lastFault === -1)
-    return false;
-  return true;
+  if (world.lastFault === -1) return false;
+  return phase === "dead" ? phaseSteps <= T.DEAD_STEPS : phaseSteps === 0;
 }
 
 function ballConsistent(world: World): boolean {
@@ -255,22 +253,16 @@ function scoreConsistent(world: World): boolean {
   // The score: nothing before the first rally, at most one winner, and the match over only once decided.
   if (world.lastFault === -1 && (score[0] !== 0 || score[1] !== 0))
     return false;
-  if (decided(score, 0, world.target) && decided(score, 1, world.target))
-    return false;
-  if (winner === -1) {
-    if (
-      phase === "over" ||
-      decided(score, 0, world.target) ||
-      decided(score, 1, world.target)
-    )
-      return false;
-  } else if (
-    !decided(score, winner, world.target) ||
-    (phase !== "dead" && phase !== "over") ||
-    world.server !== winner
-  )
-    return false;
-  return true;
+  const won = ([0, 1] as const).filter((side) =>
+    decided(score, side, world.target),
+  );
+  if (winner === -1) return phase !== "over" && won.length === 0;
+  return (
+    won.length === 1 &&
+    won[0] === winner &&
+    (phase === "dead" || phase === "over") &&
+    world.server === winner
+  );
 }
 
 /** The checks that tie fields together: a world no sequence of steps could reach is refused. */
@@ -324,6 +316,17 @@ function decodeFormat(blobs: number, tail: unknown[]): Format | undefined {
   if (tail.length === 6 && tail[0] === 1) return "2v2v2";
 }
 
+// In three teams of two a blob plays the side its team is on. A waiting one sits on the left, parked.
+function playingSide(
+  slot: number,
+  format: Format,
+  onCourt: World["onCourt"],
+): Side | -1 {
+  if (format !== "2v2v2") return slot % 2 === 0 ? 0 : 1;
+  const at = onCourt.indexOf(slot % 3);
+  return at === 0 ? 0 : at === 1 ? 1 : -1;
+}
+
 function decodeLineup(rest: unknown[]) {
   const rawBlobs = rest.slice(0, 6);
   const tail = rest.slice(6);
@@ -341,19 +344,13 @@ function decodeLineup(rest: unknown[]) {
   )
     return;
   const court = courtFor(format);
-  // Three teams of two, a blob plays the side its team is on; a waiting one sits on the left, parked.
-  const sideOf = (slot: number): Side | -1 => {
-    if (!kings) return slot % 2 === 0 ? 0 : 1;
-    const at = onCourt.indexOf(slot % 3);
-    return at === 0 ? 0 : at === 1 ? 1 : -1;
-  };
+  const onCourtTeams: World["onCourt"] = [left, right];
   const blobs = rawBlobs.map((each, slot) => {
-    const side = sideOf(slot),
+    const side = playingSide(slot, format, onCourtTeams),
       blob = decodeBlob(each, side === -1 ? 0 : side, court);
     return side === -1 && blob && !parked(blob) ? undefined : blob;
   });
   if (blobs.some((blob) => !blob)) return;
-  const onCourtTeams: World["onCourt"] = [left, right];
   return { blobs: blobs as Blob[], format, points, onCourt: onCourtTeams };
 }
 
@@ -418,7 +415,8 @@ export function decodeWorld(raw: unknown): World | undefined {
   const phase = PHASES[phaseIndex];
   const rally = decodeRally(raw.slice(6, 14));
   const counters = decodeCounters(raw.slice(14, 18));
-  const lineup = decodeLineup(raw.slice(HEAD_FIELDS));
+  // Densify sparse arrays so map/every must also validate missing players and team points.
+  const lineup = decodeLineup(Array.from(raw.slice(HEAD_FIELDS)));
   if (!phase || !rally || !counters || !lineup) return;
   const { blobs, format, points, onCourt } = lineup;
   const ball = decodeBall(raw[HEAD_FIELDS - 1], courtFor(format));

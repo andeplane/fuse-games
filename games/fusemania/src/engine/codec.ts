@@ -179,7 +179,7 @@ function decodeEffects(
   return parsed;
 }
 
-function decodeItems(raw: unknown[], riders: number, notes: number) {
+function decodeItems(raw: unknown[], riders: number, chart: Steps) {
   const [item, itemAt, effects, shield, blocked, used] = raw;
   if (
     !int(item, NO_ITEM, ITEM_KINDS - 1) ||
@@ -188,7 +188,7 @@ function decodeItems(raw: unknown[], riders: number, notes: number) {
     effects.length > MAX_EFFECTS ||
     !int(shield, 0, MAX_SONG_MS) ||
     !int(blocked, 0, MAX_SONG_MS) ||
-    !int(used, 0, notes)
+    !int(used, 0, chart.notes.length)
   )
     return;
   const parsed = decodeEffects(effects, riders);
@@ -197,11 +197,15 @@ function decodeItems(raw: unknown[], riders: number, notes: number) {
 }
 
 const PLAYER_FIELDS = 24;
+interface Match {
+  steps: (chart: number) => Steps | undefined;
+  charts: number;
+  riders: number;
+}
+
 function decodePlayer(
   raw: unknown,
-  steps: (chart: number) => Steps | undefined,
-  charts: number,
-  riders: number,
+  { steps, charts, riders }: Match,
 ): Player | undefined {
   if (!Array.isArray(raw) || raw.length !== PLAYER_FIELDS) return;
   const fields = raw as unknown[];
@@ -218,7 +222,7 @@ function decodePlayer(
   if (!chartSteps) return;
   const lanes = decodeLanes(fields.slice(3, 9), chartSteps);
   const result = decodeScore(fields.slice(9, 18), chartSteps);
-  const items = decodeItems(fields.slice(18), riders, chartSteps.notes.length);
+  const items = decodeItems(fields.slice(18), riders, chartSteps);
   if (!lanes || !result || !items) return;
   return { id, bot, chart, ...lanes, ...result, ...items };
 }
@@ -235,12 +239,26 @@ function decodePlayers(
   )
     return;
   const players: Player[] = [];
+  const match = { steps, charts, riders: rawPlayers.length };
   for (const item of rawPlayers as unknown[]) {
-    const player = decodePlayer(item, steps, charts, rawPlayers.length);
+    const player = decodePlayer(item, match);
     if (!player || players.some((other) => other.id === player.id)) return;
     players.push(player);
   }
   return players;
+}
+
+function decodeClock(
+  ms: unknown,
+  endMs: unknown,
+  over: unknown,
+  songEnd: number,
+) {
+  if (!time(ms) || ms % TICK_MS !== 0 || endMs !== songEnd) return;
+  // The match is over exactly when the clock has reached the song's end.
+  if (over !== ms >= songEnd) return;
+  const phase: World["phase"] = over ? "over" : "playing";
+  return { ms, endMs: songEnd, phase };
 }
 
 const WORLD_FIELDS = 7;
@@ -249,18 +267,9 @@ export function decodeWorld(library: Library, raw: unknown): World | undefined {
   const [song, mode, seed, ms, endMs, over, rawPlayers] = raw as unknown[];
   if (typeof song !== "string") return;
   const info = library.song(song);
-  if (
-    !info ||
-    !int(mode, 0, MODES - 1) ||
-    !int(seed, 0, 0xffff_ffff) ||
-    !int(ms, MIN_SONG_MS, MAX_SONG_MS) ||
-    ms % TICK_MS !== 0 ||
-    endMs !== info.endMs ||
-    typeof over !== "boolean" ||
-    // The match is over exactly when the clock has reached the song's end.
-    over !== ms >= info.endMs
-  )
-    return;
+  if (!info || !int(mode, 0, MODES - 1) || !int(seed, 0, 0xffff_ffff)) return;
+  const clock = decodeClock(ms, endMs, over, info.endMs);
+  if (!clock) return;
   const players = decodePlayers(
     rawPlayers,
     (chart) => library.steps(song, chart),
@@ -271,9 +280,7 @@ export function decodeWorld(library: Library, raw: unknown): World | undefined {
     song,
     mode,
     seed,
-    ms,
-    endMs: info.endMs,
-    phase: over ? "over" : "playing",
+    ...clock,
     players,
   };
 }

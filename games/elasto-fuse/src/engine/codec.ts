@@ -83,17 +83,28 @@ function decodeBike(raw: unknown): Bike | undefined {
 }
 
 function validStatus(
-  status: number,
-  wait: number,
-  finish: number,
-  apples: bigint,
+  { status, wait, finish, taken }: Rider,
   allApples: bigint,
 ): boolean {
   return (
     (status === DEAD) === wait > 0 &&
     (status === FINISHED) === finish > 0 &&
-    (status !== FINISHED || apples === allApples)
+    (status !== FINISHED || taken === allApples)
   );
+}
+
+function decodeRiderClock(raw: unknown[], worldStep: number) {
+  const [run, wait, deaths, finish, step] = raw;
+  // A rider's own clock stays within reach of the race's.
+  if (
+    !int(step, 0, Math.min(T.RACE_LIMIT, worldStep + T.RIDER_AHEAD)) ||
+    !int(run, 0, step) ||
+    !int(wait, 0, T.RESPAWN) ||
+    !int(deaths, 0, MOST) ||
+    !int(finish, 0, step)
+  )
+    return;
+  return { run, wait, deaths, finish, step };
 }
 
 function decodeRider(
@@ -102,9 +113,10 @@ function decodeRider(
   allApples: bigint,
 ): Rider | undefined {
   if (!Array.isArray(raw) || raw.length !== RIDER_FIELDS) return;
-  const [id, status, taken, prev, run, wait, deaths, finish, own, rawBike] =
-    raw as unknown[];
-  const bike = decodeBike(rawBike);
+  const fields = raw as unknown[];
+  const [id, status, taken, prev] = fields;
+  const bike = decodeBike(fields[RIDER_FIELDS - 1]);
+  const clock = decodeRiderClock(fields.slice(4, 9), worldStep);
   const apples = decodeApples(taken);
   if (
     !riderId(id) ||
@@ -112,28 +124,19 @@ function decodeRider(
     apples === undefined ||
     apples > allApples ||
     !isInput(prev) ||
-    // A rider's own clock stays within reach of the race's.
-    !int(own, 0, Math.min(T.RACE_LIMIT, worldStep + T.RIDER_AHEAD)) ||
-    !int(run, 0, own) ||
-    !int(wait, 0, T.RESPAWN) ||
-    !int(deaths, 0, MOST) ||
-    !int(finish, 0, own) ||
+    !clock ||
     !bike
   )
     return;
-  if (!validStatus(status, wait, finish, apples, allApples)) return;
-  return {
+  const rider: Rider = {
     id,
     status: status as Status,
     bike,
     taken: apples,
     prev,
-    run,
-    wait,
-    deaths,
-    finish,
-    step: own,
+    ...clock,
   };
+  return validStatus(rider, allApples) ? rider : undefined;
 }
 
 function decodeClock(

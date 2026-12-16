@@ -24,8 +24,7 @@ const int = (value: unknown, low: number, high: number): value is number =>
 const flag = (value: unknown): value is 0 | 1 => value === 0 || value === 1;
 const list = (
   value: unknown,
-  max: number,
-  width: number,
+  { max, width }: { max: number; width: number },
 ): value is unknown[][] =>
   Array.isArray(value) &&
   value.length <= max &&
@@ -98,44 +97,40 @@ export function encodeWorld(world: World): unknown[] {
   ];
 }
 
-function validOutcome(
-  alive: number,
-  exited: number,
-  endedAt: number,
-  cause: number,
+function decodeOutcome(
+  alive: unknown,
+  exited: unknown,
+  endedAt: unknown,
+  cause: unknown,
 ) {
-  // Crashed: a cause and a step. Escaped: a step and no cause. Flying: neither.
-  if (alive === 0) return exited === 0 && cause >= 0 && endedAt >= 0;
-  return cause === -1 && (exited === 1) === endedAt >= 0;
-}
-
-function decodeFlight(raw: unknown[]) {
-  const [x, y, vx, vy, face, alive, exited, endedAt, cause] = raw;
   if (
-    !int(x, X_MIN, X_MAX) ||
-    !int(y, Y_MIN, Y_MAX) ||
-    !int(vx, -V_MAX, V_MAX) ||
-    !int(vy, -V_MAX, V_MAX) ||
-    (face !== 1 && face !== -1) ||
     !flag(alive) ||
     !flag(exited) ||
     !int(endedAt, -1, UINT32) ||
     !int(cause, -1, CAUSES.length - 1)
   )
     return;
-  if (!validOutcome(alive, exited, endedAt, cause)) return;
+  // Crashed: a cause and a step. Escaped: a step and no cause. Flying: neither.
+  if ((alive === 0) !== cause >= 0) return;
+  if (alive === 0 && exited === 1) return;
+  if ((alive === 0 || exited === 1) !== endedAt >= 0) return;
+  return { alive: alive === 1, exited: exited === 1, endedAt, cause };
+}
+
+function decodeFlight(raw: unknown[]) {
+  const [x, y, vx, vy, face, alive, exited, endedAt, cause] = raw;
+  const outcome = decodeOutcome(alive, exited, endedAt, cause);
+  if (
+    !int(x, X_MIN, X_MAX) ||
+    !int(y, Y_MIN, Y_MAX) ||
+    !int(vx, -V_MAX, V_MAX) ||
+    !int(vy, -V_MAX, V_MAX) ||
+    (face !== 1 && face !== -1) ||
+    !outcome
+  )
+    return;
   const direction: Chopper["face"] = face;
-  return {
-    x,
-    y,
-    vx,
-    vy,
-    face: direction,
-    alive: alive === 1,
-    exited: exited === 1,
-    endedAt,
-    cause,
-  };
+  return { x, y, vx, vy, face: direction, ...outcome };
 }
 
 function decodeChopper(raw: unknown[]): Chopper | undefined {
@@ -183,7 +178,7 @@ function decodeFleet(
   phase: World["phase"],
   winner: string | null,
 ) {
-  if (!list(choppers, T.CAPACITY, 25)) return;
+  if (!list(choppers, { max: T.CAPACITY, width: 25 })) return;
   const decoded = choppers.map(decodeChopper);
   if (decoded.some((c) => !c)) return;
   const fleet = decoded as Chopper[];
@@ -221,6 +216,17 @@ function decodeSettings(
   };
 }
 
+function decodeClock(step: unknown, phase: unknown, phaseAt: unknown) {
+  if (
+    !int(step, 0, UINT32) ||
+    !(PHASES as readonly unknown[]).includes(phase) ||
+    !int(phaseAt, 0, step)
+  )
+    return;
+  if ((phase === "countdown") !== step < T.COUNTDOWN_STEPS) return;
+  return { step, phase: phase as World["phase"], phaseAt };
+}
+
 function decodeStage(raw: unknown[]) {
   const [
     step,
@@ -234,10 +240,9 @@ function decodeStage(raw: unknown[]) {
     segment,
     rockAt,
   ] = raw;
+  const clock = decodeClock(step, phase, phaseAt);
   if (
-    !int(step, 0, UINT32) ||
-    !(PHASES as readonly unknown[]).includes(phase) ||
-    !int(phaseAt, 0, step) ||
+    !clock ||
     !int(camX, 0, X_MAX) ||
     !int(scroll, 0, T.SCROLL_MAX) ||
     !int(crushX, 0, X_MAX) ||
@@ -247,11 +252,8 @@ function decodeStage(raw: unknown[]) {
     !int(rockAt, 0, UINT32)
   )
     return;
-  if ((phase === "countdown") !== step < T.COUNTDOWN_STEPS) return;
   return {
-    step,
-    phase: phase as World["phase"],
-    phaseAt,
+    ...clock,
     camX,
     scroll,
     crushX,
@@ -265,19 +267,22 @@ function decodeStage(raw: unknown[]) {
 function objectLists(raw: unknown[]) {
   const [bullets, bolts, rocks, warnings, drones, pickups, fx] = raw;
   if (
-    !list(bullets, T.MAX_BULLETS, 7) ||
-    !list(bolts, T.MAX_BOLTS, 6) ||
-    !list(rocks, T.MAX_ROCKS, 7) ||
-    !list(warnings, T.MAX_ROCKS, 3) ||
-    !list(drones, T.MAX_DRONES, 8) ||
-    !list(pickups, T.MAX_PICKUPS, 4) ||
-    !list(fx, T.MAX_FX, 7)
+    !list(bullets, { max: T.MAX_BULLETS, width: 7 }) ||
+    !list(bolts, { max: T.MAX_BOLTS, width: 6 }) ||
+    !list(rocks, { max: T.MAX_ROCKS, width: 7 }) ||
+    !list(warnings, { max: T.MAX_ROCKS, width: 3 }) ||
+    !list(drones, { max: T.MAX_DRONES, width: 8 }) ||
+    !list(pickups, { max: T.MAX_PICKUPS, width: 4 }) ||
+    !list(fx, { max: T.MAX_FX, width: 7 })
   )
     return;
   return { bullets, bolts, rocks, warnings, drones, pickups, fx };
 }
 
-function decodeObjects(raw: unknown[], step: number, nextId: number) {
+function decodeObjects(
+  raw: unknown[],
+  { step, nextId }: Pick<World, "step" | "nextId">,
+) {
   const lists = objectLists(raw);
   if (!lists) return;
   const { bullets, bolts, rocks, warnings, drones, pickups, fx } = lists;
@@ -415,7 +420,7 @@ export function decodeWorld(raw: unknown): World | undefined {
     return;
   const choppers = decodeFleet(fields[14], stage.phase, winner);
   if (!choppers) return;
-  const objects = decodeObjects(fields.slice(15, 22), stage.step, stage.nextId);
+  const objects = decodeObjects(fields.slice(15, 22), stage);
   if (!objects) return;
   return { ...settings, ...stage, choppers, ...objects, winner };
 }

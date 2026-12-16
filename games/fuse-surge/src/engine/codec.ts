@@ -180,14 +180,9 @@ function validKnockout(rider: Rider, rules: Rules): boolean {
   return !(reel > 0 && grace > 0);
 }
 
-function decodeRider(raw: unknown, rules: Rules): Rider | undefined {
-  if (!tuple(raw, RIDER_FIELDS)) return;
-  const id = raw[0];
-  const motion = decodeMotion(raw.slice(1, 8));
-  const [hits, out, reel, grace, streak, wins, dodges, taken] = raw.slice(8);
+function decodeRiderStats(raw: unknown[], rules: Rules) {
+  const [hits, out, reel, grace, streak, wins, dodges, taken] = raw;
   if (
-    !riderId(id) ||
-    !motion ||
     !int(hits, 0, rules.hits) ||
     !flag(out) ||
     !int(reel, 0, T.REEL_STEPS) ||
@@ -198,9 +193,7 @@ function decodeRider(raw: unknown, rules: Rules): Rider | undefined {
     !int(taken, 0, T.MOST_TAKEN)
   )
     return;
-  const rider: Rider = {
-    id,
-    ...motion,
+  return {
     hits,
     out: out === 1,
     reel,
@@ -210,26 +203,37 @@ function decodeRider(raw: unknown, rules: Rules): Rider | undefined {
     dodges,
     taken,
   };
+}
+
+function decodeRider(raw: unknown, rules: Rules): Rider | undefined {
+  if (!tuple(raw, RIDER_FIELDS)) return;
+  const id = raw[0];
+  const motion = decodeMotion(raw.slice(1, 8));
+  const stats = decodeRiderStats(raw.slice(8), rules);
+  if (!riderId(id) || !motion || !stats) return;
+  const rider: Rider = { id, ...motion, ...stats };
   return validMotion(rider, rules) && validKnockout(rider, rules)
     ? rider
     : undefined;
 }
 
-function validSurgeKind(
-  kind: number,
-  lane: number,
-  flip: number,
-  x: number,
-  rules: Rules,
-): boolean {
-  return !(
-    // A surge flips at the gate, so none past it still has a flip to make.
-    (flip === 1 && x <= T.GATE_X) ||
-    // A tall surge spans the deck, never flips, and comes only where it can be cleared; bolts are the Warden's.
-    (kind === TALL &&
-      (lane !== EVERY_LANE || flip === 1 || !sendsTall(rules))) ||
-    (lane !== EVERY_LANE && (flip === 1 || !rules.boss))
-  );
+function validSurgeKind({ kind, lane, flip, x }: Surge, rules: Rules): boolean {
+  // A surge flips at the gate, so none past it still has a flip to make.
+  if (flip && x <= T.GATE_X) return false;
+  // A tall surge spans the deck, never flips, and comes only where it can be cleared; bolts are the Warden's.
+  if (kind === TALL) return lane === EVERY_LANE && !flip && sendsTall(rules);
+  return lane === EVERY_LANE || (!flip && rules.boss);
+}
+
+function decodeMasks(done: unknown, hit: unknown, masks: number) {
+  if (
+    !int(done, 0, masks) ||
+    !int(hit, 0, masks) ||
+    (done & ~masks) !== 0 ||
+    (hit & ~done) !== 0
+  )
+    return;
+  return { done, hit };
 }
 
 function decodeSurge(
@@ -242,19 +246,24 @@ function decodeSurge(
   if (!int(lane, EVERY_LANE, riders - 1)) return;
   // A surge across the deck is settled rider by rider; a bolt only with the rider whose lane it runs down.
   const masks = lane === EVERY_LANE ? (1 << riders) - 1 : 1 << lane;
+  const settled = decodeMasks(done, hit, masks);
   if (
     !int(id, 1, 0x7fff_ffff) ||
     !int(kind, 0, TALL) ||
     !flag(flip) ||
     !int(x, T.EXIT_X + 1, T.SPAWN_X) ||
-    !int(done, 0, masks) ||
-    !int(hit, 0, masks) ||
-    (done & ~masks) !== 0 ||
-    (hit & ~done) !== 0 ||
-    !validSurgeKind(kind, lane, flip, x, rules)
+    !settled
   )
     return;
-  return { id, kind: kind as Kind, flip: flip === 1, lane, x, done, hit };
+  const surge = {
+    id,
+    kind: kind as Kind,
+    flip: flip === 1,
+    lane,
+    x,
+    ...settled,
+  };
+  return validSurgeKind(surge, rules) ? surge : undefined;
 }
 
 function decodeSurges(
@@ -367,22 +376,17 @@ function consistentResults(world: World): boolean {
   let leaders = 0;
   for (const [slot, rider] of riders.entries())
     if (rider.wins === best) leaders |= 1 << slot;
-  return !(
-    // Only the round that just ended can have reached the target; a finished match names exactly its leaders.
-    (!settled && best >= rules.target) ||
-    (phase === "over") !== (winners !== 0) ||
-    (phase === "over" && (best < rules.target || winners !== leaders)) ||
-    // Every round that ended named a reason and at least one winner.
-    (lastReason === "none") !== (lastWinners === 0) ||
-    (lastReason === "none") !== (round === 1 && !settled)
-  );
+  // Every round that ended named a reason and at least one winner.
+  if ((lastReason === "none") !== (lastWinners === 0)) return false;
+  if ((lastReason === "none") !== (round === 1 && !settled)) return false;
+  // Only the round that just ended can have reached the target; a finished match names exactly its leaders.
+  if (!settled && best >= rules.target) return false;
+  return phase === "over"
+    ? best >= rules.target && winners === leaders && winners !== 0
+    : winners === 0;
 }
 
-export function decodeWorld(raw: unknown): World | undefined {
-  if (!Array.isArray(raw)) return;
-  const count = raw.length - HEAD_FIELDS;
-  if (!isPlayerCount(count)) return;
-  const fields = raw as unknown[];
+function decodeHeader(fields: unknown[]) {
   const [version, seed, step] = fields;
   const rules = decodeRules(fields[7]);
   if (
@@ -393,17 +397,26 @@ export function decodeWorld(raw: unknown): World | undefined {
   )
     return;
   const round = decodeRound(fields.slice(3, 7), rules);
+  if (!round) return;
+  return { seed, step, ...round, rules };
+}
+
+export function decodeWorld(raw: unknown): World | undefined {
+  if (!Array.isArray(raw)) return;
+  const count = raw.length - HEAD_FIELDS;
+  if (!isPlayerCount(count)) return;
+  const fields = raw as unknown[];
+  const header = decodeHeader(fields);
+  if (!header) return;
+  const { rules } = header;
   const spawner = decodeSpawner(fields.slice(8, 14), rules);
   const results = decodeResults(fields.slice(14, 18), count);
-  if (!round || !spawner || !results) return;
+  if (!spawner || !results) return;
   const surges = decodeSurges(fields[HEAD_FIELDS - 1], count, rules);
   const riders = decodeRiders(fields.slice(HEAD_FIELDS), rules);
   if (!surges || !riders) return;
   const world: World = {
-    seed,
-    step,
-    ...round,
-    rules,
+    ...header,
     ...spawner,
     riders,
     surges,
