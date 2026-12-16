@@ -885,6 +885,37 @@ function script(slot: number, tick: number): Input {
     aimY: 300 + ((tick >> 4) % 5) * 150,
   };
 }
+function zoneCounts() {
+  const seen = {
+    lift: 0,
+    low: 0,
+    launched: 0,
+    hazard: 0,
+    credited: 0,
+    bonus: 0,
+  };
+
+  return seen;
+}
+function countZones(
+  a: Arena,
+  tuning: Tuning,
+  before: number,
+  seen: ReturnType<typeof zoneCounts>,
+) {
+  for (const k of a.keepers) {
+    const f = field(tuning, k.world.x, k.world.feet - BODY / 2);
+    if (!k.world.respawn && f === "lift") seen.lift++;
+    if (!k.world.respawn && f === "low") seen.low++;
+    if (k.world.vy < -CAP) seen.launched++;
+  }
+  for (const e of a.knockouts.slice(before))
+    if (e.cause === "hazard") {
+      seen.hazard++;
+      if (e.by) seen.credited++;
+    }
+}
+
 test("deterministic replay on Neon Spire with checkpoints taken inside every zone", () => {
   const tuning: Tuning = {
     ...SPIRE,
@@ -895,14 +926,7 @@ test("deterministic replay on Neon Spire with checkpoints taken inside every zon
   const a = createArena(tuning);
   syncKeepers(a, members);
   let b = structuredClone(a);
-  const seen = {
-    lift: 0,
-    low: 0,
-    launched: 0,
-    hazard: 0,
-    credited: 0,
-    bonus: 0,
-  };
+  const seen = zoneCounts();
   for (let tick = 0; tick < COUNTDOWN_TICKS + ROUND_TICKS + 60; tick++) {
     for (const arena of [a, b])
       arena.keepers.forEach((k) => (k.world.input = script(k.slot, tick)));
@@ -914,17 +938,7 @@ test("deterministic replay on Neon Spire with checkpoints taken inside every zon
     assert.ok(restored, `tick ${tick} checkpoints`);
     assert.equal(canonArena(restored), canonArena(a));
     if (tick % 17 === 0) b = restored;
-    for (const k of a.keepers) {
-      const f = field(tuning, k.world.x, k.world.feet - BODY / 2);
-      if (!k.world.respawn && f === "lift") seen.lift++;
-      if (!k.world.respawn && f === "low") seen.low++;
-      if (k.world.vy < -CAP) seen.launched++;
-    }
-    for (const e of a.knockouts.slice(before))
-      if (e.cause === "hazard") {
-        seen.hazard++;
-        if (e.by) seen.credited++;
-      }
+    countZones(a, tuning, before, seen);
   }
   assert.equal(a.contest.phase, "over");
   for (const [name, count] of Object.entries(seen))

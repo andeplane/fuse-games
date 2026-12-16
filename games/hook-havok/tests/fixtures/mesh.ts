@@ -60,24 +60,66 @@ export class Mesh {
     runtime.start();
     return runtime;
   }
+  private connect(id: string): RoomTransport["connect"] {
+    return () => {
+      this.online.add(id);
+      this.at(0, () => {
+        this.events.get(id)!.welcome(id, this.creator);
+        for (const peer of this.online)
+          if (peer !== id) {
+            this.events.get(id)!.peer(peer, true);
+            this.events.get(peer)!.peer(id, true);
+            this.events.get(id)!.link(peer, true);
+            this.events.get(peer)!.link(id, true);
+          }
+      });
+    };
+  }
+
+  private send(id: string): RoomTransport["send"] {
+    return (to, data) => {
+      if (!this.online.has(to) || !this.online.has(id)) return false;
+      const key = `${id}>${to}`,
+        at = Math.max(this.now + 15, this.reliableAt.get(key) ?? 0),
+        targetGeneration = this.generations.get(to),
+        copy: unknown = structuredClone(data);
+      this.reliableAt.set(key, at);
+      this.at(at - this.now, () => {
+        if (
+          this.online.has(to) &&
+          this.generations.get(to) === targetGeneration
+        )
+          this.events.get(to)!.message(id, copy);
+      });
+      return true;
+    };
+  }
+
+  private sendFast(id: string): RoomTransport["sendFast"] {
+    return (to, data) => {
+      if (!this.online.has(to) || !this.online.has(id)) return false;
+      const fate = this.fast(id, to),
+        targetGeneration = this.generations.get(to),
+        copy = data.slice();
+      if (fate.drop) return true;
+      const deliver = () => {
+        if (
+          this.online.has(to) &&
+          this.generations.get(to) === targetGeneration
+        )
+          this.events.get(to)!.fast(id, copy);
+      };
+      this.at(fate.delay ?? 20, deliver);
+      if (fate.duplicate !== undefined) this.at(fate.duplicate, deliver);
+      return true;
+    };
+  }
   private transport(id: string): RoomTransport {
     return {
       id,
       hostId: this.creator,
       sentBytes: 0,
-      connect: () => {
-        this.online.add(id);
-        this.at(0, () => {
-          this.events.get(id)!.welcome(id, this.creator);
-          for (const peer of this.online)
-            if (peer !== id) {
-              this.events.get(id)!.peer(peer, true);
-              this.events.get(peer)!.peer(id, true);
-              this.events.get(id)!.link(peer, true);
-              this.events.get(peer)!.link(id, true);
-            }
-        });
-      },
+      connect: this.connect(id),
       close: () => {
         this.online.delete(id);
         this.loops.delete(id);
@@ -87,39 +129,8 @@ export class Mesh {
       linked: (to) => this.online.has(id) && this.online.has(to),
       explain: () => "test link",
       stats: async () => ({ direct: 0, relayed: 0, buffered: 0 }),
-      send: (to, data) => {
-        if (!this.online.has(to) || !this.online.has(id)) return false;
-        const key = `${id}>${to}`,
-          at = Math.max(this.now + 15, this.reliableAt.get(key) ?? 0),
-          targetGeneration = this.generations.get(to),
-          copy: unknown = structuredClone(data);
-        this.reliableAt.set(key, at);
-        this.at(at - this.now, () => {
-          if (
-            this.online.has(to) &&
-            this.generations.get(to) === targetGeneration
-          )
-            this.events.get(to)!.message(id, copy);
-        });
-        return true;
-      },
-      sendFast: (to, data) => {
-        if (!this.online.has(to) || !this.online.has(id)) return false;
-        const fate = this.fast(id, to),
-          targetGeneration = this.generations.get(to),
-          copy = data.slice();
-        if (fate.drop) return true;
-        const deliver = () => {
-          if (
-            this.online.has(to) &&
-            this.generations.get(to) === targetGeneration
-          )
-            this.events.get(to)!.fast(id, copy);
-        };
-        this.at(fate.delay ?? 20, deliver);
-        if (fate.duplicate !== undefined) this.at(fate.duplicate, deliver);
-        return true;
-      },
+      send: this.send(id),
+      sendFast: this.sendFast(id),
     };
   }
   run(ms: number): void {

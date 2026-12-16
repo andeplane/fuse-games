@@ -247,6 +247,69 @@ for (const botLevel of ["easy", "normal", "hard"] as const)
     assert.ok(all.reduce((n, k) => n + k.bomb.thrown, 0) > 5, "bots throw");
   });
 
+const powerCounts = () => ({
+  pickups: 0,
+  grants: 0,
+  cluster: 0,
+  bomblets: 0,
+  dashing: 0,
+});
+type PowerCounts = ReturnType<typeof powerCounts>;
+function grantForReplay(
+  t: number,
+  tuning: Tuning,
+  never: Room,
+  twin: Room,
+  n: PowerCounts,
+) {
+  // Bots take pads on their own; now and then one in play also gets what
+  // a pickup grants, the same in both rooms, so every kind is held.
+  if (t % 40 === 0) {
+    const pool = powerPool(tuning),
+      kind = pool[(t / 40) % pool.length]!,
+      k = bots(never).find(
+        (b) =>
+          inPlay(never.simulation, b) &&
+          !b.world.respawn &&
+          b.slot === (t / 40) % 5,
+      );
+    if (k) {
+      for (const room of [never, twin])
+        grantPower(keeper(room, k.id), kind, tuning.jumpMode);
+      n.grants++;
+    }
+  }
+}
+
+function firstSeen(seen: Set<string>, key: string) {
+  if (seen.has(key)) return false;
+  seen.add(key);
+  return true;
+}
+
+function recordReplay(
+  never: Room,
+  label: string,
+  seen: Set<string>,
+  held: Set<string>,
+  n: PowerCounts,
+) {
+  const a = never.simulation;
+  for (const e of a.pickupEvents)
+    if (firstSeen(seen, `${label}p${e.tick}${e.by}`)) {
+      n.pickups++;
+    }
+  for (const b of a.bombs)
+    if (firstSeen(seen, `${label}b${b.id}`)) {
+      if (b.kind === "cluster") n.cluster++;
+      if (b.kind === "bomblet") n.bomblets++;
+    }
+  for (const k of bots(never)) {
+    if (k.power.kind) held.add(k.power.kind);
+    if (k.world.dash) n.dashing++;
+  }
+}
+
 test("five bots with bombs and every power-up, restored from their own checkpoint every 7 ticks and cloned for rollback, stay on the hash of a room never restored", () => {
   const tunings: Tuning[] = [
     {
@@ -278,7 +341,7 @@ test("five bots with bombs and every power-up, restored from their own checkpoin
   ];
   const seen = new Set<string>(),
     held = new Set<string>(),
-    n = { pickups: 0, grants: 0, cluster: 0, bomblets: 0, dashing: 0 };
+    n = powerCounts();
   for (const tuning of tunings) {
     const label = `${tuning.map}/${tuning.rules}/${tuning.botLevel}`;
     const never = botRoom(tuning, 5, false);
@@ -288,39 +351,8 @@ test("five bots with bombs and every power-up, restored from their own checkpoin
       idle(never);
       idle(twin);
       assert.equal(hash(twin), hash(never), `${label}, tick ${t}`);
-      // Bots take pads on their own; now and then one in play also gets what
-      // a pickup grants, the same in both rooms, so every kind is held.
-      if (t % 40 === 0) {
-        const pool = powerPool(tuning),
-          kind = pool[(t / 40) % pool.length]!,
-          k = bots(never).find(
-            (b) =>
-              inPlay(never.simulation, b) &&
-              !b.world.respawn &&
-              b.slot === (t / 40) % 5,
-          );
-        if (k) {
-          for (const room of [never, twin])
-            grantPower(keeper(room, k.id), kind, tuning.jumpMode);
-          n.grants++;
-        }
-      }
-      const a = never.simulation;
-      for (const e of a.pickupEvents)
-        if (!seen.has(`${label}p${e.tick}${e.by}`)) {
-          seen.add(`${label}p${e.tick}${e.by}`);
-          n.pickups++;
-        }
-      for (const b of a.bombs)
-        if (!seen.has(`${label}b${b.id}`)) {
-          seen.add(`${label}b${b.id}`);
-          if (b.kind === "cluster") n.cluster++;
-          if (b.kind === "bomblet") n.bomblets++;
-        }
-      for (const k of bots(never)) {
-        if (k.power.kind) held.add(k.power.kind);
-        if (k.world.dash) n.dashing++;
-      }
+      grantForReplay(t, tuning, never, twin, n);
+      recordReplay(never, label, seen, held, n);
       if (t % 7 === 0) {
         const saved = encode(twin),
           restored = decode(saved, twin.tick);
@@ -763,11 +795,7 @@ test("a bot falling past every ledge hooks an anchor above and climbs back", () 
   assert.equal(bot.world.deaths, 0);
 });
 
-/** Five bots, no people, for `ticks` log ticks; a finished round starts another. */
-function soak(tuning: Tuning, ticks = 2400) {
-  const r = botRoom(tuning, 5, false);
-  const seen = new Set<string>(),
-    still = new Map<string, { x: number; feet: number; n: number }>();
+function soakCounts() {
   const n = {
     rounds: 0,
     thrown: 0,
@@ -783,6 +811,71 @@ function soak(tuning: Tuning, ticks = 2400) {
     shieldPops: 0,
     dashes: 0,
   };
+
+  return n;
+}
+type SoakCounts = ReturnType<typeof soakCounts>;
+
+function recordSoakEvents(r: Room, seen: Set<string>, n: SoakCounts) {
+  const a = r.simulation;
+  for (const b of a.bombs)
+    if (firstSeen(seen, `b${b.id}`)) {
+      if (b.kind === "bomblet") n.bomblets++;
+      else n.thrown++;
+    }
+  for (const e of a.knockouts)
+    if (firstSeen(seen, `k${e.tick}${e.target}`)) {
+      if (e.by === e.target) n.self++;
+      else n.knockouts++;
+    }
+  for (const e of a.pickupEvents)
+    if (firstSeen(seen, `p${e.tick}${e.by}`)) {
+      n.pickups++;
+    }
+  for (const e of a.shieldPops)
+    if (firstSeen(seen, `s${e.tick}${e.target}`)) {
+      n.shieldPops++;
+    }
+}
+
+function recordSoakMotion(
+  r: Room,
+  still: Map<string, { x: number; feet: number; n: number }>,
+  before: Map<string, number[]>,
+  n: SoakCounts,
+) {
+  const a = r.simulation;
+  for (const k of a.keepers) {
+    // A dash lasts 12 steps, four log ticks: count its first.
+    if (k.world.dash > 9) n.dashes++;
+    const w = k.world,
+      [deaths, blasted, hits] = before.get(k.id) ?? [w.deaths, 0, k.hits];
+    n.falls += Math.max(
+      0,
+      w.deaths - deaths! - (k.bomb.bombed + k.bomb.selfKnockouts - blasted!),
+    );
+    n.hits += Math.max(0, k.hits - hits!);
+    if (!isDeepStrictEqual(parseInput(w.input), w.input)) n.invalid++;
+    // Stuck: in play and within 8 units for ten seconds.
+    const s = still.get(k.id) ?? { x: w.x, feet: w.feet, n: 0 };
+    if (
+      !inPlay(a, k) ||
+      w.respawn ||
+      Math.abs(w.x - s.x) > 8 * S ||
+      Math.abs(w.feet - s.feet) > 8 * S
+    )
+      Object.assign(s, { x: w.x, feet: w.feet, n: 0 });
+    else if (++s.n === 200) n.stuck++;
+    still.set(k.id, s);
+  }
+}
+
+/** Five bots, no people, for `ticks` log ticks; a finished round starts another. */
+function soak(tuning: Tuning, ticks = 2400) {
+  const r = botRoom(tuning, 5, false);
+  const seen = new Set<string>(),
+    still = new Map<string, { x: number; feet: number; n: number }>();
+  const n = soakCounts();
   let seq = 100;
   for (let t = 2; t <= ticks; t++) {
     // Every so often the room must survive a checkpoint exactly.
@@ -810,52 +903,8 @@ function soak(tuning: Tuning, ticks = 2400) {
           : [],
       ),
     );
-    const a = r.simulation;
-    for (const b of a.bombs)
-      if (!seen.has(`b${b.id}`)) {
-        seen.add(`b${b.id}`);
-        if (b.kind === "bomblet") n.bomblets++;
-        else n.thrown++;
-      }
-    for (const e of a.knockouts)
-      if (!seen.has(`k${e.tick}${e.target}`)) {
-        seen.add(`k${e.tick}${e.target}`);
-        if (e.by === e.target) n.self++;
-        else n.knockouts++;
-      }
-    for (const e of a.pickupEvents)
-      if (!seen.has(`p${e.tick}${e.by}`)) {
-        seen.add(`p${e.tick}${e.by}`);
-        n.pickups++;
-      }
-    for (const e of a.shieldPops)
-      if (!seen.has(`s${e.tick}${e.target}`)) {
-        seen.add(`s${e.tick}${e.target}`);
-        n.shieldPops++;
-      }
-    for (const k of a.keepers) {
-      // A dash lasts 12 steps, four log ticks: count its first.
-      if (k.world.dash > 9) n.dashes++;
-      const w = k.world,
-        [deaths, blasted, hits] = before.get(k.id) ?? [w.deaths, 0, k.hits];
-      n.falls += Math.max(
-        0,
-        w.deaths - deaths! - (k.bomb.bombed + k.bomb.selfKnockouts - blasted!),
-      );
-      n.hits += Math.max(0, k.hits - hits!);
-      if (!isDeepStrictEqual(parseInput(w.input), w.input)) n.invalid++;
-      // Stuck: in play and within 8 units for ten seconds.
-      const s = still.get(k.id) ?? { x: w.x, feet: w.feet, n: 0 };
-      if (
-        !inPlay(a, k) ||
-        w.respawn ||
-        Math.abs(w.x - s.x) > 8 * S ||
-        Math.abs(w.feet - s.feet) > 8 * S
-      )
-        Object.assign(s, { x: w.x, feet: w.feet, n: 0 });
-      else if (++s.n === 200) n.stuck++;
-      still.set(k.id, s);
-    }
+    recordSoakEvents(r, seen, n);
+    recordSoakMotion(r, still, before, n);
   }
   return n;
 }
