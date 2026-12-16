@@ -3,38 +3,40 @@ import assert from "node:assert/strict";
 import {
   BORROW,
   BUY,
-  FUN_HAPPY,
   DEPOSIT,
   EXTEND,
-  FRESHCO,
-  GADGET,
-  INDEX_FUND,
-  ITEMS,
-  JOBHUB,
-  JOBS,
-  KEYNEST,
-  MEGAMART,
-  MONO,
   MOVE,
-  NEOBANK,
   PAY_ARREARS,
   PAY_RENT,
   RAISE,
-  SCRATCH_PER_WEEK,
-  TOWER,
   TRADE_BUY,
   TRADE_SELL,
-  TRIED_EXTENSION,
   WITHDRAW,
   WORK,
-  botMove,
-  doorOf,
-  marketWage,
-  rentPrice,
-  shelfPrice,
-  type FuseLaneRoom,
+} from "../src/game/action-ids.js";
+import { botMove } from "../src/game/bot.js";
+import { SCRATCH_PER_WEEK } from "../src/game/credit.js";
+import { INDEX_FUND } from "../src/game/data/economy.js";
+import { ITEMS } from "../src/game/data/items.js";
+import { JOBS } from "../src/game/data/jobs.js";
+import {
+  FRESHCO,
+  GADGET,
+  JOBHUB,
+  KEYNEST,
+  MEGAMART,
+  MONO,
+  NEOBANK,
+  TOWER,
+} from "../src/game/data/places.js";
+import { marketWage, rentPrice, shelfPrice } from "../src/game/economy.js";
+import { type FuseLaneRoom } from "../src/game/room.js";
+import {
+  FUN_HAPPY,
+  TRIED_EXTENSION,
   type PlayerState,
-} from "../src/game/index.js";
+} from "../src/game/state.js";
+import { doorOf } from "../src/game/streets.js";
 import { started } from "./fixtures/lane.js";
 
 /**

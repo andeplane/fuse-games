@@ -4,38 +4,35 @@ import {
   BORROW,
   BUY,
   BUY_USED,
-  COURSES,
-  DURABLES,
-  FRESHCO,
   GIG,
-  ITEMS,
-  JOBS,
-  MONO,
-  NEOBANK,
   PAWN,
-  PAWN_WEEKS,
   RAISE,
-  JOBHUB,
   REDEEM,
   REPAY,
-  RESALE,
   SCRATCH,
+  WORK,
+} from "../src/game/action-ids.js";
+import { decodeRoom, encodeRoom, hashRoom } from "../src/game/checkpoint.js";
+import {
   SCRATCH_PER_WEEK,
   SCRATCH_PRICE,
   SCRATCH_PRIZES,
-  WORK,
-  WORKPLACE,
   creditLine,
-  decodeRoom,
-  encodeRoom,
-  hashRoom,
-  liquid,
-  marketWage,
-  stats,
-  careerCap,
-  career,
-  type FuseLaneRoom,
-} from "../src/game/index.js";
+} from "../src/game/credit.js";
+import { DURABLES, ITEMS } from "../src/game/data/items.js";
+import { COURSES, JOBS } from "../src/game/data/jobs.js";
+import {
+  FRESHCO,
+  MONO,
+  NEOBANK,
+  JOBHUB,
+  RESALE,
+  WORKPLACE,
+} from "../src/game/data/places.js";
+import { marketWage } from "../src/game/economy.js";
+import { PAWN_WEEKS } from "../src/game/resale.js";
+import { type FuseLaneRoom } from "../src/game/room.js";
+import { liquid, stats, careerCap, career } from "../src/game/state.js";
 import { comfort, fading } from "../src/game/week.js";
 import { UNITS_PER_HOUR, WEEK_UNITS } from "../src/game/basics.js";
 import { act, enter, fold, nextWeek, started } from "./fixtures/lane.js";

@@ -1,36 +1,32 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { HOURS, TRADE_BUY, TRADE_SELL } from "../src/game/action-ids.js";
+import { act } from "../src/game/actions.js";
+import { UNITS_PER_HOUR, WEEK_UNITS } from "../src/game/basics.js";
 import {
   ASSET_COUNT,
   CATEGORIES,
   COMPANIES,
   ECONOMY,
   GADGETS,
-  HOURS,
   INDEX_FUND,
-  NEOBANK,
-  TRADE_BUY,
-  TRADE_SELL,
-  UNITS_PER_HOUR,
-  WEEK_UNITS,
-  act,
+} from "../src/game/data/economy.js";
+import { NEOBANK } from "../src/game/data/places.js";
+import {
   IMPACT_MAX,
   IMPACT_MIN,
   applyTrade,
   buyCost,
   createEconomy,
-  createPlayer,
-  createRoom,
-  defaultGoals,
   fill,
-  investments,
-  ln,
   quote,
-  randInt,
   sellValue,
   stepEconomy,
   type Economy,
-} from "../src/game/index.js";
+} from "../src/game/economy.js";
+import { ln, randInt } from "../src/game/random.js";
+import { createRoom } from "../src/game/rules.js";
+import { createPlayer, defaultGoals, investments } from "../src/game/state.js";
 
 function run(
   seed: number,

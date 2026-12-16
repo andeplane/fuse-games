@@ -1,31 +1,30 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { APPLY, HOURS, WORK } from "../src/game/action-ids.js";
+import { UNITS_PER_HOUR } from "../src/game/basics.js";
+import { type City } from "../src/game/data/cities/city.js";
+import { FUSETOWN } from "../src/game/data/cities/fusetown.js";
+import { CITY } from "../src/game/data/cities/index.js";
+import { JOBS, LESSONS } from "../src/game/data/jobs.js";
 import {
-  APPLY,
-  CITY,
   DOCKS,
   EMPLOYERS,
   FRESHCO,
-  FUSETOWN,
-  HOURS,
   JOBHUB,
-  JOBS,
-  LESSONS,
-  LONGEST_TRIP,
   PLACES,
   ROOMSHARE,
+  WORKPLACE,
+} from "../src/game/data/places.js";
+import { appliesAt } from "../src/game/employment.js";
+import {
+  LONGEST_TRIP,
   STEPS,
   STREETS,
-  UNITS_PER_HOUR,
-  WORK,
-  WORKPLACE,
-  appliesAt,
   buildStreets,
   doorOf,
   nextStep,
   walkSteps,
-  type City,
-} from "../src/game/index.js";
+} from "../src/game/streets.js";
 import {
   act,
   addBot,

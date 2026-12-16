@@ -9,25 +9,25 @@ import {
   decodeSnapshot,
   encodeSnapshot,
 } from "fuse-netcode";
+import { APPLY, WORK } from "../src/game/action-ids.js";
+import { JOBS } from "../src/game/data/jobs.js";
+import { JOBHUB, MONO } from "../src/game/data/places.js";
+import { fuseLaneGame, type FuseLaneView } from "../src/game/game.js";
 import {
-  ACT,
-  APPLY,
-  END_WEEK,
-  GOALS,
-  JOBHUB,
-  JOBS,
-  MONO,
-  READY,
-  WALK,
-  WORK,
-  createRoom,
-  fuseLaneGame,
-  type FuseLaneEntry,
-  type FuseLaneEvent,
+  BRIEFING,
   type FuseLaneRoom,
   type FuseLaneSettings,
-  type FuseLaneView,
-} from "../src/game/index.js";
+} from "../src/game/room.js";
+import {
+  ACT,
+  END_WEEK,
+  GOALS,
+  READY,
+  WALK,
+  createRoom,
+  type FuseLaneEntry,
+  type FuseLaneEvent,
+} from "../src/game/rules.js";
 import { FAST } from "./fixtures/lane.js";
 import { FuseLaneMesh, type TestFuseLaneRuntime } from "./fixtures/mesh.js";
 
@@ -186,6 +186,25 @@ function assertConverged(runtimes: TestFuseLaneRuntime[]): void {
   for (const hash of hashes) assert.equal(hash, hashes[0]);
 }
 
+/** Apply for the same job on every phone, then work once hired. Each turn consumes one draw. */
+function press(
+  runtime: TestFuseLaneRuntime,
+  room: FuseLaneRoom,
+  id: string,
+  random: () => number,
+): boolean {
+  const player = room.players[id];
+  if (!player) return false;
+  const roll = random();
+  if (room.phase === BRIEFING) return runtime.play(READY, room.week);
+  if (player.inside === JOBHUB && player.job < 0)
+    return runtime.play(ACT, room.week, JOBHUB, APPLY, COOK, 0);
+  if (player.inside === MONO && player.job === COOK)
+    return runtime.play(ACT, room.week, MONO, WORK, 0, 0);
+  if (roll < 0.05) return runtime.play(END_WEEK, room.week);
+  return runtime.play(WALK, room.week, roll < 0.5 ? JOBHUB : MONO);
+}
+
 test("three phones and a bot live two weeks over dropped, duplicated and reordered packets and agree on everything", () => {
   const random = seeded(11);
   const mesh = new FuseLaneMesh("a", FAST);
@@ -226,18 +245,7 @@ test("three phones and a bot live two weeks over dropped, duplicated and reorder
       )
         continue;
       last.set(id, mesh.now);
-      const player = room.players[id];
-      if (!player) continue;
-      const roll = random();
-      let ok: boolean;
-      if (room.phase === 1) ok = runtime.play(READY, room.week);
-      else if (player.inside === JOBHUB && player.job < 0)
-        ok = runtime.play(ACT, room.week, JOBHUB, APPLY, COOK, 0);
-      else if (player.inside === MONO && player.job === COOK)
-        ok = runtime.play(ACT, room.week, MONO, WORK, 0, 0);
-      else if (roll < 0.05) ok = runtime.play(END_WEEK, room.week);
-      else ok = runtime.play(WALK, room.week, roll < 0.5 ? JOBHUB : MONO);
-      if (ok) pressed++;
+      if (press(runtime, room, id, random)) pressed++;
     }
   });
   mesh.fast = () => ({ delayMs: 20 });

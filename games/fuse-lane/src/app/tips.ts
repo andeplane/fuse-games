@@ -1,47 +1,47 @@
+import { HOURS } from "../game/action-ids.js";
+import { creditLeft } from "../game/credit.js";
 import {
-  CLOTHING_NAMES,
-  COLLEGE,
-  COURSES,
-  EMPLOYERS,
-  EXTENDED,
   FESTIVAL,
   FLU,
   FLU_REST,
-  FUN_HAPPY,
   JOB_FAIR,
   OPEN_WEEK,
   OVERTIME,
   PICKPOCKETS,
   POCKET_SAFE,
   SALE,
+} from "../game/data/events.js";
+import { CLOTHING_NAMES, COURSES, JOBS } from "../game/data/jobs.js";
+import {
+  COLLEGE,
+  EMPLOYERS,
   FRESHCO,
   GADGET,
-  HOURS,
   JOBHUB,
-  JOBS,
   KEYNEST,
   MONO,
   NEOBANK,
   PLACES,
   THREADS,
-  TRIED_EXTENSION,
   WORKPLACE,
+} from "../game/data/places.js";
+import { enrollFee, hiring, marketWage } from "../game/economy.js";
+import { missing } from "../game/employment.js";
+import { type FuseLaneView } from "../game/game.js";
+import {
+  EXTENDED,
+  FUN_HAPPY,
+  TRIED_EXTENSION,
   education,
-  creditLeft,
-  enrollFee,
   fed,
   hasDegree,
-  hiring,
   hoursLeft,
   homePlace,
   lessonsNeeded,
-  marketWage,
-  missing,
   owns,
   wearing,
-  type FuseLaneView,
   type PlayerState,
-} from "../game/index.js";
+} from "../game/state.js";
 
 /**
  * Tips: what to do next, read from your situation in the order that matters (the bots' own priorities, told as
@@ -101,6 +101,46 @@ export function tips(view: FuseLaneView, you: string): Tip[] {
   const job = me.job >= 0 ? JOBS[me.job]! : undefined;
   const add = (text: string, place: number) => out.push({ text, place });
 
+  const uniform = job?.uniform ?? 0;
+  const workplace = job ? WORKPLACE[job.employer]! : -1;
+  const context: TipContext = {
+    view,
+    you,
+    me,
+    economy,
+    job,
+    uniform,
+    workplace,
+    add,
+  };
+  jobSearch(context);
+  rentAndDebt(context);
+  hazards(context);
+  essentials(context);
+  workShift(context);
+  townOffers(context);
+  nextGoals(context);
+  saveAndSpend(context);
+  // Everything is in hand (a job always has a tip until you have one).
+  if (out.length === 0 && job)
+    add(
+      `Work more at ${PLACES[workplace]!.name}, or call it a week: spare hours become sleep.`,
+      workplace,
+    );
+  return out;
+}
+
+interface TipContext {
+  view: FuseLaneView;
+  you: string;
+  me: PlayerState;
+  economy: FuseLaneView["economy"];
+  job: (typeof JOBS)[number] | undefined;
+  uniform: number;
+  workplace: number;
+  add(text: string, place: number): void;
+}
+function jobSearch({ me, view, you, job, add }: TipContext): void {
   if (!job) {
     const best = bestOpening(view, you, me);
     if (best >= 0)
@@ -116,7 +156,8 @@ export function tips(view: FuseLaneView, you: string): Tip[] {
         JOBHUB,
       );
   }
-
+}
+function rentAndDebt({ me, job, add }: TipContext): void {
   if (me.rentOwed > 0)
     add(`You owe ${usd(me.rentOwed)} in back rent at KeyNest.`, KEYNEST);
   else if (me.rentWeeks === 0 && (me.flags & EXTENDED) === 0) {
@@ -145,10 +186,10 @@ export function tips(view: FuseLaneView, you: string): Tip[] {
       `You missed a loan payment: pay Neobank back, or half of every shift goes to them.`,
       NEOBANK,
     );
-
+}
+function hazards({ me, add, economy }: TipContext): void {
   // This week's town event, when it touches you: hazards first, opportunities after the week's first shift.
-  const event = economy.event,
-    eventArg = economy.eventArg;
+  const event = economy.event;
   if (event === PICKPOCKETS && me.cash > POCKET_SAFE + 200)
     add(
       "Pickpockets about: bank your cash at Neobank before the weekend.",
@@ -159,7 +200,8 @@ export function tips(view: FuseLaneView, you: string): Tip[] {
       `Flu going round: relax at ${PLACES[homePlace(me.home)]!.name} this week, or risk urgent care.`,
       homePlace(me.home),
     );
-
+}
+function essentials({ me, job, uniform, add }: TipContext): void {
   if (!fed(me))
     add(
       owns(me, "fridge")
@@ -168,7 +210,6 @@ export function tips(view: FuseLaneView, you: string): Tip[] {
       owns(me, "fridge") ? FRESHCO : MONO,
     );
 
-  const uniform = job?.uniform ?? 0;
   if (job && wearing(me) < uniform)
     add(
       `Your job needs ${CLOTHING_NAMES[uniform]!.toLowerCase()} clothes: Threads has them.`,
@@ -181,8 +222,8 @@ export function tips(view: FuseLaneView, you: string): Tip[] {
         : "Your clothes wear out next week: get new ones at Threads.",
       THREADS,
     );
-
-  const workplace = job ? WORKPLACE[job.employer]! : -1;
+}
+function workShift({ me, job, uniform, add, workplace }: TipContext): void {
   if (
     job &&
     wearing(me) >= uniform &&
@@ -193,7 +234,9 @@ export function tips(view: FuseLaneView, you: string): Tip[] {
       `Work a shift at ${PLACES[workplace]!.name}: ${HOURS.work} hours, paid as 8.`,
       workplace,
     );
-
+}
+function townOffers({ me, job, workplace, economy, add }: TipContext): void {
+  const { event, eventArg } = economy;
   if (job && event === OVERTIME && eventArg === job.employer)
     add(
       `Rush pay: shifts at ${PLACES[workplace]!.name} pay 50% more this week.`,
@@ -213,7 +256,8 @@ export function tips(view: FuseLaneView, you: string): Tip[] {
       "Harbour festival: a night out at Mono Burger cheers twice as much.",
       MONO,
     );
-
+}
+function nextGoals({ me, job, economy, view, you, add }: TipContext): void {
   if (job) {
     const better = bestOpening(view, you, me);
     if (better >= 0)
@@ -242,7 +286,8 @@ export function tips(view: FuseLaneView, you: string): Tip[] {
         COLLEGE,
       );
   }
-
+}
+function saveAndSpend({ me, add }: TipContext): void {
   if (me.happiness < me.goals[1]! && me.cash >= 400)
     add(
       "Treat yourself at Gadget Garage: the first of each thing lifts happiness.",
@@ -251,12 +296,4 @@ export function tips(view: FuseLaneView, you: string): Tip[] {
 
   if (me.cash >= 800)
     add("Save your spare cash at Neobank, where it earns interest.", NEOBANK);
-
-  // Everything is in hand (a job always has a tip until you have one).
-  if (out.length === 0 && job)
-    add(
-      `Work more at ${PLACES[workplace]!.name}, or call it a week: spare hours become sleep.`,
-      workplace,
-    );
-  return out;
 }
