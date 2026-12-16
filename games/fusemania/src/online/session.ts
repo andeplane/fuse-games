@@ -65,46 +65,22 @@ export const standings = (scores: readonly SessionScore[]): SessionScore[] =>
     .sort((a, b) => b.points - a.points || b.wins - a.wins)
     .map(({ id, name, points, wins }) => ({ id, name, points, wins }));
 
-/** The score and counter tuples are two wire views of the same entrant. */
-function decodeTotal(
-  score: unknown,
-  record: unknown,
-  done: number,
-): SessionTotal | undefined {
-  if (
-    !Array.isArray(score) ||
-    score.length !== 4 ||
-    !Array.isArray(record) ||
-    record.length !== 10
-  )
-    return;
+function decodeScore(score: unknown): SessionScore | undefined {
+  if (!Array.isArray(score) || score.length !== 4) return;
   const [id, name, points, wins] = score as unknown[];
-  const [
-    recordId,
-    bot,
-    roundsPlayed,
-    earlyExits,
-    combo,
-    marvelous,
-    perfect,
-    great,
-    steps,
-    misses,
-  ] = record as unknown[];
+  if (!playerKey(id) || !validName(name) || !uint32(points) || !uint32(wins))
+    return;
+  return { id, name, points, wins };
+}
+
+function bounded(value: unknown, limit: number): value is number {
+  return uint32(value) && value <= limit;
+}
+
+function readCounters(record: unknown[], roundsPlayed: number) {
+  const [, , , , combo, marvelous, perfect, great, steps, misses] = record;
   if (
-    !playerKey(id) ||
-    !validName(name) ||
-    !uint32(points) ||
-    !uint32(wins) ||
-    recordId !== id ||
-    typeof bot !== "boolean" ||
-    !uint32(roundsPlayed) ||
-    roundsPlayed < 1 ||
-    roundsPlayed > done ||
-    !uint32(earlyExits) ||
-    earlyExits > roundsPlayed ||
-    !uint32(combo) ||
-    combo > MOST_NOTES ||
+    !bounded(combo, MOST_NOTES) ||
     !uint32(marvelous) ||
     !uint32(perfect) ||
     !uint32(great) ||
@@ -112,54 +88,60 @@ function decodeTotal(
     !uint32(misses) ||
     marvelous + perfect + great > steps ||
     combo > steps ||
-    steps + misses > roundsPlayed * MOST_NOTES ||
-    // A doubled stretch can take one song's rating past the full one, never past twice it.
-    points > roundsPlayed * 2 * FULL_RATING ||
-    wins > roundsPlayed
+    steps + misses > roundsPlayed * MOST_NOTES
   )
     return;
-  return {
-    id,
-    name,
-    points,
-    wins,
-    bot,
-    roundsPlayed,
-    earlyExits,
-    combo,
-    marvelous,
-    perfect,
-    great,
-    steps,
-    misses,
-  };
+  return { combo, marvelous, perfect, great, steps, misses };
 }
 
-export function decodeSession(
-  raw: unknown,
-  known: (song: string) => boolean,
-): Session | null | undefined {
-  if (raw === null) return null;
-  if (!Array.isArray(raw) || raw.length !== 6) return;
-  const [length, done, songs, scores, sessionId, records] = raw as unknown[];
+function validParticipation(played: unknown, done: number): played is number {
+  return bounded(played, done) && played >= 1;
+}
+
+/** The score and counter tuples are two wire views of the same entrant. */
+function decodeTotal(
+  score: unknown,
+  record: unknown,
+  done: number,
+): SessionTotal | undefined {
+  const entry = decodeScore(score);
+  if (!entry || !Array.isArray(record) || record.length !== 10) return;
+  const [recordId, bot, roundsPlayed, earlyExits] = record as unknown[];
   if (
-    !Number.isInteger(length) ||
-    length === 1 ||
-    !SESSION_LENGTHS.includes(length as number) ||
-    !uint32(done) ||
-    done > (length as number) ||
-    !Array.isArray(songs) ||
-    (songs.length !== done && songs.length !== done + 1) ||
-    songs.length > (length as number) ||
-    !songs.every((song) => typeof song === "string" && known(song)) ||
-    !Array.isArray(scores) ||
-    scores.length > SESSION_SCORES ||
-    (done === 0 && scores.length > 0) ||
-    !validMatchId(sessionId) ||
-    !Array.isArray(records) ||
-    records.length !== scores.length
+    recordId !== entry.id ||
+    typeof bot !== "boolean" ||
+    !validParticipation(roundsPlayed, done) ||
+    !bounded(earlyExits, roundsPlayed) ||
+    // A doubled stretch can take one song's rating past the full one, never past twice it.
+    entry.points > roundsPlayed * 2 * FULL_RATING ||
+    entry.wins > roundsPlayed
   )
     return;
+  const counters = readCounters(record, roundsPlayed);
+  if (!counters) return;
+  return { ...entry, bot, roundsPlayed, earlyExits, ...counters };
+}
+
+function sessionSongs(
+  songs: unknown,
+  { length, done }: Pick<Session, "length" | "done">,
+  known: (song: string) => boolean,
+): songs is string[] {
+  return (
+    Array.isArray(songs) &&
+    (songs.length === done || songs.length === done + 1) &&
+    songs.length <= length &&
+    songs.every((song) => typeof song === "string" && known(song))
+  );
+}
+
+function decodeTotals(scores: unknown, records: unknown, done: number) {
+  if (
+    !Array.isArray(scores) ||
+    scores.length > (done === 0 ? 0 : SESSION_SCORES)
+  )
+    return;
+  if (!Array.isArray(records) || records.length !== scores.length) return;
   const totals: SessionTotal[] = [];
   const ids = new Set<string>();
   let won = 0;
@@ -172,13 +154,37 @@ export function decodeSession(
   }
   // Every finished song had one winner; a rider dropped from the list took its wins along.
   if (won > done) return;
-  return {
-    id: sessionId,
-    length: length as number,
-    done,
-    songs: [...(songs as string[])],
-    totals,
-  };
+  return totals;
+}
+
+function sessionProgress(length: unknown, done: unknown) {
+  if (
+    typeof length !== "number" ||
+    length === 1 ||
+    !SESSION_LENGTHS.includes(length) ||
+    !bounded(done, length)
+  )
+    return;
+  return { length, done };
+}
+
+export function decodeSession(
+  raw: unknown,
+  known: (song: string) => boolean,
+): Session | null | undefined {
+  if (raw === null) return null;
+  if (!Array.isArray(raw) || raw.length !== 6) return;
+  const [length, done, songs, scores, sessionId, records] = raw as unknown[];
+  const progress = sessionProgress(length, done);
+  if (
+    !progress ||
+    !sessionSongs(songs, progress, known) ||
+    !validMatchId(sessionId)
+  )
+    return;
+  const totals = decodeTotals(scores, records, progress.done);
+  if (!totals) return;
+  return { id: sessionId, ...progress, songs: [...songs], totals };
 }
 
 /** Preserve the checkpoint's score and statistics tuple layout for existing peers. */
@@ -223,6 +229,37 @@ function evictionIndex(
   return out;
 }
 
+function participantTotal(
+  session: Session,
+  entrant: Room["roster"][number],
+  active: ReadonlySet<string>,
+): SessionTotal | undefined {
+  const total = session.totals.find((each) => each.id === entrant.id);
+  if (total) return total;
+  if (session.totals.length >= SESSION_SCORES) {
+    const out = evictionIndex(session.totals, active);
+    if (out < 0) return;
+    session.totals.splice(out, 1);
+  }
+  const added: SessionTotal = {
+    id: entrant.id,
+    name: entrant.name,
+    points: 0,
+    wins: 0,
+    bot: entrant.bot,
+    roundsPlayed: 0,
+    earlyExits: 0,
+    combo: 0,
+    marvelous: 0,
+    perfect: 0,
+    great: 0,
+    steps: 0,
+    misses: 0,
+  };
+  session.totals.push(added);
+  return added;
+}
+
 /** Adds a finished song to the session's totals. */
 export function settleSession(room: Room, library: Library): void {
   const { session, world, decided } = room;
@@ -231,30 +268,8 @@ export function settleSession(room: Room, library: Library): void {
   const active = new Set(room.roster.map((entrant) => entrant.id));
   for (const entrant of room.roster) {
     const player = world.players[entrant.slot]!;
-    let total = session.totals.find((each) => each.id === entrant.id);
-    if (!total && session.totals.length >= SESSION_SCORES) {
-      const out = evictionIndex(session.totals, active);
-      if (out < 0) continue;
-      session.totals.splice(out, 1);
-    }
-    if (!total) {
-      total = {
-        id: entrant.id,
-        name: entrant.name,
-        points: 0,
-        wins: 0,
-        bot: entrant.bot,
-        roundsPlayed: 0,
-        earlyExits: 0,
-        combo: 0,
-        marvelous: 0,
-        perfect: 0,
-        great: 0,
-        steps: 0,
-        misses: 0,
-      };
-      session.totals.push(total);
-    }
+    const total = participantTotal(session, entrant, active);
+    if (!total) continue;
     total.name = entrant.name;
     total.points += rating(
       library.steps(world.song, player.chart)!,

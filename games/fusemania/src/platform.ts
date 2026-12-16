@@ -91,6 +91,82 @@ const count = (value: unknown, most: number): value is number =>
 const plain = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
+function allowedKeys(raw: Record<string, unknown>) {
+  return (
+    Object.keys(raw).every(
+      (key) =>
+        (KEYS as readonly string[]).includes(key) ||
+        ["songId", "chart", "mode", "sessionLength"].includes(key),
+    ) && KEYS.every((key) => Object.hasOwn(raw, key))
+  );
+}
+
+function songContext(raw: Record<string, unknown>, library: Library) {
+  const { songId, chart, mode } = raw;
+  if (typeof songId !== "string") return;
+  const song = library.song(songId);
+  if (
+    !song ||
+    !count(chart, song.charts.length - 1) ||
+    (mode !== SCORE_MODE && mode !== BATTLE_MODE)
+  )
+    return;
+  return { songId, chart, mode };
+}
+
+function parseContext(
+  raw: Record<string, unknown>,
+  rounds: number,
+  library: Library,
+) {
+  const hasContext = ["songId", "chart", "mode"].some((key) =>
+    Object.hasOwn(raw, key),
+  );
+  const sessionLength = raw.sessionLength;
+  if (
+    sessionLength !== undefined &&
+    (typeof sessionLength !== "number" || ![3, 5, 10].includes(sessionLength))
+  )
+    return;
+  if (rounds > 1) {
+    if (sessionLength !== rounds || hasContext) return;
+    return { sessionLength };
+  }
+  if (!hasContext) return sessionLength === undefined ? {} : undefined;
+  const song = songContext(raw, library);
+  if (!song) return;
+  return sessionLength === undefined ? song : { ...song, sessionLength };
+}
+
+function placementAgrees(rounds: number, placement: number, wins: number) {
+  return rounds !== 1 || wins === (placement === 1 ? 1 : 0);
+}
+
+function validPlacement(number: (key: Counter) => number, rounds: number) {
+  const capacity = rounds === 1 ? CAPACITY : 16;
+  return (
+    number("roundsPlayed") >= 1 &&
+    number("roundsPlayed") <= rounds &&
+    number("roundWins") <= number("roundsPlayed") &&
+    number("earlyExits") <= number("roundsPlayed") &&
+    number("slot") < capacity &&
+    number("matchPlacement") >= 1 &&
+    number("matchPlacement") <= capacity &&
+    placementAgrees(rounds, number("matchPlacement"), number("roundWins"))
+  );
+}
+
+function validPerformance(number: (key: Counter) => number, rounds: number) {
+  return (
+    number("matchScoreUnits") <= number("roundsPlayed") * MOST_RATING &&
+    number("rating") === Math.floor(number("matchScoreUnits") / rounds) &&
+    number("marvelous") + number("perfect") + number("great") <=
+      number("steps") &&
+    number("combo") <= number("steps") &&
+    number("steps") + number("misses") <= number("roundsPlayed") * MOST_NOTES
+  );
+}
+
 /**
  * The storage and wire boundary for one player: every field checked, unknown ones refused, rebuilt in one key order.
  * Song receipts have length one; playlist aggregates have their selected length and no singular song/chart.
@@ -104,57 +180,14 @@ export function parseFusemaniaStats(
     (/^[a-f0-9]{24}$/.test(value) || isBotId(value)),
 ): FusemaniaStats | undefined {
   if (!plain(raw) || ![1, 3, 5, 10].includes(rounds)) return;
-  if (
-    !Object.keys(raw).every(
-      (key) =>
-        (KEYS as readonly string[]).includes(key) ||
-        ["songId", "chart", "mode", "sessionLength"].includes(key),
-    ) ||
-    !KEYS.every((key) => Object.hasOwn(raw, key))
-  )
-    return;
-  const hasContext = ["songId", "chart", "mode"].some((key) =>
-    Object.hasOwn(raw, key),
-  );
-  const sessionLength = raw.sessionLength;
-  if (
-    sessionLength !== undefined &&
-    ![3, 5, 10].includes(sessionLength as number)
-  )
-    return;
-  if (rounds > 1 && (sessionLength !== rounds || hasContext)) return;
-  if (hasContext) {
-    const song =
-      typeof raw.songId === "string" ? library.song(raw.songId) : undefined;
-    if (
-      rounds !== 1 ||
-      !song ||
-      !count(raw.chart, song.charts.length - 1) ||
-      (raw.mode !== SCORE_MODE && raw.mode !== BATTLE_MODE)
-    )
-      return;
-  } else if (rounds === 1 && sessionLength !== undefined) return;
+  if (!allowedKeys(raw)) return;
+  const context = parseContext(raw, rounds, library);
+  if (!context) return;
   const { playerId, name } = raw;
   if (!validId(playerId) || !validName(name)) return;
   if (!COUNTERS.every((key) => count(raw[key], MOST[key]))) return;
   const number = (key: Counter) => raw[key] as number;
-  if (
-    number("roundsPlayed") < 1 ||
-    number("roundsPlayed") > rounds ||
-    number("roundWins") > number("roundsPlayed") ||
-    number("earlyExits") > number("roundsPlayed") ||
-    number("slot") >= (rounds === 1 ? CAPACITY : 16) ||
-    number("matchPlacement") < 1 ||
-    number("matchPlacement") > (rounds === 1 ? CAPACITY : 16) ||
-    (rounds === 1 &&
-      number("roundWins") !== (number("matchPlacement") === 1 ? 1 : 0)) ||
-    number("matchScoreUnits") > number("roundsPlayed") * MOST_RATING ||
-    number("rating") !== Math.floor(number("matchScoreUnits") / rounds) ||
-    number("marvelous") + number("perfect") + number("great") >
-      number("steps") ||
-    number("combo") > number("steps") ||
-    number("steps") + number("misses") > number("roundsPlayed") * MOST_NOTES
-  )
+  if (!validPlacement(number, rounds) || !validPerformance(number, rounds))
     return;
   return {
     playerId,
@@ -172,16 +205,7 @@ export function parseFusemaniaStats(
     great: number("great"),
     steps: number("steps"),
     misses: number("misses"),
-    ...(hasContext
-      ? {
-          songId: raw.songId as string,
-          chart: raw.chart as number,
-          mode: raw.mode as number,
-        }
-      : {}),
-    ...(sessionLength === undefined
-      ? {}
-      : { sessionLength: sessionLength as number }),
+    ...context,
   };
 }
 
