@@ -1558,7 +1558,9 @@ const matchShell = createMatchShell({
 });
 const knockoutFeed = createKnockoutFeed(document.querySelector(".stage")!);
 function menuInputChanged(open: boolean) {
-  clear();
+  // Back to Game restores focus before the top bar's queued dialog close.
+  // A second close must keep fresh input the focused arena has already taken.
+  if (open || document.activeElement !== host) clear();
   // Both Back and Escape resume movement at the arena, whichever menu was open.
   const resume =
     !open &&
