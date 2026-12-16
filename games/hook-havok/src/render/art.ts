@@ -74,15 +74,27 @@ export function boil(frame: number, i: number): number {
  */
 export function paintTether(
   g: Phaser.GameObjects.Graphics,
-  sx: number,
-  sy: number,
-  x: number,
-  y: number,
-  color: number,
-  attached: boolean,
-  alpha: number,
-  wave = 0,
-  frame = 0,
+  {
+    sx,
+    sy,
+    x,
+    y,
+    color,
+    attached,
+    alpha,
+    wave = 0,
+    frame = 0,
+  }: {
+    sx: number;
+    sy: number;
+    x: number;
+    y: number;
+    color: number;
+    attached: boolean;
+    alpha: number;
+    wave?: number;
+    frame?: number;
+  },
 ): void {
   const dx = x - sx,
     dy = y - sy,
@@ -134,6 +146,152 @@ export function paintTether(
   }
 }
 
+function paintPowerBurst(
+  g: Phaser.GameObjects.Graphics,
+  burst: Burst,
+  age: number,
+  alpha: number,
+): boolean {
+  const { kind, x, y } = burst;
+  if (kind === "power") {
+    const color = burst.color ?? 0xa1f5d1;
+    g.lineStyle(3, color, alpha).strokeCircle(x, y - 28, 18 + age * 40);
+    g.lineStyle(1, 0xffefbc, alpha).strokeCircle(x, y - 28, 12 + age * 24);
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3 + 0.4,
+        r = 20 + age * 44;
+      g.fillStyle(color, alpha).fillCircle(
+        x + Math.cos(a) * r,
+        y - 28 + Math.sin(a) * r,
+        2.5,
+      );
+    }
+    return true;
+  }
+  if (kind === "expire") {
+    // A power running out: its colour shrinks away.
+    g.lineStyle(2, burst.color ?? 0xb9ded7, alpha * 0.8).strokeCircle(
+      x,
+      y - 76,
+      14 * (1 - age) + 2,
+    );
+    return true;
+  }
+  if (kind === "shield") {
+    // The bubble bursts into arcs flung outward.
+    const color = burst.color ?? 0x89d9ff,
+      r = 30 + age * 34;
+    for (let i = 0; i < 6; i++) {
+      const a = (i * Math.PI) / 3 + age;
+      g.lineStyle(3, color, alpha);
+      g.beginPath();
+      g.arc(x, y - 28, r, a, a + 0.6);
+      g.strokePath();
+    }
+    g.fillStyle(0xffffff, alpha * 0.25).fillCircle(x, y - 28, 30 * (1 - age));
+    return true;
+  }
+  if (kind === "dash") {
+    g.lineStyle(3, burst.color ?? 0xffe45c, alpha).strokeEllipse(
+      x,
+      y - 28,
+      30 + age * 50,
+      50 + age * 30,
+    );
+    return true;
+  }
+
+  return false;
+}
+
+function paintContact(
+  g: Phaser.GameObjects.Graphics,
+  burst: Burst,
+  age: number,
+  alpha: number,
+  impact: boolean,
+) {
+  const { x, y } = burst;
+  const radius = (impact ? 12 : 6) + age * (impact ? 36 : 18);
+  g.lineStyle(
+    impact ? 3 : 2,
+    burst.color ?? 0xffe8ae,
+    alpha * 0.8,
+  ).strokeCircle(x, y, radius);
+  for (let i = 0; i < 8; i++) {
+    const a = (i * Math.PI) / 4 + 0.2;
+    const inner = radius * 0.65,
+      outer = radius + (i % 2 ? 6 : 13) * alpha;
+    g.lineStyle(
+      i % 2 ? 2 : 3,
+      i % 2 ? 0xc5e5ee : (burst.color ?? 0xffd385),
+      alpha,
+    ).lineBetween(
+      x + Math.cos(a) * inner,
+      y + Math.sin(a) * inner,
+      x + Math.cos(a) * outer,
+      y + Math.sin(a) * outer,
+    );
+  }
+  if (burst.direction !== undefined) {
+    const dx = Math.cos(burst.direction),
+      dy = Math.sin(burst.direction);
+    for (let i = -1; i <= 1; i++) {
+      const offset = i * 7;
+      g.lineStyle(i === 0 ? 4 : 2, 0xfff3d1, alpha * 0.9).lineBetween(
+        x - dy * offset + dx * (8 + age * 16),
+        y + dx * offset + dy * (8 + age * 16),
+        x - dy * offset + dx * (22 + age * 40),
+        y + dx * offset + dy * (22 + age * 40),
+      );
+    }
+  }
+}
+
+function paintArrival(
+  g: Phaser.GameObjects.Graphics,
+  { x, y, kind }: Burst,
+  age: number,
+  alpha: number,
+) {
+  const arriving = kind === "respawn";
+  const radius = arriving ? 10 + age * 28 : 12 + age * 18;
+  g.lineStyle(2, arriving ? 0xaee8e5 : 0xe4c197, alpha * 0.8).strokeEllipse(
+    x,
+    y - 2,
+    radius * 2,
+    radius * 0.45,
+  );
+  for (let i = 0; i < 7; i++) {
+    const px = x + Math.sin(i * 2.4) * radius;
+    const py = y - 12 - age * (22 + i * 5);
+    g.lineStyle(2, arriving ? 0xe0ffef : 0xdac1ff, alpha * 0.65).lineBetween(
+      px,
+      py,
+      px,
+      py + 4 + alpha * 4,
+    );
+  }
+}
+function paintDust(
+  g: Phaser.GameObjects.Graphics,
+  { x, y }: Burst,
+  age: number,
+  alpha: number,
+) {
+  for (let i = 0; i < 8; i++) {
+    g.fillStyle(i % 2 ? 0xc5bbc1 : 0x777c9b, alpha * 0.55).fillEllipse(
+      x + (i - 3.5) * (3 + age * 10),
+      y - 2 - Math.sin(i + 1) ** 2 * age * 14,
+      4 + age * 8,
+      2 + alpha * 3,
+    );
+  }
+}
+
+function isImpact(kind: Burst["kind"]) {
+  return kind === "impact" || kind === "pop" || kind === "blasted";
+}
 export function paintBurst(
   g: Phaser.GameObjects.Graphics,
   burst: Burst,
@@ -154,54 +312,7 @@ export function paintBurst(
     return;
   }
   const ground = kind === "land" || kind === "jump";
-  const impact = kind === "impact" || kind === "pop" || kind === "blasted";
-  if (kind === "power") {
-    const color = burst.color ?? 0xa1f5d1;
-    g.lineStyle(3, color, alpha).strokeCircle(x, y - 28, 18 + age * 40);
-    g.lineStyle(1, 0xffefbc, alpha).strokeCircle(x, y - 28, 12 + age * 24);
-    for (let i = 0; i < 6; i++) {
-      const a = (i * Math.PI) / 3 + 0.4,
-        r = 20 + age * 44;
-      g.fillStyle(color, alpha).fillCircle(
-        x + Math.cos(a) * r,
-        y - 28 + Math.sin(a) * r,
-        2.5,
-      );
-    }
-    return;
-  }
-  if (kind === "expire") {
-    // A power running out: its colour shrinks away.
-    g.lineStyle(2, burst.color ?? 0xb9ded7, alpha * 0.8).strokeCircle(
-      x,
-      y - 76,
-      14 * (1 - age) + 2,
-    );
-    return;
-  }
-  if (kind === "shield") {
-    // The bubble bursts into arcs flung outward.
-    const color = burst.color ?? 0x89d9ff,
-      r = 30 + age * 34;
-    for (let i = 0; i < 6; i++) {
-      const a = (i * Math.PI) / 3 + age;
-      g.lineStyle(3, color, alpha);
-      g.beginPath();
-      g.arc(x, y - 28, r, a, a + 0.6);
-      g.strokePath();
-    }
-    g.fillStyle(0xffffff, alpha * 0.25).fillCircle(x, y - 28, 30 * (1 - age));
-    return;
-  }
-  if (kind === "dash") {
-    g.lineStyle(3, burst.color ?? 0xffe45c, alpha).strokeEllipse(
-      x,
-      y - 28,
-      30 + age * 50,
-      50 + age * 30,
-    );
-    return;
-  }
+  if (paintPowerBurst(g, burst, age, alpha)) return;
   if (kind === "air-jump") {
     g.lineStyle(3, 0x9de9ff, alpha).strokeEllipse(
       x,
@@ -219,74 +330,16 @@ export function paintBurst(
     return;
   }
   if (kind === "vanish" || kind === "respawn") {
-    const arriving = kind === "respawn";
-    const radius = arriving ? 10 + age * 28 : 12 + age * 18;
-    g.lineStyle(2, arriving ? 0xaee8e5 : 0xe4c197, alpha * 0.8).strokeEllipse(
-      x,
-      y - 2,
-      radius * 2,
-      radius * 0.45,
-    );
-    for (let i = 0; i < 7; i++) {
-      const px = x + Math.sin(i * 2.4) * radius;
-      const py = y - 12 - age * (22 + i * 5);
-      g.lineStyle(2, arriving ? 0xe0ffef : 0xdac1ff, alpha * 0.65).lineBetween(
-        px,
-        py,
-        px,
-        py + 4 + alpha * 4,
-      );
-    }
+    paintArrival(g, burst, age, alpha);
     return;
   }
   if (ground) {
-    for (let i = 0; i < 8; i++) {
-      g.fillStyle(i % 2 ? 0xc5bbc1 : 0x777c9b, alpha * 0.55).fillEllipse(
-        x + (i - 3.5) * (3 + age * 10),
-        y - 2 - Math.sin(i + 1) ** 2 * age * 14,
-        4 + age * 8,
-        2 + alpha * 3,
-      );
-    }
+    paintDust(g, burst, age, alpha);
     return;
   }
-  if (impact || kind === "attach") {
-    const radius = (impact ? 12 : 6) + age * (impact ? 36 : 18);
-    g.lineStyle(
-      impact ? 3 : 2,
-      burst.color ?? 0xffe8ae,
-      alpha * 0.8,
-    ).strokeCircle(x, y, radius);
-    for (let i = 0; i < 8; i++) {
-      const a = (i * Math.PI) / 4 + 0.2;
-      const inner = radius * 0.65,
-        outer = radius + (i % 2 ? 6 : 13) * alpha;
-      g.lineStyle(
-        i % 2 ? 2 : 3,
-        i % 2 ? 0xc5e5ee : (burst.color ?? 0xffd385),
-        alpha,
-      ).lineBetween(
-        x + Math.cos(a) * inner,
-        y + Math.sin(a) * inner,
-        x + Math.cos(a) * outer,
-        y + Math.sin(a) * outer,
-      );
-    }
-    if (burst.direction !== undefined) {
-      const dx = Math.cos(burst.direction),
-        dy = Math.sin(burst.direction);
-      for (let i = -1; i <= 1; i++) {
-        const offset = i * 7;
-        g.lineStyle(i === 0 ? 4 : 2, 0xfff3d1, alpha * 0.9).lineBetween(
-          x - dy * offset + dx * (8 + age * 16),
-          y + dx * offset + dy * (8 + age * 16),
-          x - dy * offset + dx * (22 + age * 40),
-          y + dx * offset + dy * (22 + age * 40),
-        );
-      }
-    }
-    return;
-  }
+  const impact = isImpact(kind);
+  if (impact || kind === "attach")
+    return paintContact(g, burst, age, alpha, impact);
   g.lineStyle(
     2,
     kind === "fire" ? 0xffd58b : 0xb9ded7,

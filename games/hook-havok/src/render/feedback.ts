@@ -2,6 +2,13 @@ import type { WorldView } from "../engine/view.js";
 import { idleBreath } from "./showcase-timeline.js";
 import { ballColor } from "./balls.js";
 import { POWER_STYLE } from "./power-ups.js";
+import {
+  poseState,
+  poseFrame,
+  poseRotation,
+  poseStretch,
+} from "./actor-pose.js";
+
 export type Cue =
   | "power"
   | "expire"
@@ -27,6 +34,54 @@ export interface Burst {
   target?: string;
   color?: number;
 }
+interface Frame {
+  old: WorldView;
+  view: WorldView;
+  ms: number;
+  subject: string | undefined;
+  cues: Cue[];
+}
+type Power = WorldView["keepers"][number]["power"]["kind"];
+
+function hookCues({ old, view, cues }: Frame) {
+  if (
+    old.hook.phase === "ready" &&
+    (view.hook.phase === "flying" || view.hook.phase === "attached")
+  )
+    cues.push("fire");
+  if (old.hook.phase !== "attached" && view.hook.phase === "attached")
+    cues.push("attach");
+  if (old.hook.phase === "attached" && view.hook.phase !== "attached")
+    cues.push("release");
+}
+
+function airJump({ view, old }: Frame, powered: boolean) {
+  return (
+    !view.dash &&
+    view.vy < 0 &&
+    ((old.airJump && !view.airJump) ||
+      (powered && view.bonusJumps < old.bonusJumps))
+  );
+}
+
+function cueColor(
+  kind: Cue,
+  { view, old }: Frame,
+  acquired: Power | undefined,
+  was: Power | undefined,
+) {
+  if (kind === "pop")
+    return ballColor(
+      old.combat.balls.find(
+        (b) => !view.combat.balls.some((n) => n.id === b.id),
+      )?.id ?? 1,
+    );
+  if (kind === "dash") return POWER_STYLE.dash.color;
+  const power =
+    kind === "power" ? acquired : kind === "expire" ? was : undefined;
+  return power ? POWER_STYLE[power].color : undefined;
+}
+
 /** Cosmetic history only: never feeds inputs or changes the simulation. */
 export class Feedback {
   private previous?: WorldView;
@@ -62,6 +117,23 @@ export class Feedback {
       this.poseAt = ms;
       return [];
     }
+    const cues: Cue[] = [];
+    const frame = { old, view, ms, subject, cues };
+    this.lifeEvents(frame);
+    const { pickup, was, now } = this.powerCues(frame);
+    if (
+      old.experiment === view.experiment &&
+      view.combat.hits > old.combat.hits &&
+      view.combat.impact.tick > old.tick
+    )
+      cues.push(view.experiment === "target" ? "impact" : "pop");
+    this.movementCues(frame, !!now);
+    this.emit(frame, pickup?.kind, was);
+    this.playerHit(frame);
+    this.bursts = this.bursts.slice(-12);
+    return cues;
+  }
+  private lifeEvents({ old, view, subject, ms }: Frame) {
     const wasIn = old.contest.entries.find((entry) => entry.id === subject);
     const nowOut = view.contest.entries.find((entry) => entry.id === subject);
     const blasted = view.knockouts.find(
@@ -94,7 +166,8 @@ export class Feedback {
       (beforeThrows === undefined || (afterThrows ?? 0) > beforeThrows)
     )
       this.bursts.push({ kind: "throw", x: view.x, y: view.feet, at: ms });
-    const cues: Cue[] = [];
+  }
+  private powerCues({ old, view, ms, subject, cues }: Frame) {
     // Power-ups: a pickup, a Shield that popped, or one that ran out or was spent.
     const pickup = view.pickupEvents.find(
         (e) => e.by === subject && e.tick > old.tick,
@@ -104,8 +177,6 @@ export class Feedback {
       ),
       was = old.keepers.find((k) => k.id === subject)?.power.kind,
       now = view.keepers.find((k) => k.id === subject)?.power.kind;
-    const powerColor = (kind: typeof was) =>
-      kind ? POWER_STYLE[kind].color : undefined;
     if (pickup) cues.push("power");
     if (popped) {
       cues.push("shield");
@@ -125,12 +196,11 @@ export class Feedback {
     )
       cues.push("expire");
     if (!old.dash && view.dash > 0) cues.push("dash");
-    if (
-      old.experiment === view.experiment &&
-      view.combat.hits > old.combat.hits &&
-      view.combat.impact.tick > old.tick
-    )
-      cues.push(view.experiment === "target" ? "impact" : "pop");
+
+    return { pickup, was, now };
+  }
+  private movementCues(frame: Frame, powered: boolean) {
+    const { view, old, cues, ms } = frame;
     if (old.respawn && !view.respawn) cues.push("respawn");
     else if (
       !view.respawn &&
@@ -138,61 +208,40 @@ export class Feedback {
     ) {
       if (old.grounded && !view.grounded && view.vy < 0) cues.push("jump");
       // An air jump, the ordinary one or one a power added; a dash is not a jump.
-      if (
-        !view.dash &&
-        view.vy < 0 &&
-        ((old.airJump && !view.airJump) ||
-          (!!now && view.bonusJumps < old.bonusJumps))
-      ) {
+      if (airJump(frame, powered)) {
         cues.push("jump");
         this.bursts.push({ kind: "air-jump", x: view.x, y: view.feet, at: ms });
       }
       if (!old.grounded && view.grounded && old.vy > 60) cues.push("land");
-      if (
-        old.hook.phase === "ready" &&
-        (view.hook.phase === "flying" || view.hook.phase === "attached")
-      )
-        cues.push("fire");
-      if (old.hook.phase !== "attached" && view.hook.phase === "attached")
-        cues.push("attach");
-      if (old.hook.phase === "attached" && view.hook.phase !== "attached")
-        cues.push("release");
+      hookCues(frame);
     }
+  }
+  private emit(
+    frame: Frame,
+    acquired: Power | undefined,
+    was: Power | undefined,
+  ) {
+    const { view, cues, ms } = frame;
     for (const kind of cues) {
       // The Shield's burst is where it popped, pushed above.
       if (kind === "shield") continue;
-      const color =
-        kind === "pop"
-          ? ballColor(
-              old.combat.balls.find(
-                (b) => !view.combat.balls.some((n) => n.id === b.id),
-              )?.id ?? 1,
-            )
-          : kind === "power"
-            ? powerColor(pickup?.kind)
-            : kind === "expire"
-              ? powerColor(was)
-              : kind === "dash"
-                ? POWER_STYLE.dash.color
-                : undefined;
+      const color = cueColor(kind, frame, acquired, was);
+      const contact =
+        kind === "impact" || kind === "pop"
+          ? view.combat.impact
+          : kind === "attach"
+            ? view.hook
+            : undefined;
       this.bursts.push({
         kind,
         ...(color === undefined ? {} : { color }),
-        x:
-          kind === "impact" || kind === "pop"
-            ? view.combat.impact.x
-            : kind === "attach"
-              ? view.hook.x
-              : view.x,
-        y:
-          kind === "impact" || kind === "pop"
-            ? view.combat.impact.y
-            : kind === "attach"
-              ? view.hook.y
-              : view.feet,
+        x: contact ? contact.x : view.x,
+        y: contact ? contact.y : view.feet,
         at: ms,
       });
     }
+  }
+  private playerHit({ view, old, cues, ms }: Frame) {
     if (view.hit && view.hit.tick > old.tick) {
       cues.push("impact");
       const victim = view.keepers.find(
@@ -210,13 +259,11 @@ export class Feedback {
         ),
       });
     }
-    this.bursts = this.bursts.slice(-12);
-    return cues;
   }
   active(): readonly Burst[] {
     return this.bursts;
   }
-  pose(view: WorldView, ms: number, reduced: boolean) {
+  private latest() {
     let landing: Burst | undefined,
       fired: Burst | undefined,
       jumped: Burst | undefined,
@@ -252,75 +299,51 @@ export class Feedback {
           break;
       }
     }
-    const compression =
-      !reduced && landing ? Math.max(0, 1 - (ms - landing.at) / 180) : 0;
-    const firing = fired ? Math.max(0, 1 - (ms - fired.at) / 100) : 0;
-    const recoil = reduced ? 0 : firing;
-    const entry = arrived ? Math.max(0, 1 - (ms - arrived.at) / 260) : 0;
-    const hit = struck ? Math.max(0, 1 - (ms - struck.at) / 200) : 0;
-    const release = released ? Math.max(0, 1 - (ms - released.at) / 160) : 0;
-    const takeoff = jumped ? Math.max(0, 1 - (ms - jumped.at) / 130) : 0;
-    const throwing = threw ? Math.max(0, 1 - (ms - threw.at) / 180) : 0;
-    const moving = view.grounded && Math.abs(view.vx) > 20;
-    const state = view.respawn
-      ? "respawn"
-      : hit > 0
-        ? "hit"
-        : view.charge > 0
-          ? "windup"
-          : throwing > 0
-            ? "throw"
-            : firing > 0
-              ? "fire"
-              : view.hook.phase === "attached"
-                ? "pull"
-                : entry > 0
-                  ? "arrive"
-                  : compression > 0
-                    ? "land"
-                    : !view.grounded
-                      ? view.vy < 0
-                        ? "rise"
-                        : "fall"
-                      : moving
-                        ? "run"
-                        : "idle";
+
+    return { landing, fired, jumped, released, arrived, threw, struck };
+  }
+  private advanceStride(running: boolean, ms: number, speed: number) {
     // Integrate only presentation time; idle/action transitions restart at contact.
     const delta = Math.max(0, Math.min(50, ms - (this.poseAt ?? ms)));
     this.poseAt = ms;
-    if (state === "run" && !reduced) {
+    if (running) {
       this.stride = this.running
-        ? (this.stride + (Math.abs(view.vx) * delta) / 150000) % 1
+        ? (this.stride + (Math.abs(speed) * delta) / 150000) % 1
         : 0;
       this.running = true;
     } else {
       this.stride = 0;
       this.running = false;
     }
-    // The wind-up holds the bomb on the raised arm; the throw follows through.
-    const frame =
-      state === "fire" || state === "throw"
-        ? 7
-        : state === "pull" || state === "windup"
-          ? 8
-          : state === "rise"
-            ? 5
-            : state === "fall" || state === "hit"
-              ? 6
-              : state === "run"
-                ? Math.floor(this.stride * 8)
-                : 0;
-    const stretch = reduced
-      ? 0
-      : hit
-        ? -0.08 * hit
-        : entry
-          ? -0.12 * entry
-          : compression && state === "land"
-            ? -0.12 * compression
-            : !view.grounded && view.vy < 0
-              ? 0.035 + takeoff * 0.055
-              : 0;
+  }
+  pose(view: WorldView, ms: number, reduced: boolean) {
+    const { landing, fired, jumped, released, arrived, threw, struck } =
+      this.latest();
+    const fade = (b: Burst | undefined, duration: number) =>
+      b ? Math.max(0, 1 - (ms - b.at) / duration) : 0;
+    const compression = reduced ? 0 : fade(landing, 180);
+    const firing = fade(fired, 100),
+      recoil = reduced ? 0 : firing;
+    const entry = fade(arrived, 260),
+      hit = fade(struck, 200),
+      release = fade(released, 160);
+    const takeoff = fade(jumped, 130),
+      throwing = fade(threw, 180);
+    const weights = {
+      hit,
+      throwing,
+      firing,
+      entry,
+      compression,
+      takeoff,
+      recoil,
+      release,
+      struck,
+    };
+    const state = poseState(view, weights);
+    this.advanceStride(state === "run" && !reduced, ms, view.vx);
+    const frame = poseFrame(state, this.stride);
+    const stretch = poseStretch(view, reduced, state, weights);
     return {
       state,
       frame,
@@ -328,19 +351,7 @@ export class Feedback {
       alpha: reduced ? 1 : 1 - entry * 0.35,
       scaleX: 1 - stretch * 0.45,
       scaleY: state === "idle" && !reduced ? idleBreath(ms) : 1 + stretch,
-      rotation: reduced
-        ? 0
-        : hit
-          ? Math.cos(struck!.direction ?? 0) * hit * 0.13
-          : state === "windup"
-            ? -view.facing * (0.04 + view.charge * 0.1)
-            : state === "throw"
-              ? view.facing * 0.12 * throwing
-              : state === "pull"
-                ? view.facing * 0.065
-                : state === "run"
-                  ? Math.max(-0.045, Math.min(0.045, view.vx / 8000))
-                  : -view.facing * (recoil * 0.055 + release * 0.04),
+      rotation: reduced ? 0 : poseRotation(view, state, weights),
     };
   }
 }

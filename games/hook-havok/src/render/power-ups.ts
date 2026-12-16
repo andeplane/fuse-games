@@ -199,6 +199,17 @@ export function paintKeeperPower(
   );
   g.strokePath();
   paintPowerIcon(g, p.kind, x, iy, 6.5, blink);
+  paintPips(g, p, body, x, iy, style.color);
+}
+
+function paintPips(
+  g: Phaser.GameObjects.Graphics,
+  p: KeeperView["power"],
+  body: Pick<WorldView, "airJump" | "bonusJumps">,
+  x: number,
+  iy: number,
+  color: number,
+) {
   // Pips: air jumps left for Triple jump and Dash bump, throws for Cluster bomb.
   const total =
       p.kind === "triple"
@@ -215,7 +226,7 @@ export function paintKeeperPower(
   for (let i = 0; i < total; i++) {
     const px = x + 19 + i * 9;
     g.fillStyle(0x0b1020, 0.8).fillCircle(px, iy, 4.6);
-    if (i < left) g.fillStyle(style.color, 1).fillCircle(px, iy, 3.3);
-    else g.lineStyle(1.5, style.color, 0.6).strokeCircle(px, iy, 3);
+    if (i < left) g.fillStyle(color, 1).fillCircle(px, iy, 3.3);
+    else g.lineStyle(1.5, color, 0.6).strokeCircle(px, iy, 3);
   }
 }

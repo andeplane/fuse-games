@@ -78,10 +78,12 @@ export function dressShrine(
   scene: Phaser.Scene,
   terrain: Phaser.GameObjects.Container,
   frames: readonly Crop[],
-  x: number,
-  y: number,
-  width: number,
-  height: number,
+  {
+    x,
+    y,
+    width,
+    height,
+  }: { x: number; y: number; width: number; height: number },
   hanging: boolean,
   candlesAt: readonly number[] = [27, width - 27],
 ): ShrineDressing {
