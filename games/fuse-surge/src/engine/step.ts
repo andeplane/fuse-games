@@ -1,22 +1,20 @@
 import { DUCK, JUMP } from "./input.js";
-import { approach, div, xorshift } from "./math.js";
-import * as T from "./tuning.js";
+import { approach } from "./math.js";
 import {
   EVERY_LANE,
   HIGH,
   LOW,
   TALL,
-  curveAt,
   footholdX,
-  gapAt,
   limitOf,
-  sendsTall,
   speedAt,
   startRound,
   type Kind,
   type Rider,
   type World,
 } from "./world.js";
+import * as T from "./tuning.js";
+import { spawn } from "./spawn.js";
 
 /**
  * One step of a match, 1/120 s: riders move by what they hold, surges advance, strike or are dodged, the next
@@ -86,23 +84,14 @@ function tumble(rider: Rider): void {
   }
 }
 
-function moveRider(world: World, rider: Rider, bits: number): void {
-  const jump = (bits & JUMP) !== 0,
-    duck = (bits & DUCK) !== 0;
-  const pressed = jump && !rider.jumpHeld;
-  rider.jumpHeld = jump;
-  if (rider.out) return tumble(rider);
-  const goal = footholdX(rider.hits, world.rules.hits);
-  if (rider.reel > 0) {
-    // Thrown back: nothing it holds counts until it has reached its new foothold.
-    rider.x = approach(rider.x, goal, T.KNOCK_SPEED);
-    if (rider.reel > 1 || rider.x === goal) rider.reel--;
-    if (rider.reel === 0) rider.grace = T.GRACE_STEPS;
-    if (airborne(rider)) fallOnDeck(rider);
-    return;
-  }
-  if (rider.grace > 0) rider.grace--;
-  rider.x = approach(rider.x, goal, T.WALK_SPEED);
+function reel(rider: Rider, goal: number) {
+  // Thrown back: nothing it holds counts until it has reached its new foothold.
+  rider.x = approach(rider.x, goal, T.KNOCK_SPEED);
+  if (rider.reel > 1 || rider.x === goal) rider.reel--;
+  if (rider.reel === 0) rider.grace = T.GRACE_STEPS;
+  if (airborne(rider)) fallOnDeck(rider);
+}
+function handleJump(world: World, rider: Rider, pressed: boolean) {
   if (pressed && world.rules.double && airborne(rider) && rider.jumps === 0) {
     // A second jump, in the air. It takes the press, so nothing is left waiting for the deck.
     rider.jumps = 1;
@@ -110,6 +99,18 @@ function moveRider(world: World, rider: Rider, bits: number): void {
     rider.vy = T.DOUBLE_V;
   } else if (pressed) rider.buffer = T.JUMP_BUFFER;
   else if (rider.buffer > 0) rider.buffer--;
+}
+function moveRider(world: World, rider: Rider, bits: number): void {
+  const jump = (bits & JUMP) !== 0,
+    duck = (bits & DUCK) !== 0;
+  const pressed = jump && !rider.jumpHeld;
+  rider.jumpHeld = jump;
+  if (rider.out) return tumble(rider);
+  const goal = footholdX(rider.hits, world.rules.hits);
+  if (rider.reel > 0) return reel(rider, goal);
+  if (rider.grace > 0) rider.grace--;
+  rider.x = approach(rider.x, goal, T.WALK_SPEED);
+  handleJump(world, rider, pressed);
   if (!airborne(rider)) {
     if (rider.buffer === 0) {
       rider.duck = duck;
@@ -168,6 +169,32 @@ function dodged(world: World, rider: Rider): void {
   }
 }
 
+/** Returns the bit of a rider knocked out here, or zero if this encounter leaves it in play. */
+function meet(
+  world: World,
+  surge: World["surges"][number],
+  slot: number,
+): number {
+  const rider = world.riders[slot]!;
+  const bit = 1 << slot;
+  const gap = surge.x - rider.x;
+  if (gap > T.REACH) return 0;
+  if (gap < -T.REACH) {
+    surge.done |= bit;
+    dodged(world, rider);
+    return 0;
+  }
+  if (rider.reel > 0 || rider.grace > 0) {
+    // It passes a rider that cannot be struck: no hit, and no dodge to its name either.
+    surge.done |= bit;
+    return 0;
+  }
+  if (clears(rider, surge.kind)) return 0;
+  surge.done |= bit;
+  surge.hit |= bit;
+  return strike(world, rider) ? bit : 0;
+}
+
 /**
  * Settles every surge against every rider it has reached; returns the riders knocked out this step, a bit each. A
  * bolt is settled only against the rider whose lane it runs down: to everyone else it is not there.
@@ -179,111 +206,9 @@ function sweep(world: World): number {
       const bit = 1 << slot;
       if (rider.out || surge.done & bit) continue;
       if (surge.lane !== EVERY_LANE && surge.lane !== slot) continue;
-      const gap = surge.x - rider.x;
-      if (gap > T.REACH) continue;
-      if (gap < -T.REACH) {
-        surge.done |= bit;
-        dodged(world, rider);
-      } else if (rider.reel > 0 || rider.grace > 0) {
-        // It passes a rider that cannot be struck: no hit, and no dodge to its name either.
-        surge.done |= bit;
-      } else if (!clears(rider, surge.kind)) {
-        surge.done |= bit;
-        surge.hit |= bit;
-        if (strike(world, rider)) fallen |= bit;
-      }
+      fallen |= meet(world, surge, slot);
     }
   return fallen;
-}
-
-/** A chance in a hundred that starts when the curve reaches `from` and grows to `most`. */
-const chance = (curve: number, from: number, most: number): number => {
-  if (curve < from) return 0;
-  const grown = 8 + div(curve - from, T.CHANCE_STEP);
-  return grown > most ? most : grown;
-};
-
-function spawn(world: World): void {
-  if (world.nextSpawn > 0) {
-    world.nextSpawn--;
-    return;
-  }
-  const { rules } = world,
-    { pace } = rules;
-  const curve = curveAt(world.clock, rules);
-  const draw = (): number => (world.rng = xorshift(world.rng));
-  const send = (kind: Kind, flip: boolean, lane: number): void => {
-    world.surges.push({
-      id: world.nextId,
-      kind,
-      flip,
-      lane,
-      x: T.SPAWN_X,
-      done: 0,
-      hit: 0,
-    });
-    world.nextId = world.nextId >= 0x7fff_ffff ? 1 : world.nextId + 1;
-  };
-  /** The least clear deck after this spawn, and whether the next one follows as a tight pair. */
-  let rest = 0,
-    pair = false;
-  if (world.tallNext) {
-    // Decided at the spawn before, which left the deck clear ahead of it.
-    world.tallNext = false;
-    world.run = 0;
-    send(TALL, false, EVERY_LANE);
-    rest = T.TALL_REST;
-  } else if (
-    rules.boss &&
-    draw() % 100 < chance(curve, T.BOSS_FROM, T.BOSS_CHANCE_MAX)
-  ) {
-    // The Warden's volley: a bolt down some of the lanes that still have a rider, low or high each on its own.
-    let sent = 0;
-    const standing: number[] = [];
-    for (const [slot, rider] of world.riders.entries()) {
-      if (rider.out) continue;
-      standing.push(slot);
-      const roll = draw();
-      if (roll % 100 >= T.BOLT_CHANCE) continue;
-      send((roll >>> 8) & 1 ? HIGH : LOW, false, slot);
-      sent++;
-    }
-    if (!sent && standing.length) {
-      const roll = draw();
-      send(
-        (roll >>> 8) & 1 ? HIGH : LOW,
-        false,
-        standing[(roll >>> 9) % standing.length]!,
-      );
-    }
-  } else {
-    let kind: Kind = draw() & 1 ? HIGH : LOW;
-    if (world.run >= T.MAX_RUN && kind === world.runKind)
-      kind = kind === LOW ? HIGH : LOW;
-    world.run = kind === world.runKind ? world.run + 1 : 1;
-    world.runKind = kind;
-    const flip = draw() % 100 < chance(curve, T.FLIP_FROM, T.FLIP_CHANCE_MAX);
-    pair = draw() % 100 < chance(curve, T.PAIR_FROM, T.PAIR_CHANCE_MAX);
-    // A flipping surge shows the other height until the gate; `kind` is what it strikes as.
-    send(flip ? (kind === LOW ? HIGH : LOW) : kind, flip, EVERY_LANE);
-  }
-  // A tall surge is chosen one spawn early and never as the second of a pair: the deck is clear before it.
-  if (
-    sendsTall(rules) &&
-    !pair &&
-    draw() % 100 < chance(curve, T.TALL_FROM, T.TALL_CHANCE_MAX)
-  ) {
-    world.tallNext = true;
-    rest = T.TALL_REST;
-  }
-  // A pair comes as close as surges ever do; otherwise the gap is jittered a quarter either way, down to its floor.
-  const gap = div(gapAt(world.clock, rules) * (192 + (draw() % 129)), 256);
-  const next = pair
-    ? T.PAIR_GAP[pace]
-    : gap < T.GAP_MIN[pace]
-      ? T.GAP_MIN[pace]
-      : gap;
-  world.nextSpawn = next < rest ? rest : next;
 }
 
 function moveSurges(world: World): void {

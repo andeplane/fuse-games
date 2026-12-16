@@ -82,10 +82,8 @@ function etaOf(
 
 /** Whether a rider already in the air stays above a low surge for its whole pass by simply holding jump. */
 function carries(
-  y: number,
-  vy: number,
-  from: number,
-  until: number,
+  { y, vy }: Rider,
+  { from, until }: { from: number; until: number },
   glide: boolean,
 ): boolean {
   for (let step = 1; step <= until; step++) {
@@ -97,6 +95,37 @@ function carries(
   return true;
 }
 
+function jumpTall(rider: Rider, eta: number, air: boolean) {
+  if (!air) return eta <= TALL_LEAD ? JUMP : 0;
+  // In the air with the surge still far off: dive to the deck, so both jumps start from it.
+  if (eta > TALL_LEAD) return DUCK;
+  // The second jump is up: hold it over the surge.
+  if (rider.jumps > 0) return JUMP;
+  if (rider.vy > TALL_TURN) return JUMP;
+  return rider.jumpHeld ? 0 : JUMP;
+}
+function jumpLow(
+  world: World,
+  rider: Rider,
+  { eta, air, speed }: { eta: number; air: boolean; speed: number },
+) {
+  if (!air) return eta <= JUMP_LEAD ? JUMP : 0;
+  // Stay up if that carries it over, with a little to spare so the answer does not flip from one tick to the next;
+  // and once the surge is this close there is no time to land and jump again, so staying up is all there is.
+  const pass = div(2 * T.REACH, speed) + 2 + SPARE;
+  return eta < COMMIT ||
+    carries(rider, { from: eta, until: eta + pass }, world.rules.glide)
+    ? JUMP
+    : DUCK;
+}
+
+function victoryHop(world: World, slot: number) {
+  // A round's winner hops on the spot through the break, and is back on the deck before it ends.
+  const won = world.phase === "break" && world.lastWinners & (1 << slot);
+  return won && world.phaseSteps > LAST_HOP && world.phaseSteps % 72 >= 36
+    ? JUMP
+    : 0;
+}
 /**
  * The sound answer for `slot`: jump the low ones, duck the high ones, dive out of the air when it has to, and take a
  * tall one with a double jump.
@@ -104,40 +133,16 @@ function carries(
 export function planInput(world: World, slot: number): number {
   const rider = world.riders[slot];
   if (!rider || rider.out) return 0;
-  if (world.phase !== "play") {
-    // A round's winner hops on the spot through the break, and is back on the deck before it ends.
-    const won = world.phase === "break" && world.lastWinners & (1 << slot);
-    return won && world.phaseSteps > LAST_HOP && world.phaseSteps % 72 >= 36
-      ? JUMP
-      : 0;
-  }
+  if (world.phase !== "play") return victoryHop(world, slot);
   const next = threat(world, slot);
   if (!next) return 0;
   const speed = speedAt(world.clock, world.rules);
   const eta = etaOf(world, rider, next, speed);
   const air = rider.y !== 0 || rider.vy !== 0;
   const kind = strikeKind(next);
-  if (kind === HIGH) {
-    if (air) return DUCK;
-    return eta <= DUCK_LEAD ? DUCK : 0;
-  }
-  if (kind === TALL) {
-    if (!air) return eta <= TALL_LEAD ? JUMP : 0;
-    // In the air with the surge still far off: dive to the deck, so both jumps start from it.
-    if (eta > TALL_LEAD) return DUCK;
-    // The second jump is up: hold it over the surge.
-    if (rider.jumps > 0) return JUMP;
-    if (rider.vy > TALL_TURN) return JUMP;
-    return rider.jumpHeld ? 0 : JUMP;
-  }
-  if (!air) return eta <= JUMP_LEAD ? JUMP : 0;
-  // Stay up if that carries it over, with a little to spare so the answer does not flip from one tick to the next;
-  // and once the surge is this close there is no time to land and jump again, so staying up is all there is.
-  const pass = div(2 * T.REACH, speed) + 2 + SPARE;
-  return eta < COMMIT ||
-    carries(rider.y, rider.vy, eta, eta + pass, world.rules.glide)
-    ? JUMP
-    : DUCK;
+  if (kind === HIGH) return air || eta <= DUCK_LEAD ? DUCK : 0;
+  if (kind === TALL) return jumpTall(rider, eta, air);
+  return jumpLow(world, rider, { eta, air, speed });
 }
 
 /** What a bot of `level` holds: the plan, or for a surge it fumbles, the wrong move or none at all. */

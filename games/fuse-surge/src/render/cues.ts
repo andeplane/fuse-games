@@ -41,27 +41,34 @@ export type Cue =
 /** The round's clock ticks aloud from here down. */
 export const LAST_SECONDS = 5;
 
-export function cuesBetween(
-  before: WorldView | undefined,
-  after: WorldView,
-): Cue[] {
-  if (!before || before.step > after.step) return [];
-  const cues: Cue[] = [];
-  const sameRound = before.round === after.round;
+type Rider = WorldView["riders"][number];
+interface Change {
+  was: Rider;
+  now: Rider;
+  slot: number;
+}
+
+function moveCues({ was, now, slot }: Change, cues: Cue[]) {
+  if (now.out || now.reeling) return;
+  if (!was.air && now.air) cues.push({ kind: "jump", slot });
+  if (!was.doubled && now.doubled) cues.push({ kind: "double", slot });
+  if (was.air && !now.air) cues.push({ kind: "land", slot });
+  if (!was.duck && now.duck) cues.push({ kind: "duck", slot });
+}
+function riderCues(before: WorldView, after: WorldView, cues: Cue[]) {
+  if (before.round !== after.round) return;
   for (const [slot, now] of after.riders.entries()) {
     const was = before.riders[slot];
-    if (!was || !sameRound) continue;
+    if (!was) continue;
     if (now.taken > was.taken || (now.out && !was.out))
       cues.push({ kind: "hit", slot, x: now.x, y: now.y, out: now.out });
     else if (now.hits < was.hits) cues.push({ kind: "recover", slot });
     if (now.dodges > was.dodges)
       cues.push({ kind: "dodge", slot, streak: now.streak });
-    if (now.out || now.reeling) continue;
-    if (!was.air && now.air) cues.push({ kind: "jump", slot });
-    if (!was.doubled && now.doubled) cues.push({ kind: "double", slot });
-    if (was.air && !now.air) cues.push({ kind: "land", slot });
-    if (!was.duck && now.duck) cues.push({ kind: "duck", slot });
+    moveCues({ was, now, slot }, cues);
   }
+}
+function surgeCues(before: WorldView, after: WorldView, cues: Cue[]) {
   for (const surge of before.surges)
     if (
       surge.flips &&
@@ -78,6 +85,8 @@ export function cuesBetween(
   if (lanes.length && after.phase === "play")
     cues.push({ kind: "volley", lanes });
   if (after.tallSoon && !before.tallSoon) cues.push({ kind: "tall" });
+}
+function phaseCues(before: WorldView, after: WorldView, cues: Cue[]) {
   if (after.phase === "ready") {
     const seconds = secondsLeft(after.remaining);
     if (before.phase !== "ready" || secondsLeft(before.remaining) !== seconds)
@@ -103,6 +112,16 @@ export function cuesBetween(
     });
   if (after.phase === "over" && before.phase !== "over")
     cues.push({ kind: "over", winners: [...after.winners] });
+}
+export function cuesBetween(
+  before: WorldView | undefined,
+  after: WorldView,
+): Cue[] {
+  if (!before || before.step > after.step) return [];
+  const cues: Cue[] = [];
+  riderCues(before, after, cues);
+  surgeCues(before, after, cues);
+  phaseCues(before, after, cues);
   return cues;
 }
 
