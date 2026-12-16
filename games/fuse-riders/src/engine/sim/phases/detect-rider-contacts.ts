@@ -18,28 +18,7 @@ interface RiderPair {
   readonly touches: (time: number) => boolean;
 }
 
-/**
- * Riders against riders, every pair once. The relative step is swept, so both are compared at the same instant of the
- * tick, and each is marked `rider` under the other's name unless something makes it immune.
- *
- * A rider exists only until it dies (#188). One that met a trail, scenery, a shell, a blast, the boundary or a core earlier in
- * the step is swept only up to that moment, and contacts are settled earliest first, so a rider killed by another
- * rider cannot go on to reach a third later in the step. A shielded rider survives every mark this tick, so it keeps
- * its whole step. Contact before a death still counts: a rider's segment is cut at its death, never removed.
- */
-export function detectRiderContacts(ctx: TickContext): void {
-  const {
-    state,
-    open,
-    movements,
-    causes,
-    causeOwners,
-    riderContactTimes,
-    trailContactTimes,
-    obstacleContactTimes,
-    hazardContactTimes,
-  } = ctx;
-  const movementList = [...movements.values()];
+function riderPairs({ state, open }: TickContext, movementList: Movement[]) {
   const limit = square(2 * RIDER_CONTACT_RADIUS) + EPSILON;
 
   const pairs: RiderPair[] = [];
@@ -76,8 +55,11 @@ export function detectRiderContacts(ctx: TickContext): void {
       });
     }
   }
-  if (pairs.length === 0) return;
+  return pairs;
+}
 
+function movementEnds(ctx: TickContext, movementList: Movement[]) {
+  const { trailContactTimes, obstacleContactTimes, hazardContactTimes } = ctx;
   // How far into the step each rider still exists.
   const ends = new Map<PlayerId, number>();
   for (const movement of movementList) {
@@ -94,22 +76,36 @@ export function detectRiderContacts(ctx: TickContext): void {
           ),
     );
   }
-  const harmed = (movement: Movement): boolean =>
-    !isHazardImmune(movement.player, state.tick);
+  return ends;
+}
 
+function nextContact(
+  pairs: RiderPair[],
+  ends: Map<PlayerId, number>,
+  contacts: Map<number, number>,
+) {
+  let next: { index: number; time: number } | undefined;
+  for (let index = 0; index < pairs.length; index += 1) {
+    if (contacts.has(index)) continue;
+    const { a, b, touches } = pairs[index]!;
+    const window = Math.min(ends.get(a.player.id)!, ends.get(b.player.id)!);
+    if (!touches(window)) continue;
+    const time = firstContactTime(touches, window);
+    if (!next || time < next.time) next = { index, time };
+  }
+  return next;
+}
+
+function resolveContacts(
+  pairs: RiderPair[],
+  ends: Map<PlayerId, number>,
+  harmed: (m: Movement) => boolean,
+) {
   // Settle contacts earliest first: each one can end a rider, which shortens every pair it is in.
   // Ties go to the earlier pair in seat order. Ends only shrink, so this stops within one pass per pair.
   const contacts = new Map<number, number>();
   for (;;) {
-    let next: { index: number; time: number } | undefined;
-    for (let index = 0; index < pairs.length; index += 1) {
-      if (contacts.has(index)) continue;
-      const { a, b, touches } = pairs[index]!;
-      const window = Math.min(ends.get(a.player.id)!, ends.get(b.player.id)!);
-      if (!touches(window)) continue;
-      const time = firstContactTime(touches, window);
-      if (!next || time < next.time) next = { index, time };
-    }
+    const next = nextContact(pairs, ends, contacts);
     if (!next) break;
     contacts.set(next.index, next.time);
     const { a, b } = pairs[next.index]!;
@@ -119,7 +115,27 @@ export function detectRiderContacts(ctx: TickContext): void {
       ends.set(id, Math.min(ends.get(id)!, next.time));
     }
   }
+  return contacts;
+}
 
+/**
+ * Riders against riders, every pair once. The relative step is swept, so both are compared at the same instant of the
+ * tick, and each is marked `rider` under the other's name unless something makes it immune.
+ *
+ * A rider exists only until it dies (#188). One that met a trail, scenery, a shell, a blast, the boundary or a core earlier in
+ * the step is swept only up to that moment, and contacts are settled earliest first, so a rider killed by another
+ * rider cannot go on to reach a third later in the step. A shielded rider survives every mark this tick, so it keeps
+ * its whole step. Contact before a death still counts: a rider's segment is cut at its death, never removed.
+ */
+export function detectRiderContacts(ctx: TickContext): void {
+  const { state, movements, causes, causeOwners, riderContactTimes } = ctx;
+  const movementList = [...movements.values()];
+  const pairs = riderPairs(ctx, movementList);
+  if (pairs.length === 0) return;
+  const ends = movementEnds(ctx, movementList);
+  const harmed = (movement: Movement): boolean =>
+    !isHazardImmune(movement.player, state.tick);
+  const contacts = resolveContacts(pairs, ends, harmed);
   // Marks go down in pair order, as they always have, so the owners behind a cause keep their order.
   for (let index = 0; index < pairs.length; index += 1) {
     const time = contacts.get(index);

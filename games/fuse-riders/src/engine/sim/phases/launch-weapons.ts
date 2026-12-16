@@ -51,132 +51,149 @@ export function launchWeapons(ctx: TickContext): void {
   }
 }
 
+function ownsActiveBomb(state: GameState, player: PlayerState) {
+  return sortedBombs(state).some(
+    (bomb) => bomb.ownerId === player.id && !bomb.shell,
+  );
+}
+
+function startCharge(state: GameState, player: PlayerState) {
+  const ownsBomb = ownsActiveBomb(state, player);
+  if (
+    player.bombChargeStartedTick === undefined &&
+    !ownsBomb &&
+    player.bombReadyAtTick <= state.tick
+  ) {
+    player.bombChargeStartedTick = state.tick;
+    const projectile = armedProjectile(player);
+    if (projectile && WEAPONS[projectile].projectile!.aims) player.gunAim = 0;
+  }
+}
+
+function clearCharge(player: PlayerState) {
+  player.bombChargeStartedTick = undefined;
+  player.gunAim = undefined;
+}
+
 function applyBombActions(
-  { state, events, facts }: TickContext,
+  ctx: TickContext,
   player: PlayerState,
   actions: readonly BombActionCommand[],
 ): void {
-  for (const command of actions) {
-    const { action } = command;
-    if (action === "cancel") {
-      player.bombChargeStartedTick = undefined;
-      player.gunAim = undefined;
-      continue;
-    }
-    if (action === "press") {
-      const ownsBomb = sortedBombs(state).some(
-        (bomb) => bomb.ownerId === player.id && !bomb.shell,
-      );
-      if (
-        player.bombChargeStartedTick === undefined &&
-        !ownsBomb &&
-        player.bombReadyAtTick <= state.tick
-      ) {
-        player.bombChargeStartedTick = state.tick;
-        const projectile = armedProjectile(player);
-        if (projectile && WEAPONS[projectile].projectile!.aims)
-          player.gunAim = 0;
-      }
-      // Every weapon fires on release; a Gun spends the hold sweeping its sight, and a tap fires straight ahead.
-      continue;
-    }
+  for (const { action } of actions) {
+    if (action === "cancel") clearCharge(player);
+    else if (action === "press") startCharge(ctx.state, player);
+    else releaseCharge(ctx, player);
+  }
+}
 
-    const chargeStartedTick = player.bombChargeStartedTick;
-    const gunAim = player.gunAim ?? 0;
-    player.bombChargeStartedTick = undefined;
-    player.gunAim = undefined;
-    if (chargeStartedTick === undefined) continue;
-    const ownsBomb = sortedBombs(state).some(
-      (bomb) => bomb.ownerId === player.id && !bomb.shell,
+// Every weapon fires on release; a Gun spends the hold sweeping its sight, and a tap fires straight ahead.
+function releaseCharge(ctx: TickContext, player: PlayerState) {
+  const { state, events, facts } = ctx;
+  const chargeStartedTick = player.bombChargeStartedTick;
+  const gunAim = player.gunAim ?? 0;
+  clearCharge(player);
+  if (
+    chargeStartedTick === undefined ||
+    ownsActiveBomb(state, player) ||
+    player.bombReadyAtTick > state.tick
+  )
+    return;
+  // What this pull fires, and what it is called, come from the weapon table (`weapons.ts`), read before the pull
+  // spends anything.
+  const projectile = armedProjectile(player);
+  const weapon = pullLabel(player);
+  if (projectile !== undefined) {
+    const rule = WEAPONS[projectile].projectile!;
+    // Triple, Five and Extra Bomb fan the projectile out exactly as they fan a lob; the pull spends Triple and Five.
+    const angles = volleyAngles(
+      player.angle + (rule.aims ? gunAim : 0),
+      bombsPerShot(player),
     );
-    if (ownsBomb || player.bombReadyAtTick > state.tick) continue;
-    // What this pull fires, and what it is called, come from the weapon table (`weapons.ts`), read before the pull
-    // spends anything.
-    const projectile = armedProjectile(player);
-    const weapon = pullLabel(player);
-    if (projectile !== undefined) {
-      const rule = WEAPONS[projectile].projectile!;
-      // Triple, Five and Extra Bomb fan the projectile out exactly as they fan a lob; the pull spends Triple and Five.
-      const angles = volleyAngles(
-        player.angle + (rule.aims ? gunAim : 0),
-        bombsPerShot(player),
-      );
-      const shot = state.nextBombId;
-      facts.push(shotFired(state, player, shot, weapon, angles.length));
-      rule.launch({ ctx: { state, events, facts }, player, angles, shot });
-      spendPull(player, projectile);
-      player.reloadDurationTicks = powerReloadTicks(player.powerPickups);
-      player.bombReadyAtTick = state.tick + player.reloadDurationTicks;
-      continue;
-    }
-    const distance = bombLaunchDistance(
-      state.tick - chargeStartedTick,
-      state.settings.bombChargeTicks,
-      state.settings.aimBounce,
-      player.rangeLevel,
-    );
-    // Over open edges a lob is never cut short: it flies on past the edge and comes down on the far side.
-    const open = edgesOpen(state);
-    const bounds: LaunchBounds = open
-      ? {
-          minX: -state.width,
-          maxX: 2 * state.width,
-          minY: -state.height,
-          maxY: 2 * state.height,
-        }
-      : {
-          minX: state.boundaryInset + RIDER_RADIUS,
-          maxX: state.width - state.boundaryInset - RIDER_RADIUS,
-          minY: state.boundaryInset + RIDER_RADIUS,
-          maxY: state.height - state.boundaryInset - RIDER_RADIUS,
-        };
-    const paths =
-      bombsPerShot(player) > 1
-        ? createVolleyFlightPaths(
-            player,
+    const shot = state.nextBombId;
+    facts.push(shotFired(state, player, shot, weapon, angles.length));
+    rule.launch({ ctx: { state, events, facts }, player, angles, shot });
+    spendPull(player, projectile);
+  } else launchVolley(ctx, player, weapon, chargeStartedTick);
+  player.reloadDurationTicks = powerReloadTicks(player.powerPickups);
+  player.bombReadyAtTick = state.tick + player.reloadDurationTicks;
+}
+
+function launchBounds(state: GameState, open: boolean): LaunchBounds {
+  return open
+    ? {
+        minX: -state.width,
+        maxX: 2 * state.width,
+        minY: -state.height,
+        maxY: 2 * state.height,
+      }
+    : {
+        minX: state.boundaryInset + RIDER_RADIUS,
+        maxX: state.width - state.boundaryInset - RIDER_RADIUS,
+        minY: state.boundaryInset + RIDER_RADIUS,
+        maxY: state.height - state.boundaryInset - RIDER_RADIUS,
+      };
+}
+
+function launchVolley(
+  { state, events, facts }: TickContext,
+  player: PlayerState,
+  weapon: Weapon,
+  chargeStartedTick: number,
+) {
+  const distance = bombLaunchDistance(
+    state.tick - chargeStartedTick,
+    state.settings.bombChargeTicks,
+    state.settings.aimBounce,
+    player.rangeLevel,
+  );
+  // Over open edges a lob is never cut short: it flies on past the edge and comes down on the far side.
+  const open = edgesOpen(state);
+  const bounds = launchBounds(state, open);
+  const paths =
+    bombsPerShot(player) > 1
+      ? createVolleyFlightPaths(
+          player,
+          player.angle,
+          distance,
+          bounds,
+          bombsPerShot(player),
+        )
+      : [
+          createStraightFlightPath(
+            player.x,
+            player.y,
             player.angle,
             distance,
             bounds,
-            bombsPerShot(player),
-          )
-        : [
-            createStraightFlightPath(
-              player.x,
-              player.y,
-              player.angle,
-              distance,
-              bounds,
-            ),
-          ];
-    // One label for the whole trigger pull, read above before anything was spent. Extra Bomb is not a weapon: it is a
-    // round-long upgrade that widens every shot, like Power, not something a pull consumes.
-    spendPull(player, undefined);
-    // Every bomb of the pull names the same shot: the id its first bomb is about to take.
-    const shot = state.nextBombId;
-    facts.push(shotFired(state, player, shot, weapon, paths.length));
-    for (const flightPath of paths) {
-      const landing = flightPath[flightPath.length - 1]!;
-      const bomb: BombState = {
-        id: state.nextBombId++,
-        ownerId: player.id,
-        launchX: player.x,
-        launchY: player.y,
-        // The flight path stays unwrapped, so it is still one straight throw to whoever draws it.
-        x: open ? wrapCoordinate(landing.x, state.width) : landing.x,
-        y: open ? wrapCoordinate(landing.y, state.height) : landing.y,
-        launchedTick: state.tick,
-        landsAtTick: state.tick + BOMB_FLIGHT_TICKS,
-        explodeAtTick: state.tick + bombFuseTicks(player.fuseLevel),
-        blastRange: powerBlastRadius(player.powerPickups),
-        flightPath,
-        shot,
-      };
-      state.bombs.set(bomb.id, bomb);
-      facts.push({ kind: "bombPlaced", playerId: player.id });
-      events.push({ type: "bombPlaced", bombId: bomb.id, playerId: player.id });
-    }
-    player.reloadDurationTicks = powerReloadTicks(player.powerPickups);
-    player.bombReadyAtTick = state.tick + player.reloadDurationTicks;
+          ),
+        ];
+  // One label for the whole trigger pull, read above before anything was spent. Extra Bomb is not a weapon: it is a
+  // round-long upgrade that widens every shot, like Power, not something a pull consumes.
+  spendPull(player, undefined);
+  // Every bomb of the pull names the same shot: the id its first bomb is about to take.
+  const shot = state.nextBombId;
+  facts.push(shotFired(state, player, shot, weapon, paths.length));
+  for (const flightPath of paths) {
+    const landing = flightPath[flightPath.length - 1]!;
+    const bomb: BombState = {
+      id: state.nextBombId++,
+      ownerId: player.id,
+      launchX: player.x,
+      launchY: player.y,
+      // The flight path stays unwrapped, so it is still one straight throw to whoever draws it.
+      x: open ? wrapCoordinate(landing.x, state.width) : landing.x,
+      y: open ? wrapCoordinate(landing.y, state.height) : landing.y,
+      launchedTick: state.tick,
+      landsAtTick: state.tick + BOMB_FLIGHT_TICKS,
+      explodeAtTick: state.tick + bombFuseTicks(player.fuseLevel),
+      blastRange: powerBlastRadius(player.powerPickups),
+      flightPath,
+      shot,
+    };
+    state.bombs.set(bomb.id, bomb);
+    facts.push({ kind: "bombPlaced", playerId: player.id });
+    events.push({ type: "bombPlaced", bombId: bomb.id, playerId: player.id });
   }
 }
 

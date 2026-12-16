@@ -203,16 +203,13 @@ function entryFraction(
   return candidates.length ? Math.min(...candidates) : undefined;
 }
 
-/**
- * Call after ordinary collision resolution, only for living riders. No state or trail mutation.
- * The earliest wall met along the step wins, so overlapping pairs never swap a rider's destination,
- * and a rider always leaves through the partner of the gate actually entered.
- */
-export function findPortalTransit(
-  options: PortalTransitOptions,
-): PortalTransit | undefined {
-  const { pairs, tick, from, to, bounds, riderRadius } = options;
-  if (tick < options.cooldownUntilTick) return undefined;
+function firstEntry({
+  pairs,
+  tick,
+  from,
+  to,
+  riderRadius,
+}: PortalTransitOptions) {
   let entry: { pair: PortalPair; index: 0 | 1; fraction: number } | undefined;
   for (const candidate of pairs) {
     if (!isPortalActive(candidate, tick)) continue;
@@ -228,6 +225,20 @@ export function findPortalTransit(
       entry = { pair: candidate, index: index as 0 | 1, fraction };
     }
   }
+  return entry;
+}
+
+/**
+ * Call after ordinary collision resolution, only for living riders. No state or trail mutation.
+ * The earliest wall met along the step wins, so overlapping pairs never swap a rider's destination,
+ * and a rider always leaves through the partner of the gate actually entered.
+ */
+export function findPortalTransit(
+  options: PortalTransitOptions,
+): PortalTransit | undefined {
+  const { tick, from, to, bounds, riderRadius } = options;
+  if (tick < options.cooldownUntilTick) return undefined;
+  const entry = firstEntry(options);
   if (!entry) return undefined;
   if (
     bounds.maxX - bounds.minX < 2 * riderRadius ||

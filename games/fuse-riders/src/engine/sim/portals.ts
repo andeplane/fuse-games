@@ -50,6 +50,43 @@ export function isClearOfPortalWalls(
   );
 }
 
+function clearOfObstaclesAndBlasts(
+  state: GameState,
+  point: PortalPoint,
+  radius: number,
+) {
+  if (
+    state.obstacles.some((obstacle) =>
+      obstacleTouchesCircle(obstacle, point.x, point.y, radius),
+    )
+  )
+    return false;
+  // Reserve both current flight location and landing site of live projectiles.
+  for (const bomb of sortedBombs(state)) {
+    const flight =
+      bomb.flightPath[
+        Math.max(
+          0,
+          Math.min(bomb.flightPath.length - 1, state.tick - bomb.launchedTick),
+        )
+      ];
+    if (
+      hypot2(point.x - bomb.x, point.y - bomb.y) <= radius + 14 ||
+      (flight && hypot2(point.x - flight.x, point.y - flight.y) <= radius + 14)
+    )
+      return false;
+  }
+  return !state.blasts.some((blast) =>
+    segmentIntersectsDisk(
+      point.x,
+      point.y,
+      point.x,
+      point.y,
+      blast.circle,
+      radius,
+    ),
+  );
+}
 export function isSafePortalPosition(
   state: GameState,
   point: PortalPoint,
@@ -103,35 +140,5 @@ export function isSafePortalPosition(
       return false;
   }
   // A gate laid across scenery, or an exit inside it, would drop a rider straight into a lethal wall.
-  if (
-    state.obstacles.some((obstacle) =>
-      obstacleTouchesCircle(obstacle, point.x, point.y, radius),
-    )
-  )
-    return false;
-  // Reserve both current flight location and landing site of live projectiles.
-  for (const bomb of sortedBombs(state)) {
-    const flight =
-      bomb.flightPath[
-        Math.max(
-          0,
-          Math.min(bomb.flightPath.length - 1, state.tick - bomb.launchedTick),
-        )
-      ];
-    if (
-      hypot2(point.x - bomb.x, point.y - bomb.y) <= radius + 14 ||
-      (flight && hypot2(point.x - flight.x, point.y - flight.y) <= radius + 14)
-    )
-      return false;
-  }
-  return !state.blasts.some((blast) =>
-    segmentIntersectsDisk(
-      point.x,
-      point.y,
-      point.x,
-      point.y,
-      blast.circle,
-      radius,
-    ),
-  );
+  return clearOfObstaclesAndBlasts(state, point, radius);
 }
