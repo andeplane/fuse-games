@@ -42,6 +42,79 @@ export function frontDecision(
   });
   return { tick, players, finishers: finishers.sort() };
 }
+
+function invalidScore(
+  player: PlayerResult,
+  index: number,
+  world: World,
+): boolean {
+  return (
+    player.slot !== world.players[index]!.seat ||
+    !memberId(player.playerId) ||
+    player.playerId in Object.prototype ||
+    player.name.length < 1 ||
+    player.name.length > 36 ||
+    /[\u0000-\u001f\u007f]/.test(player.name) ||
+    player.roundsPlayed !== 1 ||
+    player.earlyExits !== 0 ||
+    player.roundWins !==
+      (world.winner !== DRAW && teamOf(player.slot) === world.winner ? 1 : 0) ||
+    player.matchScoreUnits !== player.roundWins ||
+    player.matchPlacement !==
+      (world.winner === DRAW || player.roundWins ? 1 : 2)
+  );
+}
+
+function readRoster(raw: unknown[], world: World) {
+  const players = raw.map((player) => parseHistoryPlayer(player, 1));
+  if (!players.every((player): player is PlayerResult => !!player)) return;
+  const ids = players.map((player) => player.playerId);
+  if (
+    new Set(ids).size !== ids.length ||
+    players.some((player, index) => invalidScore(player, index, world))
+  )
+    return;
+  return { players, ids };
+}
+
+function validFinishers(
+  finishers: unknown[],
+  players: PlayerResult[],
+  ids: string[],
+): finishers is string[] {
+  if (
+    finishers.length !==
+      players.filter((player) => !isFrontBot(player.playerId)).length ||
+    !finishers.every(
+      (id: unknown, index: number) =>
+        typeof id === "string" &&
+        ids.includes(id) &&
+        !isFrontBot(id) &&
+        (index === 0 || (finishers[index - 1] as string) < id),
+    )
+  )
+    return false;
+  return true;
+}
+
+function validDecisionHeader(
+  data: Record<string, unknown>,
+  world: World,
+  tick: number,
+): data is { tick: number; players: unknown[]; finishers: unknown[] } {
+  if (
+    Object.keys(data).sort().join() !== "finishers,players,tick" ||
+    !Number.isSafeInteger(data.tick) ||
+    Number(data.tick) < 1 ||
+    Number(data.tick) > tick ||
+    !Array.isArray(data.players) ||
+    data.players.length !== world.players.length ||
+    !Array.isArray(data.finishers)
+  )
+    return false;
+  return true;
+}
+
 export function parseFrontDecision(
   raw: unknown,
   world: World | null,
@@ -57,56 +130,15 @@ export function parseFrontDecision(
   )
     return;
   const data = raw as Record<string, unknown>;
-  if (
-    Object.keys(data).sort().join() !== "finishers,players,tick" ||
-    !Number.isSafeInteger(data.tick) ||
-    Number(data.tick) < 1 ||
-    Number(data.tick) > tick ||
-    !Array.isArray(data.players) ||
-    data.players.length !== world.players.length ||
-    !Array.isArray(data.finishers)
-  )
-    return;
-  const players = data.players.map((player) => parseHistoryPlayer(player, 1));
-  if (!players.every((player): player is PlayerResult => !!player)) return;
-  const ids = players.map((player) => player.playerId);
-  if (
-    new Set(ids).size !== ids.length ||
-    players.some(
-      (player, index) =>
-        player.slot !== world.players[index]!.seat ||
-        !memberId(player.playerId) ||
-        player.playerId in Object.prototype ||
-        player.name.length < 1 ||
-        player.name.length > 36 ||
-        /[\u0000-\u001f\u007f]/.test(player.name) ||
-        player.roundsPlayed !== 1 ||
-        player.earlyExits !== 0 ||
-        player.roundWins !==
-          (world.winner !== DRAW && teamOf(player.slot) === world.winner
-            ? 1
-            : 0) ||
-        player.matchScoreUnits !== player.roundWins ||
-        player.matchPlacement !==
-          (world.winner === DRAW || player.roundWins ? 1 : 2),
-    )
-  )
-    return;
+  if (!validDecisionHeader(data, world, tick)) return;
+  const roster = readRoster(data.players, world);
+  if (!roster) return;
+  const { players, ids } = roster;
   const finishers = data.finishers;
-  if (
-    finishers.length !==
-      players.filter((player) => !isFrontBot(player.playerId)).length ||
-    !finishers.every(
-      (id: unknown, index: number) =>
-        typeof id === "string" &&
-        ids.includes(id) &&
-        !isFrontBot(id) &&
-        (index === 0 || finishers[index - 1] < id),
-    )
-  )
-    return;
+  if (!validFinishers(finishers, players, ids)) return;
   return { tick: Number(data.tick), players, finishers: [...finishers] };
 }
+
 export function frontResults(
   matchId: string,
   decided: FrontDecision | null,

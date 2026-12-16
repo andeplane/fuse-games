@@ -2,21 +2,22 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   DROP_HP,
-  FORT_GUN,
-  CAST_WAIT,
-  HERO,
-  MAX_XP,
-  QUEUE_MAX,
   MINES_PER_HERO,
   MINE_FUSE,
   longest,
+} from "../src/engine/spells.js";
+import { MAX_XP, maxEnergy, maxHp, respawnSteps } from "../src/engine/hero.js";
+import {
+  FORT_GUN,
+  CAST_WAIT,
+  HERO,
+  QUEUE_MAX,
   STEER_MAX,
-  maxEnergy,
-  maxHp,
-  respawnSteps,
   TILE,
   TURRET,
   UNIT_CAP,
+} from "../src/engine/tuning.js";
+import {
   centreOf,
   createWorld,
   decodeWorld,
