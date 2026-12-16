@@ -1,7 +1,7 @@
 import type { EntryRules, LogEntry, RollbackGame, RoomClock } from "./game.js";
 import { packMessage, unpackMessage } from "./packet.js";
 import type { World } from "./rollback.js";
-import { StreamLog, PACKET_ENTRIES } from "./stream.js";
+import { StreamLog, PACKET_ENTRIES, type StreamBase } from "./stream.js";
 import { memberId, uint32 } from "./wire.js";
 import { DEFAULT_LOG_TIMING, logTiming, type LogTiming } from "./timing.js";
 
@@ -51,6 +51,82 @@ export function replaySnapshotTail<Entry extends LogEntry>(
       return false;
   }
   return true;
+}
+
+interface ReplayWorld<Entry extends LogEntry> {
+  stream(id: string, generation: number, base: StreamBase): StreamLog<Entry>;
+}
+interface SnapshotReplay<Entry extends LogEntry> {
+  world: ReplayWorld<Entry>;
+  tick: number;
+  id: string;
+  generation: number;
+  replayLeadTicks: number;
+  clockTick: () => number;
+}
+
+function restorePeers<Entry extends LogEntry>(
+  { world, tick, id, generation, replayLeadTicks }: SnapshotReplay<Entry>,
+  streams: readonly SnapshotStream<Entry>[],
+): boolean {
+  for (const stream of streams) {
+    // My own current stream is rebuilt below with its continuity; my retired generations (the previous page's entries before
+    // its presence switched) install like anyone else's, and the own-stream creation then retires them in order.
+    if (stream.id === id && stream.generation >= generation) continue;
+    const log = world.stream(stream.id, stream.generation, {
+      seq: stream.seq,
+      tick,
+      ordinal: stream.ordinal,
+    });
+    if (
+      !replaySnapshotTail(log, stream.entries, tick, {
+        localTick: () => tick + replayLeadTicks,
+      })
+    )
+      return false;
+  }
+  return true;
+}
+
+function restoreOwn<Entry extends LogEntry>(
+  { world, tick, id, generation, clockTick }: SnapshotReplay<Entry>,
+  previous: StreamLog<Entry> | undefined,
+) {
+  // The own stream keeps its seq numbering: peers already hold everything up to lastSeq, and entries after the
+  // snapshot tick are re-applied here so this replica and its peers keep folding the same log.
+  const base =
+    previous?.generation === generation
+      ? previous.baseAt(tick)
+      : { seq: 0, tick, ordinal: 0 };
+  const own = world.stream(id, generation, {
+    seq: base.seq,
+    tick,
+    ordinal: base.ordinal,
+  });
+  const carried =
+    previous?.generation === generation
+      ? previous.entriesAfter(base.seq, tick)
+      : [];
+  if (
+    !replaySnapshotTail(own, carried, tick, {
+      localTick: () => Math.max(tick, Math.floor(clockTick())),
+      lastSeq: previous?.lastSeq,
+    })
+  ) {
+    return undefined;
+  }
+  own.lastSeq = Math.max(own.lastSeq, previous?.lastSeq ?? 0);
+  return { hasLocalTail: carried.length > 0 };
+}
+
+/** Populate only a fresh world. A refusal in either tail leaves the live replica intact. */
+export function restoreStreams<Entry extends LogEntry>(
+  replay: SnapshotReplay<Entry>,
+  streams: readonly SnapshotStream<Entry>[],
+  previous: StreamLog<Entry> | undefined,
+) {
+  if (!restorePeers(replay, streams)) return undefined;
+  return restoreOwn(replay, previous);
 }
 
 /** Validate replay metadata with the same stream rules used for live packets, before touching a world. */
