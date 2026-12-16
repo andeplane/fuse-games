@@ -88,11 +88,74 @@ function rankingTable(title: string, headings: readonly string[]) {
   return { table, rows };
 }
 
-export function createLevelLeaderboards(options: {
+type Ranking = ReturnType<typeof rankingTable>;
+interface LevelBoardOptions {
   levels: readonly { level: number; title: string }[];
   playHref(level: number): string | undefined;
   load(from: number, signal: AbortSignal): Promise<LevelBoardPage>;
-}) {
+}
+function replaceStandings(
+  standings: Ranking,
+  entries: NonNullable<LevelBoardPage["standings"]>,
+) {
+  let rank = 0;
+  let previous = 0;
+  const rows = entries.map(({ name, records }, index) => {
+    if (records !== previous) rank = index + 1;
+    previous = records;
+    const row = el("tr");
+    row.append(
+      el("td", String(rank)),
+      el("td", name),
+      el("td", String(records)),
+    );
+    return row;
+  });
+  if (!rows.length) {
+    const row = el("tr");
+    const empty = el("td", "No level records yet.");
+    empty.colSpan = 3;
+    row.append(empty);
+    rows.push(row);
+  }
+  standings.rows.replaceChildren(...rows);
+  standings.table.hidden = false;
+}
+function appendLevels(
+  levels: Ranking,
+  page: LevelBoardPage,
+  options: LevelBoardOptions,
+  shown: number,
+) {
+  for (const [index, times] of page.levels.entries()) {
+    const choice = options.levels[shown + index]!;
+    const row = el("tr");
+    const name = `${choice.level + 1} ${choice.title}`;
+    const level = el("th", name);
+    level.scope = "row";
+    const href = options.playHref(choice.level);
+    if (href) {
+      const play = el("a", "Play", "fui-button");
+      play.href = href;
+      play.setAttribute("aria-label", `Play level ${name}`);
+      level.append(play);
+    }
+    row.append(level);
+    for (let place = 0; place < LEVEL_BOARD_PLACES; place++) {
+      const time = times[place];
+      const cell = el("td", time ? "" : "—");
+      if (time)
+        cell.append(
+          el("span", time.name),
+          el("span", clockText(centiseconds(time.steps)), "ef-record-time"),
+        );
+      row.append(cell);
+    }
+    levels.rows.append(row);
+  }
+}
+
+export function createLevelLeaderboards(options: LevelBoardOptions) {
   const element = el("section", "", "ef-level-board");
   const standings = rankingTable("Overall standings", [
     "Rank",
@@ -122,56 +185,8 @@ export function createLevelLeaderboards(options: {
     try {
       const page = await options.load(shown, pending.signal);
       if (pending.signal.aborted) return;
-      if (page.standings) {
-        let rank = 0;
-        let previous = 0;
-        const rows = page.standings.map(({ name, records }, index) => {
-          if (records !== previous) rank = index + 1;
-          previous = records;
-          const row = el("tr");
-          row.append(
-            el("td", String(rank)),
-            el("td", name),
-            el("td", String(records)),
-          );
-          return row;
-        });
-        if (!rows.length) {
-          const row = el("tr");
-          const empty = el("td", "No level records yet.");
-          empty.colSpan = 3;
-          row.append(empty);
-          rows.push(row);
-        }
-        standings.rows.replaceChildren(...rows);
-        standings.table.hidden = false;
-      }
-      for (const [index, times] of page.levels.entries()) {
-        const choice = options.levels[shown + index]!;
-        const row = el("tr");
-        const name = `${choice.level + 1} ${choice.title}`;
-        const level = el("th", name);
-        level.scope = "row";
-        const href = options.playHref(choice.level);
-        if (href) {
-          const play = el("a", "Play", "fui-button");
-          play.href = href;
-          play.setAttribute("aria-label", `Play level ${name}`);
-          level.append(play);
-        }
-        row.append(level);
-        for (let place = 0; place < LEVEL_BOARD_PLACES; place++) {
-          const time = times[place];
-          const cell = el("td", time ? "" : "—");
-          if (time)
-            cell.append(
-              el("span", time.name),
-              el("span", clockText(centiseconds(time.steps)), "ef-record-time"),
-            );
-          row.append(cell);
-        }
-        levels.rows.append(row);
-      }
+      if (page.standings) replaceStandings(standings, page.standings);
+      appendLevels(levels, page, options, shown);
       shown += page.levels.length;
       levels.table.hidden = false;
       status.textContent = `Showing ${shown} of ${options.levels.length} levels`;
