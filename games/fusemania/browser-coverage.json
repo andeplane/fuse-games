@@ -4,6 +4,7 @@
     "party-smoke.ts",
     "tests/coverage-scores.ts",
     "tests/coverage-picker.ts",
-    "tests/coverage-room.ts"
+    "tests/coverage-room.ts",
+    "tests/coverage-guests.ts"
   ]
 }
