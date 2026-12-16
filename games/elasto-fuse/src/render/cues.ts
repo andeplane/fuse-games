@@ -41,6 +41,32 @@ const sameRun = (before: RiderView, after: RiderView): boolean =>
   before.deaths <= after.deaths &&
   (after.status === "dead" || after.run >= before.run);
 
+function riderCues(
+  cues: Cue[],
+  after: WorldView,
+  slot: number,
+  was: RiderView,
+  now: RiderView,
+) {
+  if (sameRun(was, now)) {
+    const gained = now.taken & ~was.taken;
+    for (let n = 0, bits = gained; bits; n++, bits >>= 1n)
+      if (bits & 1n) {
+        const apple = appleAt(after.level, n);
+        if (apple) cues.push({ kind: "apple", slot, ...apple });
+      }
+  }
+  if (was.status === "riding" && now.status === "dead")
+    cues.push({
+      kind: "crash",
+      slot,
+      x: now.bike.head.x,
+      y: now.bike.head.y,
+    });
+  if (was.status !== "finished" && now.status === "finished")
+    cues.push({ kind: "finish", slot, x: now.bike.x, y: now.bike.y });
+}
+
 export function cuesBetween(
   before: WorldView | undefined,
   after: WorldView,
@@ -59,23 +85,7 @@ export function cuesBetween(
   for (const [slot, now] of after.riders.entries()) {
     const was = before.riders[slot];
     if (!was || was.id !== now.id) continue;
-    if (sameRun(was, now)) {
-      const gained = now.taken & ~was.taken;
-      for (let n = 0, bits = gained; bits; n++, bits >>= 1n)
-        if (bits & 1n) {
-          const apple = appleAt(after.level, n);
-          if (apple) cues.push({ kind: "apple", slot, ...apple });
-        }
-    }
-    if (was.status === "riding" && now.status === "dead")
-      cues.push({
-        kind: "crash",
-        slot,
-        x: now.bike.head.x,
-        y: now.bike.head.y,
-      });
-    if (was.status !== "finished" && now.status === "finished")
-      cues.push({ kind: "finish", slot, x: now.bike.x, y: now.bike.y });
+    riderCues(cues, after, slot, was, now);
   }
   return cues;
 }

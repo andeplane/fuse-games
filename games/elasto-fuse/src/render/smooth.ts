@@ -34,45 +34,68 @@ export interface Smoother {
   ): WorldView;
 }
 
+type Offsets = { x: number; y: number }[];
+
+function decay(offsets: Offsets, dt: number) {
+  const fade = Math.exp(-dt / DECAY_MS);
+  for (const offset of offsets) {
+    // A slot never corrected has no offset yet.
+    if (!offset) continue;
+    offset.x = Math.abs(offset.x * fade) < 0.002 ? 0 : offset.x * fade;
+    offset.y = Math.abs(offset.y * fade) < 0.002 ? 0 : offset.y * fade;
+  }
+}
+
+function correct(
+  offsets: Offsets,
+  shown: WorldView,
+  view: WorldView,
+  local: number,
+) {
+  for (const [slot, rider] of view.riders.entries()) {
+    const was = shown.riders[slot];
+    if (slot === local || !was || was.id !== rider.id) continue;
+    const dx = was.bike.x - rider.bike.x,
+      dy = was.bike.y - rider.bike.y;
+    offsets[slot] =
+      Math.hypot(dx, dy) > TELEPORT ? { x: 0, y: 0 } : { x: dx, y: dy };
+  }
+}
+
+function applyOffsets(
+  offsets: Offsets,
+  view: WorldView,
+  local: number,
+): WorldView {
+  const moved = offsets.some((offset) => offset && (offset.x || offset.y));
+  return moved
+    ? {
+        ...view,
+        riders: view.riders.map((rider, slot) => {
+          const offset = offsets[slot];
+          return slot === local || !offset || (!offset.x && !offset.y)
+            ? rider
+            : { ...rider, bike: shiftBike(rider.bike, offset.x, offset.y) };
+        }),
+      }
+    : view;
+}
+
 export function createSmoother(): Smoother {
   let revision: number | undefined,
     last = -1,
     shown: WorldView | undefined,
-    offsets: { x: number; y: number }[] = [];
+    offsets: Offsets = [];
   return {
     apply(view, nextRevision, nowMs, local) {
       const dt = last < 0 ? 0 : Math.max(0, nowMs - last);
       last = nowMs;
-      const fade = Math.exp(-dt / DECAY_MS);
-      for (const offset of offsets) {
-        // A slot never corrected has no offset yet.
-        if (!offset) continue;
-        offset.x = Math.abs(offset.x * fade) < 0.002 ? 0 : offset.x * fade;
-        offset.y = Math.abs(offset.y * fade) < 0.002 ? 0 : offset.y * fade;
-      }
+      decay(offsets, dt);
       if (shown && shown.level !== view.level) offsets = [];
       else if (revision !== undefined && nextRevision !== revision && shown)
-        for (const [slot, rider] of view.riders.entries()) {
-          const was = shown.riders[slot];
-          if (slot === local || !was || was.id !== rider.id) continue;
-          const dx = was.bike.x - rider.bike.x,
-            dy = was.bike.y - rider.bike.y;
-          offsets[slot] =
-            Math.hypot(dx, dy) > TELEPORT ? { x: 0, y: 0 } : { x: dx, y: dy };
-        }
+        correct(offsets, shown, view, local);
       revision = nextRevision;
-      const moved = offsets.some((offset) => offset && (offset.x || offset.y));
-      const result: WorldView = moved
-        ? {
-            ...view,
-            riders: view.riders.map((rider, slot) => {
-              const offset = offsets[slot];
-              return slot === local || !offset || (!offset.x && !offset.y)
-                ? rider
-                : { ...rider, bike: shiftBike(rider.bike, offset.x, offset.y) };
-            }),
-          }
-        : view;
+      const result = applyOffsets(offsets, view, local);
       shown = result;
       return result;
     },
