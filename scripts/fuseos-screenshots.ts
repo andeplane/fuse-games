@@ -103,40 +103,10 @@ async function settleFrame(page: Page, title: string, paintMs: number) {
 
 class Skipped extends Error {}
 
-export async function captureScreenshots(
-  context: BrowserContext,
-  args: ScreenshotArgs,
-  log: (line: string) => void = console.log,
-): Promise<ShotOutcome[]> {
-  const shots = new ScreenshotDirectory(args.directory);
-  const outcomes: ShotOutcome[] = [];
-  const page = await context.newPage();
-  page.setDefaultTimeout(20_000);
+type Shot = (name: ShotName, take: () => Promise<void>) => Promise<void>;
+type CloseDialogs = () => Promise<void>;
 
-  const shot = async (name: ShotName, take: () => Promise<void>) => {
-    try {
-      await take();
-      const file = await shots.save(page, name);
-      outcomes.push({ name, file });
-      log(`shot ${name}: ${file}`);
-    } catch (error) {
-      const reason =
-        error instanceof Skipped
-          ? error.message
-          : `not captured: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
-      outcomes.push({ name, skipped: reason });
-      log(`skip ${name}: ${reason}`);
-      // Whatever the step left open (a window, the Start menu) must not leak into the next shot.
-      await closeStartMenu(page).catch(() => undefined);
-      await page.keyboard.press("Escape").catch(() => undefined);
-    }
-  };
-  const closeAll = async () => {
-    const dialogs = page.getByRole("dialog");
-    while ((await dialogs.count()) > 0) await closeWindow(dialogs.last());
-  };
-
-  await page.goto(osUrl(args.url, { mute: true }));
+async function captureDesktop(page: Page, shot: Shot, closeAll: CloseDialogs) {
   await shot("boot", async () => {
     // The splash holds for 1.5 s; a slow load may have replaced it before this runs.
     await bootScreen(page).waitFor({ timeout: 5_000 });
@@ -162,7 +132,13 @@ export async function captureScreenshots(
     await settleFrame(page, name, 2_500);
   });
   await closeAll();
+}
 
+async function captureAccessories(
+  page: Page,
+  shot: Shot,
+  closeAll: CloseDialogs,
+) {
   await shot("winamp", async () => {
     if (!(await isPresent(desktopIcon(page, "Winamp"))))
       await startMenu(page, ["Programs", "Accessories", "Winamp"]);
@@ -201,7 +177,9 @@ export async function captureScreenshots(
     await settleFrame(page, "DOOM", 8_000);
   });
   await closeAll();
+}
 
+async function capturePrograms(page: Page, shot: Shot, closeAll: CloseDialogs) {
   await shot("explorer", async () => {
     const found = await firstPresent([
       { locator: desktopIcon(page, "My Computer"), via: "icon" },
@@ -248,7 +226,52 @@ export async function captureScreenshots(
   await page.keyboard.press("Escape");
   await page.mouse.move(10, 10);
   await closeAll();
+}
 
+function failureReason(error: unknown) {
+  return `not captured: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
+}
+
+export async function captureScreenshots(
+  context: BrowserContext,
+  args: ScreenshotArgs,
+  log: (line: string) => void = console.log,
+): Promise<ShotOutcome[]> {
+  const shots = new ScreenshotDirectory(args.directory);
+  const outcomes: ShotOutcome[] = [];
+  const page = await context.newPage();
+  page.setDefaultTimeout(20_000);
+
+  const shot = async (name: ShotName, take: () => Promise<void>) => {
+    try {
+      await take();
+      const file = await shots.save(page, name);
+      outcomes.push({ name, file });
+      log(`shot ${name}: ${file}`);
+    } catch (error) {
+      const reason =
+        error instanceof Skipped ? error.message : failureReason(error);
+      outcomes.push({ name, skipped: reason });
+      log(`skip ${name}: ${reason}`);
+      // Whatever the step left open (a window, the Start menu) must not leak into the next shot.
+      await closeStartMenu(page).catch(() => undefined);
+      await page.keyboard.press("Escape").catch(() => undefined);
+    }
+  };
+  const closeAll = async () => {
+    const dialogs = page.getByRole("dialog");
+    // last() would target the previous window as soon as the top window closes.
+    let count = await dialogs.count();
+    while (count > 0) {
+      await closeWindow(dialogs.nth(count - 1));
+      count = await dialogs.count();
+    }
+  };
+
+  await page.goto(osUrl(args.url, { mute: true }));
+  await captureDesktop(page, shot, closeAll);
+  await captureAccessories(page, shot, closeAll);
+  await capturePrograms(page, shot, closeAll);
   await page.close();
 
   const mobile = await context.browser()?.newContext({
@@ -270,7 +293,7 @@ export async function captureScreenshots(
       outcomes.push({ name: "mobile", file });
       log(`shot mobile: ${file}`);
     } catch (error) {
-      const reason = `not captured: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
+      const reason = failureReason(error);
       outcomes.push({ name: "mobile", skipped: reason });
       log(`skip mobile: ${reason}`);
     } finally {

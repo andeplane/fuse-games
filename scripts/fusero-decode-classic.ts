@@ -210,210 +210,132 @@ function action(type: number, fields: ActionFields): ClassicAction {
   }
 }
 
-/** CGameScript::Load/LoadProjectile and Wpn_Beam::read, restricted to packaged Classic v7. */
-export function decodeClassicScript(bytes: Uint8Array): ClassicCatalogData {
-  const r = new Reader(bytes);
-  const bitmaps = bitmapGeometry();
-  const scriptId = r.fixedString(18);
-  r.take(2); // Native gs_header_t alignment padding before Version.
-  if (scriptId !== "Liero Game Script")
-    throw new Error("Invalid Classic script id");
-  const version = r.i32();
-  if (version !== 7) throw new Error(`Expected Classic v7, got ${version}`);
-  const modName = r.fixedString(64);
-  const count = r.count(4096);
-  const projectiles: (ClassicProjectile | undefined)[] = [];
-
-  function projectile(depth: number): number {
-    if (depth > 128) throw new Error("Classic projectile nesting exceeds 128");
-    const sourceOffset = r.offset,
-      id = projectiles.length;
-    projectiles.push(undefined); // Reserve preorder id before reading nested descriptors.
-    const rawType = r.i32(),
-      timerTime = r.f32(),
-      timerVar = r.f32();
-    const trailType = r.i32();
-    if (trailType < 0 || trailType > 5)
-      throw new Error(`Invalid Classic trail ${trailType}`);
-    const customGravity = r.flag();
-    const gravity = customGravity ? { gravity: r.i32() } : {};
-    // Upstream uses sizeof(int) but reads directly into a float: preserve its IEEE754 bytes.
-    const dampening = r.f32();
-    let graphic:
-      | {
-          type: "pixel";
-          rawType: 0;
-          colors: (readonly [number, number, number])[];
-        }
-      | {
-          type: "image";
-          rawType: 1;
-          image: string;
-          rotating: ClassicFlag;
-          rotIncrement: number;
-          rotSpeed: number;
-          useAngle: ClassicFlag;
-          useSpecAngle: ClassicFlag;
-          angleImages?: number;
-          animating: ClassicFlag;
-          animRate?: number;
-          animType?: number;
-          bitmap?: ClassicBitmap;
-        };
-    if (rawType === 0) {
-      const colors = Array.from(
-        { length: r.count(4096) },
-        () => [r.i32(), r.i32(), r.i32()] as const,
-      );
-      graphic = { type: "pixel", rawType, colors };
-    } else if (rawType === 1) {
-      const image = r.string(),
-        rotating = r.flag(),
-        rotIncrement = r.i32(),
-        rotSpeed = r.i32();
-      const useAngle = r.flag(),
-        useSpecAngle = r.flag();
-      const angles = useAngle || useSpecAngle ? { angleImages: r.i32() } : {};
-      const animating = r.flag();
-      const animation = animating
-        ? { animRate: r.f32(), animType: r.i32() }
-        : {};
-      const bitmap = animating ? bitmaps.get(image) : undefined;
-      if (animating && !bitmap)
-        throw new Error(`Missing Classic animation geometry for ${image}`);
-      graphic = {
-        type: "image",
-        rawType,
-        image,
-        rotating,
-        rotIncrement,
-        rotSpeed,
-        useAngle,
-        useSpecAngle,
-        ...angles,
-        animating,
-        ...animation,
-        ...(bitmap ? { bitmap } : {}),
+function readGraphic(
+  r: Reader,
+  bitmaps: ReadonlyMap<string, ClassicBitmap>,
+  { rawType, sourceOffset }: { rawType: number; sourceOffset: number },
+) {
+  let graphic:
+    | {
+        type: "pixel";
+        rawType: 0;
+        colors: (readonly [number, number, number])[];
+      }
+    | {
+        type: "image";
+        rawType: 1;
+        image: string;
+        rotating: ClassicFlag;
+        rotIncrement: number;
+        rotSpeed: number;
+        useAngle: ClassicFlag;
+        useSpecAngle: ClassicFlag;
+        angleImages?: number;
+        animating: ClassicFlag;
+        animRate?: number;
+        animType?: number;
+        bitmap?: ClassicBitmap;
       };
-    } else
-      throw new Error(
-        `Unsupported Classic projectile type ${rawType} at byte ${sourceOffset}`,
-      );
-
-    const hitType = r.i32();
-    let hitFields: ActionFields = {};
-    if (hitType === 1) {
-      const damage = r.i32(),
-        projectiles = r.flag(),
-        useSound = r.flag(),
-        shake = r.i32();
-      hitFields = {
-        damage,
-        projectiles,
-        useSound,
-        shake,
-        ...(useSound ? { sound: r.string() } : {}),
-      };
-    } else if (hitType === 0)
-      hitFields = { bounceCoeff: r.f32(), bounceExplode: r.i32() };
-    else if (hitType === 4) hitFields = { damage: r.i32() };
-    const hit = action(hitType, hitFields);
-
-    let timer: ClassicAction | undefined;
-    if (timerTime > 0) {
-      const timerType = r.i32();
-      timer = action(
-        timerType,
-        timerType === 1
-          ? { damage: r.i32(), projectiles: r.flag(), shake: r.i32() }
-          : {},
-      );
-    }
-    const playerType = r.i32();
-    const playerFields =
-      playerType === 1 || playerType === 2
-        ? { damage: r.i32(), projectiles: r.flag() }
-        : playerType === 0
-          ? { bounceCoeff: r.f32() }
-          : {};
-    const playerHit = action(playerType, playerFields);
-    const obsoleteAction = (): ClassicAction => {
-      const type = r.i32(),
-        damage = r.i32(),
-        projectiles = r.flag(),
-        useSound = r.flag();
-      return action(type, {
-        damage,
-        projectiles,
-        useSound,
-        ...(useSound ? { sound: r.string() } : {}),
-      });
+  if (rawType === 0) {
+    const colors = Array.from(
+      { length: r.count(4096) },
+      () => [r.i32(), r.i32(), r.i32()] as const,
+    );
+    graphic = { type: "pixel", rawType, colors };
+  } else if (rawType === 1) {
+    const image = r.string(),
+      rotating = r.flag(),
+      rotIncrement = r.i32(),
+      rotSpeed = r.i32();
+    const useAngle = r.flag(),
+      useSpecAngle = r.flag();
+    const angles = useAngle || useSpecAngle ? { angleImages: r.i32() } : {};
+    const animating = r.flag();
+    const animation = animating ? { animRate: r.f32(), animType: r.i32() } : {};
+    const bitmap = animating ? bitmaps.get(image) : undefined;
+    if (animating && !bitmap)
+      throw new Error(`Missing Classic animation geometry for ${image}`);
+    graphic = {
+      type: "image",
+      rawType,
+      image,
+      rotating,
+      rotIncrement,
+      rotSpeed,
+      useAngle,
+      useSpecAngle,
+      ...angles,
+      animating,
+      ...animation,
+      ...(bitmap ? { bitmap } : {}),
     };
-    const explode = obsoleteAction(),
-      touch = obsoleteAction();
-    let spawn: ClassicSpawn | undefined;
-    if (
-      [hit, timer, playerHit, explode, touch].some(
-        (value) => value?.projectiles,
-      )
-    ) {
-      const useAngle = r.flag(),
-        angle = r.i32(),
-        amount = r.count(4096),
-        spread = r.f32(),
-        speed = r.i32(),
-        speedVar = r.f32();
-      spawn = {
-        useAngle,
-        angle,
-        amount,
-        spread,
-        speed,
-        speedVar,
-        projectileId: projectile(depth + 1),
-      };
-    }
-    let trail: ClassicTrail | undefined;
-    if (trailType === 3) {
-      const useParentVelocityForSpread = r.flag(),
-        delayMs = r.f32(),
-        amount = r.count(4096),
-        speed = r.i32(),
-        speedVar = r.f32(),
-        spread = r.f32();
-      trail = {
-        useParentVelocityForSpread,
-        delayMs,
-        amount,
-        speed,
-        speedVar,
-        spread,
-        projectileId: projectile(depth + 1),
-      };
-    }
-    projectiles[id] = {
-      id,
-      sourceOffset,
-      ...graphic,
-      timerTime,
-      timerVar,
-      trailType: trailType as ClassicProjectile["trailType"],
-      customGravity,
-      ...gravity,
-      dampening,
-      width: rawType === 0 ? 2 : 4,
-      height: rawType === 0 ? 2 : 4,
-      hit,
-      ...(timer ? { timer } : {}),
-      playerHit,
-      explode,
-      touch,
-      ...(spawn ? { spawn } : {}),
-      ...(trail ? { trail } : {}),
+  } else
+    throw new Error(
+      `Unsupported Classic projectile type ${rawType} at byte ${sourceOffset}`,
+    );
+
+  return graphic;
+}
+function readHit(r: Reader) {
+  const hitType = r.i32();
+  let hitFields: ActionFields = {};
+  if (hitType === 1) {
+    const damage = r.i32(),
+      projectiles = r.flag(),
+      useSound = r.flag(),
+      shake = r.i32();
+    hitFields = {
+      damage,
+      projectiles,
+      useSound,
+      shake,
+      ...(useSound ? { sound: r.string() } : {}),
     };
-    return id;
+  } else if (hitType === 0)
+    hitFields = { bounceCoeff: r.f32(), bounceExplode: r.i32() };
+  else if (hitType === 4) hitFields = { damage: r.i32() };
+  return action(hitType, hitFields);
+}
+function readActions(r: Reader, timerTime: number) {
+  let timer: ClassicAction | undefined;
+  if (timerTime > 0) {
+    const timerType = r.i32();
+    timer = action(
+      timerType,
+      timerType === 1
+        ? { damage: r.i32(), projectiles: r.flag(), shake: r.i32() }
+        : {},
+    );
   }
-
+  const playerType = r.i32();
+  const playerFields =
+    playerType === 1 || playerType === 2
+      ? { damage: r.i32(), projectiles: r.flag() }
+      : playerType === 0
+        ? { bounceCoeff: r.f32() }
+        : {};
+  const playerHit = action(playerType, playerFields);
+  const obsoleteAction = (): ClassicAction => {
+    const type = r.i32(),
+      damage = r.i32(),
+      projectiles = r.flag(),
+      useSound = r.flag();
+    return action(type, {
+      damage,
+      projectiles,
+      useSound,
+      ...(useSound ? { sound: r.string() } : {}),
+    });
+  };
+  const explode = obsoleteAction(),
+    touch = obsoleteAction();
+  return { timer, playerHit, explode, touch };
+}
+function readWeapons(
+  r: Reader,
+  count: number,
+  projectile: (depth: number) => number,
+) {
   const weapons: ClassicWeapon[] = [];
   for (let id = 0; id < count; id++) {
     const sourceOffset = r.offset,
@@ -482,6 +404,113 @@ export function decodeClassicScript(bytes: Uint8Array): ClassicCatalogData {
         `Unsupported Classic weapon type ${rawType} at byte ${sourceOffset}`,
       );
   }
+  return weapons;
+}
+
+function projectileTable(
+  r: Reader,
+  bitmaps: ReadonlyMap<string, ClassicBitmap>,
+) {
+  const projectiles: (ClassicProjectile | undefined)[] = [];
+
+  function projectile(depth: number): number {
+    if (depth > 128) throw new Error("Classic projectile nesting exceeds 128");
+    const sourceOffset = r.offset,
+      id = projectiles.length;
+    projectiles.push(undefined); // Reserve preorder id before reading nested descriptors.
+    const rawType = r.i32(),
+      timerTime = r.f32(),
+      timerVar = r.f32();
+    const trailType = r.i32();
+    if (trailType < 0 || trailType > 5)
+      throw new Error(`Invalid Classic trail ${trailType}`);
+    const customGravity = r.flag();
+    const gravity = customGravity ? { gravity: r.i32() } : {};
+    // Upstream uses sizeof(int) but reads directly into a float: preserve its IEEE754 bytes.
+    const dampening = r.f32();
+    const graphic = readGraphic(r, bitmaps, { rawType, sourceOffset });
+    const hit = readHit(r);
+    const { timer, playerHit, explode, touch } = readActions(r, timerTime);
+    let spawn: ClassicSpawn | undefined;
+    if (
+      [hit, timer, playerHit, explode, touch].some(
+        (value) => value?.projectiles,
+      )
+    ) {
+      const useAngle = r.flag(),
+        angle = r.i32(),
+        amount = r.count(4096),
+        spread = r.f32(),
+        speed = r.i32(),
+        speedVar = r.f32();
+      spawn = {
+        useAngle,
+        angle,
+        amount,
+        spread,
+        speed,
+        speedVar,
+        projectileId: projectile(depth + 1),
+      };
+    }
+    let trail: ClassicTrail | undefined;
+    if (trailType === 3) {
+      const useParentVelocityForSpread = r.flag(),
+        delayMs = r.f32(),
+        amount = r.count(4096),
+        speed = r.i32(),
+        speedVar = r.f32(),
+        spread = r.f32();
+      trail = {
+        useParentVelocityForSpread,
+        delayMs,
+        amount,
+        speed,
+        speedVar,
+        spread,
+        projectileId: projectile(depth + 1),
+      };
+    }
+    projectiles[id] = {
+      id,
+      sourceOffset,
+      ...graphic,
+      timerTime,
+      timerVar,
+      trailType: trailType as ClassicProjectile["trailType"],
+      customGravity,
+      ...gravity,
+      dampening,
+      width: rawType === 0 ? 2 : 4,
+      height: rawType === 0 ? 2 : 4,
+      hit,
+      ...(timer ? { timer } : {}),
+      playerHit,
+      explode,
+      touch,
+      ...(spawn ? { spawn } : {}),
+      ...(trail ? { trail } : {}),
+    };
+    return id;
+  }
+
+  return { projectiles, projectile };
+}
+
+/** CGameScript::Load/LoadProjectile and Wpn_Beam::read, restricted to packaged Classic v7. */
+export function decodeClassicScript(bytes: Uint8Array): ClassicCatalogData {
+  const r = new Reader(bytes);
+  const bitmaps = bitmapGeometry();
+  const scriptId = r.fixedString(18);
+  r.take(2); // Native gs_header_t alignment padding before Version.
+  if (scriptId !== "Liero Game Script")
+    throw new Error("Invalid Classic script id");
+  const version = r.i32();
+  if (version !== 7) throw new Error(`Expected Classic v7, got ${version}`);
+  const modName = r.fixedString(64);
+  const count = r.count(4096);
+  const { projectiles, projectile } = projectileTable(r, bitmaps);
+  const weapons = readWeapons(r, count, projectile);
   const rope = { length: r.i32(), rest: r.i32(), strength: r.f32() };
   const worm = {
     angleSpeed: r.f32(),

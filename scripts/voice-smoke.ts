@@ -7,16 +7,24 @@ import { smokeTimeout } from "./smoke-timeout.js";
 import { openTopMenu } from "./lib/top-menu.js";
 import { mkdir } from "node:fs/promises";
 import { HASH_LAG, type RuntimeMetrics } from "fuse-netcode";
+import { ridersPageUrl } from "./lib/riders-url.js";
+import {
+  data,
+  audioReceived,
+  type Capture,
+  instrument,
+} from "./lib/voice-media.js";
+import {
+  checkConsent,
+  checkPlayback,
+  close,
+  switchMicrophone,
+  voice,
+} from "./lib/voice-settings.js";
 
 // Chromium's synthetic microphone exercises real RTP. The harness observes peer connections and capture tracks,
 // and deliberately closes one link for recovery; it does not fake audio delivery, SDP, or gameplay.
 // This is browser emulation, not physical-phone, Bluetooth, acoustic echo or Safari qualification.
-interface Capture {
-  pcs: RTCPeerConnection[];
-  tracks: MediaStreamTrack[];
-  requests: number;
-  deny: boolean;
-}
 const browser = await launchBrowser("chromium", {
   headless: true,
   args: [
@@ -25,122 +33,23 @@ const browser = await launchBrowser("chromium", {
     "--use-fake-ui-for-media-stream",
   ],
 });
-import { ridersPageUrl } from "./lib/riders-url.js";
 const base = ridersPageUrl(process.env.ONLINE_URL ?? "http://localhost:8787/");
 const errors: string[] = [];
-async function instrument(page: Page) {
-  page.on("console", (message) => {
-    if (message.text().includes("CAPTURE FAILURE")) console.log(message.text());
-  });
-  page.setDefaultTimeout(smokeTimeout(30000));
-  page.setDefaultNavigationTimeout(smokeTimeout(30000));
-  page.on("pageerror", (error) => {
-    errors.push(error.message);
-    console.error("PAGE ERROR", error.message);
-  });
-  await page.addInitScript(() => {
-    const capture: Capture = { pcs: [], tracks: [], requests: 0, deny: false };
-    Reflect.set(window, "__voiceTest", capture);
-    const Native = RTCPeerConnection;
-    window.RTCPeerConnection = class extends Native {
-      constructor(config?: RTCConfiguration) {
-        super(config);
-        capture.pcs.push(this);
-      }
-    };
-    const get = navigator.mediaDevices.getUserMedia.bind(
-      navigator.mediaDevices,
-    );
-    navigator.mediaDevices.getUserMedia = async (constraints) => {
-      ++capture.requests;
-      if (capture.deny)
-        throw new DOMException("Injected permission denial", "NotAllowedError");
-      try {
-        const stream = await get(constraints);
-        capture.tracks.push(...stream.getTracks());
-        return stream;
-      } catch (error) {
-        console.error("CAPTURE FAILURE", String(error));
-        throw error;
-      }
-    };
-  });
-}
-const data = (page: Page) =>
-  page.evaluate(() => {
-    const capture = Reflect.get(window, "__voiceTest") as Capture;
-    return {
-      requests: capture.requests,
-      tracks: capture.tracks.map((t) => ({
-        state: t.readyState,
-        enabled: t.enabled,
-      })),
-      live: capture.pcs.filter((p) => p.connectionState === "connected").length,
-      total: capture.pcs.length,
-    };
-  });
-const audioReceived = (page: Page, count = 1, peer?: string) =>
-  page.waitForFunction(
-    async ({ count, peer }) => {
-      const capture = Reflect.get(window, "__voiceTest") as Capture;
-      let heard = 0;
-      const audio = [
-        ...document.querySelectorAll<HTMLAudioElement>(
-          "audio[data-voice-peer]",
-        ),
-      ].find((a) => a.dataset.voicePeer === peer);
-      const track = (
-        audio?.srcObject as MediaStream | null
-      )?.getAudioTracks()[0];
-      for (const pc of capture.pcs.filter(
-        (p) =>
-          p.connectionState === "connected" &&
-          (!peer || p.getReceivers().some((r) => r.track === track)),
-      )) {
-        const stats = await pc.getStats();
-        let has = false;
-        stats.forEach((s) => {
-          if (
-            s.type === "inbound-rtp" &&
-            s.kind === "audio" &&
-            s.bytesReceived > 0 &&
-            s.totalAudioEnergy > 0.001
-          )
-            has = true;
-        });
-        if (has) ++heard;
-      }
-      return heard >= count;
-    },
-    { count, peer },
-    { timeout: smokeTimeout(30000) },
-  );
-async function voice(page: Page) {
-  // VOICE sits in the room bar, which the 844x390 display collapses behind ☰ MENU (top-menu.css).
-  // Source-loaded pages can finish navigation before mounting the room header.
-  await page.locator(".fui-top-bar").waitFor({ state: "visible" });
-  await openTopMenu(page);
-  await page.locator(".voice-toggle").click();
-  await page.getByRole("region", { name: "Voice chat" }).waitFor();
-}
-async function close(page: Page) {
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-}
 /** An invited device seats itself on arrival, under the name this browser remembers. */
-async function join(page: Page, name: string, url: string) {
+async function join(page: Page, { name, url }: { name: string; url: string }) {
   await page.addInitScript(
     (rider) => localStorage.setItem("fuse-riders-player-name", rider),
     name,
   );
   await page.goto(url);
 }
-try {
+async function hostRoom() {
   const a = await browser.newContext({
     permissions: ["microphone"],
     viewport: { width: 1280, height: 800 },
   });
   const host = await a.newPage();
-  await instrument(host);
+  await instrument(host, errors);
   // The room is the join screen for its creator too: it is seated on arrival, under the remembered name.
   await host.addInitScript(() =>
     localStorage.setItem("fuse-riders-player-name", "Host"),
@@ -169,13 +78,17 @@ try {
     });
   await close(host);
   console.log("Host microphone active");
+  return { host, url };
+}
+
+async function joinRoom(host: Page, url: string) {
   const b = await browser.newContext({
     permissions: ["microphone"],
     viewport: { width: 1280, height: 800 },
   });
   const guest = await b.newPage();
-  await instrument(guest);
-  await join(guest, "Guest", url);
+  await instrument(guest, errors);
+  await join(guest, { name: "Guest", url });
   await host
     .locator(".fui-room-players")
     .getByText("Guest", { exact: true })
@@ -198,114 +111,10 @@ try {
     true,
     "remote playback is off before joining voice",
   );
-  await voice(guest);
-  await guest.evaluate(() => {
-    (Reflect.get(window, "__voiceTest") as Capture).deny = true;
-  });
-  await guest.getByRole("button", { name: "JOIN VOICE", exact: true }).click();
-  await guest
-    .getByRole("status")
-    .filter({ hasText: "Microphone permission denied" })
-    .waitFor();
-  assert.equal((await data(guest)).tracks.length, 0);
-  await guest.evaluate(() => {
-    (Reflect.get(window, "__voiceTest") as Capture).deny = false;
-  });
-  await guest.getByRole("button", { name: "UNMUTE MIC", exact: true }).click();
-  await guest.getByRole("button", { name: "MUTE MIC", exact: true }).waitFor();
-  console.log("Guest microphone active");
-  await audioReceived(host);
-  await audioReceived(guest);
-  await guest.waitForFunction(() =>
-    [
-      ...document.querySelectorAll<HTMLAudioElement>("audio[data-voice-peer]"),
-    ].some((a) => !a.paused && !a.muted),
-  );
-  await guest.waitForFunction(
-    () => !!document.querySelector('[data-voice="SPEAKING"]'),
-  );
-  console.log(
-    "Bidirectional RTP audio, opt-in playback and speaking indicators confirmed",
-  );
-  const peersBefore = (await data(guest)).total;
-  await guest.getByRole("button", { name: "MUTE MIC", exact: true }).click();
-  assert.equal((await data(guest)).tracks.at(-1)?.enabled, false);
-  await host.waitForFunction(() =>
-    [
-      ...document.querySelectorAll<HTMLAudioElement>("audio[data-voice-peer]"),
-    ].every((a) => a.muted),
-  );
-  await guest.getByRole("button", { name: "DEAFEN", exact: true }).click();
-  assert.equal(
-    await guest
-      .locator("audio[data-voice-peer]")
-      .evaluateAll((elements) =>
-        elements.every((a) => (a as HTMLAudioElement).muted),
-      ),
-    true,
-  );
-  await guest.getByRole("button", { name: "UNDEAFEN", exact: true }).click();
-  assert.equal(
-    (await data(guest)).tracks.at(-1)?.enabled,
-    false,
-    "undeafen preserves microphone mute",
-  );
-  await guest.getByRole("button", { name: "UNMUTE MIC", exact: true }).click();
-  assert.equal((await data(guest)).tracks.at(-1)?.enabled, true);
-  await guest
-    .getByRole("button", { name: "Silence Host", exact: true })
-    .click();
-  assert.equal(
-    await guest
-      .locator("audio[data-voice-peer]")
-      .evaluate((a) => (a as HTMLAudioElement).muted),
-    true,
-  );
-  await guest
-    .getByRole("button", { name: "Unsilence Host", exact: true })
-    .click();
-  await guest.getByRole("slider", { name: "Voice volume" }).fill("35");
-  assert.equal(
-    await guest
-      .locator("audio[data-voice-peer]")
-      .evaluate((a) => (a as HTMLAudioElement).volume),
-    0.35,
-  );
-  assert.ok(
-    (await guest
-      .getByRole("combobox", { name: "Microphone" })
-      .locator("option")
-      .count()) >= 2,
-  );
-  await guest
-    .getByRole("combobox", { name: "Microphone" })
-    .selectOption({ index: 1 });
-  await guest.waitForFunction(
-    () => (Reflect.get(window, "__voiceTest") as Capture).tracks.length === 2,
-  );
-  assert.equal((await data(guest)).tracks[0]!.state, "ended");
-  await guest.getByRole("combobox", { name: "Microphone" }).selectOption("");
-  await guest.waitForFunction(
-    () => (Reflect.get(window, "__voiceTest") as Capture).tracks.length === 3,
-  );
-  // Enumeration runs asynchronously after capture too; wait for the selected default to remain through that render.
-  await guest.waitForFunction(
-    () =>
-      document.querySelector<HTMLSelectElement>(".voice-settings select")
-        ?.value === "" &&
-      !document.querySelector<HTMLSelectElement>(".voice-settings select")
-        ?.disabled,
-  );
-  assert.equal((await data(guest)).tracks[1]!.state, "ended");
-  assert.equal(
-    (await data(guest)).total,
-    peersBefore,
-    "mic changes do not rebuild gameplay links",
-  );
-  await close(guest);
-  console.log(
-    "Mute, deafen, participant silence, volume and microphone switching confirmed",
-  );
+  return guest;
+}
+
+async function listenFromDisplay(url: string) {
   // Third device is a shared display and must never request a microphone just to listen.
   const c = await browser.newContext({
     viewport: { width: 844, height: 390 },
@@ -313,7 +122,7 @@ try {
     hasTouch: true,
   });
   const display = await c.newPage();
-  await instrument(display);
+  await instrument(display, errors);
   await display.goto(`${url}&display=1`);
   await voice(display);
   await display
@@ -340,6 +149,10 @@ try {
     "phone voice panel fits horizontally",
   );
   console.log("Listen-only display receives both riders without capture");
+  return display;
+}
+
+async function replaceLink(host: Page, guest: Page) {
   // Lose a real link; the existing transport's bounded recovery recreates it with voice still attached.
   await voice(guest);
   await guest
@@ -376,6 +189,10 @@ try {
   await audioReceived(host, 1, guestPeerId);
   assert.equal((await data(guest)).tracks.at(-1)?.enabled, true);
   console.log("Voice restored after peer-link replacement");
+  return hostPeerId;
+}
+
+async function checkRecoveredVoice(guest: Page, hostPeerId: string) {
   await voice(guest);
   await guest
     .getByRole("button", { name: "Unsilence Host", exact: true })
@@ -403,6 +220,9 @@ try {
   await guest.getByRole("button", { name: "LISTEN ONLY", exact: true }).click();
   assert.equal((await data(guest)).requests, 4);
   await close(guest);
+}
+
+async function waitForAgreement(guest: Page, hostPeerId: string) {
   // RTP can resume while the gameplay world is still being repaired. A READY vote during that repair can be
   // cleared by the returning rider's PRESENCE or snapshot. Wait for confirmed post-recovery agreement first.
   const recoveryTick = await guest
@@ -443,6 +263,9 @@ try {
     },
     { timeout: smokeTimeout(30000) },
   );
+}
+
+async function playRound(host: Page, guest: Page) {
   await readyRoom(host);
   await host.locator(".online-round").waitFor({ state: "visible" });
   await guest.locator(".online-round").waitFor({ state: "visible" });
@@ -451,6 +274,9 @@ try {
   await voice(host);
   await host.screenshot({ path: "artifacts/voice-chat.png" });
   await close(host);
+}
+
+async function checkCleanup(host: Page, guest: Page, display: Page) {
   // Refresh is a new consent boundary: no saved preference automatically reopens capture.
   await guest.reload();
   await guest.locator(".voice-toggle").waitFor({ state: "attached" }); // it is in the Game menu, shut until asked for
@@ -474,6 +300,21 @@ try {
     ),
   );
   assert.equal(await guest.locator("audio[data-voice-peer]").count(), 0);
+}
+
+try {
+  const { host, url } = await hostRoom();
+  const guest = await joinRoom(host, url);
+  await checkConsent(host, guest);
+  const peersBefore = (await data(guest)).total;
+  await checkPlayback(host, guest);
+  await switchMicrophone(guest, peersBefore);
+  const display = await listenFromDisplay(url);
+  const hostPeerId = await replaceLink(host, guest);
+  await checkRecoveredVoice(guest, hostPeerId);
+  await waitForAgreement(guest, hostPeerId);
+  await playRound(host, guest);
+  await checkCleanup(host, guest, display);
   assert.deepEqual(errors, []);
   console.log(
     "Leave, gameplay, refresh consent and terminal cleanup confirmed",

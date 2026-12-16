@@ -87,10 +87,81 @@ function targetsOf(level: number): Target[] {
   return targets;
 }
 
+function advance(world: World, action: number) {
+  const rider = world.riders[0]!;
+  for (let step = 0; step < DECISION; step++) {
+    // A turn is a press: hold it for the first step only.
+    stepWorld(world, [step === 0 ? action : action & ~TURN], [true]);
+    if (rider.status === 1 || rider.status === 2) break;
+  }
+  return rider;
+}
+
+function nextTarget(
+  rider: World["riders"][number],
+  targets: readonly Target[],
+  target: number,
+) {
+  const b = rider.bike;
+  for (;;) {
+    const t = targets[target]!;
+    const reached =
+      t.apple >= 0
+        ? (rider.taken & (1n << BigInt(t.apple))) !== 0n
+        : t.apple === -1 && Math.hypot(b.fx - t.x, b.fy - t.y) < 1.6;
+    if (!reached) break;
+    target++;
+  }
+  return target;
+}
+
+function offer(
+  next: Map<string, Node>,
+  {
+    world,
+    target,
+    path,
+    action,
+  }: Pick<Node, "world" | "target" | "path"> & { action: number },
+  t: Target,
+) {
+  const b = world.riders[0]!.bike;
+  // Upright and facing the target is worth a little, so the search does not settle for lying on its side.
+  const facing = (t.x - b.fx) * (b.flipped ? 1 : -1) > 0 ? 0 : 1.5;
+  const score =
+    target * 10000 -
+    Math.hypot(b.fx - t.x, b.fy - t.y) -
+    Math.abs(b.frot) * 0.5 -
+    facing;
+  const key = [
+    target,
+    Math.round(b.fx * 2),
+    Math.round(b.fy * 2),
+    Math.round(b.frot * 3),
+    b.flipped,
+    Math.round(Math.hypot(b.fvx, b.fvy) / 3),
+  ].join();
+  const known = next.get(key);
+  if (!known || known.score < score)
+    next.set(key, { world, target, score, path: [...path, action] });
+}
+
+/** Offer this rider's possible next inputs in order, stopping at the first finish. */
+function expandNode(node: Node, targets: Target[], next: Map<string, Node>) {
+  for (const action of ACTIONS) {
+    const world = copy(node.world);
+    const rider = advance(world, action);
+    if (rider.status === 2) return [...node.path, action];
+    if (rider.status === 1) continue;
+    const target = nextTarget(rider, targets, node.target);
+    offer(next, { world, target, path: node.path, action }, targets[target]!);
+  }
+  return undefined;
+}
+
 function solve(
   level: number,
-  beam: number,
-  limit: number,
+  { beam, limit }: { beam: number; limit: number },
 ): number[] | undefined {
   const targets = targetsOf(level);
   let nodes: Node[] = [
@@ -98,49 +169,10 @@ function solve(
   ];
   for (let depth = 0; depth < limit; depth++) {
     const next = new Map<string, Node>();
-    for (const node of nodes)
-      for (const action of ACTIONS) {
-        const world = copy(node.world);
-        const rider = world.riders[0]!;
-        let alive = true;
-        for (let step = 0; step < DECISION && alive; step++) {
-          // A turn is a press: hold it for the first step only.
-          stepWorld(world, [step === 0 ? action : action & ~TURN], [true]);
-          if (rider.status === 1) alive = false;
-          if (rider.status === 2) return [...node.path, action];
-        }
-        if (!alive) continue;
-        let target = node.target;
-        const b = rider.bike;
-        for (;;) {
-          const t = targets[target]!;
-          const reached =
-            t.apple >= 0
-              ? (rider.taken & (1n << BigInt(t.apple))) !== 0n
-              : t.apple === -1 && Math.hypot(b.fx - t.x, b.fy - t.y) < 1.6;
-          if (!reached) break;
-          target++;
-        }
-        const t = targets[target]!;
-        // Upright and facing the target is worth a little, so the search does not settle for lying on its side.
-        const facing = (t.x - b.fx) * (b.flipped ? 1 : -1) > 0 ? 0 : 1.5;
-        const score =
-          target * 10000 -
-          Math.hypot(b.fx - t.x, b.fy - t.y) -
-          Math.abs(b.frot) * 0.5 -
-          facing;
-        const key = [
-          target,
-          Math.round(b.fx * 2),
-          Math.round(b.fy * 2),
-          Math.round(b.frot * 3),
-          b.flipped,
-          Math.round(Math.hypot(b.fvx, b.fvy) / 3),
-        ].join();
-        const known = next.get(key);
-        if (!known || known.score < score)
-          next.set(key, { world, target, score, path: [...node.path, action] });
-      }
+    for (const node of nodes) {
+      const path = expandNode(node, targets, next);
+      if (path) return path;
+    }
     nodes = [...next.values()].sort((a, b) => b.score - a.score).slice(0, beam);
     if (nodes.length === 0) return undefined;
   }
@@ -190,16 +222,7 @@ const save = (): void => {
     `${HEAD}${JSON.stringify({ rules: RULES, decision: DECISION, rides }, null, 2)};\n`,
   );
 };
-for (const [index, level] of LEVELS.entries()) {
-  if (chosen.length && !chosen.includes(index)) continue;
-  const started = Date.now();
-  const path = solve(index, beam, 600);
-  if (!path) {
-    console.log(`${index} ${level.id}: no ride found`);
-    delete rides[level.id];
-    save();
-    continue;
-  }
+function finishingStep(index: number, path: readonly number[]) {
   // Replay it for the exact finishing step.
   const world = createWorld(["solver"], index, 0);
   let steps = 0;
@@ -209,6 +232,20 @@ for (const [index, level] of LEVELS.entries()) {
       steps++;
       if (world.riders[0]!.status === 2) break replay;
     }
+  return steps;
+}
+
+for (const [index, level] of LEVELS.entries()) {
+  if (chosen.length && !chosen.includes(index)) continue;
+  const started = Date.now();
+  const path = solve(index, { beam, limit: 600 });
+  if (!path) {
+    console.log(`${index} ${level.id}: no ride found`);
+    delete rides[level.id];
+    save();
+    continue;
+  }
+  const steps = finishingStep(index, path);
   rides[level.id] = { ride: pack(path), steps };
   console.log(
     `${index} ${level.id}: ${(steps / 80).toFixed(2)} s, searched ${((Date.now() - started) / 1000).toFixed(1)} s`,

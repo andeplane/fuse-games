@@ -42,15 +42,7 @@ const double = (data: Buffer, offset: number): number =>
 const int32 = (data: Buffer, offset: number): number =>
   data.readInt32LE(offset);
 
-function parseLev(data: Buffer): Parsed {
-  if (data.subarray(0, 5).toString("latin1") !== MAGIC)
-    throw new Error(
-      `not a POT06 level (magic ${data.subarray(0, 5)!.toString("latin1")})`,
-    );
-
-  const rawName = data.subarray(NAME_OFFSET, NAME_OFFSET + NAME_LEN);
-  const name = rawName.toString("latin1").split("\0")[0]!.trim();
-
+function readPolygons(data: Buffer) {
   const polygonCount = Math.trunc(double(data, COUNT_OFFSET));
   if (polygonCount < 1 || polygonCount > 300)
     throw new Error(`bad polygon count ${polygonCount}`);
@@ -68,6 +60,32 @@ function parseLev(data: Buffer): Parsed {
     polygons.push(vertices);
   }
 
+  return { polygons, nextOffset: offset };
+}
+
+function checkEnd(data: Buffer, offset: number) {
+  if (data.length >= offset + 4 && int32(data, offset) === EOD_MARKER) {
+    if (data.length !== offset + 4 + TOP10_BYTES + 4)
+      throw new Error("top-ten block has an unexpected size");
+    if (int32(data, offset + 4 + TOP10_BYTES) !== EOF_MARKER)
+      throw new Error("EOF marker mismatch");
+    offset += 4 + TOP10_BYTES + 4;
+  }
+  if (offset !== data.length)
+    throw new Error(`${data.length - offset} unparsed trailing bytes`);
+}
+
+function parseLev(data: Buffer): Parsed {
+  if (data.subarray(0, 5).toString("latin1") !== MAGIC)
+    throw new Error(
+      `not a POT06 level (magic ${data.subarray(0, 5)!.toString("latin1")})`,
+    );
+
+  const rawName = data.subarray(NAME_OFFSET, NAME_OFFSET + NAME_LEN);
+  const name = rawName.toString("latin1").split("\0")[0]!.trim();
+
+  const { polygons, nextOffset } = readPolygons(data);
+  let offset = nextOffset;
   const objectCount = Math.trunc(double(data, offset));
   offset += 8;
   if (objectCount < 0 || objectCount > 52)
@@ -82,16 +100,7 @@ function parseLev(data: Buffer): Parsed {
     offset += 20;
   }
 
-  if (data.length >= offset + 4 && int32(data, offset) === EOD_MARKER) {
-    if (data.length !== offset + 4 + TOP10_BYTES + 4)
-      throw new Error("top-ten block has an unexpected size");
-    if (int32(data, offset + 4 + TOP10_BYTES) !== EOF_MARKER)
-      throw new Error("EOF marker mismatch");
-    offset += 4 + TOP10_BYTES + 4;
-  }
-  if (offset !== data.length)
-    throw new Error(`${data.length - offset} unparsed trailing bytes`);
-
+  checkEnd(data, offset);
   return { name, polygons, objects };
 }
 
@@ -111,7 +120,10 @@ interface RawObject {
   y: number;
 }
 
-function rawLevel(parsed: Parsed, id: string, fallbackName: string): string {
+function rawLevel(
+  parsed: Parsed,
+  { id, fallbackName }: { id: string; fallbackName: string },
+): string {
   const start = parsed.objects.find((object) => object.type === 4);
   if (!start) throw new Error("no start object");
   const objects: RawObject[] = [];
@@ -154,7 +166,9 @@ function main(): void {
     while (ids.has(id)) id = `${base}-${n++}`;
     ids.add(id);
     try {
-      rows.push(`  ${rawLevel(parsed, id, file.slice(0, -4))},`);
+      rows.push(
+        `  ${rawLevel(parsed, { id, fallbackName: file.slice(0, -4) })},`,
+      );
     } catch (error) {
       throw new Error(`${file}: ${(error as Error).message}`);
     }
