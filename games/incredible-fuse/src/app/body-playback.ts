@@ -3,6 +3,28 @@ import { machineTimeMs, type Machine } from "../game/machine.js";
 /** Draw behind the room clock by one room update plus one physics step so both endpoints are known. */
 const delayMs = 50 + machineTimeMs(1);
 
+function sameFrame(last: Machine | undefined, machine: Machine) {
+  return (
+    last?.tick === machine.tick &&
+    last.mode === machine.mode &&
+    last.active.length === machine.active.length &&
+    last.active.every((id, i) => id === machine.active[i]) &&
+    last.broken.length === machine.broken.length &&
+    last.broken.every((id, i) => id === machine.broken[i]) &&
+    last.bodies.length === machine.bodies.length &&
+    last.bodies.every((b, i) => {
+      const n = machine.bodies[i]!;
+      return (
+        b.id === n.id &&
+        b.x === n.x &&
+        b.y === n.y &&
+        b.vx === n.vx &&
+        b.vy === n.vy
+      );
+    })
+  );
+}
+
 export class BodyPlayback {
   private samples: Machine[] = [];
   private origin = 0;
@@ -18,26 +40,7 @@ export class BodyPlayback {
     )
       return;
     const last = this.samples.at(-1);
-    if (
-      last?.tick === machine.tick &&
-      last.mode === machine.mode &&
-      last.active.length === machine.active.length &&
-      last.active.every((id, i) => id === machine.active[i]) &&
-      last.broken.length === machine.broken.length &&
-      last.broken.every((id, i) => id === machine.broken[i]) &&
-      last.bodies.length === machine.bodies.length &&
-      last.bodies.every((b, i) => {
-        const n = machine.bodies[i]!;
-        return (
-          b.id === n.id &&
-          b.x === n.x &&
-          b.y === n.y &&
-          b.vx === n.vx &&
-          b.vy === n.vy
-        );
-      })
-    )
-      return;
+    if (sameFrame(last, machine)) return;
     if (last && (machine.tick <= last.tick || machine.tick - last.tick > 2))
       this.samples = [];
     this.samples.push({

@@ -151,15 +151,7 @@ function readRecord(reader: Reader): RecordPart {
   };
 }
 
-function connections(records: RecordPart[], parts: Part[]): MachineLink[] {
-  const links: MachineLink[] = [];
-  const add = (kind: LinkKind, a: number, b: number) => {
-    const link = canonicalLink(kind, a + 1, b + 1);
-    // Electrical references can be reciprocal. Each cable is represented once.
-    if (kind === "wire" && links.some((old) => compareLinks(old, link) === 0))
-      return;
-    links.push(link);
-  };
+function validateReferences(records: RecordPart[]) {
   function check(index: number) {
     if (index !== NONE && index >= records.length)
       throw new Error("A connection points to a missing part.");
@@ -183,53 +175,46 @@ function connections(records: RecordPart[], parts: Part[]): MachineLink[] {
     }
     pointers.forEach(check);
   }
-  const routed = new Set<number>();
-  for (const [index, part] of records.entries()) {
-    for (const to of part.plugs) if (to !== NONE) add("wire", index, to);
-    if (part.type === DRIVE_BELT) {
-      if (!part.belt || part.belt.includes(NONE))
-        throw new Error("A drive belt has a loose end.");
-      add("belt", ...part.belt);
-    } else if (part.belt) throw new Error("Unsupported belt record.");
-    if (part.type !== CORD) continue;
-    const rope = part.ropes[0];
-    if (part.ropes.length !== 1 || !rope || rope.ends.includes(NONE))
-      throw new Error("A pull cord has a loose end.");
-    const [start, end] = rope.ends;
-    let previous = start;
-    let next = records[start]!.neighbors[rope.slots[0]]!;
-    const seen = new Set([start]);
-    // Each pulley names both immediate neighbors and the cord that runs over it.
-    while (next !== end) {
-      const guide = records[next];
-      if (
-        seen.has(next) ||
-        !guide ||
-        guide.type !== PULLEY ||
-        guide.ropeOwner !== index ||
-        !guide.neighbors.includes(previous)
-      )
-        throw new Error("A pull cord has an unsupported route.");
-      add("rope", previous, next);
-      seen.add(next);
-      routed.add(next);
-      const onward = guide.neighbors[guide.neighbors[0] === previous ? 1 : 0];
-      previous = next;
-      next = onward;
-    }
-    if (records[end]!.neighbors[rope.slots[1]] !== previous)
-      throw new Error("A pull cord has inconsistent endpoints.");
-    add("rope", previous, end);
-  }
-  if (
-    records.some(
-      (r, i) => r.type === PULLEY && r.ropeOwner !== NONE && !routed.has(i),
+}
+
+function routeCord(
+  records: RecordPart[],
+  index: number,
+  routed: Set<number>,
+  add: (kind: LinkKind, a: number, b: number) => void,
+) {
+  const part = records[index]!;
+  const rope = part.ropes[0];
+  if (part.ropes.length !== 1 || !rope || rope.ends.includes(NONE))
+    throw new Error("A pull cord has a loose end.");
+  const [start, end] = rope.ends;
+  let previous = start;
+  let next = records[start]!.neighbors[rope.slots[0]]!;
+  const seen = new Set([start]);
+  // Each pulley names both immediate neighbors and the cord that runs over it.
+  while (next !== end) {
+    const guide = records[next];
+    if (
+      seen.has(next) ||
+      !guide ||
+      guide.type !== PULLEY ||
+      guide.ropeOwner !== index ||
+      !guide.neighbors.includes(previous)
     )
-  )
-    throw new Error("A pulley refers to an unsupported cord.");
-  links.sort(compareLinks);
-  if (!validLinks(parts, links))
-    throw new Error("A connection cannot fit the sockets on this workbench.");
+      throw new Error("A pull cord has an unsupported route.");
+    add("rope", previous, next);
+    seen.add(next);
+    routed.add(next);
+    const onward = guide.neighbors[guide.neighbors[0] === previous ? 1 : 0];
+    previous = next;
+    next = onward;
+  }
+  if (records[end]!.neighbors[rope.slots[1]] !== previous)
+    throw new Error("A pull cord has inconsistent endpoints.");
+  add("rope", previous, end);
+}
+
+function validateNeighbors(records: RecordPart[], links: MachineLink[]) {
   for (const [index, part] of records.entries()) {
     for (const neighbor of part.neighbors) {
       if (
@@ -245,14 +230,42 @@ function connections(records: RecordPart[], parts: Part[]): MachineLink[] {
         throw new Error("A part refers to a cord that is missing.");
     }
   }
+}
+
+function connections(records: RecordPart[], parts: Part[]): MachineLink[] {
+  const links: MachineLink[] = [];
+  const add = (kind: LinkKind, a: number, b: number) => {
+    const link = canonicalLink(kind, a + 1, b + 1);
+    // Electrical references can be reciprocal. Each cable is represented once.
+    if (kind === "wire" && links.some((old) => compareLinks(old, link) === 0))
+      return;
+    links.push(link);
+  };
+  validateReferences(records);
+  const routed = new Set<number>();
+  for (const [index, part] of records.entries()) {
+    for (const to of part.plugs) if (to !== NONE) add("wire", index, to);
+    if (part.type === DRIVE_BELT) {
+      if (!part.belt || part.belt.includes(NONE))
+        throw new Error("A drive belt has a loose end.");
+      add("belt", ...part.belt);
+    } else if (part.belt) throw new Error("Unsupported belt record.");
+    if (part.type === CORD) routeCord(records, index, routed, add);
+  }
+  if (
+    records.some(
+      (r, i) => r.type === PULLEY && r.ropeOwner !== NONE && !routed.has(i),
+    )
+  )
+    throw new Error("A pulley refers to an unsupported cord.");
+  links.sort(compareLinks);
+  if (!validLinks(parts, links))
+    throw new Error("A connection cannot fit the sockets on this workbench.");
+  validateNeighbors(records, links);
   return links;
 }
 
-/** Import local v1.02 freeform .TIM machines. Packed resources and campaign .LEV files have a different layout. */
-export function parseTimWorkshop(bytes: Uint8Array): {
-  blueprint: WorkshopBlueprint;
-  warnings: string[];
-} {
+function readMachine(bytes: Uint8Array) {
   if (bytes.byteLength > MAX_TIM_BYTES)
     throw new Error("The machine exceeds the 256 KiB limit.");
   const reader = new Reader(bytes);
@@ -273,6 +286,59 @@ export function parseTimWorkshop(bytes: Uint8Array): {
     );
   const records = Array.from({ length: count }, () => readRecord(reader));
   if (!reader.finished) throw new Error("Unexpected data follows the machine.");
+  return { air, gravity, staticCount, records };
+}
+
+function placement(raw: RecordPart) {
+  const { width, height } = raw;
+  const x = raw.x + width / 2,
+    y = raw.y + height / 2;
+  if (
+    width < 1 ||
+    height < 1 ||
+    width > 320 ||
+    height > 320 ||
+    x < 0 ||
+    x > WIDTH ||
+    y < 0 ||
+    y > HEIGHT
+  )
+    throw new Error(
+      "A part's dimensions or position are outside the workbench.",
+    );
+  return { x, y, width, height };
+}
+
+function warnAboutConversion(
+  raw: RecordPart,
+  kind: PartKind,
+  warnings: Set<string>,
+) {
+  const { width, height } = raw;
+  if (
+    (raw.flags & 0x20) !== 0 ||
+    (kind === "elbow" && raw.frame !== 0) ||
+    (kind === "pipe" && width > height)
+  )
+    warnings.add(
+      "Some tube openings or vertical flips use the Fuse orientation.",
+    );
+  if (
+    raw.state !== 0 ||
+    (kind === "seesaw" && raw.frame !== 0) ||
+    (kind === "outlet" && raw.frame >= 4)
+  )
+    warnings.add(
+      "Switches, rockers and powered parts start in their Fuse rest state.",
+    );
+}
+
+/** Import local v1.02 freeform .TIM machines. Packed resources and campaign .LEV files have a different layout. */
+export function parseTimWorkshop(bytes: Uint8Array): {
+  blueprint: WorkshopBlueprint;
+  warnings: string[];
+} {
+  const { air, gravity, staticCount, records } = readMachine(bytes);
   const warnings = new Set<string>();
   const parts: Part[] = [];
   for (const [index, raw] of records.entries()) {
@@ -282,38 +348,8 @@ export function parseTimWorkshop(bytes: Uint8Array): {
       throw new Error(
         `Part type ${raw.type} is unsupported on this workbench.`,
       );
-    const { width, height } = raw;
-    const x = raw.x + width / 2,
-      y = raw.y + height / 2;
-    if (
-      width < 1 ||
-      height < 1 ||
-      width > 320 ||
-      height > 320 ||
-      x < 0 ||
-      x > WIDTH ||
-      y < 0 ||
-      y > HEIGHT
-    )
-      throw new Error(
-        "A part's dimensions or position are outside the workbench.",
-      );
-    if (
-      (raw.flags & 0x20) !== 0 ||
-      (kind === "elbow" && raw.frame !== 0) ||
-      (kind === "pipe" && width > height)
-    )
-      warnings.add(
-        "Some tube openings or vertical flips use the Fuse orientation.",
-      );
-    if (
-      raw.state !== 0 ||
-      (kind === "seesaw" && raw.frame !== 0) ||
-      (kind === "outlet" && raw.frame >= 4)
-    )
-      warnings.add(
-        "Switches, rockers and powered parts start in their Fuse rest state.",
-      );
+    const { x, y, width, height } = placement(raw);
+    warnAboutConversion(raw, kind, warnings);
     parts.push({
       id: index + 1,
       kind,
