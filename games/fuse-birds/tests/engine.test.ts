@@ -234,7 +234,9 @@ test("view and preview cannot mutate a match; two match instances remain indepen
 test("swept contacts catch a thin cell even beyond a tick endpoint", () => {
   const s = ready(),
     y = Math.floor(s.players[0]!.y / UNIT) + 12;
-  const hit = sweep(s.terrain, 10 * UNIT, 100 * UNIT, 0, y * UNIT, UNIT);
+  const hit = sweep(s.terrain, 10 * UNIT, 100 * UNIT, 0, y * UNIT, {
+    radius: UNIT,
+  });
   assert.ok(hit);
   assert.equal(hit.kind, "terrain");
   assert.ok(hit.time.n < hit.time.d);

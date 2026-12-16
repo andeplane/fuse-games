@@ -55,6 +55,37 @@ export interface GameResult {
   hash: string;
 }
 
+function countEvents(
+  result: GameResult,
+  events: ReturnType<typeof createRound>["events"],
+) {
+  for (const event of events) {
+    switch (event.type) {
+      case "queenKill":
+        result.queenDeaths++;
+        break;
+      case "kill":
+        result.kills++;
+        break;
+      case "berryDeposit":
+        result.berries++;
+        break;
+      case "berryKickIn":
+        result.berries++;
+        result.kickIns++;
+        break;
+      case "gateUse":
+        result.gateUses++;
+        break;
+      case "snailMount":
+        result.snailMounts++;
+        break;
+      case "snailEat":
+        result.snailEats++;
+        break;
+    }
+  }
+}
 export function playGame(
   seed: number,
   map: MapId,
@@ -86,17 +117,7 @@ export function playGame(
   const limit = maxSeconds * TICK_HZ;
   while (!state.winner && state.step < limit) {
     stepRound(state, []);
-    for (const event of state.events) {
-      if (event.type === "queenKill") result.queenDeaths += 1;
-      else if (event.type === "kill") result.kills += 1;
-      else if (event.type === "berryDeposit") result.berries += 1;
-      else if (event.type === "berryKickIn") {
-        result.berries += 1;
-        result.kickIns += 1;
-      } else if (event.type === "gateUse") result.gateUses += 1;
-      else if (event.type === "snailMount") result.snailMounts += 1;
-      else if (event.type === "snailEat") result.snailEats += 1;
-    }
+    countEvents(result, state.events);
   }
   result.winner = state.winner;
   result.steps = state.step;
@@ -150,6 +171,50 @@ function quantile(sorted: readonly number[], q: number): number {
 
 const round1 = (value: number): number => Math.round(value * 10) / 10;
 
+function simulatePair(options: SimOptions, summary: Summary, i: number) {
+  // Side A sits on the left in even games and on the right in odd ones.
+  const swapped = i % 2 === 1;
+  const levels: [BotLevel, BotLevel] = swapped
+    ? [options.levelB, options.level]
+    : [options.level, options.levelB];
+  const seed = options.seed + i;
+  const idle = options.idleQueen ? (swapped ? 0 : 1) : -1;
+  const game = playGame(seed, options.map, levels, options.maxSeconds, idle);
+  const again = playGame(seed, options.map, levels, options.maxSeconds, idle);
+  if (again.hash !== game.hash || again.steps !== game.steps) {
+    summary.deterministic = false;
+    throw new Error(
+      `seed ${seed} is not deterministic: ${game.hash} at step ${game.steps}, then ${again.hash} at step ${again.steps}`,
+    );
+  }
+  return { game, swapped };
+}
+function recordGame(
+  summary: Summary,
+  lengths: number[],
+  game: GameResult,
+  swapped: boolean,
+) {
+  summary.queenDeaths += game.queenDeaths;
+  summary.kills += game.kills;
+  summary.berries += game.berries;
+  summary.kickIns += game.kickIns;
+  summary.gateUses += game.gateUses;
+  summary.snailMounts += game.snailMounts;
+  summary.snailEats += game.snailEats;
+  if (!game.winner) {
+    summary.timeouts += 1;
+    return;
+  }
+  summary.decided += 1;
+  lengths.push(game.steps / TICK_HZ);
+  const side = game.winner.team === 0 ? 0 : 1;
+  const levelSide = (side === 0) === !swapped ? 0 : 1;
+  summary.sideWins[side] += 1;
+  summary.levelWins[levelSide] += 1;
+  summary.kinds[game.winner.kind] += 1;
+  summary.kindsBySide[levelSide][game.winner.kind] += 1;
+}
 export function runSim(options: SimOptions): Summary {
   const summary: Summary = {
     games: options.games,
@@ -178,40 +243,8 @@ export function runSim(options: SimOptions): Summary {
   };
   const lengths: number[] = [];
   for (let i = 0; i < options.games; i += 1) {
-    // Side A sits on the left in even games and on the right in odd ones.
-    const swapped = i % 2 === 1;
-    const levels: [BotLevel, BotLevel] = swapped
-      ? [options.levelB, options.level]
-      : [options.level, options.levelB];
-    const seed = options.seed + i;
-    const idle = options.idleQueen ? (swapped ? 0 : 1) : -1;
-    const game = playGame(seed, options.map, levels, options.maxSeconds, idle);
-    const again = playGame(seed, options.map, levels, options.maxSeconds, idle);
-    if (again.hash !== game.hash || again.steps !== game.steps) {
-      summary.deterministic = false;
-      throw new Error(
-        `seed ${seed} is not deterministic: ${game.hash} at step ${game.steps}, then ${again.hash} at step ${again.steps}`,
-      );
-    }
-    summary.queenDeaths += game.queenDeaths;
-    summary.kills += game.kills;
-    summary.berries += game.berries;
-    summary.kickIns += game.kickIns;
-    summary.gateUses += game.gateUses;
-    summary.snailMounts += game.snailMounts;
-    summary.snailEats += game.snailEats;
-    if (!game.winner) {
-      summary.timeouts += 1;
-      continue;
-    }
-    summary.decided += 1;
-    lengths.push(game.steps / TICK_HZ);
-    const side = game.winner.team === 0 ? 0 : 1;
-    const levelSide = (side === 0) === !swapped ? 0 : 1;
-    summary.sideWins[side] += 1;
-    summary.levelWins[levelSide] += 1;
-    summary.kinds[game.winner.kind] += 1;
-    summary.kindsBySide[levelSide][game.winner.kind] += 1;
+    const { game, swapped } = simulatePair(options, summary, i);
+    recordGame(summary, lengths, game, swapped);
   }
   lengths.sort((a, b) => a - b);
   const total = lengths.reduce((sum, value) => sum + value, 0);

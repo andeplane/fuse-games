@@ -448,6 +448,85 @@ function contacts(
   return { owned, closed };
 }
 
+function scatterRock(
+  rng: RngHolder,
+  [cols, rows, cell]: Shape,
+  layout: number,
+): Grid {
+  const density = [0.03, 0.1, 0.3][layout % 3] ?? 0.1;
+  const grid = createGrid(cols * cell, rows * cell, cell);
+  for (let row = 0; row < rows; row++)
+    for (let col = 0; col < cols; col++)
+      if (random(rng) < density)
+        fillRect(
+          grid,
+          col * cell,
+          row * cell,
+          (col + 1) * cell,
+          (row + 1) * cell,
+        );
+
+  return grid;
+}
+
+function latticeSegment(rng: RngHolder, [cols, rows, cell]: Shape, i: number) {
+  // Lattice points, so segments cross cell corners and edges exactly; some start or end outside the world.
+  const pick = (extent: number): number => {
+    const v = int(rng, -3 * cell, extent * cell + 3 * cell);
+    return int(rng, 0, 2) === 0 ? Math.round(v / cell) * cell : v;
+  };
+  let s = [pick(cols), pick(rows), pick(cols), pick(rows)];
+  if (i % 5 === 0) {
+    // A diagonal, which passes through corner after corner.
+    const k = int(rng, -8, 8) * cell;
+    s = [
+      s[0] ?? 0,
+      s[1] ?? 0,
+      (s[0] ?? 0) + k,
+      (s[1] ?? 0) + (i % 10 === 0 ? k : -k),
+    ];
+  }
+
+  return s;
+}
+
+function checkSegment(
+  grid: Grid,
+  s: number[],
+  totals: { hits: number; touchOnly: number },
+) {
+  const { cols, rows, cell } = grid;
+  const got = segmentHit(grid, s[0] ?? 0, s[1] ?? 0, s[2] ?? 0, s[3] ?? 0);
+  const { owned, closed } = contacts(cell, s);
+  const rock = (c: Contact): boolean => cellSolid(grid, c.col, c.row);
+  const first = (list: Contact[]): number =>
+    Math.min(...list.filter(rock).map((c) => c.t));
+  const [inRock, touching] = [first(owned), first(closed)];
+  const where = `${cols}×${rows}/${cell}: ${s}`;
+  if (inRock < Infinity) {
+    assert.ok(got, `misses rock at ${inRock}: ${where}`);
+    assert.ok(got.t <= inRock + 1e-9, `late ${got.t} > ${inRock}: ${where}`);
+  }
+  if (!got) return;
+  totals.hits++;
+  // Whatever it reports is rock the segment touches, no earlier than it first touches any.
+  assert.ok(got.t >= touching - 1e-9, `early ${got.t} < ${touching}: ${where}`);
+  if (inRock === Infinity) totals.touchOnly++;
+  assertHit(grid, got);
+  const [px, py] = [
+    (s[0] ?? 0) + ((s[2] ?? 0) - (s[0] ?? 0)) * got.t,
+    (s[1] ?? 0) + ((s[3] ?? 0) - (s[1] ?? 0)) * got.t,
+  ];
+  assert.ok(
+    px >= got.col * cell - 1e-9 &&
+      px <= (got.col + 1) * cell + 1e-9 &&
+      py >= got.row * cell - 1e-9 &&
+      py <= (got.row + 1) * cell + 1e-9,
+    `the point is not on its cell: ${where}`,
+  );
+  assert.ok(Math.abs(got.x - px) < 1e-9 && Math.abs(got.y - py) < 1e-9);
+}
+
 test("segmentHit matches an exact model: it never misses, and touches only rock it reaches", () => {
   const shapes = [
     [9, 7, 4],
@@ -456,87 +535,42 @@ test("segmentHit matches an exact model: it never misses, and touches only rock 
     [33, 3, 4],
     [40, 40, 1],
   ] as const;
-  let hits = 0;
-  let touchOnly = 0;
+  const totals = { hits: 0, touchOnly: 0 };
   for (const [cols, rows, cell] of shapes) {
     const rng: RngHolder = { rng: hashSeed(cols * 100 + rows) };
     for (let layout = 0; layout < 30; layout++) {
-      const density = [0.03, 0.1, 0.3][layout % 3] ?? 0.1;
-      const grid = createGrid(cols * cell, rows * cell, cell);
-      for (let row = 0; row < rows; row++)
-        for (let col = 0; col < cols; col++)
-          if (random(rng) < density)
-            fillRect(
-              grid,
-              col * cell,
-              row * cell,
-              (col + 1) * cell,
-              (row + 1) * cell,
-            );
+      const grid = scatterRock(rng, [cols, rows, cell], layout);
       for (let i = 0; i < 300; i++) {
-        // Lattice points, so segments cross cell corners and edges exactly; some start or end outside the world.
-        const pick = (extent: number): number => {
-          const v = int(rng, -3 * cell, extent * cell + 3 * cell);
-          return int(rng, 0, 2) === 0 ? Math.round(v / cell) * cell : v;
-        };
-        let s = [pick(cols), pick(rows), pick(cols), pick(rows)];
-        if (i % 5 === 0) {
-          // A diagonal, which passes through corner after corner.
-          const k = int(rng, -8, 8) * cell;
-          s = [
-            s[0] ?? 0,
-            s[1] ?? 0,
-            (s[0] ?? 0) + k,
-            (s[1] ?? 0) + (i % 10 === 0 ? k : -k),
-          ];
-        }
-        const got = segmentHit(
-          grid,
-          s[0] ?? 0,
-          s[1] ?? 0,
-          s[2] ?? 0,
-          s[3] ?? 0,
-        );
-        const { owned, closed } = contacts(cell, s);
-        const rock = (c: Contact): boolean => cellSolid(grid, c.col, c.row);
-        const first = (list: Contact[]): number =>
-          Math.min(...list.filter(rock).map((c) => c.t));
-        const [inRock, touching] = [first(owned), first(closed)];
-        const where = `${cols}×${rows}/${cell}: ${s}`;
-        if (inRock < Infinity) {
-          assert.ok(got, `misses rock at ${inRock}: ${where}`);
-          assert.ok(
-            got.t <= inRock + 1e-9,
-            `late ${got.t} > ${inRock}: ${where}`,
-          );
-        }
-        if (!got) continue;
-        hits++;
-        // Whatever it reports is rock the segment touches, no earlier than it first touches any.
-        assert.ok(
-          got.t >= touching - 1e-9,
-          `early ${got.t} < ${touching}: ${where}`,
-        );
-        if (inRock === Infinity) touchOnly++;
-        assertHit(grid, got);
-        const [px, py] = [
-          (s[0] ?? 0) + ((s[2] ?? 0) - (s[0] ?? 0)) * got.t,
-          (s[1] ?? 0) + ((s[3] ?? 0) - (s[1] ?? 0)) * got.t,
-        ];
-        assert.ok(
-          px >= got.col * cell - 1e-9 &&
-            px <= (got.col + 1) * cell + 1e-9 &&
-            py >= got.row * cell - 1e-9 &&
-            py <= (got.row + 1) * cell + 1e-9,
-          `the point is not on its cell: ${where}`,
-        );
-        assert.ok(Math.abs(got.x - px) < 1e-9 && Math.abs(got.y - py) < 1e-9);
+        const s = latticeSegment(rng, [cols, rows, cell], i);
+        checkSegment(grid, s, totals);
       }
     }
   }
+  const { hits, touchOnly } = totals;
   assert.ok(hits > 10000, `only ${hits} hits`);
   assert.ok(touchOnly > 100 && touchOnly < hits / 10, `${touchOnly} touches`);
 });
+
+function slabContact(
+  grid: Grid,
+  s: readonly [number, number, number, number],
+  cell: number,
+): number {
+  const [dx, dy] = [s[2] - s[0], s[3] - s[1]];
+  // The slab test of the segment against every rock cell's square.
+  let best = Infinity;
+  for (let row = 0; row < grid.rows; row++)
+    for (let col = 0; col < grid.cols; col++) {
+      if (!cellSolid(grid, col, row)) continue;
+      const tx = [(col * cell - s[0]) / dx, ((col + 1) * cell - s[0]) / dx];
+      const ty = [(row * cell - s[1]) / dy, ((row + 1) * cell - s[1]) / dy];
+      const enter = Math.max(0, Math.min(...tx), Math.min(...ty));
+      const leave = Math.min(1, Math.max(...tx), Math.max(...ty));
+      if (enter <= leave) best = Math.min(best, enter);
+    }
+
+  return best;
+}
 
 test("segmentHit finds the nearest rock of a random scatter at any angle", () => {
   for (const shape of SHAPES) {
@@ -551,24 +585,7 @@ test("segmentHit finds the nearest rock of a random scatter at any angle", () =>
           range(rng, -20, width + 20),
           range(rng, -20, height + 20),
         ] as const;
-        const [dx, dy] = [s[2] - s[0], s[3] - s[1]];
-        // The slab test of the segment against every rock cell's square.
-        let best = Infinity;
-        for (let row = 0; row < grid.rows; row++)
-          for (let col = 0; col < grid.cols; col++) {
-            if (!cellSolid(grid, col, row)) continue;
-            const tx = [
-              (col * cell - s[0]) / dx,
-              ((col + 1) * cell - s[0]) / dx,
-            ];
-            const ty = [
-              (row * cell - s[1]) / dy,
-              ((row + 1) * cell - s[1]) / dy,
-            ];
-            const enter = Math.max(0, Math.min(...tx), Math.min(...ty));
-            const leave = Math.min(1, Math.max(...tx), Math.max(...ty));
-            if (enter <= leave) best = Math.min(best, enter);
-          }
+        const best = slabContact(grid, s, cell);
         const got = segmentHit(grid, ...s);
         assert.equal(got === null, best === Infinity, `${shape}: ${s}`);
         if (!got) continue;
@@ -952,28 +969,44 @@ test("gridHash tells every one-cell difference apart, rock from hard rock, and o
   add(bumped, "the largest version");
 });
 
+function checkCarve({
+  width,
+  height,
+  cx,
+  cy,
+  r,
+}: {
+  width: number;
+  height: number;
+  cx: number;
+  cy: number;
+  r: number;
+}): void {
+  const grid = createGrid(width, height, 4);
+  fillRect(grid, 0, 0, width, height);
+  const filled = createGrid(width, height, 4);
+  G.fillCircle(filled, cx, cy, r);
+  const dirty = carveCircle(grid, cx, cy, r);
+  let count = 0;
+  for (let row = 0; row < 5; row++)
+    for (let col = 0; col < 7; col++) {
+      const [dx, dy] = [col * 4 + 2 - cx, row * 4 + 2 - cy];
+      const inside = dx * dx + dy * dy <= r * r;
+      if (inside) count++;
+      const at = `${cx},${cy} r${r} cell ${col},${row}`;
+      assert.equal(cellSolid(grid, col, row), !inside, at);
+      assert.equal(cellSolid(filled, col, row), inside, at);
+    }
+  assert.equal(dirty === null, count === 0, `${cx},${cy} r${r}`);
+}
+
 test("cells exactly r from the centre are carved and filled, and a rock square exactly r away only touches", () => {
   // Integer centres and radii put cell centres (4k + 2) exactly r away all the time, so ties are decided, not dodged.
   const [width, height] = [28, 20]; // 7 × 5 cells: a row never ends on a word edge
   for (let cx = -2; cx <= 30; cx++)
     for (let cy = -2; cy <= 22; cy++)
       for (let r = 1; r <= 14; r++) {
-        const grid = createGrid(width, height, 4);
-        fillRect(grid, 0, 0, width, height);
-        const filled = createGrid(width, height, 4);
-        G.fillCircle(filled, cx, cy, r);
-        const dirty = carveCircle(grid, cx, cy, r);
-        let count = 0;
-        for (let row = 0; row < 5; row++)
-          for (let col = 0; col < 7; col++) {
-            const [dx, dy] = [col * 4 + 2 - cx, row * 4 + 2 - cy];
-            const inside = dx * dx + dy * dy <= r * r;
-            if (inside) count++;
-            const at = `${cx},${cy} r${r} cell ${col},${row}`;
-            assert.equal(cellSolid(grid, col, row), !inside, at);
-            assert.equal(cellSolid(filled, col, row), inside, at);
-          }
-        assert.equal(dirty === null, count === 0, `${cx},${cy} r${r}`);
+        checkCarve({ width, height, cx, cy, r });
       }
   for (let x = -6; x <= 34; x++)
     for (let r = 1; r <= 12; r++) {

@@ -59,6 +59,52 @@ export function groundAt(terrain: Terrain, x: number, from = 0): number {
     if (solid(terrain, Math.floor(x), y)) return y;
   return HEIGHT;
 }
+function fillCliffs(
+  terrain: Terrain,
+  heights: readonly number[],
+  perches: readonly { x: number; y: number }[],
+) {
+  for (let x = 0; x < WIDTH; x++) {
+    const span = 96,
+      i = Math.floor(x / span),
+      f = x % span;
+    // Integer smoothstep creates rounded mesas and steep gullies without native transcendental math.
+    const blend = f * f * (3 * span - 2 * f),
+      denominator = span * span * span;
+    let surface = Math.trunc(
+      (heights[i]! * (denominator - blend) + heights[i + 1]! * blend) /
+        denominator,
+    );
+    // Players launch from fixed high, open perches; valleys provide destructible cover.
+    // Actual trajectories, rather than this construction heuristic, decide whether a level is admitted.
+    for (const perch of perches)
+      surface = Math.min(
+        surface,
+        perch.y + Math.max(0, Math.abs(x - perch.x) - 20) * 2,
+      );
+    for (let y = surface; y < HEIGHT; y++) write(terrain, x, y, true);
+  }
+}
+
+function cutArches(terrain: Terrain, rng: { rng: number }) {
+  // Deep arches keep launch perches safe while giving blasts useful bridges to cut.
+  for (let i = 0; i < 5; i++) {
+    const cx = 90 + i * 300 + (nextRandom(rng) % 100),
+      cy = 704 + (nextRandom(rng) % 30);
+    const rx = 45 + (nextRandom(rng) % 45),
+      ry = 90 + (nextRandom(rng) % 85);
+    for (let x = Math.max(0, cx - rx); x < Math.min(WIDTH, cx + rx); x++) {
+      const roof = groundAt(terrain, x) + 48;
+      for (let y = Math.max(roof, cy - ry); y < HEIGHT; y++) {
+        const dx = x - cx,
+          dy = y - cy;
+        if (dx * dx * ry * ry + dy * dy * rx * rx < rx * rx * ry * ry)
+          write(terrain, x, y, false);
+      }
+    }
+  }
+}
+
 /** Materials never generate physics. A seeded grid is authoritative even without graphics. */
 export function generateTerrain(
   seed: number,
@@ -81,44 +127,8 @@ export function generateTerrain(
         : 70 + Math.round((i * (WIDTH - 140)) / (count - 1)),
     y: fallback ? 450 : 350 + (nextRandom(rng) % 60),
   }));
-  for (let x = 0; x < WIDTH; x++) {
-    const span = 96,
-      i = Math.floor(x / span),
-      f = x % span;
-    // Integer smoothstep creates rounded mesas and steep gullies without native transcendental math.
-    const blend = f * f * (3 * span - 2 * f),
-      denominator = span * span * span;
-    let surface = Math.trunc(
-      (heights[i]! * (denominator - blend) + heights[i + 1]! * blend) /
-        denominator,
-    );
-    // Players launch from fixed high, open perches; valleys provide destructible cover.
-    // Actual trajectories, rather than this construction heuristic, decide whether a level is admitted.
-    for (const perch of perches)
-      surface = Math.min(
-        surface,
-        perch.y + Math.max(0, Math.abs(x - perch.x) - 20) * 2,
-      );
-    for (let y = surface; y < HEIGHT; y++) write(terrain, x, y, true);
-  }
-  if (!fallback) {
-    // Deep arches keep launch perches safe while giving blasts useful bridges to cut.
-    for (let i = 0; i < 5; i++) {
-      const cx = 90 + i * 300 + (nextRandom(rng) % 100),
-        cy = 704 + (nextRandom(rng) % 30);
-      const rx = 45 + (nextRandom(rng) % 45),
-        ry = 90 + (nextRandom(rng) % 85);
-      for (let x = Math.max(0, cx - rx); x < Math.min(WIDTH, cx + rx); x++) {
-        const roof = groundAt(terrain, x) + 48;
-        for (let y = Math.max(roof, cy - ry); y < HEIGHT; y++) {
-          const dx = x - cx,
-            dy = y - cy;
-          if (dx * dx * ry * ry + dy * dy * rx * rx < rx * rx * ry * ry)
-            write(terrain, x, y, false);
-        }
-      }
-    }
-  }
+  fillCliffs(terrain, heights, perches);
+  if (!fallback) cutArches(terrain, rng);
   const spawns = Array.from({ length: count }, (_, i) => {
     const x = perches[i]!.x,
       y = groundAt(terrain, x);

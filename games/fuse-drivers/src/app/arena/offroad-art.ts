@@ -8,6 +8,7 @@ import type { StadiumTheme } from "./theme.js";
 import { coursePalette } from "./course-palette.js";
 import {
   deckMaterial,
+  type StadiumEdge,
   drawFuseRails,
   finishFuseMaterials,
   floodlitFacet,
@@ -17,6 +18,10 @@ import {
 
 const CELL = 256;
 const GRID = 44;
+const HALF = CELL / 2;
+const POINTS_PER_ROW = GRID * 2 + 1;
+// Edge endpoints span 89 × 89 vertices, so each index fits in thirteen bits.
+const EDGE_STRIDE = 1 << 13;
 const WIDTH = 320;
 const HEIGHT = 200;
 
@@ -114,6 +119,176 @@ function raceway(terrain: OffroadTerrain, spawn: Point): Uint8Array {
   return reachable;
 }
 
+type Surface = {
+  pixel: CanvasRenderingContext2D;
+  terrain: OffroadTerrain;
+  project: (x: number, y: number, height: number) => Point;
+  palette: ReturnType<typeof coursePalette>;
+  footprint: Path2D | undefined;
+  deck: CanvasPattern | string;
+  fuse: boolean;
+  reachable: Uint8Array;
+};
+function railBoundary() {
+  // A hard collision plane can be arbitrarily steep (some vertical faces span forty
+  // screen pixels). Only its landward edge is visible above the dirt as a low barrier.
+  const edges = new Map<number, StadiumEdge>();
+  function outsideEdge([ax, ay, a]: End, [bx, by, b]: End) {
+    const first = (ay / HALF) * POINTS_PER_ROW + ax / HALF;
+    const second = (by / HALF) * POINTS_PER_ROW + bx / HALF;
+    const key = Math.min(first, second) * EDGE_STRIDE + Math.max(first, second);
+    if (!edges.delete(key))
+      edges.set(key, {
+        a,
+        b,
+        stripe: Math.floor((ax + bx + ay + by) / (2 * CELL)) % 3 !== 0,
+      });
+  }
+  return { edges, outsideEdge };
+}
+type End = readonly [x: number, y: number, screen: Point];
+interface TerrainCell {
+  x: number;
+  y: number;
+  center: OffroadTerrainSample;
+  mid: Point;
+  start: number;
+}
+type Boundary = ReturnType<typeof railBoundary>;
+function triangle(path: CanvasPath, mid: Point, p: Point, q: Point): void {
+  path.moveTo(mid.x, mid.y);
+  path.lineTo(p.x, p.y);
+  path.lineTo(q.x, q.y);
+  path.closePath();
+}
+function drawFacet(
+  {
+    pixel,
+    terrain,
+    project,
+    palette,
+    footprint,
+    deck,
+    fuse,
+    reachable,
+  }: Surface,
+  { outsideEdge }: Boundary,
+  { x, y, center, mid, start }: TerrainCell,
+  face: number,
+): void {
+  const [a, b] = EDGES[face]!;
+  const sample = terrain.sample(
+    x + (a[0] + b[0] + CELL) / 4,
+    y + (a[1] + b[1] + CELL) / 4,
+  )!;
+  if (sample.blocked) return;
+  const corner = ([dx, dy]: readonly [number, number]) =>
+    project(
+      x + dx,
+      y + dy,
+      center.height + (dx - HALF) * sample.slopeX + (dy - HALF) * sample.slopeY,
+    );
+  const p = corner(a);
+  const q = corner(b);
+  const onCourse = !!reachable[start + face];
+
+  if (onCourse) {
+    if (footprint) triangle(footprint, mid, p, q);
+    const first: End = [x + a[0], y + a[1], p],
+      second: End = [x + b[0], y + b[1], q],
+      origin: End = [x + HALF, y + HALF, mid];
+    outsideEdge(first, second);
+    outsideEdge(origin, first);
+    outsideEdge(origin, second);
+  }
+  pixel.fillStyle = pixel.strokeStyle = fuse
+    ? onCourse || sample.kind === 2
+      ? floodlitFacet(sample, palette)
+      : deck
+    : paintFacet(sample);
+  pixel.beginPath();
+  triangle(pixel, mid, p, q);
+  pixel.stroke();
+  pixel.fill();
+}
+function drawFacets(surface: Surface) {
+  const boundary = railBoundary();
+  for (let row = 0; row < GRID; row++) {
+    for (let col = 0; col < GRID; col++) {
+      const x = col * CELL,
+        y = row * CELL;
+      const center = surface.terrain.sample(x + HALF, y + HALF)!;
+      const mid = surface.project(x + HALF, y + HALF, center.height);
+      const cell = {
+        x,
+        y,
+        center,
+        mid,
+        start: (row * GRID + col) * EDGES.length,
+      };
+      for (const face of EDGES.keys()) drawFacet(surface, boundary, cell, face);
+    }
+  }
+  return boundary.edges;
+}
+function classicDirt(
+  pixel: CanvasRenderingContext2D,
+  edges: Map<number, StadiumEdge>,
+): void {
+  // A sparse one-pixel dither gives flat dirt a surface without obscuring the shading on jumps.
+  const dirt = pixel.getImageData(0, 0, WIDTH, HEIGHT);
+  let noise = 417;
+  for (let i = 0; i < dirt.data.length; i += 4) {
+    noise = (Math.imul(noise, 1664525) + 1013904223) >>> 0;
+    const grain = noise >>> 28;
+    if (grain > 2) continue;
+    const delta = grain === 0 ? 18 : -15;
+    dirt.data[i] = dirt.data[i]! + delta;
+    dirt.data[i + 1] = dirt.data[i + 1]! + delta;
+    dirt.data[i + 2] = dirt.data[i + 2]! + delta / 2;
+  }
+  pixel.putImageData(dirt, 0, 0);
+  pixel.lineCap = "round";
+  for (const offset of [0, -2]) {
+    for (const line of edges.values()) {
+      pixel.strokeStyle =
+        offset === 0 ? "#602508" : line.stripe ? "#c93715" : "#f5d8aa";
+      pixel.lineWidth = offset === 0 ? 2.8 : 2;
+      pixel.beginPath();
+      pixel.moveTo(line.a.x, line.a.y + offset);
+      pixel.lineTo(line.b.x, line.b.y + offset);
+      pixel.stroke();
+    }
+  }
+}
+function finishLine(
+  pixel: CanvasRenderingContext2D,
+  track: Track,
+  { scaleX, scaleY, fuse }: { scaleX: number; scaleY: number; fuse: boolean },
+): void {
+  const finish = track.checkpoints.at(-1)!;
+  const dx = (finish.b.x - finish.a.x) * scaleX;
+  const dy = (finish.b.y - finish.a.y) * scaleY;
+  const length = Math.hypot(dx, dy);
+  pixel.save();
+  pixel.translate(finish.a.x * scaleX, finish.a.y * scaleY);
+  pixel.rotate(Math.atan2(dy, dx));
+  if (fuse) {
+    pixel.fillStyle = "#192134";
+    pixel.fillRect(-1, -3, length + 2, 6);
+    pixel.fillStyle = "#ffe76a";
+    pixel.fillRect(-1, -3, length + 2, 0.6);
+    pixel.fillRect(-1, 2.4, length + 2, 0.6);
+  }
+  for (let d = 0; d < length; d += 2) {
+    for (let row = 0; row < 2; row++) {
+      pixel.fillStyle = (d / 2 + row) % 2 ? "#f9ecd2" : "#282025";
+      pixel.fillRect(d, row * 2 - 2, Math.min(2, length - d), 2);
+    }
+  }
+  pixel.restore();
+}
+
 /** Draw the course from its measured contact planes. The artwork, light and grit are native to Fuse. */
 export function paintOffroadGround(
   ctx: CanvasRenderingContext2D,
@@ -142,127 +317,25 @@ export function paintOffroadGround(
   pixel.fillRect(0, 0, WIDTH, HEIGHT);
   pixel.lineWidth = 0.7;
   const reachable = raceway(terrain, getOffroadCourse(track.name).spawns[0]!);
-  // A hard collision plane can be arbitrarily steep (some vertical faces span forty
-  // screen pixels). Only its landward edge is visible above the dirt as a low barrier.
-  const edges = new Map<number, { a: Point; b: Point; stripe: boolean }>();
-  function outsideEdge(
-    ax: number,
-    ay: number,
-    bx: number,
-    by: number,
-    a: Point,
-    b: Point,
-  ) {
-    const first = (ay / 128) * 89 + ax / 128;
-    const second = (by / 128) * 89 + bx / 128;
-    const key = Math.min(first, second) * 8192 + Math.max(first, second);
-    if (!edges.delete(key))
-      edges.set(key, {
-        a,
-        b,
-        stripe: Math.floor((ax + bx + ay + by) / 512) % 3 !== 0,
-      });
-  }
-  for (let row = 0; row < GRID; row++) {
-    for (let col = 0; col < GRID; col++) {
-      const x = col * CELL;
-      const y = row * CELL;
-      const center = terrain.sample(x + 128, y + 128)!;
-      const mid = project(x + 128, y + 128, center.height);
-      for (const [face, [a, b]] of EDGES.entries()) {
-        const sample = terrain.sample(
-          x + (a[0] + b[0] + 256) / 4,
-          y + (a[1] + b[1] + 256) / 4,
-        )!;
-        if (sample.blocked) continue;
-        const corner = ([dx, dy]: readonly [number, number]) =>
-          project(
-            x + dx,
-            y + dy,
-            center.height +
-              (dx - 128) * sample.slopeX +
-              (dy - 128) * sample.slopeY,
-          );
-        const p = corner(a);
-        const q = corner(b);
-        const onCourse = !!reachable[(row * GRID + col) * 4 + face];
-        if (onCourse) {
-          footprint?.moveTo(mid.x, mid.y);
-          footprint?.lineTo(p.x, p.y);
-          footprint?.lineTo(q.x, q.y);
-          footprint?.closePath();
-          outsideEdge(x + a[0], y + a[1], x + b[0], y + b[1], p, q);
-          outsideEdge(x + 128, y + 128, x + a[0], y + a[1], mid, p);
-          outsideEdge(x + 128, y + 128, x + b[0], y + b[1], mid, q);
-        }
-        pixel.fillStyle = pixel.strokeStyle = fuse
-          ? onCourse || sample.kind === 2
-            ? floodlitFacet(sample, palette)
-            : deck
-          : paintFacet(sample);
-        pixel.beginPath();
-        pixel.moveTo(mid.x, mid.y);
-        pixel.lineTo(p.x, p.y);
-        pixel.lineTo(q.x, q.y);
-        pixel.closePath();
-        pixel.stroke();
-        pixel.fill();
-      }
-    }
-  }
+  const edges = drawFacets({
+    pixel,
+    terrain,
+    project,
+    palette,
+    footprint,
+    deck,
+    fuse,
+    reachable,
+  });
   if (footprint) {
     furnishStadium(pixel, footprint, palette);
     markFuseTrack(pixel, footprint, track, scaleX, scaleY, palette);
     finishFuseMaterials(pixel);
     drawFuseRails(pixel, [...edges.values()], palette);
   } else {
-    // A sparse one-pixel dither gives flat dirt a surface without obscuring the shading on jumps.
-    const dirt = pixel.getImageData(0, 0, WIDTH, HEIGHT);
-    let noise = 417;
-    for (let i = 0; i < dirt.data.length; i += 4) {
-      noise = (Math.imul(noise, 1664525) + 1013904223) >>> 0;
-      const grain = noise >>> 28;
-      if (grain > 2) continue;
-      const delta = grain === 0 ? 18 : -15;
-      dirt.data[i] = dirt.data[i]! + delta;
-      dirt.data[i + 1] = dirt.data[i + 1]! + delta;
-      dirt.data[i + 2] = dirt.data[i + 2]! + delta / 2;
-    }
-    pixel.putImageData(dirt, 0, 0);
-    pixel.lineCap = "round";
-    for (const offset of [0, -2]) {
-      for (const line of edges.values()) {
-        pixel.strokeStyle =
-          offset === 0 ? "#602508" : line.stripe ? "#c93715" : "#f5d8aa";
-        pixel.lineWidth = offset === 0 ? 2.8 : 2;
-        pixel.beginPath();
-        pixel.moveTo(line.a.x, line.a.y + offset);
-        pixel.lineTo(line.b.x, line.b.y + offset);
-        pixel.stroke();
-      }
-    }
+    classicDirt(pixel, edges);
   }
-  const finish = track.checkpoints.at(-1)!;
-  const dx = (finish.b.x - finish.a.x) * scaleX;
-  const dy = (finish.b.y - finish.a.y) * scaleY;
-  const length = Math.hypot(dx, dy);
-  pixel.save();
-  pixel.translate(finish.a.x * scaleX, finish.a.y * scaleY);
-  pixel.rotate(Math.atan2(dy, dx));
-  if (fuse) {
-    pixel.fillStyle = "#192134";
-    pixel.fillRect(-1, -3, length + 2, 6);
-    pixel.fillStyle = "#ffe76a";
-    pixel.fillRect(-1, -3, length + 2, 0.6);
-    pixel.fillRect(-1, 2.4, length + 2, 0.6);
-  }
-  for (let d = 0; d < length; d += 2) {
-    for (let row = 0; row < 2; row++) {
-      pixel.fillStyle = (d / 2 + row) % 2 ? "#f9ecd2" : "#282025";
-      pixel.fillRect(d, row * 2 - 2, Math.min(2, length - d), 2);
-    }
-  }
-  pixel.restore();
+  finishLine(pixel, track, { scaleX, scaleY, fuse });
   ctx.imageSmoothingEnabled = fuse;
   ctx.drawImage(canvas, 0, 0, ctx.canvas.width, ctx.canvas.height);
 }

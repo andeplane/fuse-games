@@ -207,6 +207,21 @@ const isRecord = ([a, b, ...rest]: Path) => a === undefined ||
     : !rest.length ? (a === WORLD ? b === 6 : [5, 6, 9].includes(a as number))
     : a === WORLD && rest.length === 1 && [3, 8, 9, 10, 11, 12, 14].includes(b as number));
 
+function corruptValue(
+  path: Path,
+  value: unknown,
+  why: string,
+  set: (path: Path, value: unknown, why: string) => void,
+): void {
+  if (path.length && Array.isArray(value))
+    set(path, Array(100_000).fill(value[0] ?? 0), `${why} huge`);
+  else if (path.length && (value === null || typeof value !== "object")) {
+    set(path, typeof value === "string" ? 7 : String(value), why);
+    if (typeof value === "number")
+      for (const bad of [NaN, -Infinity]) set(path, bad, `${why} ${bad}`);
+  }
+}
+
 /** `room`'s checkpoint, refused with a field mistyped or not finite, a list past its cap, a record cut or padded. */
 function sweep(room: Room): void {
   const fields = wire(room);
@@ -221,13 +236,7 @@ function sweep(room: Room): void {
   for (const path of all) {
     const value = at(fields, path),
       why = `at ${path.join(".")}`;
-    if (path.length && Array.isArray(value))
-      set(path, Array(100_000).fill(value[0] ?? 0), `${why} huge`);
-    else if (path.length && (value === null || typeof value !== "object")) {
-      set(path, typeof value === "string" ? 7 : String(value), why);
-      if (typeof value === "number")
-        for (const bad of [NaN, -Infinity]) set(path, bad, `${why} ${bad}`);
-    }
+    corruptValue(path, value, why, set);
     if (!isRecord(path) || value === null) continue;
     if (Array.isArray(value)) {
       const [short, long] = [value.slice(1), [...value, 0]];

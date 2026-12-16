@@ -9,8 +9,6 @@ import {
   income,
   noShips,
   taxOn,
-  teamScore,
-  totalOf,
   type BattleForce,
   type BattleView,
   type CommandOption,
@@ -19,37 +17,11 @@ import {
   type GameEvent,
   type PlayerView,
   type Rules,
-  type ScoreLine,
-  type Scoreboard,
   type ShipCounts,
-  type World,
 } from "../engine/index.js";
-
-type Counts<K extends string> = Readonly<Partial<Record<K, number>>>;
-
-/** `metal 800  crystal 800  eonium 400` */
-const counts = <K extends string>(ids: readonly K[], of: Counts<K>): string =>
-  ids.map((id) => `${id} ${of[id] ?? 0}`).join("  ");
-
-/** The same, leaving out what there is none of; "none" when that is everything. */
-const held = <K extends string>(ids: readonly K[], of: Counts<K>): string =>
-  ids
-    .filter((id) => (of[id] ?? 0) > 0)
-    .map((id) => `${id} ${of[id]}`)
-    .join("  ") || "none";
-
-/** `name=amount` pairs as the terminal's commands take them. */
-const pairs = <K extends string>(ids: readonly K[], of: Counts<K>): string =>
-  ids
-    .filter((id) => (of[id] ?? 0) > 0)
-    .map((id) => `${id}=${of[id]}`)
-    .join(" ");
-
-const planetName = (id: number): string =>
-  id === NONE ? "none" : `planet ${id}`;
-
-const ticks = (count: number): string =>
-  `${count} ${count === 1 ? "tick" : "ticks"}`;
+import { counts, held, pairs, planetName, ticks } from "./render-format.js";
+import { renderScoreboard } from "./render-score.js";
+export { renderScoreboard, renderStandings } from "./render-score.js";
 
 export function eventLine(event: DeepReadonly<GameEvent>): string {
   switch (event.type) {
@@ -108,39 +80,6 @@ const formationText = (
     .join(" ") ||
     "custom");
 
-const SCORE_COLUMNS = [
-  "score",
-  "economy",
-  "military",
-  "technology",
-  "asteroids",
-] as const;
-
-const scoreRow = (name: string, line: ScoreLine): string =>
-  name.padEnd(20) +
-  SCORE_COLUMNS.map((column) => String(line[column]).padStart(11)).join("");
-
-/** The public scoreboard: every team with its members under it, then the neutral planets. */
-export function renderScoreboard(board: Scoreboard, self: number): string[] {
-  const lines = [
-    "Scoreboard".padEnd(20) +
-      SCORE_COLUMNS.map((column) => column.padStart(11)).join(""),
-  ];
-  const planetRow = (id: number): string =>
-    scoreRow(
-      `    planet ${id}${id === self ? " (you)" : ""}`,
-      board.players[id]!,
-    );
-  for (const team of board.teams) {
-    lines.push(scoreRow(`  team ${team.team}`, team));
-    for (const member of team.members) lines.push(planetRow(member));
-  }
-  const neutrals = board.players.filter((player) => player.team === NONE);
-  if (neutrals.length > 0) lines.push("  neutral");
-  for (const neutral of neutrals) lines.push(planetRow(neutral.planet));
-  return lines;
-}
-
 const forceLine = (force: BattleForce, rules: Rules): string =>
   `${planetName(force.owner)} ${force.fleet === NONE ? "home fleet" : `fleet ${force.fleet}`}` +
   ` [${formationText(force.formation, force.ships, rules)}]: ${held(SHIP_CLASSES, force.ships)}`;
@@ -159,28 +98,7 @@ export function renderBattle(battle: BattleView, rules: Rules): string[] {
   return lines;
 }
 
-/** Everything the player may know, as the terminal shows it. */
-export function renderView(view: PlayerView, rules: Rules): string {
-  const { planet, team } = view;
-  const gross = income(planet, rules);
-  const tax = taxOn(gross, team ? team.taxPercent : 0);
-  const lines = [
-    `Tick ${view.tick}/${rules.match.tickLimit} · ${planetName(view.self)}` +
-      (team ? ` · team ${team.id}` : "") +
-      ` · score ${planet.score}`,
-    `Resources    ${counts(RESOURCE_IDS, planet.resources)}`,
-    `Income/tick  ${counts(RESOURCE_IDS, {
-      metal: gross.metal - tax.metal,
-      crystal: gross.crystal - tax.crystal,
-      eonium: gross.eonium - tax.eonium,
-    })}`,
-    `Asteroids    ${counts(RESOURCE_IDS, planet.asteroids)}`,
-    `Structures   ${held(STRUCTURE_IDS, planet.structures)}`,
-    `Research     ${held(BRANCH_IDS, planet.research)}`,
-    `Ships home   ${held(SHIP_CLASSES, planet.ships)}`,
-    `Formation    ${formationText(planet.formation, planet.ships, rules)}` +
-      (planet.sheltered ? " · sheltered: out of any battle here" : ""),
-  ];
+function productionLines(lines: string[], planet: PlayerView["planet"]) {
   if (planet.construction.length > 0)
     lines.push(
       `Building     ${planet.construction
@@ -210,17 +128,8 @@ export function renderView(view: PlayerView, rules: Rules): string {
         )
         .join(", ")}`,
     );
-  if (team)
-    lines.push(
-      `Team ${team.id}       commander ${planetName(team.commander)} · tax ${team.taxPercent}% · ` +
-        `defence priority ${planetName(team.defencePriority)}`,
-      `Fund         ${counts(RESOURCE_IDS, team.fund)}`,
-    );
-  for (const ally of view.allies)
-    lines.push(
-      `Ally ${ally.id}       score ${ally.score} · ${counts(RESOURCE_IDS, ally.resources)} · ` +
-        `ships ${held(SHIP_CLASSES, ally.ships)}`,
-    );
+}
+function fleetLines(lines: string[], view: PlayerView, rules: Rules) {
   for (const fleet of view.fleets)
     lines.push(
       `Fleet ${fleet.id}      ${planetName(fleet.owner)} to ${fleet.mission} ${planetName(fleet.target)}, ` +
@@ -240,6 +149,8 @@ export function renderView(view: PlayerView, rules: Rules): string {
           : ""),
     );
   for (const battle of view.battles) lines.push(...renderBattle(battle, rules));
+}
+function mapLines(lines: string[], view: PlayerView) {
   lines.push("Planets      id  kind     team     x     y");
   for (const other of view.planets)
     lines.push(
@@ -254,6 +165,8 @@ export function renderView(view: PlayerView, rules: Rules): string {
       ].join(""),
     );
   lines.push(...renderScoreboard(view.scoreboard, view.self));
+}
+function reports(lines: string[], view: PlayerView, rules: Rules) {
   for (const report of view.reports)
     lines.push(
       `Report       ${planetName(report.target)} at tick ${report.tick} by ${planetName(report.by)}: ` +
@@ -275,6 +188,44 @@ export function renderView(view: PlayerView, rules: Rules): string {
           : "") +
         (report.sheltered ? " · sheltered" : ""),
     );
+}
+/** Everything the player may know, as the terminal shows it. */
+export function renderView(view: PlayerView, rules: Rules): string {
+  const { planet, team } = view;
+  const gross = income(planet, rules);
+  const tax = taxOn(gross, team ? team.taxPercent : 0);
+  const lines = [
+    `Tick ${view.tick}/${rules.match.tickLimit} · ${planetName(view.self)}` +
+      (team ? ` · team ${team.id}` : "") +
+      ` · score ${planet.score}`,
+    `Resources    ${counts(RESOURCE_IDS, planet.resources)}`,
+    `Income/tick  ${counts(RESOURCE_IDS, {
+      metal: gross.metal - tax.metal,
+      crystal: gross.crystal - tax.crystal,
+      eonium: gross.eonium - tax.eonium,
+    })}`,
+    `Asteroids    ${counts(RESOURCE_IDS, planet.asteroids)}`,
+    `Structures   ${held(STRUCTURE_IDS, planet.structures)}`,
+    `Research     ${held(BRANCH_IDS, planet.research)}`,
+    `Ships home   ${held(SHIP_CLASSES, planet.ships)}`,
+    `Formation    ${formationText(planet.formation, planet.ships, rules)}` +
+      (planet.sheltered ? " · sheltered: out of any battle here" : ""),
+  ];
+  productionLines(lines, planet);
+  if (team)
+    lines.push(
+      `Team ${team.id}       commander ${planetName(team.commander)} · tax ${team.taxPercent}% · ` +
+        `defence priority ${planetName(team.defencePriority)}`,
+      `Fund         ${counts(RESOURCE_IDS, team.fund)}`,
+    );
+  for (const ally of view.allies)
+    lines.push(
+      `Ally ${ally.id}       score ${ally.score} · ${counts(RESOURCE_IDS, ally.resources)} · ` +
+        `ships ${held(SHIP_CLASSES, ally.ships)}`,
+    );
+  fleetLines(lines, view, rules);
+  mapLines(lines, view);
+  reports(lines, view, rules);
   for (const event of view.events)
     lines.push(`Event        ${eventLine(event)}`);
   if (view.result)
@@ -324,38 +275,3 @@ export const renderLegal = (options: readonly CommandOption[]): string =>
   options.length === 0
     ? "Nothing can be done now."
     : options.map((option) => `  ${optionLine(option)}`).join("\n");
-
-/** A finished (or stopped) match: the result, then every team and planet. */
-export function renderStandings(world: World, rules: Rules): string {
-  const lines: string[] = [];
-  const planetLine = (id: number): string => {
-    const planet = world.planets[id]!;
-    return (
-      `  planet ${String(id).padStart(2)}  score ${String(planet.score).padStart(7)}` +
-      ` (economy ${planet.parts.economy}, military ${planet.parts.military}, technology ${planet.parts.technology})` +
-      `  asteroids ${String(totalOf(planet.asteroids)).padStart(3)}` +
-      `  structures ${String(STRUCTURE_IDS.reduce((sum, structure) => sum + planet.structures[structure], 0)).padStart(2)}` +
-      `  research ${String(BRANCH_IDS.reduce((sum, branch) => sum + planet.research[branch], 0)).padStart(2)}` +
-      `  ships ${held(SHIP_CLASSES, planet.ships)}`
-    );
-  };
-  if (world.result)
-    lines.push(
-      world.result.winner === NONE
-        ? `Result: a draw after ${ticks(world.result.tick)}`
-        : `Result: team ${world.result.winner} wins after ${ticks(world.result.tick)}`,
-    );
-  else lines.push(`Stopped at tick ${world.tick}, no result`);
-  for (const team of world.teams) {
-    lines.push(
-      `Team ${team.id}  score ${teamScore(team, world.planets, rules)}` +
-        `  commander ${planetName(team.commander)}  tax ${team.taxPercent}%` +
-        `  fund ${counts(RESOURCE_IDS, team.fund)}`,
-    );
-    for (const member of team.members) lines.push(planetLine(member));
-  }
-  const neutrals = world.planets.filter((planet) => planet.kind === "neutral");
-  if (neutrals.length > 0) lines.push("Neutral planets");
-  for (const neutral of neutrals) lines.push(planetLine(neutral.id));
-  return lines.join("\n");
-}

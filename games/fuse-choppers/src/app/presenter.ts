@@ -99,7 +99,7 @@ export function clockText(steps: number): string {
   return `${String(minutes).padStart(2, "0")}:${String(seconds).padStart(2, "0")}.${tenths % 10}`;
 }
 
-export function present(view: View, viewer: Viewer): Model {
+function localPilot(view: View, viewer: Viewer) {
   const seats = view.seats.filter((seat) => !seat.watcher);
   const mine = view.seats.find((seat) => seat.id === viewer.me);
   const seated = !!mine && !mine.watcher;
@@ -123,6 +123,15 @@ export function present(view: View, viewer: Viewer): Model {
     view.results.flatMap((r) => r.placings).find((p) => p.id === id)?.slot ??
     0;
 
+  return { seats, mine, seated, world, chopper, inMatch, screen, name, slotOf };
+}
+type LocalPilot = ReturnType<typeof localPilot>;
+
+function seatCards(
+  view: View,
+  viewer: Viewer,
+  { seats, world, inMatch }: LocalPilot,
+) {
   const cards: Card[] = seats.map((seat) => {
     const c = world?.choppers.find((each) => each.id === seat.id);
     const effects: Card["effects"] = [];
@@ -145,6 +154,9 @@ export function present(view: View, viewer: Viewer): Model {
     };
   });
 
+  return cards;
+}
+function roundBanner(view: View, { world, name, slotOf }: LocalPilot) {
   let banner: Model["banner"] = null;
   if (world && view.stage === "running") {
     if (world.phase === "countdown") {
@@ -181,16 +193,13 @@ export function present(view: View, viewer: Viewer): Model {
     };
   }
 
-  let note = "";
-  if (world && view.stage === "running" && viewer.display === false) {
-    if (!chopper && seated) note = "You join the next round";
-    else if (!seated)
-      note = mine ? "Watching" : "Pick a name to fly from the next round";
-    else if (chopper?.state === "crashed")
-      note = "Crashed! Watch the rest fight it out";
-    else if (chopper?.state === "escaped") note = "You escaped the cave!";
-  }
-
+  return banner;
+}
+function matchResult(
+  view: View,
+  viewer: Viewer,
+  { seats, name, slotOf }: LocalPilot,
+) {
   let result: Model["result"] = null;
   if (view.stage === "over") {
     const standings = [
@@ -233,6 +242,33 @@ export function present(view: View, viewer: Viewer): Model {
     };
   }
 
+  return result;
+}
+function pilotNote(
+  view: View,
+  viewer: Viewer,
+  { world, chopper, seated, mine }: LocalPilot,
+) {
+  let note = "";
+  if (world && view.stage === "running" && viewer.display === false) {
+    if (!chopper && seated) note = "You join the next round";
+    else if (!seated)
+      note = mine ? "Watching" : "Pick a name to fly from the next round";
+    else if (chopper?.state === "crashed")
+      note = "Crashed! Watch the rest fight it out";
+    else if (chopper?.state === "escaped") note = "You escaped the cave!";
+  }
+
+  return note;
+}
+export function present(view: View, viewer: Viewer): Model {
+  const pilot = localPilot(view, viewer);
+  const { seats, mine, seated, world, chopper, inMatch, screen } = pilot;
+  const cards = seatCards(view, viewer, pilot);
+  const banner = roundBanner(view, pilot);
+
+  const note = pilotNote(view, viewer, pilot);
+  const result = matchResult(view, viewer, pilot);
   const lobbyNote = !seats.length
     ? "Pick a name to take a seat"
     : viewer.host

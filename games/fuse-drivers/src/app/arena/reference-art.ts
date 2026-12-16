@@ -45,6 +45,87 @@ export interface ReferenceArt {
   setVisible(visible: boolean): void;
 }
 
+function truckColors(pack: ReferencePack) {
+  const colors = new Uint32Array(17);
+  const rgba = new Uint8ClampedArray(colors.buffer);
+  for (let i = 0; i < colors.length; i++) {
+    // The four DOS paint schemes are preserved. A fifth Fuse seat gets a violet body.
+    rgba.set(
+      i === 16 ? [178, 87, 226] : pack.palette.slice(3 * i, 3 * i + 3),
+      4 * i,
+    );
+    rgba[4 * i + 3] = 255;
+  }
+  const paintMaps = [4, 8, 12, 8, 0].map((plane, slot) =>
+    Array.from({ length: 8 }, (_, raw) => {
+      let c = 15 ^ (raw & 3) ^ (raw & 4 ? plane : 0);
+      if (slot === 3 && raw & 4) c &= ~2;
+      return slot === 4 && raw & 4 ? 16 : c;
+    }),
+  );
+  return { colors, paintMaps };
+}
+function createStamp(
+  indexed: Uint8Array,
+  frontPixels: Uint32Array,
+  colors: Uint32Array,
+) {
+  function stamp(
+    s: Sprite<Uint8Array>,
+    x: number,
+    y: number,
+    mask: Uint8Array | undefined,
+    paint: number[] | undefined,
+  ) {
+    const left = x + s.x,
+      top = y + s.y;
+    for (let i = 0; i < s.pixels.length; i++) {
+      const raw = s.pixels[i]!;
+      if (!raw) continue;
+      const px = left + (i % s.width),
+        py = top + Math.floor(i / s.width);
+      if (px < 0 || py < 0 || px >= WIDTH || py >= HEIGHT) continue;
+      const offset = py * WIDTH + px;
+      if (mask && !(mask[offset >> 3]! & (128 >> (offset & 7)))) continue;
+      // Shadows set plane zero in the destination. The original pixel underneath supplies its color.
+      indexed[offset] = paint
+        ? paint[raw]!
+        : indexed[offset]! === 16
+          ? 16
+          : indexed[offset]! | 1;
+      if (paint || frontPixels[offset])
+        frontPixels[offset] = colors[indexed[offset]!]!;
+    }
+  }
+  return stamp;
+}
+function createCounter(indexed: Uint8Array) {
+  // Tiny numerals keep the four counters legible inside the painted one-screen stadium.
+  const digits = [
+    "75557",
+    "26227",
+    "71747",
+    "71717",
+    "55711",
+    "74717",
+    "74757",
+    "71111",
+    "75757",
+    "75717",
+  ];
+  function number(text: string, centerX: number, top: number) {
+    const x = centerX - Math.floor((text.length * 4 - 1) / 2);
+    for (const [i, c] of Array.from(text).entries()) {
+      const rows = digits[Number(c)] ?? "00002";
+      for (let y = 0; y < 5; y++)
+        for (let dx = 0; dx < 3; dx++) {
+          if (Number(rows[y]) & (4 >> dx))
+            indexed[(top + y) * WIDTH + x + 4 * i + dx] = 12;
+        }
+    }
+  }
+  return number;
+}
 /** Only the separate loopback development launcher supplies this optional, client-local artwork. */
 export function createReferenceArt(
   scene: Phaser.Scene,
@@ -84,16 +165,7 @@ export function createReferenceArt(
     .setDepth(10);
   const frontImage = front.getContext().createImageData(WIDTH, HEIGHT);
   const frontPixels = new Uint32Array(frontImage.data.buffer);
-  const colors = new Uint32Array(17);
-  const rgba = new Uint8ClampedArray(colors.buffer);
-  for (let i = 0; i < colors.length; i++) {
-    // The four DOS paint schemes are preserved. A fifth Fuse seat gets a violet body.
-    rgba.set(
-      i === 16 ? [178, 87, 226] : pack.palette.slice(3 * i, 3 * i + 3),
-      4 * i,
-    );
-    rgba[4 * i + 3] = 255;
-  }
+  const { colors, paintMaps } = truckColors(pack);
   const trucks = pack.trucks.map(sprite);
   const shadows = pack.shadows.map(sprite);
   const tracks = pack.tracks.map((t) => ({
@@ -103,64 +175,8 @@ export function createReferenceArt(
   }));
   const indexed = new Uint8Array(WIDTH * HEIGHT);
   const output = new Uint32Array(bitmap.data.buffer);
-  const paintMaps = [4, 8, 12, 8, 0].map((plane, slot) =>
-    Array.from({ length: 8 }, (_, raw) => {
-      let c = 15 ^ (raw & 3) ^ (raw & 4 ? plane : 0);
-      if (slot === 3 && raw & 4) c &= ~2;
-      return slot === 4 && raw & 4 ? 16 : c;
-    }),
-  );
-  function stamp(
-    s: Sprite<Uint8Array>,
-    x: number,
-    y: number,
-    mask: Uint8Array | undefined,
-    paint: number[] | undefined,
-  ) {
-    const left = x + s.x,
-      top = y + s.y;
-    for (let i = 0; i < s.pixels.length; i++) {
-      const raw = s.pixels[i]!;
-      if (!raw) continue;
-      const px = left + (i % s.width),
-        py = top + Math.floor(i / s.width);
-      if (px < 0 || py < 0 || px >= WIDTH || py >= HEIGHT) continue;
-      const offset = py * WIDTH + px;
-      if (mask && !(mask[offset >> 3]! & (128 >> (offset & 7)))) continue;
-      // Shadows set plane zero in the destination. The original pixel underneath supplies its color.
-      indexed[offset] = paint
-        ? paint[raw]!
-        : indexed[offset]! === 16
-          ? 16
-          : indexed[offset]! | 1;
-      if (paint || frontPixels[offset])
-        frontPixels[offset] = colors[indexed[offset]!]!;
-    }
-  }
-  // Tiny numerals keep the four counters legible inside the painted one-screen stadium.
-  const digits = [
-    "75557",
-    "26227",
-    "71747",
-    "71717",
-    "55711",
-    "74717",
-    "74757",
-    "71111",
-    "75757",
-    "75717",
-  ];
-  function number(text: string, centerX: number, top: number) {
-    const x = centerX - Math.floor((text.length * 4 - 1) / 2);
-    for (const [i, c] of Array.from(text).entries()) {
-      const rows = digits[Number(c)] ?? "00002";
-      for (let y = 0; y < 5; y++)
-        for (let dx = 0; dx < 3; dx++) {
-          if (Number(rows[y]) & (4 >> dx))
-            indexed[(top + y) * WIDTH + x + 4 * i + dx] = 12;
-        }
-    }
-  }
+  const stamp = createStamp(indexed, frontPixels, colors);
+  const number = createCounter(indexed);
   return {
     setVisible(visible) {
       background.setVisible(visible);
