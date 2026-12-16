@@ -43,6 +43,50 @@ let portals = 0;
 const text = (value: unknown, max: number): value is string =>
   typeof value === "string" && value.trim().length > 0 && value.length <= max;
 
+function validDate(releaseDate: unknown): releaseDate is string {
+  if (
+    typeof releaseDate !== "string" ||
+    !/^\d{4}-\d{2}-\d{2}$/.test(releaseDate)
+  )
+    return false;
+  const date = new Date(releaseDate);
+  if (
+    !Number.isFinite(date.getTime()) ||
+    date.toISOString().slice(0, 10) !== releaseDate
+  )
+    return false;
+  return true;
+}
+function galleryImage(path: unknown): path is string {
+  return (
+    typeof path === "string" &&
+    /^gallery\/[a-z0-9-]+\.(jpg|webp|png)$/.test(path)
+  );
+}
+function gallery(paths: unknown): paths is string[] {
+  return (
+    Array.isArray(paths) &&
+    paths.length >= 1 &&
+    paths.length <= 5 &&
+    new Set(paths).size === paths.length &&
+    paths.every(galleryImage)
+  );
+}
+function releaseDetails(
+  releaseDate: unknown,
+  screenshot: unknown,
+  screenshots: unknown,
+) {
+  if (releaseDate !== undefined && !validDate(releaseDate)) return null;
+  if (screenshot !== undefined && !galleryImage(screenshot)) return null;
+  if (screenshots !== undefined && !gallery(screenshots)) return null;
+  return {
+    ...(releaseDate !== undefined ? { releaseDate } : {}),
+    ...(typeof screenshot === "string" ? { screenshot } : {}),
+    ...(Array.isArray(screenshots) ? { screenshots: screenshots } : {}),
+  };
+}
+
 /** Validates a parsed `portal.json`; null when a field is missing or malformed. */
 export function parsePortalEntry(raw: unknown): PortalEntry | null {
   if (typeof raw !== "object" || raw === null) return null;
@@ -60,49 +104,15 @@ export function parsePortalEntry(raw: unknown): PortalEntry | null {
   if (typeof accent !== "string" || !/^#[0-9a-f]{6}$/i.test(accent))
     return null;
   if (order !== undefined && !Number.isFinite(order)) return null;
-  if (releaseDate !== undefined) {
-    if (
-      typeof releaseDate !== "string" ||
-      !/^\d{4}-\d{2}-\d{2}$/.test(releaseDate)
-    )
-      return null;
-    const date = new Date(releaseDate);
-    if (
-      !Number.isFinite(date.getTime()) ||
-      date.toISOString().slice(0, 10) !== releaseDate
-    )
-      return null;
-  }
-  if (
-    screenshot !== undefined &&
-    (typeof screenshot !== "string" ||
-      !/^gallery\/[a-z0-9-]+\.(jpg|webp|png)$/.test(screenshot))
-  )
-    return null;
-  if (
-    screenshots !== undefined &&
-    (!Array.isArray(screenshots) ||
-      screenshots.length < 1 ||
-      screenshots.length > 5 ||
-      new Set(screenshots).size !== screenshots.length ||
-      !screenshots.every(
-        (path: unknown) =>
-          typeof path === "string" &&
-          /^gallery\/[a-z0-9-]+\.(jpg|webp|png)$/.test(path),
-      ))
-  )
-    return null;
+  const details = releaseDetails(releaseDate, screenshot, screenshots);
+  if (!details) return null;
   return {
     name,
     tagline,
     mark,
     accent,
     order: typeof order === "number" ? order : DEFAULT_ORDER,
-    ...(releaseDate !== undefined ? { releaseDate } : {}),
-    ...(typeof screenshot === "string" ? { screenshot } : {}),
-    ...(Array.isArray(screenshots)
-      ? { screenshots: screenshots as string[] }
-      : {}),
+    ...details,
   };
 }
 
@@ -137,11 +147,7 @@ export interface AppPortal {
   readonly isOpen: boolean;
 }
 
-/**
- * A Google-style app launcher: a 3×3 dot button that opens a grid of every Fuse game. Games put `element` first in
- * their header, top left; it renders nothing when the build lists no games.
- */
-export function createAppPortal(options: AppPortalOptions): AppPortal {
+function portalContent(options: AppPortalOptions, close: () => void) {
   const { document, current } = options;
   // Every game page lives one level below the site root, including static --base ./ builds.
   const base =
@@ -191,44 +197,105 @@ export function createAppPortal(options: AppPortalOptions): AppPortal {
       : `${base}${suffix}#games`;
   target(heading);
   heading.addEventListener("click", () => close());
-  const grid = document.createElement("ul");
-  grid.className = "fui-portal-grid";
-  for (const game of games) {
-    const item = document.createElement("li");
-    const link = document.createElement("a");
-    link.className = "fui-portal-game";
-    link.href =
-      embedded && !party
-        ? `${base}desktop/${desktopOpenQuery(game.id, muted)}`
-        : `${base}${game.path}${suffix}`;
-    target(link);
-    link.style.setProperty("--fui-portal-accent", game.accent);
-    if (game.id === current) link.setAttribute("aria-current", "page");
-    const mark = document.createElement("span");
-    mark.className = "fui-portal-mark";
-    mark.setAttribute("aria-hidden", "true");
-    mark.textContent = game.mark;
-    const name = document.createElement("span");
-    name.id = `${panel.id}-name-${grid.children.length}`;
-    name.className = "fui-portal-name";
-    name.textContent = game.name;
-    const description = document.createElement("span");
-    description.className = "fui-portal-description";
-    const tagline = document.createElement("span");
-    tagline.id = `${panel.id}-tagline-${grid.children.length}`;
-    tagline.className = "fui-portal-tagline";
-    tagline.textContent = game.tagline;
-    link.setAttribute("aria-labelledby", name.id);
-    link.setAttribute("aria-describedby", tagline.id);
-    description.append(name, tagline);
-    link.append(mark, description);
-    link.addEventListener("click", () => close());
-    item.append(link);
-    grid.append(item);
-  }
+  const links = {
+    document,
+    panel,
+    current,
+    base,
+    party,
+    embedded,
+    muted,
+    suffix,
+    target,
+    close,
+  };
+  const grid = portalGrid(games, links);
   panel.append(heading, grid);
   element.append(toggle, panel);
   if (games.length === 0) element.setAttribute("hidden", "");
+  return { element, toggle, panel, games, document };
+}
+interface PortalLinks {
+  document: Document;
+  panel: HTMLElement;
+  current: string;
+  base: string;
+  party: boolean;
+  embedded: boolean;
+  muted: boolean;
+  suffix: string;
+  target(link: HTMLAnchorElement): void;
+  close(): void;
+}
+function portalGrid(games: readonly PortalGame[], links: PortalLinks) {
+  const { document } = links;
+  const grid = document.createElement("ul");
+  grid.className = "fui-portal-grid";
+  for (const game of games) {
+    const item = portalItem(links, game, grid);
+    grid.append(item);
+  }
+  return grid;
+}
+function portalItem(
+  links: PortalLinks,
+  game: PortalGame,
+  grid: HTMLUListElement,
+) {
+  const {
+    document,
+    panel,
+    embedded,
+    party,
+    muted,
+    base,
+    suffix,
+    target,
+    current,
+    close,
+  } = links;
+  const item = document.createElement("li");
+  const link = document.createElement("a");
+  link.className = "fui-portal-game";
+  link.href =
+    embedded && !party
+      ? `${base}desktop/${desktopOpenQuery(game.id, muted)}`
+      : `${base}${game.path}${suffix}`;
+  target(link);
+  link.style.setProperty("--fui-portal-accent", game.accent);
+  if (game.id === current) link.setAttribute("aria-current", "page");
+  const mark = document.createElement("span");
+  mark.className = "fui-portal-mark";
+  mark.setAttribute("aria-hidden", "true");
+  mark.textContent = game.mark;
+  const name = document.createElement("span");
+  name.id = `${panel.id}-name-${grid.children.length}`;
+  name.className = "fui-portal-name";
+  name.textContent = game.name;
+  const description = document.createElement("span");
+  description.className = "fui-portal-description";
+  const tagline = document.createElement("span");
+  tagline.id = `${panel.id}-tagline-${grid.children.length}`;
+  tagline.className = "fui-portal-tagline";
+  tagline.textContent = game.tagline;
+  link.setAttribute("aria-labelledby", name.id);
+  link.setAttribute("aria-describedby", tagline.id);
+  description.append(name, tagline);
+  link.append(mark, description);
+  link.addEventListener("click", () => close());
+  item.append(link);
+  return item;
+}
+
+/**
+ * A Google-style app launcher: a 3×3 dot button that opens a grid of every Fuse game. Games put `element` first in
+ * their header, top left; it renders nothing when the build lists no games.
+ */
+export function createAppPortal(options: AppPortalOptions): AppPortal {
+  const { document, element, toggle, panel, games } = portalContent(
+    options,
+    close,
+  );
 
   let isOpen = false;
   const onPointer = (event: Event) => {

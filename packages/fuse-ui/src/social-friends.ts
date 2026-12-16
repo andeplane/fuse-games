@@ -79,35 +79,12 @@ export interface FriendsPanelHandle {
   dispose: () => void;
 }
 
-export function createFriendsPanel(
+function friendAlerts(
   dependencies: FriendsPanelDependencies,
-): FriendsPanelHandle {
-  const doc = dependencies.document ?? document;
-  const win = dependencies.window ?? window;
-  const auth: FriendsPanelAuth = dependencies.auth ?? {
-    watch: watchAccount,
-    token: identityToken,
-  };
-  const client = createFriendsClient({
-    fetch: dependencies.fetch,
-    token: auth.token,
-    apiUrl: dependencies.apiUrl,
-    identity: dependencies.identity,
-    ...(dependencies.clock ? { clock: dependencies.clock } : {}),
-    ...(dependencies.pollMs ? { pollMs: dependencies.pollMs } : {}),
-  });
-  const inviteFromDesktop = async (id: string, accountId: string) => {
-    const sent = await client.invite([id], accountId);
-    if (sent < 1) throw new Error("Invitation not delivered");
-  };
-  const bridge =
-    dependencies.desktopBridge?.(inviteFromDesktop) ??
-    browserGameBridge(
-      doc.defaultView,
-      dependencies.gameId ?? "fuse-riders",
-      inviteFromDesktop,
-    );
-  const notifier = createInviteNotifier({
+  doc: Document,
+  win: NonNullable<FriendsPanelDependencies["window"]>,
+) {
+  return createInviteNotifier({
     notifications:
       "notifications" in dependencies
         ? dependencies.notifications
@@ -122,7 +99,17 @@ export function createFriendsPanel(
     },
     ...(dependencies.gameName ? { gameName: dependencies.gameName } : {}),
   });
-  let signedIn = false;
+}
+function buildPanel(
+  dependencies: FriendsPanelDependencies,
+  doc: Document,
+  client: FriendsClient,
+  controls: {
+    notifier: ReturnType<typeof createInviteNotifier>;
+    render(): void;
+  },
+) {
+  const { notifier, render } = controls;
   const panel = createFriendsDialog({
     document: doc,
     avatar: dependencies.avatar ?? (() => doc.createElement("span")),
@@ -164,6 +151,42 @@ export function createFriendsPanel(
           }
         : {}),
     },
+  });
+  return panel;
+}
+export function createFriendsPanel(
+  dependencies: FriendsPanelDependencies,
+): FriendsPanelHandle {
+  const doc = dependencies.document ?? document;
+  const win = dependencies.window ?? window;
+  const auth: FriendsPanelAuth = dependencies.auth ?? {
+    watch: watchAccount,
+    token: identityToken,
+  };
+  const client = createFriendsClient({
+    fetch: dependencies.fetch,
+    token: auth.token,
+    apiUrl: dependencies.apiUrl,
+    identity: dependencies.identity,
+    ...(dependencies.clock ? { clock: dependencies.clock } : {}),
+    ...(dependencies.pollMs ? { pollMs: dependencies.pollMs } : {}),
+  });
+  const inviteFromDesktop = async (id: string, accountId: string) => {
+    const sent = await client.invite([id], accountId);
+    if (sent < 1) throw new Error("Invitation not delivered");
+  };
+  const bridge =
+    dependencies.desktopBridge?.(inviteFromDesktop) ??
+    browserGameBridge(
+      doc.defaultView,
+      dependencies.gameId ?? "fuse-riders",
+      inviteFromDesktop,
+    );
+  const notifier = friendAlerts(dependencies, doc, win);
+  let signedIn = false;
+  const panel = buildPanel(dependencies, doc, client, {
+    notifier,
+    render: () => render(),
   });
   panel.button.classList.add("friends-button");
   panel.dialog.classList.add("friends-dialog");

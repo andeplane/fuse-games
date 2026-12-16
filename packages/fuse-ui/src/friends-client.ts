@@ -85,60 +85,26 @@ class FriendsError extends Error {
   }
 }
 
-export function createFriendsClient(
-  dependencies: FriendsClientDependencies,
-): FriendsClient {
-  const clock = dependencies.clock ?? {
-    now: Date.now,
-    schedule: (callback: () => void, delayMs: number) => {
-      const timer = setTimeout(callback, delayMs);
-      return () => clearTimeout(timer);
-    },
-  };
-  const pollMs = dependencies.pollMs ?? FRIENDS_POLL_MS,
-    passive = dependencies.passive === true;
-  const listeners = new Set<(state: FriendsState) => void>(),
-    inviteListeners = new Set<(invite: FriendInvite) => void>();
-  let state: FriendsState = {
-    view: undefined,
-    loading: false,
-    error: undefined,
-  };
-  let signedIn = false,
-    generation = 0,
-    room: FriendsRoom | undefined,
-    presenceSession = "",
-    disposed = false,
-    cancelPoll: (() => void) | undefined,
-    lastPoll = 0,
-    inFlight: Promise<void> | undefined,
-    // A refresh asked for while a poll was in flight: the next poll comes soon, not a whole interval later.
-    wanted = false,
-    // Every invite this page has seen, by id and issue time, so a refreshed invite counts as new and a seen one never twice.
-    seen = new Map<string, number>();
-  const emit = (next: Partial<FriendsState>) => {
-    state = { ...state, ...next };
-    for (const listener of listeners) listener(state);
-  };
+const failure = async (response: Response): Promise<FriendsError> => {
+  let message = "";
+  try {
+    const body = (await response.json()) as { error?: unknown };
+    if (typeof body.error === "string" && body.error) message = body.error;
+  } catch {
+    // The status is the message then.
+  }
+  return new FriendsError(
+    message ||
+      (response.status === 401
+        ? "Sign in first"
+        : `Friends unavailable (${response.status})`),
+    response.status,
+  );
+};
+function friendsRequests(dependencies: FriendsClientDependencies) {
   const headers = async (): Promise<Record<string, string> | undefined> => {
     const token = await dependencies.token();
     return token ? { Authorization: `Bearer ${token}` } : undefined;
-  };
-  const failure = async (response: Response): Promise<FriendsError> => {
-    let message = "";
-    try {
-      const body = (await response.json()) as { error?: unknown };
-      if (typeof body.error === "string" && body.error) message = body.error;
-    } catch {
-      // The status is the message then.
-    }
-    return new FriendsError(
-      message ||
-        (response.status === 401
-          ? "Sign in first"
-          : `Friends unavailable (${response.status})`),
-      response.status,
-    );
   };
   const call = async (
     method: string,
@@ -160,9 +126,55 @@ export function createFriendsClient(
     if (!response.ok) throw await failure(response);
     return response.json();
   };
-  const syncBody = (): FriendsSyncBody => {
+  return { headers, call };
+}
+class FriendsPolling {
+  private readonly clock;
+  private readonly pollMs;
+  private readonly passive;
+  constructor(
+    private readonly dependencies: FriendsClientDependencies,
+    private readonly call: ReturnType<typeof friendsRequests>["call"],
+    private readonly headers: ReturnType<typeof friendsRequests>["headers"],
+  ) {
+    this.clock = dependencies.clock ?? {
+      now: Date.now,
+      schedule: (callback: () => void, delayMs: number) => {
+        const timer = setTimeout(callback, delayMs);
+        return () => clearTimeout(timer);
+      },
+    };
+    this.pollMs = dependencies.pollMs ?? FRIENDS_POLL_MS;
+    this.passive = dependencies.passive === true;
+  }
+  readonly listeners = new Set<(state: FriendsState) => void>();
+  readonly inviteListeners = new Set<(invite: FriendInvite) => void>();
+  state: FriendsState = {
+    view: undefined,
+    loading: false,
+    error: undefined,
+  };
+  private signedIn = false;
+  private generation = 0;
+  room: FriendsRoom | undefined;
+  private presenceSession = "";
+  private disposed = false;
+  cancelPoll: (() => void) | undefined;
+  private lastPoll = 0;
+  private inFlight: Promise<void> | undefined;
+  // A refresh asked for while a poll was in flight: the next poll comes soon, not a whole interval later.
+  private wanted = false;
+  // Every invite this page has seen, by id and issue time, so a refreshed invite counts as new and a seen one never twice.
+  private readonly seen = new Map<string, number>();
+  emit(next: Partial<FriendsState>) {
+    this.state = { ...this.state, ...next };
+    for (const listener of this.listeners) listener(this.state);
+  }
+  private readonly syncBody = (): FriendsSyncBody => {
+    const { dependencies, passive } = this;
     const identity = dependencies.identity(),
       presence = dependencies.presence?.() ?? {};
+    const { room, presenceSession } = this;
     return {
       ...(identity.name === undefined ? {} : { name: identity.name }),
       ...(identity.avatarId === undefined
@@ -184,128 +196,173 @@ export function createFriendsClient(
         : {}),
     };
   };
-  const schedule = (delayMs: number) => {
-    cancelPoll?.();
-    cancelPoll = clock.schedule(() => {
-      cancelPoll = undefined;
-      void poll();
+  setSignedIn(next: boolean) {
+    if (next === this.signedIn) return;
+    this.signedIn = next;
+    this.generation++;
+    if (this.signedIn) {
+      this.presenceSession =
+        this.dependencies.presenceSession?.() ??
+        crypto.randomUUID().replaceAll("-", "");
+      this.seen.clear();
+      this.refresh();
+    } else {
+      this.inFlight = undefined;
+      this.wanted = false;
+      this.cancelPoll?.();
+      this.cancelPoll = undefined;
+      this.emit({ view: undefined, loading: false, error: undefined });
+    }
+  }
+  setRoom(next: FriendsRoom | undefined) {
+    const changed = JSON.stringify(next) !== JSON.stringify(this.room);
+    this.room = next;
+    if (changed) this.refresh();
+  }
+  leave() {
+    if (!this.signedIn || !this.room) return;
+    this.room = undefined;
+    // Best effort on a page that is unloading: the online window would clear the room anyway, this just does it sooner.
+    const { dependencies } = this;
+    void this.headers()
+      .then((auth) =>
+        auth
+          ? dependencies.fetch(dependencies.apiUrl("/api/friends/sync"), {
+              method: "POST",
+              keepalive: true,
+              headers: { ...auth, "Content-Type": "application/json" },
+              body: JSON.stringify(this.syncBody()),
+            })
+          : undefined,
+      )
+      .catch(() => undefined);
+  }
+  dispose() {
+    this.disposed = true;
+    this.cancelPoll?.();
+    this.cancelPoll = undefined;
+    this.listeners.clear();
+    this.inviteListeners.clear();
+  }
+  private schedule(delayMs: number) {
+    this.cancelPoll?.();
+    this.cancelPoll = this.clock.schedule(() => {
+      this.cancelPoll = undefined;
+      void this.poll();
     }, delayMs);
-  };
-  const poll = async (): Promise<void> => {
-    if (disposed || !signedIn) return;
-    if (inFlight) return inFlight;
-    const mine = generation;
-    lastPoll = clock.now();
-    emit({ loading: true });
-    inFlight = (async () => {
-      try {
-        const view = (await call(
-          "POST",
-          "/api/friends/sync",
-          syncBody(),
-        )) as FriendsView;
-        if (disposed || !signedIn || mine !== generation) return;
-        const fresh = view.invites.filter(
-          (invite) => seen.get(invite.id) !== invite.at,
-        );
-        // A page's first poll shows what is already waiting in the panel, but does not announce it as news.
-        const announce = state.view !== undefined;
-        for (const invite of view.invites) seen.set(invite.id, invite.at);
-        emit({ view, loading: false, error: undefined });
-        if (announce)
-          for (const invite of fresh)
-            for (const listener of inviteListeners) listener(invite);
-      } catch (error) {
-        if (disposed || !signedIn || mine !== generation) return;
-        // A room the service no longer seats this device in (it ended, or its code was reissued) is not one to
-        // keep claiming: the next poll reports no room, and the page's own room state says what happened.
-        if (error instanceof FriendsError && error.status === 403 && room) {
-          room = undefined;
-          wanted = true;
-        }
-        emit({
-          loading: false,
-          error: error instanceof Error ? error.message : "Friends unavailable",
-        });
-      } finally {
-        if (mine !== generation) return;
-        inFlight = undefined;
-        if (signedIn && !disposed) schedule(wanted ? MIN_GAP_MS : pollMs);
-        wanted = false;
-      }
-    })();
-    return inFlight;
-  };
-  const refresh = () => {
-    if (!signedIn || disposed) return;
-    if (inFlight) {
-      wanted = true;
+  }
+  private accept(view: FriendsView) {
+    const fresh = view.invites.filter(
+      (invite) => this.seen.get(invite.id) !== invite.at,
+    );
+    // A page's first poll shows what is already waiting in the panel, but does not announce it as news.
+    const announce = this.state.view !== undefined;
+    for (const invite of view.invites) this.seen.set(invite.id, invite.at);
+    this.emit({ view, loading: false, error: undefined });
+    if (announce)
+      for (const invite of fresh)
+        for (const listener of this.inviteListeners) listener(invite);
+  }
+  private fail(error: unknown) {
+    // A room the service no longer seats this device in (it ended, or its code was reissued) is not one to
+    // keep claiming: the next poll reports no room, and the page's own room state says what happened.
+    if (error instanceof FriendsError && error.status === 403 && this.room) {
+      this.room = undefined;
+      this.wanted = true;
+    }
+    this.emit({
+      loading: false,
+      error: error instanceof Error ? error.message : "Friends unavailable",
+    });
+  }
+  private latest(mine: number) {
+    return !this.disposed && this.signedIn && mine === this.generation;
+  }
+  private async sync(mine: number) {
+    try {
+      const view = (await this.call(
+        "POST",
+        "/api/friends/sync",
+        this.syncBody(),
+      )) as FriendsView;
+      if (this.latest(mine)) this.accept(view);
+    } catch (error) {
+      if (this.latest(mine)) this.fail(error);
+    } finally {
+      if (mine !== this.generation) return;
+      this.inFlight = undefined;
+      if (this.signedIn && !this.disposed)
+        this.schedule(this.wanted ? MIN_GAP_MS : this.pollMs);
+      this.wanted = false;
+    }
+  }
+  async poll(): Promise<void> {
+    if (this.disposed || !this.signedIn) return;
+    if (this.inFlight) return this.inFlight;
+    const mine = this.generation;
+    this.lastPoll = this.clock.now();
+    this.emit({ loading: true });
+    this.inFlight = this.sync(mine);
+    return this.inFlight;
+  }
+  readonly refresh = () => {
+    if (!this.signedIn || this.disposed) return;
+    if (this.inFlight) {
+      this.wanted = true;
       return;
     }
-    schedule(
-      Math.max(0, Math.min(pollMs, MIN_GAP_MS - (clock.now() - lastPoll))),
+    this.schedule(
+      Math.max(
+        0,
+        Math.min(this.pollMs, MIN_GAP_MS - (this.clock.now() - this.lastPoll)),
+      ),
     );
   };
+}
+export function createFriendsClient(
+  dependencies: FriendsClientDependencies,
+): FriendsClient {
+  const { headers, call } = friendsRequests(dependencies);
+  const sync = new FriendsPolling(dependencies, call, headers);
   /** An action's own request, then a poll to show its effect; the panel shows the error if it failed. */
   const act = async (work: () => Promise<unknown>): Promise<void> => {
     try {
       await work();
     } catch (error) {
-      emit({
+      sync.emit({
         error: error instanceof Error ? error.message : "Friends unavailable",
       });
       throw error;
     }
-    cancelPoll?.();
-    cancelPoll = undefined;
-    await poll();
+    sync.cancelPoll?.();
+    sync.cancelPoll = undefined;
+    await sync.poll();
   };
   return {
-    state: () => state,
+    state: () => sync.state,
     watch(listener) {
-      listeners.add(listener);
-      listener(state);
+      sync.listeners.add(listener);
+      listener(sync.state);
       return () => {
-        listeners.delete(listener);
+        sync.listeners.delete(listener);
       };
     },
     onInvite(listener) {
-      inviteListeners.add(listener);
+      sync.inviteListeners.add(listener);
       return () => {
-        inviteListeners.delete(listener);
+        sync.inviteListeners.delete(listener);
       };
     },
-    setSignedIn(next) {
-      if (next === signedIn) return;
-      signedIn = next;
-      generation++;
-      if (signedIn) {
-        presenceSession =
-          dependencies.presenceSession?.() ??
-          crypto.randomUUID().replaceAll("-", "");
-        seen.clear();
-        refresh();
-      } else {
-        inFlight = undefined;
-        wanted = false;
-        cancelPoll?.();
-        cancelPoll = undefined;
-        emit({ view: undefined, loading: false, error: undefined });
-      }
-    },
-    setRoom(next) {
-      const changed = JSON.stringify(next) !== JSON.stringify(room);
-      room = next;
-      if (changed) refresh();
-    },
-    room: () => room,
-    refresh,
+    setSignedIn: (next) => sync.setSignedIn(next),
+    setRoom: (next) => sync.setRoom(next),
+    room: () => sync.room,
+    refresh: sync.refresh,
     add: (publicId) => act(() => call("POST", "/api/friends", { publicId })),
     remove: (publicId) => act(() => call("DELETE", `/api/friends/${publicId}`)),
     async invite(publicIds, expectedAccount) {
       if (expectedAccount !== undefined && !validPublicId(expectedAccount))
         throw new Error("Invalid expected account");
-      const where = room;
+      const where = sync.room;
       if (!where) throw new Error("Join a room first");
       let sent = 0;
       await act(async () => {
@@ -333,29 +390,7 @@ export function createFriendsClient(
     },
     dismissInvite: (id) =>
       act(() => call("DELETE", `/api/friends/invites/${id}`)),
-    leave() {
-      if (!signedIn || !room) return;
-      room = undefined;
-      // Best effort on a page that is unloading: the online window would clear the room anyway, this just does it sooner.
-      void headers()
-        .then((auth) =>
-          auth
-            ? dependencies.fetch(dependencies.apiUrl("/api/friends/sync"), {
-                method: "POST",
-                keepalive: true,
-                headers: { ...auth, "Content-Type": "application/json" },
-                body: JSON.stringify(syncBody()),
-              })
-            : undefined,
-        )
-        .catch(() => undefined);
-    },
-    dispose() {
-      disposed = true;
-      cancelPoll?.();
-      cancelPoll = undefined;
-      listeners.clear();
-      inviteListeners.clear();
-    },
+    leave: () => sync.leave(),
+    dispose: () => sync.dispose(),
   };
 }

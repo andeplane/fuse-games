@@ -8,23 +8,17 @@ export type MusicPlayer = MusicMedia;
 import type { SafeStorage } from "./safe-storage.js";
 const RADIO_VOLUME = "fuse-radio-volume";
 const RADIO_PAUSED = "fuse-radio-paused";
-/** Shared radio controls; the music library owns playback, games choose the catalogue. */
-export function createRadio(
+
+function radioControls(
   document: Document,
-  baseUrl: string,
-  media: MusicMedia | (() => MusicMedia),
-  muted = false,
-  songs: readonly Song[] = ALL_SONGS,
-  storage?: Pick<SafeStorage, "getItem" | "setItem">,
-  playOnUnlock = false,
+  songs: readonly Song[],
+  audio: {
+    muted: boolean;
+    player: ReturnType<typeof createMusicPlayer>;
+    storage: Pick<SafeStorage, "getItem"> | undefined;
+  },
 ) {
-  const player = createMusicPlayer(songs, {
-    base: baseUrl,
-    muted,
-    playOnUnlock: playOnUnlock && storage?.getItem(RADIO_PAUSED) !== "true",
-    retryOnGesture: playOnUnlock,
-    createMedia: typeof media === "function" ? media : () => media,
-  });
+  const { player, muted, storage } = audio;
   const element = document.createElement("div"),
     button = document.createElement("button"),
     next = document.createElement("button"),
@@ -65,6 +59,28 @@ export function createRadio(
     for (const option of select.querySelectorAll("option"))
       option.selected = option.value === player.song?.id;
   };
+  return { element, button, next, select, volume, label, render };
+}
+
+/** Shared radio controls; the music library owns playback, games choose the catalogue. */
+export function createRadio(
+  document: Document,
+  baseUrl: string,
+  media: MusicMedia | (() => MusicMedia),
+  muted = false,
+  songs: readonly Song[] = ALL_SONGS,
+  storage?: Pick<SafeStorage, "getItem" | "setItem">,
+  playOnUnlock = false,
+) {
+  const player = createMusicPlayer(songs, {
+    base: baseUrl,
+    muted,
+    playOnUnlock: playOnUnlock && storage?.getItem(RADIO_PAUSED) !== "true",
+    retryOnGesture: playOnUnlock,
+    createMedia: typeof media === "function" ? media : () => media,
+  });
+  const { element, button, next, select, volume, label, render } =
+    radioControls(document, songs, { player, muted, storage });
   button.onclick = () => {
     if (player.playing) player.pause();
     else player.play();
