@@ -81,6 +81,26 @@ export function encodeWorld(world: World): unknown[] {
   ];
 }
 
+function validCargo(cargo: unknown): cargo is number[] {
+  return (
+    Array.isArray(cargo) &&
+    cargo.length <= T.MAX_WAGONS &&
+    cargo.every((kind) => int(kind, 0, T.CARGO_KINDS - 1))
+  );
+}
+
+function validTrail(trail: unknown): trail is number[] {
+  return (
+    Array.isArray(trail) &&
+    trail.length === T.TRAIL * 2 &&
+    trail.every((value, index) =>
+      index % 2 === 0
+        ? int(value, BOUNDS.left, BOUNDS.right)
+        : int(value, BOUNDS.top, BOUNDS.bottom),
+    )
+  );
+}
+
 function decodeTrain(raw: unknown[]): Train | undefined {
   if (raw.length !== 16) return;
   const [id, slot, x, y, dir, cargo, trail, odo, input, guard, bump, score] =
@@ -91,16 +111,8 @@ function decodeTrain(raw: unknown[]): Train | undefined {
     !int(slot, 0, T.CAPACITY - 1) ||
     !inBounds(x, y) ||
     !int(dir, 0, DIRS - 1) ||
-    !Array.isArray(cargo) ||
-    cargo.length > T.MAX_WAGONS ||
-    !cargo.every((kind) => int(kind, 0, T.CARGO_KINDS - 1)) ||
-    !Array.isArray(trail) ||
-    trail.length !== T.TRAIL * 2 ||
-    !trail.every((value, index) =>
-      index % 2 === 0
-        ? int(value, BOUNDS.left, BOUNDS.right)
-        : int(value, BOUNDS.top, BOUNDS.bottom),
-    ) ||
+    !validCargo(cargo) ||
+    !validTrail(trail) ||
     !int(odo, 0, T.CRUMB - 1) ||
     !int(input, 0, INPUT_MASK) ||
     !int(guard, 0, T.CUT_GUARD) ||
@@ -116,8 +128,8 @@ function decodeTrain(raw: unknown[]): Train | undefined {
     x: x as number,
     y: y as number,
     dir,
-    cargo: [...(cargo as number[])],
-    trail: [...(trail as number[])],
+    cargo: [...cargo],
+    trail: [...trail],
     odo,
     input,
     guard,
@@ -128,6 +140,50 @@ function decodeTrain(raw: unknown[]): Train | undefined {
     stolen: stolen!,
     lost: lost!,
   };
+}
+
+function decodeClock(
+  length: unknown,
+  step: unknown,
+  phase: unknown,
+  phaseAt: unknown,
+) {
+  if (
+    typeof length !== "number" ||
+    !LENGTHS.includes(length) ||
+    !int(step, 0, UINT32) ||
+    !(PHASES as readonly unknown[]).includes(phase)
+  )
+    return;
+  // The clock and the phase agree: a countdown, then `length` steps of play, then the whistle.
+  const play = T.COUNTDOWN_STEPS;
+  const whistle = play + length;
+  if (phase === "countdown") {
+    if (step >= play || phaseAt !== 0) return;
+  } else if (phase === "play") {
+    if (step < play || step >= whistle || phaseAt !== play) return;
+  } else {
+    // The room ends a round within the tick its outro runs out in.
+    if (
+      step < whistle ||
+      step > whistle + T.OUTRO_STEPS + T.STEPS_PER_TICK ||
+      phaseAt !== whistle
+    )
+      return;
+  }
+  return { length, step, phase: phase as World["phase"], phaseAt };
+}
+
+function decodeFleet(trains: unknown[][]): Train[] | undefined {
+  const decoded = trains.map(decodeTrain);
+  if (decoded.some((t) => !t)) return;
+  const fleet = decoded as Train[];
+  if (
+    fleet.some((t, i) => i > 0 && t.slot <= fleet[i - 1]!.slot) ||
+    new Set(fleet.map((t) => t.id)).size !== fleet.length
+  )
+    return;
+  return fleet;
 }
 
 /** Decodes and validates a world, or returns undefined without touching anything. */
@@ -146,11 +202,10 @@ export function decodeWorld(raw: unknown): World | undefined {
     carts,
     fx,
   ] = raw;
+  const clock = decodeClock(length, step, phase, phaseAt);
   if (
     !int(seed, 0, UINT32) ||
-    !LENGTHS.includes(length as number) ||
-    !int(step, 0, UINT32) ||
-    !(PHASES as readonly unknown[]).includes(phase) ||
+    !clock ||
     !int(rng, 0, UINT32) ||
     !int(nextId, 1, UINT32) ||
     !int(spawnAt, 0, UINT32) ||
@@ -159,30 +214,8 @@ export function decodeWorld(raw: unknown): World | undefined {
     !list(fx, T.MAX_FX)
   )
     return;
-  // The clock and the phase agree: a countdown, then `length` steps of play, then the whistle.
-  const play = T.COUNTDOWN_STEPS,
-    whistle = T.COUNTDOWN_STEPS + (length as number);
-  if (
-    phase === "countdown"
-      ? !(step < play && phaseAt === 0)
-      : phase === "play"
-        ? !(step >= play && step < whistle && phaseAt === play)
-        : // The room ends a round within the tick its outro runs out in, so the world never gets further.
-          !(
-            step >= whistle &&
-            step <= whistle + T.OUTRO_STEPS + T.STEPS_PER_TICK &&
-            phaseAt === whistle
-          )
-  )
-    return;
-  const decoded = trains.map(decodeTrain);
-  if (decoded.some((t) => !t)) return;
-  const fleet = decoded as Train[];
-  if (
-    fleet.some((t, i) => i > 0 && t.slot <= fleet[i - 1]!.slot) ||
-    new Set(fleet.map((t) => t.id)).size !== fleet.length
-  )
-    return;
+  const fleet = decodeFleet(trains);
+  if (!fleet) return;
   const ids = new Set<number>();
   const id = (value: unknown) => {
     if (!int(value, 1, (nextId as number) - 1) || ids.has(value)) return false;
@@ -205,7 +238,7 @@ export function decodeWorld(raw: unknown): World | undefined {
       (f) =>
         f.length === 8 &&
         id(f[0]) &&
-        int(f[1], 0, step as number) &&
+        int(f[1], 0, clock.step) &&
         int(f[2], 0, FX_KINDS - 1) &&
         onFloor(f[3], f[4], 0) &&
         int(f[5], -1, T.CAPACITY - 1) &&
@@ -216,10 +249,7 @@ export function decodeWorld(raw: unknown): World | undefined {
   const n = (value: unknown) => value as number;
   return {
     seed,
-    length: length as number,
-    step,
-    phase: phase as World["phase"],
-    phaseAt: phaseAt as number,
+    ...clock,
     rng,
     nextId,
     spawnAt,
