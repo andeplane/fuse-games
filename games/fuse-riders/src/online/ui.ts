@@ -1,3 +1,8 @@
+import { placeRoomElements } from "./room-placement.js";
+import { createAnnouncementPanel } from "./room-announcement.js";
+import { createRoomRoster } from "./room-roster.js";
+import type { FuseView, SpectatorView } from "./fuse-game.js";
+import { createRoomMetrics } from "./room-metrics.js";
 import { friendRoomUrl } from "fuse-ui/social";
 import {
   createPartyGame,
@@ -100,14 +105,9 @@ import { createVoiceDialog } from "./dialogs/voice.js";
 import { ReplayDirector, describeClip } from "../client/replay.js";
 import { createReplayOverlay } from "../client/replay-overlay.js";
 import { RoomRuntime, type Callbacks } from "./room-runtime.js";
-import {
-  PeerTransport,
-  endRoom,
-  formatLinkDiagnostics,
-  installRoomLifecycle,
-} from "fuse-network-fe";
+import { PeerTransport, endRoom, installRoomLifecycle } from "fuse-network-fe";
 import { MAX_PACKET_BYTES } from "fuse-netcode";
-import { NetStats } from "./net-stats.js";
+
 import { Telemetry, telemetryEndpoint } from "./telemetry.js";
 import type { AvatarId } from "../engine/avatar-id.js";
 import QRCode from "qrcode";
@@ -117,12 +117,11 @@ import {
   createRoomLayout,
   createRoomAppearance,
   createLobbyShell,
-  createRoster,
 } from "fuse-ui";
 import "fuse-ui/results.css";
 import "./online.css";
 import "./top-menu.css";
-import { formatNetStats } from "./net-stats.js";
+
 import { installMobilePlayLayout } from "./mobile-play-layout.js";
 import {
   endedScreen,
@@ -136,8 +135,7 @@ import {
   presentRoom,
   presentStatus,
   recapReady,
-  type RemoveView,
-  type SwitchView,
+  type RoomView,
   MAX_RIDERS,
 } from "./room-presenter.js";
 import { connectHint } from "./connect-hint.js";
@@ -149,7 +147,19 @@ import { safeStorage } from "../client/safe-storage.js";
 import { reportGraphics, startAnalytics, track } from "./analytics.js";
 import { connectStatus } from "./analytics-text.js";
 import { createFunnel } from "./funnel.js";
-import { announcementFor, eliminationLine } from "../client/arena-announcer.js";
+import { eliminationLine } from "../client/arena-announcer.js";
+
+type RoomPlayer = FuseView["players"][number];
+
+function powerupShortcut(event: KeyboardEvent, mac: boolean) {
+  return !(
+    event.code !== "KeyP" ||
+    event.repeat ||
+    event.altKey ||
+    event.shiftKey ||
+    (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)
+  );
+}
 /** The blurred scene behind the lobby and results redraws at 10 fps. */
 const BACKDROP_FRAME_MS = 100;
 const reducedMotion = () =>
@@ -325,16 +335,13 @@ export async function startOnline(): Promise<void> {
   track("App Opened");
   // When Match Started, Kill / Miss, Seat Taken and Match Ended fire is `funnel.ts`; the render callback only feeds it.
   const funnel = createFunnel(track, { now: () => Date.now(), storage });
-  const frameTimes: number[] = [];
-  const inputTimes: number[] = [];
-  let previousFrame = performance.now(),
-    inputAt = 0;
+  const roomMetrics = createRoomMetrics();
   let lastRatedRound = "";
   let lastRecap = "",
     rejoinPending = false,
     recapIsReady = false;
   /** The room's watching list from the last frame: the side-switch buttons read a name from it when pressed. */
-  let latestWatchers: readonly { id: string; name: string }[] = [];
+
   /** A colour asked for in the join form, sent once the room has seated this rider; the fold decides whether it sticks. */
   let wantedColor: number | undefined;
   /** This device's own seat while the room waits in its lobby, as the last frame had it. */
@@ -574,23 +581,8 @@ export async function startOnline(): Promise<void> {
   powerStatus.hidden = true;
   const notice = node("div", "", "online-notice");
   // In-arena moments (countdown, round result, overtime, final) and the elimination feed, shared by desktop, solo and the phone thirds.
-  const announcer = node("div", "", "online-announce");
-  announcer.hidden = true;
-  const announceSmall = node("span", "", "announce-small"),
-    announceBig = node("strong"),
-    announceRows = node("div", "", "announce-rows"),
-    announceHint = node("p", "", "announce-hint"),
-    announceAction = node("button", "PLAY AGAIN", "announce-action");
-  announceAction.hidden = true;
-  announceBig.setAttribute("aria-live", "polite");
-  announceBig.setAttribute("aria-atomic", "true");
-  announcer.append(
-    announceSmall,
-    announceBig,
-    announceRows,
-    announceHint,
-    announceAction,
-  );
+  const { announcer, announceAction, showAnnouncement } =
+    createAnnouncementPanel(app);
   const feed = node("div", "", "online-feed");
   feed.setAttribute("aria-live", "polite");
   const hud = node("div", "", "mobile-hud");
@@ -600,44 +592,8 @@ export async function startOnline(): Promise<void> {
     hudRound = node("span", "", "hud-round");
   hud.append(hudWho, hudFire, hudWins, hudRound);
   let hudAvatar: AvatarId | undefined;
-  let lastAnnouncement = "";
   const touchInput =
     navigator.maxTouchPoints > 0 || matchMedia("(pointer: coarse)").matches;
-  const showAnnouncement = (state: WorldView, visible: boolean) => {
-    const announcement = announcementFor(state, id, touchInput);
-    const key = JSON.stringify(announcement) + visible + manages;
-    if (key === lastAnnouncement) return;
-    lastAnnouncement = key;
-    announcer.hidden = !visible || announcement.kind === "hidden";
-    announcer.className = "online-announce";
-    if (announcement.kind !== "hidden")
-      announcer.classList.add(announcement.kind);
-    app.classList.toggle("announcing", !announcer.hidden);
-    announceRows.replaceChildren();
-    announceHint.textContent = "";
-    announceAction.hidden = true;
-    if (announcement.kind === "countdown") {
-      announceSmall.textContent = `ROUND ${announcement.round}`;
-      announceBig.textContent = announcement.count;
-      announceHint.textContent = announcement.hint;
-    } else if (announcement.kind === "overtime") {
-      announceSmall.textContent = "";
-      announceBig.textContent = announcement.text;
-    } else if (announcement.kind === "round") {
-      announceSmall.textContent = announcement.last
-        ? `FINAL ROUND · ROUND ${announcement.round}`
-        : `ROUND ${announcement.round}`;
-      announceBig.textContent = announcement.title;
-      for (const line of announcement.placements)
-        announceRows.append(node("span", line));
-      announceHint.textContent = announcement.next;
-    } else if (announcement.kind === "final") {
-      announceSmall.textContent = announcement.subtitle;
-      announceBig.textContent = announcement.title;
-      announceAction.hidden =
-        !manages || announcement.subtitle !== "MATCH COMPLETE";
-    }
-  };
   const feedLine = (text: string) => {
     const line = node("span", text);
     feed.prepend(line);
@@ -676,46 +632,18 @@ export async function startOnline(): Promise<void> {
     },
   });
   qrCard.hidden = !!party || solo;
-  const lobbyRoster = createRoster({
-    emptyText: "Your crew belongs here. Share the code to get started.",
-    avatar: (avatarId) => createAvatarPortrait(avatarId as AvatarId),
-    classes: {
-      root: "room-riders",
-      empty: "room-empty",
-      row: "room-rider",
-      info: "",
-      name: "",
-      status: "",
-      host: "host-badge",
-    },
+  const rosterView = createRoomRoster({
+    command: (cmd) => runtime.command(cmd),
+    local: (id) => !!localPlayers && runtime.localPlayerIds.includes(id),
   });
-  const lobbyRiders = lobbyRoster.element;
-  const lobbyCount = node("span", "Waiting for riders");
-  // The watching list: the rider row's height in neutral grey, no colour, no avatar and no READY, so the eight seats stay
-  // the thing being read. It lives inside the rider column (the lobby grid has one cell per column) and CSS `order` keeps it last.
-  const watchers = createRoster({
-    title: "WATCHING",
-    avatar: () => {
-      const glyph = node("span", "👁", "watcher-glyph");
-      glyph.setAttribute("aria-hidden", "true");
-      return glyph;
-    },
-    classes: {
-      root: "room-watchers",
-      title: "room-watchers-title",
-      row: "room-rider room-watcher",
-      info: "",
-      name: "",
-      status: "",
-      host: "host-badge",
-    },
-  });
-  const lobbyWatchers = watchers.element;
-  lobbyWatchers.hidden = true;
-  lobbyWatchers.setAttribute("aria-label", "Watching");
-  lobbyRiders.append(lobbyWatchers);
-  /** The manager's × on each watcher row: the roster owns the row, the game owns the button on it. */
-  const watcherRemoves = new Map<string, HTMLButtonElement>();
+  const {
+    roster,
+    lobbyRoster,
+    lobbyRiders,
+    lobbyCount,
+    lobbyWatchers,
+    rosterEntries,
+  } = rosterView;
   const lobbyShell = createLobbyShell({
     intro: [
       node("p", "PHONE PARTY // 2–8 RIDERS", "room-eyebrow"),
@@ -785,7 +713,7 @@ export async function startOnline(): Promise<void> {
     storage,
     () => clearControls(),
   );
-  const roster = node("div", "", "online-roster");
+
   const hostControls = node("div", "", "online-host");
   let startLabel = "START RACE";
   const start = node("button", startLabel),
@@ -821,67 +749,7 @@ export async function startOnline(): Promise<void> {
   controllerReadyCount.setAttribute("role", "status");
   controllerRematch.append(node("h2", "MATCH COMPLETE"), controllerReadyCount);
   app.append(controllerRematch);
-  const rosterEntries = new Map<
-    string,
-    {
-      entry: HTMLElement;
-      label: HTMLElement;
-      head: HTMLElement;
-      avatar: AvatarId;
-      remove: HTMLButtonElement;
-      /** This row's remove button asks twice: it belongs to a person, not an AI rider. */
-      confirms: boolean;
-      /** The name and points last written. */
-      shown: string;
-    }
-  >();
-  /**
-   * Removing a friend is one tap away from removing an AI rider, and much worse to get wrong, so a human row asks
-   * twice: the first tap turns the button into KICK? for two seconds and only the second one sends the command.
-   */
-  const KICK_CONFIRM_MS = 2000;
-  const arming = new Map<HTMLButtonElement, ReturnType<typeof setTimeout>>();
-  const disarm = (button: HTMLButtonElement) => {
-    const timer = arming.get(button);
-    if (timer === undefined) return;
-    clearTimeout(timer);
-    arming.delete(button);
-    button.textContent = "×";
-    button.classList.remove("arming");
-  };
-  const removeTapped = (
-    button: HTMLButtonElement,
-    confirms: boolean,
-    act: () => void,
-  ) => {
-    if (!confirms || arming.has(button)) {
-      disarm(button);
-      act();
-      return;
-    }
-    button.textContent = "KICK?";
-    button.classList.add("arming");
-    arming.set(
-      button,
-      setTimeout(() => disarm(button), KICK_CONFIRM_MS),
-    );
-  };
-  /** One update for every remove button: the AI rider's, the friend's and the watcher's. */
-  const showRemove = (button: HTMLButtonElement, view: RemoveView) => {
-    setIfChanged(button, "hidden", view.hidden);
-    setIfChanged(button, "disabled", view.disabled);
-    setAttributeIfChanged(button, "aria-label", view.label);
-    setIfChanged(button, "title", view.title);
-    // A button that just went away or went dead must not stay armed: the next tap would kick without asking.
-    if (view.hidden || view.disabled) disarm(button);
-  };
-  const showSwitch = (button: HTMLButtonElement, view: SwitchView) => {
-    setIfChanged(button, "hidden", view.hidden);
-    setIfChanged(button, "disabled", view.disabled);
-    setIfChanged(button, "textContent", view.label);
-    setAttributeIfChanged(button, "aria-label", view.title);
-    setIfChanged(button, "title", view.title);
-  };
+
   const help = node("button", "?", "desktop-help");
   help.setAttribute("aria-label", "Keyboard controls");
   help.title = "Keyboard controls";
@@ -970,90 +838,31 @@ export async function startOnline(): Promise<void> {
     "(min-width: 1000px) and (hover: hover) and (pointer: fine), " +
       "(min-width: 800px) and (orientation: landscape) and (max-height: 550px) and (hover: hover) and (pointer: fine)",
   );
-  // Where the movable parts of the page sit on this screen. Pure placement: what the screen is was decided by `roomScreen`.
-  const placeElements = (screen: RoomScreen) => {
-    for (const action of [readyButton, start]) {
-      const parent =
-        action === readyButton &&
-        screen.controllerOnly &&
-        screen.kind === "recap"
-          ? controllerRematch
-          : screen.lobbyCard
-            ? primaryPlay
-            : hostControls;
-      if (action.parentElement !== parent) parent.append(action);
-    }
-    // Keep the creator's seat invitation beside the riders while the lobby is
-    // visible. Outside the lobby it must remain reachable for mid-game joins.
-    if (role !== "joiner" && !screen.lobbyCard) {
-      const joinParent = screen.lobbyCard
-        ? (sharedLobby.querySelector<HTMLElement>(".fui-room-join") ??
-          lobbyRiders)
-        : app;
-      if (joinPanel.parentElement !== joinParent) {
-        if (joinParent === app) {
-          joinForm.element.querySelector("input")!.after(joinForm.submitButton);
-          scoreboard.after(joinPanel);
-        } else {
-          joinForm.element.append(joinForm.submitButton);
-          joinParent.prepend(joinPanel);
-        }
-        // Both ways in stay together wherever the seat invitation lands.
-        joinForm.submitButton.after(joinForm.spectateButton);
-      }
-    }
-    const { desktop, sideStandings: side } = screen;
-    // Keep the same account control visible beside MENU during full-screen phone play.
-    const accountParent = topMenu;
-    if (roomAccount.button.parentElement !== accountParent)
-      accountParent.append(roomAccount.button);
-    // Desktop play keeps the standings in a fixed column right of the arena (its width lives in online.css), so the game bar holds actions only.
-    const rosterParent = side ? app : desktop ? headerContext : scoreboard;
-    if (roster.parentElement !== rosterParent) {
-      if (side) app.append(roster);
-      else if (desktop) headerContext.append(roster);
-      else scoreboard.append(roster);
-    }
-    const actionsParent = screen.lobbyCard
-      ? lobbyFooter
-      : desktop
-        ? headerContext
-        : footer;
-    if (hostControls.parentElement !== actionsParent) {
-      actionsParent.append(hostControls);
-    }
-    const aiParent = screen.lobbyCard
-      ? sharedLobby.querySelector<HTMLElement>(".fui-room-join")
-      : hostControls;
-    if (aiParent && addAI.parentElement !== aiParent) aiParent.append(addAI);
-    // In the room Settings is in its header, before the main action; in a match it is one of the host's buttons.
-    const roomActions = sharedLobby.querySelector<HTMLElement>(
-      ".fui-room-head .fui-page-actions",
-    );
-    const settingsParent = screen.lobbyCard ? roomActions : hostControls;
-    if (settingsParent && settingsButton.parentElement !== settingsParent) {
-      if (settingsParent === roomActions) roomActions.prepend(settingsButton);
-      else settingsParent.append(settingsButton);
-    }
-    // The connection's state: the line at the room's foot, and in the game bar once a match is on.
-    const statusParent = screen.lobbyCard
-      ? sharedLobby.querySelector<HTMLElement>(".fui-room-status")
-      : headerContext;
-    if (statusParent && status.parentElement !== statusParent) {
-      statusParent.prepend(status);
-      // RETRY belongs to the line it answers, wherever that line is.
-      status.after(statusAction);
-    }
-    // In the room the notice is the line under the seats, where every game's room says what it is waiting for.
-    const roomNotes =
-      sharedLobby.querySelector<HTMLElement>(".fui-room-actions");
-    const noticeParent =
-      screen.lobbyCard && roomNotes ? roomNotes : desktop ? header : scoreboard;
-    if (notice.parentElement !== noticeParent) {
-      if (noticeParent === roomNotes) roomNotes.prepend(notice);
-      else noticeParent.append(notice);
-    }
-  };
+  const placeElements = (screen: RoomScreen) =>
+    placeRoomElements(screen, role, {
+      app,
+      header,
+      scoreboard,
+      headerContext,
+      footer,
+      topMenu,
+      accountButton: roomAccount.button,
+      roster,
+      sharedLobby,
+      primaryPlay,
+      readyButton,
+      start,
+      controllerRematch,
+      hostControls,
+      joinPanel,
+      joinForm,
+      lobbyFooter,
+      addAI,
+      settingsButton,
+      status,
+      statusAction,
+      notice,
+    });
   // The standings column starts under the game bar, whose height changes as its buttons wrap or hide; measured on change, never per snapshot.
   new ResizeObserver(() =>
     app.style.setProperty(
@@ -1123,13 +932,7 @@ export async function startOnline(): Promise<void> {
       touch: next.mobile.active || next.arenaController,
       spectator: watching,
     });
-    const controllerResults = next.controllerOnly && next.kind === "recap";
-    setIfChanged(controllerRematch, "hidden", !controllerResults);
-    if (controllerResults) {
-      if (readyButton.parentElement !== controllerRematch)
-        controllerRematch.append(readyButton);
-    } else if (!next.lobbyCard && readyButton.parentElement !== hostControls)
-      hostControls.prepend(readyButton);
+
     placeElements(next);
   };
   // A rotation or a resize changes the screen now, not at the next frame; after the room closed only the desktop bar follows it.
@@ -1286,6 +1089,529 @@ export async function startOnline(): Promise<void> {
     track("Recap Reopened");
     openRecap();
   };
+
+  function stopRoomReplay() {
+    replay.cancel();
+    replayOverlay.stop(canvas);
+    app.classList.remove("replaying");
+    replayKey = "";
+    reopenRecap = false;
+  }
+  function showEndedCard() {
+    announcer.hidden = true;
+    hud.hidden = true;
+    app.classList.remove("announcing");
+    clearControls();
+    controls.hidden = true;
+    joinPanel.hidden = true;
+    hostControls.hidden = true;
+    if (canvas.isConnected) canvas.after(overCard);
+    else app.append(overCard);
+    showScreen(endedScreen(screen));
+  }
+  function rateRound(state: FuseView) {
+    const roundReport =
+      party || localPlayers || (solo && !remembersSignIn())
+        ? undefined
+        : buildRoundReport(state.decidedRound, id, runtime.confirmedTick());
+    const ratingKey = roundReport
+      ? JSON.stringify([
+          roundReport.result.matchId,
+          roundReport.result.round,
+          id,
+        ])
+      : "";
+    if (roundReport && ratingKey !== lastRatedRound) {
+      lastRatedRound = ratingKey;
+      void sendMatchReport(
+        apiUrl(
+          solo ? "/api/me/round-results" : `/api/rooms/${code}/round-results`,
+        ),
+        roundReport,
+        {
+          fetch: (input, init) => fetch(input, init),
+          roomToken: token,
+          identityToken: signedInToken,
+          identityRequired: solo,
+        },
+      ).then(() => roomAccount.refresh());
+    }
+  }
+  function receiveSnapshot(state: FuseView, rules: RoomSettings) {
+    const matchId = state.matchId;
+    snapshot = state;
+    readyPlayers = state.readyPlayers;
+    renderScope = `${matchId}:${state.round}`;
+    if (
+      pendingSettings &&
+      (JSON.stringify(rules) !== pendingSettings.before ||
+        performance.now() - pendingSettings.at > 1000)
+    )
+      pendingSettings = undefined;
+    settings = pendingSettings?.draft ?? rules;
+    sample({
+      kind: "snapshot",
+      at: performance.now(),
+      authorityScope: renderScope,
+      matchId,
+      round: state.round,
+      tick: state.tick,
+      phase: state.phase,
+      phaseEndsAtTick: state.phaseEndsAtTick,
+      playerId: id,
+      heldMotion: runtime.heldControls(id),
+      players: state.players.map((p) => ({
+        id: p.id,
+        slot: p.slot,
+        alive: p.alive,
+        x: p.x,
+        y: p.y,
+        angle: p.angle,
+        heldMotion: runtime.heldControls(p.id),
+        bombReadyAtTick: p.bombReadyAtTick,
+        bombChargeStartedTick: p.bombChargeStartedTick,
+      })),
+      leaderboard: state.leaderboard,
+      metrics: runtime.metrics(),
+    });
+    audio.director.message({
+      type: "snapshot",
+      matchId,
+      round: state.round,
+      tick: state.tick,
+      state,
+    });
+  }
+  function prepareRecap(state: FuseView) {
+    // The final-round pause keeps the arena visible until phaseEndsAtTick; the report opens once per match afterwards and stays reopenable.
+    recapIsReady = !party && recapReady(state);
+    setIfChanged(results, "hidden", !recapIsReady);
+    // Every device dismisses the report when the shared state moves on, including peers that did not click REMATCH.
+    if (!recapIsReady) dialogs.close("recap");
+    if (state.phase === "lobby") lastRecap = "";
+  }
+  function syncSeatColor(state: FuseView, player: RoomPlayer | undefined) {
+    // Seated at last: ask for the colour the join form chose, once. The join gave this rider the lowest free colour,
+    // so it already has one; this is the preference on top, and a single attempt is right because the fold's answer
+    // is final — a colour someone else holds stays theirs rather than being retried every frame.
+    ownSeat =
+      player && state.phase === "lobby" && !localPlayers
+        ? {
+            name: player.name,
+            slot: player.slot,
+            colorIndex: riderColorIndex(player.color),
+          }
+        : undefined;
+    if (!ownSeat) movedColor = undefined;
+    else if (movedColor && movedColor.from !== ownSeat.slot) {
+      const asked = movedColor.colorIndex;
+      movedColor = undefined;
+      if (ownSeat.colorIndex !== asked)
+        runtime.command({ type: "color", colorIndex: asked });
+    }
+    applyWantedColor(player);
+  }
+  function applyWantedColor(player: RoomPlayer | undefined) {
+    if (player && wantedColor !== undefined) {
+      const asked = wantedColor;
+      wantedColor = undefined;
+      if (riderColorIndex(player.color) !== asked)
+        runtime.command({ type: "color", colorIndex: asked });
+    }
+  }
+  function rememberAppearance(state: FuseView, player: RoomPlayer | undefined) {
+    // What this rider actually wears is what the browser remembers, so the next room opens on the name, colour and
+    // head it wore rather than on ones it asked for and did not get.
+    if (party || !player || localPlayers) return;
+    joinForm.colors.sync(player.color as RiderColorId);
+    joinForm.picker.sync(player.avatarId);
+    if (read("fuse-riders-player-name") !== player.name)
+      storage.setItem("fuse-riders-player-name", player.name);
+    // A signed-in rider rides under its account's name. The username can arrive after the seat did (an invite
+    // link on a new phone fetches it), and there is no form left to write it into, so the room is told instead —
+    // once, while this rider is still deciding, because a refusal is the room's answer and not worth repeating.
+    const account = accountUsername();
+    if (
+      account &&
+      account !== player.name &&
+      !accountNameSent &&
+      state.phase === "lobby" &&
+      !readyPlayers.includes(id)
+    ) {
+      accountNameSent = true;
+      runtime.command({ type: "join", name: account });
+    }
+  }
+  function syncMembership(state: FuseView) {
+    const player = state.players.find((player) => player.id === id);
+    prepareRecap(state);
+    joined = Boolean(player);
+    syncSeatColor(state, player);
+    rememberAppearance(state, player);
+    // A watcher is in the room, not queuing at its door: it gets the arena and the lists, never the join card or the controls.
+    const watcher = state.spectators.find((seat) => seat.id === id);
+    watching = Boolean(watcher);
+    if ((joined || watching) && !wasInRoom) kickedFromRoom = false;
+    wasInRoom = joined || watching;
+    if (wasInRoom) everInRoom = true;
+    setIfChanged(kickedNote, "hidden", !kickedFromRoom);
+    return { player, watcher };
+  }
+  function roomView(state: FuseView) {
+    // The screen, once per frame: every class and every arena/lobby visibility below follows from it.
+    showScreen(roomScreen(screenInput()));
+    return presentRoom({
+      state,
+      spectators: state.spectators,
+      readyPlayers,
+      playerId: id,
+      manages,
+      managerId,
+      replacedHost,
+      creator: isHost,
+      hostPresent: runtime.hostPresent,
+      solo,
+      displayOnly,
+      lobbyCard: screen.lobbyCard,
+      joining: screen.joining,
+      phoneLobby: screen.mobile.lobby,
+      mobileActive: screen.mobile.active,
+      bombHeld: inputState.isHeld("bomb"),
+    });
+  }
+  function updateJoinControls(view: RoomView) {
+    // Every write below goes through setIfChanged: the view is rewritten each frame, and an unchanged value must not touch the DOM.
+    setIfChanged(joinPanel, "hidden", view.joinPanelHidden);
+    setIfChanged(joinForm.element, "hidden", view.joinPanelHidden);
+    // Name, head and colour are one choice in three parts: all three are offered while this rider is in the lobby
+    // and not yet ready, all three leave together, and a picker left open closes when the round starts. They are
+    // one element now, so the group goes rather than three buttons agreeing to.
+    setIfChanged(riderControls, "hidden", view.avatarHidden);
+    if (view.avatarHidden) {
+      dialogs.close("avatar");
+      dialogs.close("riderColor");
+      dialogs.close("riderName");
+    }
+    setIfChanged(controls, "hidden", view.controlsHidden);
+  }
+  function arriving() {
+    // The room is the join screen: a device the room does not list yet takes a seat by itself, wearing whatever
+    // it wore last, and settles its name, head, colour and side in the room rather than in a form in front of it
+    // (`docs/design/room-is-the-join-screen.md`). The creator's page arrives this way too — it has no more to
+    // decide before riding than an invited one does.
+    //
+    // Only on arrival, which is what `wasInRoom` says: a device this page has already seen listed and no longer
+    // does was taken out of the room, and taking itself straight back in would undo that. A kick is the case that
+    // matters, and the `kicked` message is no use for it — the manager sends it only after folding the `LEAVE`,
+    // so it is a network hop behind the fold that both replicas apply at the same instant, and an auto-join keyed
+    // on the message would already be at the manager before the notice arrived. It is also what keeps a watcher
+    // the room dropped (a phone asleep across a round boundary, `dropAbsentSpectators`) from coming back as a
+    // rider it never asked to be. Both land on the join card instead, which is what that card is for now. A page
+    // reload clears this and seats the device again: reloading is asking to come back.
+    return (
+      seatsItself &&
+      !joined &&
+      !watching &&
+      !everInRoom &&
+      !displayOnly &&
+      !kickedFromRoom &&
+      !roomEnded
+    );
+  }
+  function reconnectWatcher(watcher: SpectatorView) {
+    if (rejoinPending) return;
+    rejoinPending = true;
+    runtime.command({ type: "spectate", name: watcher.name });
+  }
+  function recoverSeat(
+    state: FuseView,
+    player: RoomPlayer | undefined,
+    watcher: SpectatorView | undefined,
+  ) {
+    // A rider the room still lists as offline (page reload mid-round) reconnects by itself; anyone absent goes through the join card.
+    // A watcher the room still lists does the same, asking for its place in the watching list back rather than for a seat.
+    if (!party && player && !player.connected && !displayOnly) {
+      if (!rejoinPending) {
+        rejoinPending = true;
+        runtime.command({
+          type: "join",
+          name: player.name,
+          avatarId: player.avatarId,
+        });
+      }
+    } else if (watcher && !watcher.connected && !displayOnly) {
+      reconnectWatcher(watcher);
+    } else if (arriving()) {
+      if (seatingSince === 0) seatingSince = performance.now();
+      if (!rejoinPending) {
+        rejoinPending = true;
+        wantedColor = riderColorIndex(joinForm.colors.selected());
+        runtime.command({
+          type: "join",
+          name: openingName(state.players.length),
+          avatarId: joinForm.picker.selected(),
+        });
+      }
+    } else rejoinPending = false;
+  }
+  function updateRecap(state: FuseView) {
+    if (!screen.arenaHidden)
+      replay.observe(state, state.matchId, performance.now());
+    // Opened after the layout above so the close button can say where it lands.
+    if (recapIsReady && lastRecap !== String(state.phaseEndsAtTick)) {
+      lastRecap = String(state.phaseEndsAtTick);
+      if (!screen.controllerOnly) openRecap();
+      reportResult(state);
+    }
+  }
+  function reportResult(state: FuseView) {
+    // Every rider's device reports the result it computed; the room service keeps one that a majority agree on
+    // (README, "Login and match history"). Only state the match froze goes in: devices open the recap at different moments.
+    const report =
+      localPlayers || (solo && !remembersSignIn())
+        ? undefined
+        : buildMatchReport(
+            {
+              matchId: state.matchId,
+              matchLength: state.matchLength,
+              ...(state.matchWinnerId === undefined
+                ? {}
+                : { matchWinnerId: state.matchWinnerId }),
+              matchStats: state.matchStats,
+              matchFinishers: state.matchFinishers,
+              players: state.players,
+            },
+            id,
+            solo ? accountUsername() : undefined,
+          );
+    if (report)
+      void sendMatchReport(
+        apiUrl(solo ? "/api/me/results" : `/api/rooms/${code}/results`),
+        report,
+        {
+          fetch: (input, init) => fetch(input, init),
+          roomToken: token,
+          identityToken: signedInToken,
+          identityRequired: solo,
+        },
+      );
+  }
+  function updateFire(view: RoomView) {
+    setIfChanged(powerStatus, "hidden", view.power.hidden);
+    setIfChanged(powerStatus, "textContent", view.power.text);
+    fireButton.classList.toggle("gun-armed", view.fire.gunReady);
+    hudFire.classList.toggle("gun-armed", view.fire.gunReady);
+    const localBombKey = localPlayers?.[0]?.keys?.bomb;
+    setIfChanged(
+      fireButton,
+      "title",
+      localPlayers
+        ? view.fire.title.replace(
+            / \(Space\)$/,
+            localBombKey ? ` (${keyboardKeyLabel(localBombKey)})` : "",
+          )
+        : view.fire.title,
+    );
+    const weapon = view.fire.weapon;
+    const artwork = legendSrc(
+      theme.id,
+      weapon === "bomb" ? "bomb" : `pickup-${weapon}`,
+    );
+    if (artwork !== fireArtwork) {
+      fireArtwork = artwork;
+      fireButton.style.setProperty("--bomb-art", `url("${artwork}")`);
+      fireButton.dataset.weapon = weapon.toUpperCase();
+    }
+    setAttributeIfChanged(
+      fireButton,
+      "aria-label",
+      `${fireButton.dataset.weapon}: ${view.fire.label ?? "Hold to fire"}`,
+    );
+    if (view.playerColor)
+      app.style.setProperty("--player-color", view.playerColor);
+    if (view.fire.label !== undefined)
+      setIfChanged(fireLabel, "textContent", view.fire.label);
+    setIfChanged(notice, "textContent", view.notice);
+  }
+  function showReadiness(state: FuseView, view: RoomView) {
+    const waitingRiders = state.players.filter(
+      (p) => p.connected && !p.id.startsWith("bot:"),
+    );
+    // The count, or why counting is beside the point: a room a rider short cannot race again whatever it votes, so
+    // the line that would say "1/1 ready" says what is actually needed instead, and BACK TO LOBBY is what is left.
+    const readyText =
+      view.actions.rematchBlocked ??
+      `${waitingRiders.filter((p) => readyPlayers.includes(p.id)).length}/${waitingRiders.length} ready`;
+    const recapOpen = dialogs.current() === "recap";
+    // The crown can move while the results are up: BACK TO LOBBY follows whoever holds it without reopening the
+    // card. READY is not its to hold — every rider votes for itself.
+    recapDialog.update({
+      ready: { text: readyText, hidden: solo || !recapOpen || !recapIsReady },
+      rematch: {
+        label: solo ? "REMATCH" : view.actions.ready.label,
+        pressed: view.actions.ready.pressed,
+        hidden: !recapOpen || (solo ? !isHost : view.actions.ready.hidden),
+      },
+      lobbyHidden: !manages,
+    });
+    setIfChanged(controllerReadyCount, "textContent", readyText);
+  }
+  function updateActions(state: FuseView, view: RoomView) {
+    setIfChanged(addAI, "disabled", view.actions.addAIDisabled);
+    if (startLabel !== view.actions.start.label)
+      start.textContent = startLabel = view.actions.start.label;
+    setIfChanged(start, "disabled", view.actions.start.disabled);
+    showReadiness(state, view);
+    setIfChanged(start, "hidden", !solo);
+    setIfChanged(readyButton, "hidden", !!party || view.actions.ready.hidden);
+    setIfChanged(readyButton, "textContent", view.actions.ready.label);
+    setAttributeIfChanged(
+      readyButton,
+      "aria-pressed",
+      String(view.actions.ready.pressed),
+    );
+    setIfChanged(settingsButton, "hidden", !manages);
+    setIfChanged(addAI, "hidden", !manages);
+    setIfChanged(hostControls, "hidden", view.actions.hidden);
+    setIfChanged(primaryPlay, "hidden", view.actions.hidden);
+    setIfChanged(reset, "disabled", view.actions.reset.disabled);
+    setIfChanged(reset, "hidden", !manages || view.actions.reset.hidden);
+    setIfChanged(
+      lobbyExit,
+      "hidden",
+      !manages || view.actions.reset.hidden || view.actions.reset.disabled,
+    );
+    // The invite is the creator's: it carries the room code its device owns.
+    setIfChanged(
+      share,
+      "hidden",
+      !!party || !isHost || replacedHost || view.actions.shareHidden,
+    );
+  }
+  function updateVoiceRoster(state: FuseView) {
+    voice?.setRoster(id, state.players);
+    for (const [playerId, row] of rosterEntries)
+      if (voice)
+        setIfChanged(row.entry.dataset, "voice", voice.indicator(playerId));
+    for (const [playerId, entry] of lobbyRoster.entries())
+      if (voice)
+        setIfChanged(entry.dataset, "voice", voice.indicator(playerId));
+  }
+  function announceRound(state: FuseView, view: RoomView) {
+    setIfChanged(roundChip, "textContent", view.roundClock);
+    setIfChanged(roundChip, "hidden", view.roundChipHidden);
+    showAnnouncement(state, {
+      id,
+      touchInput,
+      manages,
+      visible: view.announcerVisible && !screen.controllerOnly,
+    });
+    if (!solo) {
+      setIfChanged(
+        announceAction,
+        "hidden",
+        !!party || view.actions.ready.hidden || state.phase !== "matchOver",
+      );
+      setIfChanged(announceAction, "textContent", view.actions.ready.label);
+    }
+  }
+  function updatePhoneHud(player: RoomPlayer | undefined, view: RoomView) {
+    // Phone HUD: who you are, what the fire button would do, match points and the clock. The thirds themselves stay transparent.
+    setIfChanged(hud, "hidden", view.hudHidden);
+    if (player) setIfChanged(arcadeIdentity, "textContent", player.name);
+    if (player && view.hud) {
+      if (hudAvatar !== player.avatarId) {
+        hudWho.replaceChildren(
+          createAvatarPortrait(player.avatarId),
+          node("b", "YOU"),
+        );
+        hudAvatar = player.avatarId;
+      }
+      setIfChanged(hudFire, "textContent", view.hud.fire);
+      setIfChanged(hudWins, "textContent", view.hud.wins);
+      setIfChanged(hudRound, "textContent", view.hud.clock);
+    }
+  }
+  function receiveFrame(state: FuseView, rules: RoomSettings) {
+    if (roomEnded) return;
+    const confirmed = runtime.confirmedFrame();
+    party?.tick(runtime, partyResult(confirmed?.decidedRound));
+    // Every replica folds the same log, so every screen names the same host — including the host's own screen.
+    managerId = state.managerId;
+    // The creator's own page keeps its controls even where the log hands the crown on: a creator that took no seat is
+    // in the room and can see it, and the fold accepts its management entries whatever it says about the crown.
+    manages =
+      !party && id !== "" && (managerId === id || isHost) && !replacedHost;
+    if (snapshot && snapshot.phase !== state.phase) clearControls();
+    funnel.onFrame(state, {
+      playerId: id,
+      host: isHost,
+      confirmedTick: runtime.confirmedTick(),
+      confirmedRoundFrame: confirmed,
+      party: !!party,
+      rules,
+    });
+    // The party assigns seats and starts the round. Keep the boot card up
+    // instead of briefly exposing the standalone room's setup controls.
+    if (party && state.phase === "lobby") return;
+    bootDone();
+    rateRound(state);
+    receiveSnapshot(state, rules);
+    renderRoom(state);
+  }
+  function renderRoom(state: FuseView) {
+    const { player, watcher } = syncMembership(state);
+    const view = roomView(state);
+    updateJoinControls(view);
+    recoverSeat(state, player, watcher);
+    rosterView.updateLobby(view, switchButton);
+    updateRecap(state);
+    updateFire(view);
+    rosterView.updateStandings(state, view, screen);
+    updateActions(state, view);
+    updateVoiceRoster(state);
+    announceRound(state, view);
+    updatePhoneHud(player, view);
+  }
+
+  function showRoomStatus(text: string) {
+    const view = presentStatus(text);
+    status.textContent = view.text;
+    status.title = view.raw;
+    status.dataset.raw = view.raw;
+    status.dataset.tone = view.tone;
+    arcadeConnection.textContent = view.text;
+    arcadeConnection.dataset.tone = view.tone;
+    arcadeConnection.title = view.raw;
+    // A replaced host tab cannot act on the room any more: its actions go away and one button reclaims hosting (a reload re-authenticates with the stored token).
+    statusAction.hidden = !view.action;
+    statusAction.textContent = view.action ?? "RETRY";
+    if (view.replaced) {
+      replacedHost = true;
+      hostControls.hidden = true;
+      announceAction.hidden = true;
+    }
+  }
+  function showElimination(event: Parameters<Callbacks["event"]>[0]) {
+    const line = eliminationLine(
+      event,
+      snapshot?.players ?? [],
+      id,
+      snapshot?.map,
+    );
+    if (line) {
+      feedLine(line);
+      if (event.type === "playerEliminated" && event.playerId === id) {
+        shake();
+        if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(180);
+      }
+    }
+  }
+  function clearRoomIdentity() {
+    if (role === "host") forgetHostToken();
+    if (read(LAST_ROOM_KEY) === code) storage.removeItem(LAST_ROOM_KEY);
+  }
+
   const callbacks: Callbacks = {
     // A host key the server rejects is a stale guest identity from an older build or a reused code: keep the identity under the peer key and re-enter as a joiner.
     ready: (peerId, host) => {
@@ -1320,22 +1646,7 @@ export async function startOnline(): Promise<void> {
         text = `Local · ${localPlayers.length} players on this computer`;
       if (rawStatus !== text) telemetry.log("status", { text });
       rawStatus = text;
-      const view = presentStatus(text);
-      status.textContent = view.text;
-      status.title = view.raw;
-      status.dataset.raw = view.raw;
-      status.dataset.tone = view.tone;
-      arcadeConnection.textContent = view.text;
-      arcadeConnection.dataset.tone = view.tone;
-      arcadeConnection.title = view.raw;
-      // A replaced host tab cannot act on the room any more: its actions go away and one button reclaims hosting (a reload re-authenticates with the stored token).
-      statusAction.hidden = !view.action;
-      statusAction.textContent = view.action ?? "RETRY";
-      if (view.replaced) {
-        replacedHost = true;
-        hostControls.hidden = true;
-        announceAction.hidden = true;
-      }
+      showRoomStatus(text);
       if (!booted) bootTick();
       if (roomEnded) {
         notice.textContent = text;
@@ -1354,23 +1665,11 @@ export async function startOnline(): Promise<void> {
       powerStatus.hidden = true;
       bootDone();
       roomEnded = true;
-      replay.cancel();
-      replayOverlay.stop(canvas);
-      app.classList.remove("replaying");
-      replayKey = "";
-      reopenRecap = false;
-      if (role === "host") forgetHostToken();
-      if (read(LAST_ROOM_KEY) === code) storage.removeItem(LAST_ROOM_KEY);
-      announcer.hidden = true;
-      hud.hidden = true;
-      app.classList.remove("announcing");
-      clearControls();
-      controls.hidden = true;
-      joinPanel.hidden = true;
-      hostControls.hidden = true;
-      if (canvas.isConnected) canvas.after(overCard);
-      else app.append(overCard);
-      showScreen(endedScreen(screen));
+      stopRoomReplay();
+
+      clearRoomIdentity();
+
+      showEndedCard();
     },
     event: (event, matchId, round, tick) => {
       audio.director.message({ type: "event", matchId, round, tick, event });
@@ -1386,532 +1685,9 @@ export async function startOnline(): Promise<void> {
       if (event.type === "moment") replay.moment(event.moment, matchId, round);
       if (roomEnded) return;
       if (event.type === "explosion") shake();
-      const line = eliminationLine(
-        event,
-        snapshot?.players ?? [],
-        id,
-        snapshot?.map,
-      );
-      if (line) {
-        feedLine(line);
-        if (event.type === "playerEliminated" && event.playerId === id) {
-          shake();
-          if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(180);
-        }
-      }
+      showElimination(event);
     },
-    state: (state, rules) => {
-      if (roomEnded) return;
-      const confirmed = runtime.confirmedFrame();
-      party?.tick(runtime, partyResult(confirmed?.decidedRound));
-      // Every replica folds the same log, so every screen names the same host — including the host's own screen.
-      managerId = state.managerId;
-      // The creator's own page keeps its controls even where the log hands the crown on: a creator that took no seat is
-      // in the room and can see it, and the fold accepts its management entries whatever it says about the crown.
-      manages =
-        !party && id !== "" && (managerId === id || isHost) && !replacedHost;
-      if (snapshot && snapshot.phase !== state.phase) clearControls();
-      funnel.onFrame(state, {
-        playerId: id,
-        host: isHost,
-        confirmedTick: runtime.confirmedTick(),
-        confirmedRoundFrame: confirmed,
-        party: !!party,
-        rules,
-      });
-      // The party assigns seats and starts the round. Keep the boot card up
-      // instead of briefly exposing the standalone room's setup controls.
-      if (party && state.phase === "lobby") return;
-      bootDone();
-      const roundReport =
-        party || localPlayers || (solo && !remembersSignIn())
-          ? undefined
-          : buildRoundReport(state.decidedRound, id, runtime.confirmedTick());
-      const ratingKey = roundReport
-        ? JSON.stringify([
-            roundReport.result.matchId,
-            roundReport.result.round,
-            id,
-          ])
-        : "";
-      if (roundReport && ratingKey !== lastRatedRound) {
-        lastRatedRound = ratingKey;
-        void sendMatchReport(
-          apiUrl(
-            solo ? "/api/me/round-results" : `/api/rooms/${code}/round-results`,
-          ),
-          roundReport,
-          {
-            fetch: (input, init) => fetch(input, init),
-            roomToken: token,
-            identityToken: signedInToken,
-            identityRequired: solo,
-          },
-        ).then(() => roomAccount.refresh());
-      }
-      const matchId = state.matchId;
-      snapshot = state;
-      readyPlayers = state.readyPlayers;
-      renderScope = `${matchId}:${state.round}`;
-      if (
-        pendingSettings &&
-        (JSON.stringify(rules) !== pendingSettings.before ||
-          performance.now() - pendingSettings.at > 1000)
-      )
-        pendingSettings = undefined;
-      settings = pendingSettings?.draft ?? rules;
-      sample({
-        kind: "snapshot",
-        at: performance.now(),
-        authorityScope: renderScope,
-        matchId,
-        round: state.round,
-        tick: state.tick,
-        phase: state.phase,
-        phaseEndsAtTick: state.phaseEndsAtTick,
-        playerId: id,
-        heldMotion: runtime.heldControls(id),
-        players: state.players.map((p) => ({
-          id: p.id,
-          slot: p.slot,
-          alive: p.alive,
-          x: p.x,
-          y: p.y,
-          angle: p.angle,
-          heldMotion: runtime.heldControls(p.id),
-          bombReadyAtTick: p.bombReadyAtTick,
-          bombChargeStartedTick: p.bombChargeStartedTick,
-        })),
-        leaderboard: state.leaderboard,
-        metrics: runtime.metrics(),
-      });
-      audio.director.message({
-        type: "snapshot",
-        matchId,
-        round: state.round,
-        tick: state.tick,
-        state,
-      });
-      const player = state.players.find((player) => player.id === id);
-      // The final-round pause keeps the arena visible until phaseEndsAtTick; the report opens once per match afterwards and stays reopenable.
-      recapIsReady = !party && recapReady(state);
-      setIfChanged(results, "hidden", !recapIsReady);
-      // Every device dismisses the report when the shared state moves on, including peers that did not click REMATCH.
-      if (!recapIsReady) dialogs.close("recap");
-      if (state.phase === "lobby") lastRecap = "";
-      joined = Boolean(player);
-      // Seated at last: ask for the colour the join form chose, once. The join gave this rider the lowest free colour,
-      // so it already has one; this is the preference on top, and a single attempt is right because the fold's answer
-      // is final — a colour someone else holds stays theirs rather than being retried every frame.
-      ownSeat =
-        player && state.phase === "lobby" && !localPlayers
-          ? {
-              name: player.name,
-              slot: player.slot,
-              colorIndex: riderColorIndex(player.color),
-            }
-          : undefined;
-      if (!ownSeat) movedColor = undefined;
-      else if (movedColor && movedColor.from !== ownSeat.slot) {
-        const asked = movedColor.colorIndex;
-        movedColor = undefined;
-        if (ownSeat.colorIndex !== asked)
-          runtime.command({ type: "color", colorIndex: asked });
-      }
-      if (player && wantedColor !== undefined) {
-        const asked = wantedColor;
-        wantedColor = undefined;
-        if (riderColorIndex(player.color) !== asked)
-          runtime.command({ type: "color", colorIndex: asked });
-      }
-      // What this rider actually wears is what the browser remembers, so the next room opens on the name, colour and
-      // head it wore rather than on ones it asked for and did not get.
-      if (!party && player && !localPlayers) {
-        joinForm.colors.sync(player.color as RiderColorId);
-        joinForm.picker.sync(player.avatarId);
-        if (read("fuse-riders-player-name") !== player.name)
-          storage.setItem("fuse-riders-player-name", player.name);
-        // A signed-in rider rides under its account's name. The username can arrive after the seat did (an invite
-        // link on a new phone fetches it), and there is no form left to write it into, so the room is told instead —
-        // once, while this rider is still deciding, because a refusal is the room's answer and not worth repeating.
-        const account = accountUsername();
-        if (
-          account &&
-          account !== player.name &&
-          !accountNameSent &&
-          state.phase === "lobby" &&
-          !readyPlayers.includes(id)
-        ) {
-          accountNameSent = true;
-          runtime.command({ type: "join", name: account });
-        }
-      }
-      // A watcher is in the room, not queuing at its door: it gets the arena and the lists, never the join card or the controls.
-      const watcher = state.spectators.find((seat) => seat.id === id);
-      watching = Boolean(watcher);
-      if ((joined || watching) && !wasInRoom) kickedFromRoom = false;
-      wasInRoom = joined || watching;
-      if (wasInRoom) everInRoom = true;
-      setIfChanged(kickedNote, "hidden", !kickedFromRoom);
-      // The screen, once per frame: every class and every arena/lobby visibility below follows from it.
-      showScreen(roomScreen(screenInput()));
-      const view = presentRoom({
-        state,
-        spectators: state.spectators,
-        readyPlayers,
-        playerId: id,
-        manages,
-        managerId,
-        replacedHost,
-        creator: isHost,
-        hostPresent: runtime.hostPresent,
-        solo,
-        displayOnly,
-        lobbyCard: screen.lobbyCard,
-        joining: screen.joining,
-        phoneLobby: screen.mobile.lobby,
-        mobileActive: screen.mobile.active,
-        bombHeld: inputState.isHeld("bomb"),
-      });
-      // Every write below goes through setIfChanged: the view is rewritten each frame, and an unchanged value must not touch the DOM.
-      setIfChanged(joinPanel, "hidden", view.joinPanelHidden);
-      setIfChanged(joinForm.element, "hidden", view.joinPanelHidden);
-      // Name, head and colour are one choice in three parts: all three are offered while this rider is in the lobby
-      // and not yet ready, all three leave together, and a picker left open closes when the round starts. They are
-      // one element now, so the group goes rather than three buttons agreeing to.
-      setIfChanged(riderControls, "hidden", view.avatarHidden);
-      if (view.avatarHidden) {
-        dialogs.close("avatar");
-        dialogs.close("riderColor");
-        dialogs.close("riderName");
-      }
-      setIfChanged(controls, "hidden", view.controlsHidden);
-      // A rider the room still lists as offline (page reload mid-round) reconnects by itself; anyone absent goes through the join card.
-      // A watcher the room still lists does the same, asking for its place in the watching list back rather than for a seat.
-      if (!party && player && !player.connected && !displayOnly) {
-        if (!rejoinPending) {
-          rejoinPending = true;
-          runtime.command({
-            type: "join",
-            name: player.name,
-            avatarId: player.avatarId,
-          });
-        }
-      } else if (watcher && !watcher.connected && !displayOnly) {
-        if (!rejoinPending) {
-          rejoinPending = true;
-          runtime.command({ type: "spectate", name: watcher.name });
-        }
-      } else if (
-        // The room is the join screen: a device the room does not list yet takes a seat by itself, wearing whatever
-        // it wore last, and settles its name, head, colour and side in the room rather than in a form in front of it
-        // (`docs/design/room-is-the-join-screen.md`). The creator's page arrives this way too — it has no more to
-        // decide before riding than an invited one does.
-        //
-        // Only on arrival, which is what `wasInRoom` says: a device this page has already seen listed and no longer
-        // does was taken out of the room, and taking itself straight back in would undo that. A kick is the case that
-        // matters, and the `kicked` message is no use for it — the manager sends it only after folding the `LEAVE`,
-        // so it is a network hop behind the fold that both replicas apply at the same instant, and an auto-join keyed
-        // on the message would already be at the manager before the notice arrived. It is also what keeps a watcher
-        // the room dropped (a phone asleep across a round boundary, `dropAbsentSpectators`) from coming back as a
-        // rider it never asked to be. Both land on the join card instead, which is what that card is for now. A page
-        // reload clears this and seats the device again: reloading is asking to come back.
-        seatsItself &&
-        !joined &&
-        !watching &&
-        !everInRoom &&
-        !displayOnly &&
-        !kickedFromRoom &&
-        !roomEnded
-      ) {
-        if (seatingSince === 0) seatingSince = performance.now();
-        if (!rejoinPending) {
-          rejoinPending = true;
-          wantedColor = riderColorIndex(joinForm.colors.selected());
-          runtime.command({
-            type: "join",
-            name: openingName(state.players.length),
-            avatarId: joinForm.picker.selected(),
-          });
-        }
-      } else rejoinPending = false;
-      setIfChanged(lobbyCount, "textContent", view.lobby.count);
-      lobbyRoster.update(
-        view.lobby.riders.map((p) => ({
-          id: p.id,
-          slot: p.slot,
-          name: p.name,
-          status: p.status,
-          color: p.color,
-          avatar: p.avatarId,
-          host: p.host,
-        })),
-      );
-      showSwitch(switchButton, view.actions.switchSide);
-      latestWatchers = view.lobby.watchers;
-      setIfChanged(lobbyWatchers, "hidden", view.lobby.watchersHidden);
-      watchers.update(
-        view.lobby.watchers.map((seat) => ({
-          id: seat.id,
-          name: seat.name,
-          status: seat.status,
-          avatar: "watcher",
-          host: seat.host,
-        })),
-      );
-      for (const seat of view.lobby.watchers) {
-        const row = watchers.row(seat.id);
-        if (!row) continue;
-        let remove = watcherRemoves.get(seat.id);
-        if (!remove) {
-          // A row can now carry two buttons, so each says which it is rather than being "the button in the row".
-          const button = node("button", "×", "room-remove"),
-            watcherId = seat.id;
-          button.onclick = () =>
-            removeTapped(button, true, () =>
-              runtime.command({ type: "kick", id: watcherId }),
-            );
-          watcherRemoves.set(seat.id, (remove = button));
-        }
-        if (remove.parentElement !== row) row.append(remove);
-        showRemove(remove, seat.remove);
-      }
-      for (const [watcherId, button] of watcherRemoves)
-        if (!view.lobby.watchers.some((seat) => seat.id === watcherId)) {
-          button.remove();
-          watcherRemoves.delete(watcherId);
-        }
-      if (!screen.arenaHidden)
-        replay.observe(state, state.matchId, performance.now());
-      // Opened after the layout above so the close button can say where it lands.
-      if (recapIsReady && lastRecap !== String(state.phaseEndsAtTick)) {
-        lastRecap = String(state.phaseEndsAtTick);
-        if (!screen.controllerOnly) openRecap();
-        // Every rider's device reports the result it computed; the room service keeps one that a majority agree on
-        // (README, "Login and match history"). Only state the match froze goes in: devices open the recap at different moments.
-        const report =
-          localPlayers || (solo && !remembersSignIn())
-            ? undefined
-            : buildMatchReport(
-                {
-                  matchId,
-                  matchLength: state.matchLength,
-                  ...(state.matchWinnerId === undefined
-                    ? {}
-                    : { matchWinnerId: state.matchWinnerId }),
-                  matchStats: state.matchStats,
-                  matchFinishers: state.matchFinishers,
-                  players: state.players,
-                },
-                id,
-                solo ? accountUsername() : undefined,
-              );
-        if (report)
-          void sendMatchReport(
-            apiUrl(solo ? "/api/me/results" : `/api/rooms/${code}/results`),
-            report,
-            {
-              fetch: (input, init) => fetch(input, init),
-              roomToken: token,
-              identityToken: signedInToken,
-              identityRequired: solo,
-            },
-          );
-      }
-      setIfChanged(powerStatus, "hidden", view.power.hidden);
-      setIfChanged(powerStatus, "textContent", view.power.text);
-      fireButton.classList.toggle("gun-armed", view.fire.gunReady);
-      hudFire.classList.toggle("gun-armed", view.fire.gunReady);
-      const localBombKey = localPlayers?.[0]?.keys?.bomb;
-      setIfChanged(
-        fireButton,
-        "title",
-        localPlayers
-          ? view.fire.title.replace(
-              / \(Space\)$/,
-              localBombKey ? ` (${keyboardKeyLabel(localBombKey)})` : "",
-            )
-          : view.fire.title,
-      );
-      const weapon = view.fire.weapon;
-      const artwork = legendSrc(
-        theme.id,
-        weapon === "bomb" ? "bomb" : `pickup-${weapon}`,
-      );
-      if (artwork !== fireArtwork) {
-        fireArtwork = artwork;
-        fireButton.style.setProperty("--bomb-art", `url("${artwork}")`);
-        fireButton.dataset.weapon = weapon.toUpperCase();
-      }
-      setAttributeIfChanged(
-        fireButton,
-        "aria-label",
-        `${fireButton.dataset.weapon}: ${view.fire.label ?? "Hold to fire"}`,
-      );
-      if (view.playerColor)
-        app.style.setProperty("--player-color", view.playerColor);
-      if (view.fire.label !== undefined)
-        setIfChanged(fireLabel, "textContent", view.fire.label);
-      setIfChanged(notice, "textContent", view.notice);
-      for (const [playerId, row] of rosterEntries)
-        if (!state.players.some((p) => p.id === playerId)) {
-          row.entry.remove();
-          rosterEntries.delete(playerId);
-        }
-      // Standings: cards are ordered with CSS `order`, so the DOM and its handlers stay put.
-      for (const p of view.standings) {
-        let row = rosterEntries.get(p.id);
-        if (!row) {
-          const entry = node("span", "", "online-score-card"),
-            label = node("span"),
-            head = createAvatarPortrait(p.avatarId),
-            remove = node("button", "×", "room-remove"),
-            memberId = p.id;
-          entry.append(head, label, remove);
-          // The same button frees an AI seat and sends a friend home; which command it is follows from who sits there.
-          remove.onclick = () =>
-            removeTapped(
-              remove,
-              rosterEntries.get(memberId)?.confirms === true,
-              () =>
-                runtime.command(
-                  rosterEntries.get(memberId)?.confirms
-                    ? { type: "kick", id: memberId }
-                    : { type: "bot", action: "remove", id: memberId },
-                ),
-            );
-          row = {
-            entry,
-            label,
-            head,
-            avatar: p.avatarId,
-            remove,
-            confirms: p.remove.confirms,
-            shown: "",
-          };
-          rosterEntries.set(p.id, row);
-          roster.append(entry);
-        }
-        row.confirms = p.remove.confirms;
-        if (row.shown !== `${p.name}${p.points}`) {
-          row.shown = `${p.name}${p.points}`;
-          row.label.className = "online-score-label";
-          row.label.replaceChildren(
-            node("span", p.name, "online-score-name"),
-            node("span", p.points, "online-score-points"),
-          );
-        }
-        setIfChanged(row.label, "title", p.title);
-        setAttributeIfChanged(row.label, "aria-label", p.title);
-        row.entry.style.color = p.color;
-        row.entry.style.setProperty("--rider-color", p.color);
-        row.entry.classList.toggle("out", p.out);
-        row.entry.style.order = String(p.rank);
-        setIfChanged(row.entry.dataset, "rank", String(p.rank));
-        row.entry.classList.toggle("leader", p.leader);
-        row.entry.style.setProperty("--lead", p.lead);
-        if (row.avatar !== p.avatarId) {
-          const head = createAvatarPortrait(p.avatarId);
-          row.head.replaceWith(head);
-          row.head = head;
-          row.avatar = p.avatarId;
-        }
-        const removeParent = screen.lobbyCard
-          ? lobbyRoster.row(p.id)!
-          : row.entry;
-        if (row.remove.parentElement !== removeParent)
-          removeParent.append(row.remove);
-        showRemove(
-          row.remove,
-          localPlayers && runtime.localPlayerIds.includes(p.id)
-            ? { ...p.remove, hidden: true }
-            : p.remove,
-        );
-      }
-      setIfChanged(addAI, "disabled", view.actions.addAIDisabled);
-      if (startLabel !== view.actions.start.label)
-        start.textContent = startLabel = view.actions.start.label;
-      setIfChanged(start, "disabled", view.actions.start.disabled);
-      const waitingRiders = state.players.filter(
-        (p) => p.connected && !p.id.startsWith("bot:"),
-      );
-      // The count, or why counting is beside the point: a room a rider short cannot race again whatever it votes, so
-      // the line that would say "1/1 ready" says what is actually needed instead, and BACK TO LOBBY is what is left.
-      const readyText =
-        view.actions.rematchBlocked ??
-        `${waitingRiders.filter((p) => readyPlayers.includes(p.id)).length}/${waitingRiders.length} ready`;
-      const recapOpen = dialogs.current() === "recap";
-      // The crown can move while the results are up: BACK TO LOBBY follows whoever holds it without reopening the
-      // card. READY is not its to hold — every rider votes for itself.
-      recapDialog.update({
-        ready: { text: readyText, hidden: solo || !recapOpen || !recapIsReady },
-        rematch: {
-          label: solo ? "REMATCH" : view.actions.ready.label,
-          pressed: view.actions.ready.pressed,
-          hidden: !recapOpen || (solo ? !isHost : view.actions.ready.hidden),
-        },
-        lobbyHidden: !manages,
-      });
-      setIfChanged(controllerReadyCount, "textContent", readyText);
-      setIfChanged(start, "hidden", !solo);
-      setIfChanged(readyButton, "hidden", !!party || view.actions.ready.hidden);
-      setIfChanged(readyButton, "textContent", view.actions.ready.label);
-      setAttributeIfChanged(
-        readyButton,
-        "aria-pressed",
-        String(view.actions.ready.pressed),
-      );
-      setIfChanged(settingsButton, "hidden", !manages);
-      setIfChanged(addAI, "hidden", !manages);
-      setIfChanged(hostControls, "hidden", view.actions.hidden);
-      setIfChanged(primaryPlay, "hidden", view.actions.hidden);
-      setIfChanged(reset, "disabled", view.actions.reset.disabled);
-      setIfChanged(reset, "hidden", !manages || view.actions.reset.hidden);
-      setIfChanged(
-        lobbyExit,
-        "hidden",
-        !manages || view.actions.reset.hidden || view.actions.reset.disabled,
-      );
-      // The invite is the creator's: it carries the room code its device owns.
-      setIfChanged(
-        share,
-        "hidden",
-        !!party || !isHost || replacedHost || view.actions.shareHidden,
-      );
-      voice?.setRoster(id, state.players);
-      for (const [playerId, row] of rosterEntries)
-        if (voice)
-          setIfChanged(row.entry.dataset, "voice", voice.indicator(playerId));
-      for (const [playerId, entry] of lobbyRoster.entries())
-        if (voice)
-          setIfChanged(entry.dataset, "voice", voice.indicator(playerId));
-      setIfChanged(roundChip, "textContent", view.roundClock);
-      setIfChanged(roundChip, "hidden", view.roundChipHidden);
-      showAnnouncement(state, view.announcerVisible && !screen.controllerOnly);
-      if (!solo) {
-        setIfChanged(
-          announceAction,
-          "hidden",
-          !!party || view.actions.ready.hidden || state.phase !== "matchOver",
-        );
-        setIfChanged(announceAction, "textContent", view.actions.ready.label);
-      }
-      // Phone HUD: who you are, what the fire button would do, match points and the clock. The thirds themselves stay transparent.
-      setIfChanged(hud, "hidden", view.hudHidden);
-      if (player) setIfChanged(arcadeIdentity, "textContent", player.name);
-      if (player && view.hud) {
-        if (hudAvatar !== player.avatarId) {
-          hudWho.replaceChildren(
-            createAvatarPortrait(player.avatarId),
-            node("b", "YOU"),
-          );
-          hudAvatar = player.avatarId;
-        }
-        setIfChanged(hudFire, "textContent", view.hud.fire);
-        setIfChanged(hudWins, "textContent", view.hud.wins);
-        setIfChanged(hudRound, "textContent", view.hud.clock);
-      }
-    },
+    state: receiveFrame,
   };
   // Solo is the same runtime with no transport: one rider and five AI riders fold the log locally.
   const runtime = new RoomRuntime(
@@ -1948,7 +1724,7 @@ export async function startOnline(): Promise<void> {
   switchButton.onclick = () => {
     const name =
       snapshot?.players.find((p) => p.id === id)?.name ??
-      latestWatchers.find((seat) => seat.id === id)?.name;
+      rosterView.watcherName(id);
     if (name === undefined) return;
     if (!watching) {
       runtime.command({ type: "spectate", name });
@@ -2175,14 +1951,7 @@ export async function startOnline(): Promise<void> {
   // Ctrl+P (⌘P on a Mac) goes to the power-ups page instead of the browser's print dialog (#168). The key is only taken when it will act:
   // a joiner, a display or an ended room keeps the browser's print dialog, and an open dialog keeps its own chrome.
   window.addEventListener("keydown", (event) => {
-    if (
-      event.code !== "KeyP" ||
-      event.repeat ||
-      event.altKey ||
-      event.shiftKey ||
-      (mac ? !event.metaKey || event.ctrlKey : !event.ctrlKey || event.metaKey)
-    )
-      return;
+    if (!powerupShortcut(event, mac)) return;
     if (
       document.activeElement?.closest(
         'input,textarea,select,[contenteditable]:not([contenteditable="false"])',
@@ -2191,9 +1960,7 @@ export async function startOnline(): Promise<void> {
       return;
     if (
       playtestInputBlocked(document) ||
-      dialogs.current() !== undefined ||
-      roomAccount.dialog.open ||
-      topBarDialog.open ||
+      roomDialogOpen() ||
       roomEnded ||
       !(manages || solo)
     )
@@ -2207,7 +1974,7 @@ export async function startOnline(): Promise<void> {
       const controlsKey = `${message.left}:${message.right}:${message.bomb}`,
         changed = controlsKey !== lastControls;
       if (changed) {
-        inputAt = performance.now();
+        const inputAt = roomMetrics.noteInput();
         benchmarkInput = { seq: message.seq, at: inputAt };
         lastControls = controlsKey;
       }
@@ -2261,6 +2028,13 @@ export async function startOnline(): Promise<void> {
     },
     () => !playtestInputBlocked(document),
   );
+  function roomDialogOpen() {
+    return (
+      dialogs.current() !== undefined ||
+      roomAccount.dialog.open ||
+      topBarDialog.open
+    );
+  }
   const keyboard = new ControllerKeyboardBindings(
     inputState,
     () =>
@@ -2269,8 +2043,7 @@ export async function startOnline(): Promise<void> {
       !localPlayers &&
       !roomEnded &&
       !mobileLayout.blocked() &&
-      dialogs.current() === undefined &&
-      !(roomAccount.dialog.open || topBarDialog.open) &&
+      !roomDialogOpen() &&
       !document.hidden &&
       !leftButton.disabled &&
       !Boolean(
@@ -2313,8 +2086,7 @@ export async function startOnline(): Promise<void> {
           !playtestInputBlocked(document) &&
           !roomEnded &&
           !mobileLayout.blocked() &&
-          dialogs.current() === undefined &&
-          !(roomAccount.dialog.open || topBarDialog.open) &&
+          !roomDialogOpen() &&
           !document.hidden &&
           !Boolean(
             document.activeElement?.closest(
@@ -2399,52 +2171,15 @@ export async function startOnline(): Promise<void> {
     audio.director.update();
   }, 50);
   runtime.start();
-  // Every device simulates and links to every other, so every device has its own link quality to show.
-  const netStats = new NetStats(() => performance.now());
-  if (!solo)
-    setInterval(() => {
-      netStats.record(runtime.metrics());
-      if (statsPanel.hidden) return;
-      let path = "none";
-      try {
-        const m = JSON.parse(app.dataset.metrics ?? "{}");
-        path = m.direct ? "direct" : m.relayed ? "relay" : "none";
-      } catch {
-        // Display only: unreadable metrics show as path "none".
-      }
-      statsPanel.textContent = formatNetStats(netStats.summary(), path);
-    }, 500);
-  setInterval(() => {
-    void (
-      runtime.transport?.stats() ??
-      Promise.resolve({ direct: 0, relayed: 0, buffered: 0 })
-    )
-      .then((connection) => {
-        const percentile = (values: number[], p: number) =>
-          [...values].sort((a, b) => a - b)[
-            Math.min(values.length - 1, Math.floor(values.length * p))
-          ] ?? 0;
-        const metrics = runtime.metrics();
-        telemetry.log("metrics", { ...metrics });
-        app.dataset.metrics = JSON.stringify({
-          ...connection,
-          frameP95: percentile(frameTimes, 0.95),
-          inputP95: percentile(inputTimes, 0.95),
-          ...metrics,
-        });
-        return runtime.transport instanceof PeerTransport
-          ? runtime.transport.diagnostics()
-          : undefined;
-      })
-      .then((report) => {
-        if (report)
-          app.dataset.linkDiagnostics = formatLinkDiagnostics(
-            report.links,
-            report.ice,
-            report.socket,
-          );
-      });
-  }, 1000);
+  roomMetrics.start({ runtime, statsPanel, solo, app, telemetry });
+
+  function finishReplay() {
+    replayKey = "";
+    if (reopenRecap) {
+      reopenRecap = false;
+      if (snapshot?.phase === "matchOver") openRecap();
+    }
+  }
   // `id` marks the local rider in the arena (the YOU ring); every render path passes it as the last argument, replays included.
   /** A running replay takes over the arena: its clip renders under a scope of its own, the overlay dresses it, and live play returns on `done`. */
   function replayFrame(now: number, predicted: WorldView | undefined): boolean {
@@ -2487,51 +2222,39 @@ export async function startOnline(): Promise<void> {
         height: shown.height,
       });
     }
-    if (update.stage === "done") {
-      replayKey = "";
-      if (reopenRecap) {
-        reopenRecap = false;
-        if (snapshot?.phase === "matchOver") openRecap();
-      }
-    }
+    if (update.stage === "done") finishReplay();
     return true;
   }
+  function pollGamepads() {
+    if (!gamepads.length) return;
+    const { pads, error } = readGamepads(navigator);
+    const allowed =
+      !playtestInputBlocked(document) &&
+      gamepadFocused &&
+      !document.hidden &&
+      !roomEnded &&
+      !roomDialogOpen() &&
+      !Boolean(
+        document.activeElement?.closest(
+          'input,textarea,select,[contenteditable]:not([contenteditable="false"])',
+        ),
+      );
+    for (const gamepad of gamepads) gamepad.update(pads, allowed);
+    const missing = gamepads
+      .filter((pad) => !pad.connected)
+      .map((pad) => `Pad ${pad.assignment.index + 1}`);
+    const message =
+      error ??
+      (missing.length
+        ? `${missing.join(", ")} disconnected — reconnect and release all controls to resume.`
+        : "");
+    setIfChanged(gamepadStatus, "textContent", message);
+    setIfChanged(gamepadStatus, "hidden", !message);
+  }
   function frame() {
-    if (gamepads.length) {
-      const { pads, error } = readGamepads(navigator);
-      const allowed =
-        !playtestInputBlocked(document) &&
-        gamepadFocused &&
-        !document.hidden &&
-        !roomEnded &&
-        dialogs.current() === undefined &&
-        !(roomAccount.dialog.open || topBarDialog.open) &&
-        !Boolean(
-          document.activeElement?.closest(
-            'input,textarea,select,[contenteditable]:not([contenteditable="false"])',
-          ),
-        );
-      for (const gamepad of gamepads) gamepad.update(pads, allowed);
-      const missing = gamepads
-        .filter((pad) => !pad.connected)
-        .map((pad) => `Pad ${pad.assignment.index + 1}`);
-      const message =
-        error ??
-        (missing.length
-          ? `${missing.join(", ")} disconnected — reconnect and release all controls to resume.`
-          : "");
-      setIfChanged(gamepadStatus, "textContent", message);
-      setIfChanged(gamepadStatus, "hidden", !message);
-    }
+    pollGamepads();
     const now = performance.now();
-    frameTimes.push(now - previousFrame);
-    previousFrame = now;
-    if (frameTimes.length > 300) frameTimes.shift();
-    if (inputAt) {
-      inputTimes.push(now - inputAt);
-      inputAt = 0;
-      if (inputTimes.length > 100) inputTimes.shift();
-    }
+    roomMetrics.noteFrame(now);
     const frames = runtime.presentation();
     const predicted = frames && presentFrames(frames);
     if (replayFrame(now, predicted)) {
