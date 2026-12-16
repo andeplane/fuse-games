@@ -198,7 +198,7 @@ export class Field3D implements Renderer {
   pan(dx: number, dy: number, world: WorldView): void {
     this.follow = false;
     rig.panRig(this.rig, dx, dy, this.cssH);
-    rig.clampRig(this.rig, world.width, world.height, this.camera.aspect);
+    rig.clampRig(this.rig, world, this.camera.aspect);
   }
 
   zoom(factor: number, anchor?: ZoomAnchor): void {
@@ -213,11 +213,9 @@ export class Field3D implements Renderer {
     rig.zoomRigAt(
       this.rig,
       factor,
-      this.ndc.x,
-      this.ndc.y,
+      this.ndc,
       this.camera.aspect,
-      anchor.world.width,
-      anchor.world.height,
+      anchor.world,
       point?.y ?? 0,
     );
   }
@@ -226,7 +224,7 @@ export class Field3D implements Renderer {
     this.follow = false;
     this.rig.x = fx * world.width;
     this.rig.z = fy * world.height;
-    rig.clampRig(this.rig, world.width, world.height, this.camera.aspect);
+    rig.clampRig(this.rig, world, this.camera.aspect);
   }
 
   /** Where the four screen corners meet the ground, as a box in fractions of the map. */
@@ -393,7 +391,7 @@ export class Field3D implements Renderer {
       fade,
     };
     this.actors.draw(frame, this.overlay, this.pulse);
-    rig.clampRig(this.rig, world.width, world.height, this.camera.aspect);
+    rig.clampRig(this.rig, world, this.camera.aspect);
     this.structures.draw(frame, this.slots, this.actors);
     this.slots.upload();
     this.waterNormal.offset.set((now / 60000) % 1, (now / 23000) % 1);
@@ -414,7 +412,7 @@ export class Field3D implements Renderer {
     this.pending.length = 0;
     this.latest = undefined;
     this.matchId = matchId;
-    this.far = rig.farFor(world.width, world.height);
+    this.far = rig.farFor(world);
     this.follow = true;
     this.actors.reset();
     this.rig.x = world.width / 2;

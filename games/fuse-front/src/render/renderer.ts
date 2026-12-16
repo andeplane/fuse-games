@@ -41,6 +41,9 @@ export class TargetPulse {
   }
 }
 
+/** Terrain dimensions in map tiles. Both cameras take these directly from the world view. */
+export type MapGrid = Pick<WorldView, "width" | "height">;
+
 /** The point a zoom holds still, `x`, `y` CSS pixels from the canvas's top-left, over `world`. */
 export interface ZoomAnchor {
   x: number;
