@@ -48,7 +48,8 @@ export async function readTelemetryBody(
     throw new RoomError(400, "Invalid JSON");
   }
 }
-export function createMetricsHttp(options: {
+
+type MetricsOptions = {
   metrics: MetricsStore;
   developer: DeveloperVerifier;
   sessions: MetricsSessions;
@@ -56,7 +57,86 @@ export function createMetricsHttp(options: {
   security?: DeveloperSecurityStore;
   developerPreAdmitted?: boolean;
   account?(token: string): Promise<TelemetryAccount | undefined>;
-}): HttpExtension {
+};
+
+function metricQuery(url: URL) {
+  const period = url.searchParams.get("period");
+  if (period !== "day" && period !== "week" && period !== "month")
+    throw new RoomError(400, "Choose day, week or month");
+  if (
+    [...url.searchParams.keys()].some(
+      (key) => !["period", "from", "to", "gameId"].includes(key),
+    ) ||
+    ["period", "from", "to", "gameId"].some(
+      (key) => url.searchParams.getAll(key).length > 1,
+    )
+  )
+    throw new RoomError(400, "Invalid metric query parameters");
+  const gameId = url.searchParams.get("gameId");
+  return {
+    period: period as MetricsPeriod,
+    from: url.searchParams.get("from") ?? "",
+    to: url.searchParams.get("to") ?? "",
+    ...(gameId === null ? {} : { gameId }),
+  };
+}
+
+function eventAccount(req: IncomingMessage, options: MetricsOptions) {
+  const identity = req.headers["x-fuse-identity"];
+  return typeof identity === "string" && identity.length <= 4096
+    ? () => options.account?.(identity) ?? Promise.resolve(undefined)
+    : undefined;
+}
+
+type MetricsRequest = {
+  req: IncomingMessage;
+  json: (value: unknown) => void;
+  url: URL;
+  address: string;
+};
+async function publicMetrics(
+  { req, json, address, url }: MetricsRequest,
+  options: MetricsOptions,
+) {
+  if (url.pathname === "/api/telemetry/session") {
+    if (req.method !== "POST") throw new RoomError(405, "Use POST");
+    json({ token: await options.sessions.issue(address) });
+    return;
+  }
+  if (req.method !== "POST") throw new RoomError(405, "Use POST");
+  options.sessions.verify(req.headers.authorization);
+  const account = eventAccount(req, options);
+  json(
+    await options.metrics.ingest(
+      await readTelemetryBody(req),
+      address,
+      account,
+    ),
+  );
+}
+
+async function developerMetrics(
+  { req, json, url }: MetricsRequest,
+  options: MetricsOptions,
+) {
+  if (req.method !== "GET") throw new RoomError(405, "Use GET");
+  const principal = await requireDeveloper(req, options.developer);
+  if (url.pathname === "/api/dev/me") {
+    json(
+      options.security
+        ? {
+            ...principal,
+            capabilities: (await options.security.policy(principal.uid))
+              .capabilities,
+          }
+        : principal,
+    );
+    return;
+  }
+  json(await options.metrics.metrics(metricQuery(url)));
+}
+
+export function createMetricsHttp(options: MetricsOptions): HttpExtension {
   const admission = options.admission ?? new TelemetryAdmission();
   return {
     headers: ["X-Fuse-Identity"],
@@ -71,72 +151,18 @@ export function createMetricsHttp(options: {
         ].includes(url.pathname)
       )
         return false;
-      const execute = async () => {
-        const json = (value: unknown) => {
-          res.writeHead(200, {
-            "Content-Type": "application/json",
-            "Cache-Control": "no-store",
-          });
-          res.end(JSON.stringify(value));
-        };
-        if (url.pathname === "/api/telemetry/session") {
-          if (req.method !== "POST") throw new RoomError(405, "Use POST");
-          json({ token: await options.sessions.issue(address) });
-          return;
-        }
-        if (url.pathname === "/api/telemetry/events") {
-          if (req.method !== "POST") throw new RoomError(405, "Use POST");
-          options.sessions.verify(req.headers.authorization);
-          const identity = req.headers["x-fuse-identity"];
-          const account =
-            typeof identity === "string" && identity.length <= 4096
-              ? () => options.account?.(identity) ?? Promise.resolve(undefined)
-              : undefined;
-          json(
-            await options.metrics.ingest(
-              await readTelemetryBody(req),
-              address,
-              account,
-            ),
-          );
-          return;
-        }
-        if (req.method !== "GET") throw new RoomError(405, "Use GET");
-        const principal = await requireDeveloper(req, options.developer);
-        if (url.pathname === "/api/dev/me") {
-          json(
-            options.security
-              ? {
-                  ...principal,
-                  capabilities: (await options.security.policy(principal.uid))
-                    .capabilities,
-                }
-              : principal,
-          );
-          return;
-        }
-        const period = url.searchParams.get("period");
-        if (period !== "day" && period !== "week" && period !== "month")
-          throw new RoomError(400, "Choose day, week or month");
-        if (
-          [...url.searchParams.keys()].some(
-            (key) => !["period", "from", "to", "gameId"].includes(key),
-          ) ||
-          ["period", "from", "to", "gameId"].some(
-            (key) => url.searchParams.getAll(key).length > 1,
-          )
-        )
-          throw new RoomError(400, "Invalid metric query parameters");
-        const gameId = url.searchParams.get("gameId");
-        json(
-          await options.metrics.metrics({
-            period: period as MetricsPeriod,
-            from: url.searchParams.get("from") ?? "",
-            to: url.searchParams.get("to") ?? "",
-            ...(gameId === null ? {} : { gameId }),
-          }),
-        );
+      const json = (value: unknown) => {
+        res.writeHead(200, {
+          "Content-Type": "application/json",
+          "Cache-Control": "no-store",
+        });
+        res.end(JSON.stringify(value));
       };
+      const request = { req, json, url, address };
+      const execute = () =>
+        url.pathname.startsWith("/api/dev/")
+          ? developerMetrics(request, options)
+          : publicMetrics(request, options);
       if (options.developerPreAdmitted && url.pathname.startsWith("/api/dev/"))
         await execute();
       else await admission.run(address, execute);

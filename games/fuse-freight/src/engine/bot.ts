@@ -59,13 +59,12 @@ function temperament(world: World, train: Train) {
   };
 }
 
-function choose(world: World, train: Train): Aim {
-  const { greed, daring } = temperament(world, train);
+type Destination = Pick<Aim, "x" | "y">;
+function drivingRange(world: World, train: Train) {
   const speed = speedOf(train),
     radius = turnRadius(speed),
-    left = world.length - played(world),
     [nx, ny] = nose(train);
-  const reach = (x: number, y: number) => {
+  const reach = ({ x, y }: Destination) => {
     const dx = x - nx,
       dy = y - ny,
       distance = isqrt(dx * dx + dy * dy),
@@ -73,28 +72,53 @@ function choose(world: World, train: Train): Aim {
     // Path length, roughly: the straight line plus the arc it must turn through first.
     return distance + div(turn * radius * 6283, DIRS * 1000);
   };
+  return { world, train, reach, speed };
+}
+type Range = ReturnType<typeof drivingRange>;
+interface Candidate {
+  cost: number;
+  aim?: Aim;
+}
 
-  // Bank when full, greedy enough, chased, or short of time.
+/** A tie goes to the first dock. Its route is the fallback if nothing else can be reached. */
+function nearestDock({ speed, reach }: Range) {
+  const docks = DOCKS.map((_, index) => dockCenter(index));
+  const costs = docks.map(reach),
+    best = costs[0]! <= costs[1]! ? 0 : 1;
+  return {
+    aim: { ...docks[best]!, dock: true },
+    steps: div(costs[best]!, Math.max(1, speed)),
+  };
+}
+function choose(world: World, train: Train): Aim {
+  const { greed, daring } = temperament(world, train);
+  const route = drivingRange(world, train);
   const carrying = train.cargo.length;
-  if (carrying > 0) {
-    const docks = DOCKS.map((_, index) => dockCenter(index)),
-      costs = docks.map((dock) => reach(dock.x, dock.y)),
-      best = costs[0]! <= costs[1]! ? 0 : 1,
-      steps = div(costs[best]!, Math.max(1, speed));
-    if (
-      carrying >= T.MAX_WAGONS ||
+  const dock = carrying > 0 ? nearestDock(route) : undefined;
+  const left = world.length - played(world);
+  if (
+    dock &&
+    (carrying >= T.MAX_WAGONS ||
       carrying >= greed ||
-      left < steps + 45 ||
-      (carrying >= 2 && chased(world, train))
-    )
-      return { ...docks[best]!, dock: true };
-  }
+      left < dock.steps + 45 ||
+      (carrying >= 2 && chased(world, train)))
+  )
+    return dock.aim;
 
-  let aim: Aim | undefined,
-    cheapest = Number.POSITIVE_INFINITY;
+  // A tie retains the earlier choice, so score loose carts before rivals' wagons.
+  const targets: Candidate = { cost: Number.POSITIVE_INFINITY };
+  considerCarts(route, targets);
+  considerCuts(route, targets, daring);
+  return targets.aim ?? dock?.aim ?? { x: CENTER_X, y: CENTER_Y, dock: false };
+}
+
+function considerCarts(
+  { world, train, reach, speed }: Range,
+  targets: Candidate,
+): void {
   for (const cart of world.carts) {
-    if (carrying >= T.MAX_WAGONS) break;
-    const cost = reach(cart.x, cart.y),
+    if (train.cargo.length >= T.MAX_WAGONS) break;
+    const cost = reach(cart),
       eta = div(cost, Math.max(1, speed));
     if (cart.cool > eta) continue;
     // A cart a rival is much nearer to is probably gone by the time it gets there.
@@ -104,11 +128,17 @@ function choose(world: World, train: Train): Aim {
       return dist2(rx, ry, cart.x, cart.y) * 4 < cost * cost;
     });
     const total = cost + (contested ? px(160) : 0);
-    if (total < cheapest) {
-      cheapest = total;
-      aim = { x: cart.x, y: cart.y, dock: false };
+    if (total < targets.cost) {
+      targets.cost = total;
+      targets.aim = { x: cart.x, y: cart.y, dock: false };
     }
   }
+}
+function considerCuts(
+  { world, train, reach, speed }: Range,
+  targets: Candidate,
+  daring: number,
+): void {
   for (const victim of world.trains) {
     if (victim === train || victim.guard > 0 || victim.cargo.length === 0)
       continue;
@@ -116,7 +146,7 @@ function choose(world: World, train: Train): Aim {
       // The second wagon when there is one: nearly all of the tail, and clear of the rival's locomotive.
       index = points.length > 1 ? 1 : 0,
       [wx, wy] = points[index]!,
-      cost = reach(wx, wy),
+      cost = reach({ x: wx, y: wy }),
       eta = Math.min(90, div(cost, Math.max(1, speed)));
     if (cost > px(260)) continue;
     // Where that wagon will be by then, following its locomotive.
@@ -124,21 +154,11 @@ function choose(world: World, train: Train): Aim {
       x = wx + div(lead * cos(victim.dir), UNIT),
       y = wy + div(lead * sin(victim.dir), UNIT);
     const total = cost - daring * (points.length - index);
-    if (total < cheapest) {
-      cheapest = total;
-      aim = { x, y, dock: false, victim };
+    if (total < targets.cost) {
+      targets.cost = total;
+      targets.aim = { x, y, dock: false, victim };
     }
   }
-  if (aim) return aim;
-  if (carrying > 0) {
-    const docks = DOCKS.map((_, index) => dockCenter(index));
-    const best =
-      reach(docks[0]!.x, docks[0]!.y) <= reach(docks[1]!.x, docks[1]!.y)
-        ? 0
-        : 1;
-    return { ...docks[best]!, dock: true };
-  }
-  return { x: CENTER_X, y: CENTER_Y, dock: false };
 }
 
 /** A rival nose close behind one of its wagons and closing on it. */
@@ -167,32 +187,13 @@ function steer(world: World, train: Train, aim: Aim): number {
   const tx = aim.x + ((wobble % 25) - 12) * 64,
     ty = aim.y + (((wobble >>> 8) % 25) - 12) * 64;
 
-  // Walls: where it will be a turning circle ahead. Near a dock it is after, the wall is where it wants to go.
-  const look = 2 * radius,
-    ax = train.x + div(hx * look, UNIT),
-    ay = train.y + div(hy * look, UNIT),
-    margin = px(4);
-  const walled =
-    ax < BOUNDS.left + margin ||
-    ax > BOUNDS.right - margin ||
-    ay < BOUNDS.top + margin ||
-    ay > BOUNDS.bottom - margin;
-  if (walled && !(aim.dock && dockAt(ax, ay, px(40)) >= 0))
-    return turnTo(hx, hy, CENTER_X - train.x, CENTER_Y - train.y);
-
-  // Rival locomotives just ahead: swerve, unless it is the one whose tail it wants.
-  for (const rival of world.trains) {
-    if (rival === train || rival === aim.victim) continue;
-    const dx = rival.x - train.x,
-      dy = rival.y - train.y;
-    if (
-      dist2(0, 0, dx, dy) < px(62) * px(62) &&
-      hx * dx + hy * dy > 0 &&
-      Math.abs(hx * dy - hy * dx) < px(34) * UNIT
-    )
-      return hx * dy - hy * dx > 0 ? LEFT : RIGHT;
-  }
-
+  const course = { train, aim, radius, hx, hy };
+  if (approachingWall(course))
+    return hx * (CENTER_Y - train.y) - hy * (CENTER_X - train.x) > 0
+      ? RIGHT
+      : LEFT;
+  const dodge = avoidLocomotives(world, course);
+  if (dodge !== undefined) return dodge;
   const dx = tx - train.x,
     dy = ty - train.y,
     cross = hx * dy - hy * dx,
@@ -207,5 +208,43 @@ function steer(world: World, train: Train, aim: Aim): number {
   return side > 0 ? RIGHT : LEFT;
 }
 
-const turnTo = (hx: number, hy: number, dx: number, dy: number): number =>
-  hx * dy - hy * dx > 0 ? RIGHT : LEFT;
+interface Course {
+  train: Train;
+  aim: Aim;
+  radius: number;
+  hx: number;
+  hy: number;
+}
+function approachingWall({ train, aim, radius, hx, hy }: Course): boolean {
+  // Walls: where it will be a turning circle ahead. Near a dock it is after, the wall is where it wants to go.
+  const look = 2 * radius,
+    ax = train.x + div(hx * look, UNIT),
+    ay = train.y + div(hy * look, UNIT),
+    margin = px(4);
+  const walled =
+    ax < BOUNDS.left + margin ||
+    ax > BOUNDS.right - margin ||
+    ay < BOUNDS.top + margin ||
+    ay > BOUNDS.bottom - margin;
+
+  return walled && !(aim.dock && dockAt(ax, ay, px(40)) >= 0);
+}
+function avoidLocomotives(
+  world: World,
+  { train, aim, hx, hy }: Course,
+): number | undefined {
+  // Rival locomotives just ahead: swerve, unless it is the one whose tail it wants.
+  for (const rival of world.trains) {
+    if (rival === train || rival === aim.victim) continue;
+    const dx = rival.x - train.x,
+      dy = rival.y - train.y;
+    if (
+      dist2(0, 0, dx, dy) < px(62) * px(62) &&
+      hx * dx + hy * dy > 0 &&
+      Math.abs(hx * dy - hy * dx) < px(34) * UNIT
+    )
+      return hx * dy - hy * dx > 0 ? LEFT : RIGHT;
+  }
+
+  return undefined;
+}

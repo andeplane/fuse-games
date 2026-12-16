@@ -27,6 +27,93 @@ test("names follow the id", () => {
   );
 });
 
+/** Follow the generated app imports to the analytics, transport and reporting hooks. */
+function checkAppConnections(app: string) {
+  const entry = readFileSync(join(app, "main.ts"), "utf8");
+  assert.match(entry, /from "\.\/page\.js"/);
+  assert.match(entry, /from "\.\/room\.js"/);
+  const page = readFileSync(join(app, "page.ts"), "utf8");
+  assert.match(page, /startGameAnalytics\(GAME\)/);
+  assert.match(page, /createPlayMetrics\(analytics\.track/);
+  assert.match(page, /createGameSocial\(/);
+  const room = readFileSync(join(app, "room.ts"), "utf8");
+  assert.match(room, /from "\.\/page\.js"/);
+  assert.match(room, /social\.transport\(/);
+  assert.match(room, /fetch: social\.reportFetch/);
+}
+
+function checkCopiedProject(dir: string) {
+  const written = newGame("snake-eyes", dir);
+  assert.ok(written.includes("package.json"));
+  assert.ok(written.includes("src/game/index.ts"));
+  checkAppConnections(join(dir, "snake-eyes", "src/app"));
+  assert.ok(written.includes("tests/fixtures/snakeEyes.ts"));
+  // A new game is on the app portal from the start.
+  assert.deepEqual(
+    parsePortalEntry(
+      JSON.parse(readFileSync(join(dir, "snake-eyes", "portal.json"), "utf8")),
+    ),
+    {
+      name: "Snake Eyes",
+      tagline: "A new Fuse game.",
+      mark: "SE",
+      accent: "#16e7ff",
+      order: 100,
+    },
+  );
+  for (const file of written) {
+    const text = readFileSync(join(dir, "snake-eyes", file), "utf8");
+    assert.doesNotMatch(text, /dice/i, `${file} still names the template`);
+  }
+  const manifest = JSON.parse(
+    readFileSync(join(dir, "snake-eyes", "package.json"), "utf8"),
+  ) as { name: string; exports: Record<string, string> };
+  assert.equal(manifest.name, "snake-eyes");
+  assert.deepEqual(manifest.exports, {
+    ".": "./src/game/index.ts",
+    "./platform": "./src/platform.ts",
+  });
+}
+
+function runCopiedTests(dir: string) {
+  const run = spawnSync(
+    process.execPath,
+    [
+      "--import",
+      "tsx",
+      "--test",
+      "tests/rules.test.ts",
+      "games/fuse-riders/tests/checkpoint.test.ts",
+    ],
+    {
+      cwd: join(dir, "snake-eyes"),
+      encoding: "utf8",
+      // Run as its own test run, not as a subtest reporting to this one.
+      env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+    },
+  );
+  assert.equal(run.status, 0, run.stdout + run.stderr);
+  assert.match(run.stdout, /pass [1-9]\d*/, "the copy's tests ran");
+}
+
+function checkNameCollisions(dir: string) {
+  assert.throws(() => newGame("snake-eyes", dir), /already exists/);
+  assert.throws(() => newGame("dice", dir), /taken/);
+  // Workspace directories and package names, the root package and its dependencies.
+  for (const name of [
+    "fuse-ui",
+    "fuse-netcode",
+    "fuse-riders",
+    "vite",
+    "ws",
+    "jose",
+    "tsx",
+  ])
+    assert.throws(() => newGame(name, dir), /taken/, name);
+  for (const bad of ["Snake", "1up", "a_b", "a--b", "a-", "", "x".repeat(33)])
+    assert.throws(() => newGame(bad, dir), /not a game id/, bad);
+}
+
 test("new-game copies the dice template to a renamed game whose own tests pass", () => {
   // Under node_modules so the copy resolves the workspace packages the way games/ does.
   const cache = join(root, "node_modules", ".cache");
@@ -37,81 +124,9 @@ test("new-game copies the dice template to a renamed game whose own tests pass",
       recursive: true,
       filter: (path) => !path.includes("node_modules"),
     });
-    const written = newGame("snake-eyes", dir);
-    assert.ok(written.includes("package.json"));
-    assert.ok(written.includes("src/game/index.ts"));
-    const entry = readFileSync(
-      join(dir, "snake-eyes", "src/app/main.ts"),
-      "utf8",
-    );
-    assert.match(entry, /startGameAnalytics\(GAME\)/);
-    assert.match(entry, /createPlayMetrics\(analytics.track/);
-    assert.match(entry, /createGameSocial\(/);
-    assert.match(entry, /social\.transport\(/);
-    assert.match(entry, /fetch: social\.reportFetch/);
-    assert.ok(written.includes("tests/fixtures/snakeEyes.ts"));
-    // A new game is on the app portal from the start.
-    assert.deepEqual(
-      parsePortalEntry(
-        JSON.parse(
-          readFileSync(join(dir, "snake-eyes", "portal.json"), "utf8"),
-        ),
-      ),
-      {
-        name: "Snake Eyes",
-        tagline: "A new Fuse game.",
-        mark: "SE",
-        accent: "#16e7ff",
-        order: 100,
-      },
-    );
-    for (const file of written) {
-      const text = readFileSync(join(dir, "snake-eyes", file), "utf8");
-      assert.doesNotMatch(text, /dice/i, `${file} still names the template`);
-    }
-    const manifest = JSON.parse(
-      readFileSync(join(dir, "snake-eyes", "package.json"), "utf8"),
-    ) as { name: string; exports: Record<string, string> };
-    assert.equal(manifest.name, "snake-eyes");
-    assert.deepEqual(manifest.exports, {
-      ".": "./src/game/index.ts",
-      "./platform": "./src/platform.ts",
-    });
-
-    const run = spawnSync(
-      process.execPath,
-      [
-        "--import",
-        "tsx",
-        "--test",
-        "tests/rules.test.ts",
-        "games/fuse-riders/tests/checkpoint.test.ts",
-      ],
-      {
-        cwd: join(dir, "snake-eyes"),
-        encoding: "utf8",
-        // Run as its own test run, not as a subtest reporting to this one.
-        env: { ...process.env, NODE_TEST_CONTEXT: undefined },
-      },
-    );
-    assert.equal(run.status, 0, run.stdout + run.stderr);
-    assert.match(run.stdout, /pass [1-9]\d*/, "the copy's tests ran");
-
-    assert.throws(() => newGame("snake-eyes", dir), /already exists/);
-    assert.throws(() => newGame("dice", dir), /taken/);
-    // Workspace directories and package names, the root package and its dependencies.
-    for (const name of [
-      "fuse-ui",
-      "fuse-netcode",
-      "fuse-riders",
-      "vite",
-      "ws",
-      "jose",
-      "tsx",
-    ])
-      assert.throws(() => newGame(name, dir), /taken/, name);
-    for (const bad of ["Snake", "1up", "a_b", "a--b", "a-", "", "x".repeat(33)])
-      assert.throws(() => newGame(bad, dir), /not a game id/, bad);
+    checkCopiedProject(dir);
+    runCopiedTests(dir);
+    checkNameCollisions(dir);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

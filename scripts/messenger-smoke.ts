@@ -13,10 +13,25 @@ const vite = await createServer({
 });
 await vite.listen();
 const origin = `http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
+const POLL_MS = 300;
+const PORTRAIT = { width: 360, height: 780 },
+  LANDSCAPE = { width: 844, height: 390 };
+const DRAG_START = { x: 50, y: 8 },
+  DRAG_END = { x: 180, y: 70 };
+const DRAG_STEPS = 8,
+  MINIMUM_TRAVEL = 50;
+const TOKEN_PREFIX = "messenger-smoke:";
+const BOOT_VIEWPORT = { width: 1440, height: 900 };
+const CHAT_VIEWPORT = { width: 1000, height: 700 };
+const RESIZE_SETTLE_MS = 400;
+const EVIDENCE_POLL_MS = 250;
+const EVIDENCE_VIEWPORT = { width: 1440, height: 1000 };
 const service = createDevRoomService({
   allowedOrigins: [origin],
   identity: async (token) =>
-    token.startsWith("messenger-smoke:") ? token.slice(16) : undefined,
+    token.startsWith(TOKEN_PREFIX)
+      ? token.slice(TOKEN_PREFIX.length)
+      : undefined,
 });
 await new Promise<void>((resolve) =>
   service.server.listen(0, "127.0.0.1", resolve),
@@ -31,144 +46,155 @@ const browser = await chromium.launch({
   ],
 });
 
-async function mountMessenger(page: Page, user: string, name: string) {
+// Executed inside the browser page with only the supplied test identities.
+async function installMessenger({
+  api,
+  user,
+  name,
+  pollMs,
+}: {
+  pollMs: number;
+  api: string;
+  user: string;
+  name: string;
+}) {
+  const load = async <T>(path: string): Promise<T> => (await import(path)) as T;
+  const { createElement: h } = (
+    await load<{ default: typeof import("react") }>(
+      "/node_modules/.vite/deps/react.js",
+    )
+  ).default;
+  const { createRoot } = (
+    await load<{ default: typeof import("react-dom/client") }>(
+      "/node_modules/.vite/deps/react-dom_client.js",
+    )
+  ).default;
+  type DesktopModule = typeof import("../packages/fuseos/src/App.js");
+  const { App } = await load<DesktopModule>("/packages/fuseos/src/App.tsx");
+  const { MemoryStateStore } = await load<
+    typeof import("../packages/fuseos/src/state/stateStore.js")
+  >("/packages/fuseos/src/state/stateStore.ts");
+  const { PresenceServiceContext } = await load<
+    typeof import("../packages/fuseos/src/friends/presenceService.js")
+  >("/packages/fuseos/src/friends/presenceService.ts");
+  const { createRealPresenceService } = await load<
+    typeof import("../packages/fuseos/src/friends/realPresenceService.js")
+  >("/packages/fuseos/src/friends/realPresenceService.ts");
+  const { MessengerChatContext } = await load<
+    typeof import("../packages/fuseos/src/friends/MessengerChatContext.js")
+  >("/packages/fuseos/src/friends/MessengerChatContext.ts");
+  const { createMessengerClient } = await load<
+    typeof import("../packages/fuse-ui/src/messenger-client.js")
+  >("/packages/fuse-ui/src/messenger-client.ts");
+  const { FriendsDepsContext, defaultFriendsDeps } = await load<
+    typeof import("../packages/fuseos/src/friends/friendsDepsContext.js")
+  >("/packages/fuseos/src/friends/friendsDepsContext.ts");
+  const { DialUpSessionContext, MemoryDialUpSession } = await load<
+    typeof import("../packages/fuseos/src/sounds/dialup/dialUpSession.js")
+  >("/packages/fuseos/src/sounds/dialup/dialUpSession.ts");
+  const token = async () => `messenger-smoke:${user}`;
+  const presence = createRealPresenceService({
+    fetch: window.fetch.bind(window),
+    apiUrl: (path) => api + path,
+    pollMs,
+    auth: {
+      watch: (listener) => {
+        listener({ name });
+        return () => {};
+      },
+      token,
+      remembers: () => true,
+      warm: () => {},
+      ready: async () => {},
+      signIn: async () => {},
+      signOut: async () => {},
+      failure: () => "Sign-in failed",
+    },
+  });
+  const store = new MemoryStateStore({
+    version: 1,
+    windows: [
+      {
+        id: "friends",
+        kind: "friends",
+        minimized: false,
+        maximized: false,
+      },
+    ],
+  });
+  const container = document.createElement("div");
+  container.id = "messenger-smoke";
+  container.style.cssText =
+    "position:fixed;inset:0;z-index:2147483647;display:flex";
+  document.body.append(container);
+  createRoot(container).render(
+    h(
+      PresenceServiceContext.Provider,
+      { value: presence },
+      h(
+        FriendsDepsContext.Provider,
+        {
+          value: {
+            ...defaultFriendsDeps,
+            // Every wait is short here: the conversation and its poll run in a fraction of a second.
+            schedule: (run: () => void) => {
+              const id = window.setTimeout(run, pollMs);
+              return () => window.clearTimeout(id);
+            },
+          },
+        },
+        h(
+          DialUpSessionContext.Provider,
+          {
+            value: (() => {
+              const session = new MemoryDialUpSession();
+              session.markConnected();
+              return session;
+            })(),
+          },
+          h(
+            MessengerChatContext.Provider,
+            {
+              value: {
+                client: createMessengerClient({
+                  fetch: window.fetch.bind(window),
+                  token,
+                  apiUrl: (path) => api + path,
+                }),
+                messageId: () => crypto.randomUUID().replaceAll("-", ""),
+              },
+            },
+            h(App, { store, initialOpen: [] }),
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+async function mountMessenger(
+  page: Page,
+  { user, name }: { user: string; name: string },
+) {
   await page.addInitScript("window.__name = value => value");
   // Select the Windows desktop at boot, then exercise Messenger at the requested
   // width. A fresh narrow site visit intentionally selects the separate phone launcher.
   const viewport = page.viewportSize();
-  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.setViewportSize(BOOT_VIEWPORT);
   await page.goto(`${origin}/desktop/?mute`);
   await page.locator('[data-testid="display-surface"]').waitFor();
   if (viewport) await page.setViewportSize(viewport);
-  await page.evaluate(
-    async ({ api, user, name }) => {
-      const load = async <T>(path: string): Promise<T> =>
-        (await import(path)) as T;
-      const { createElement: h } = (
-        await load<{ default: typeof import("react") }>(
-          "/node_modules/.vite/deps/react.js",
-        )
-      ).default;
-      const { createRoot } = (
-        await load<{ default: typeof import("react-dom/client") }>(
-          "/node_modules/.vite/deps/react-dom_client.js",
-        )
-      ).default;
-      const { App } = await load<
-        typeof import("../packages/fuseos/src/App.js")
-      >("/packages/fuseos/src/App.tsx");
-      const { MemoryStateStore } = await load<
-        typeof import("../packages/fuseos/src/state/stateStore.js")
-      >("/packages/fuseos/src/state/stateStore.ts");
-      const { PresenceServiceContext } = await load<
-        typeof import("../packages/fuseos/src/friends/presenceService.js")
-      >("/packages/fuseos/src/friends/presenceService.ts");
-      const { createRealPresenceService } = await load<
-        typeof import("../packages/fuseos/src/friends/realPresenceService.js")
-      >("/packages/fuseos/src/friends/realPresenceService.ts");
-      const { MessengerChatContext } = await load<
-        typeof import("../packages/fuseos/src/friends/MessengerChatContext.js")
-      >("/packages/fuseos/src/friends/MessengerChatContext.ts");
-      const { createMessengerClient } = await load<
-        typeof import("../packages/fuse-ui/src/messenger-client.js")
-      >("/packages/fuse-ui/src/messenger-client.ts");
-      const { FriendsDepsContext, defaultFriendsDeps } = await load<
-        typeof import("../packages/fuseos/src/friends/friendsDepsContext.js")
-      >("/packages/fuseos/src/friends/friendsDepsContext.ts");
-      const { DialUpSessionContext, MemoryDialUpSession } = await load<
-        typeof import("../packages/fuseos/src/sounds/dialup/dialUpSession.js")
-      >("/packages/fuseos/src/sounds/dialup/dialUpSession.ts");
-      const token = async () => `messenger-smoke:${user}`;
-      const presence = createRealPresenceService({
-        fetch: window.fetch.bind(window),
-        apiUrl: (path) => api + path,
-        pollMs: 300,
-        auth: {
-          watch: (listener) => {
-            listener({ name });
-            return () => {};
-          },
-          token,
-          remembers: () => true,
-          warm: () => {},
-          ready: async () => {},
-          signIn: async () => {},
-          signOut: async () => {},
-          failure: () => "Sign-in failed",
-        },
-      });
-      const store = new MemoryStateStore({
-        version: 1,
-        windows: [
-          {
-            id: "friends",
-            kind: "friends",
-            minimized: false,
-            maximized: false,
-          },
-        ],
-      });
-      const container = document.createElement("div");
-      container.id = "messenger-smoke";
-      container.style.cssText =
-        "position:fixed;inset:0;z-index:2147483647;display:flex";
-      document.body.append(container);
-      createRoot(container).render(
-        h(
-          PresenceServiceContext.Provider,
-          { value: presence },
-          h(
-            FriendsDepsContext.Provider,
-            {
-              value: {
-                ...defaultFriendsDeps,
-                // Every wait is short here: the conversation and its poll run in a fraction of a second.
-                schedule: (run: () => void) => {
-                  const id = window.setTimeout(run, 300);
-                  return () => window.clearTimeout(id);
-                },
-              },
-            },
-            h(
-              DialUpSessionContext.Provider,
-              {
-                value: (() => {
-                  const session = new MemoryDialUpSession();
-                  session.markConnected();
-                  return session;
-                })(),
-              },
-              h(
-                MessengerChatContext.Provider,
-                {
-                  value: {
-                    client: createMessengerClient({
-                      fetch: window.fetch.bind(window),
-                      token,
-                      apiUrl: (path) => api + path,
-                    }),
-                    messageId: () => crypto.randomUUID().replaceAll("-", ""),
-                  },
-                },
-                h(App, { store, initialOpen: [] }),
-              ),
-            ),
-          ),
-        ),
-      );
-    },
-    { api, user, name },
-  );
+  await page.evaluate(installMessenger, { api, user, name, pollMs: POLL_MS });
   await page.locator("#messenger-smoke [data-testid=my-public-id]").waitFor();
 }
 
-try {
+async function openContacts() {
   const alice = await browser.newPage({
-    viewport: { width: 1000, height: 700 },
+    viewport: CHAT_VIEWPORT,
     deviceScaleFactor: process.env.MESSENGER_SHOTS ? 2 : 1,
   });
   const bob = await browser.newPage({
-    viewport: { width: 1000, height: 700 },
+    viewport: CHAT_VIEWPORT,
     deviceScaleFactor: process.env.MESSENGER_SHOTS ? 2 : 1,
   });
   const errors: string[] = [];
@@ -189,8 +215,8 @@ try {
   // The names friends see; the desktop's own polls never send one.
   await sync("alice", { name: "Alice" });
   await sync("bob", { name: "Bob" });
-  await mountMessenger(alice, "alice", "Alice");
-  await mountMessenger(bob, "bob", "Bob");
+  await mountMessenger(alice, { user: "alice", name: "Alice" });
+  await mountMessenger(bob, { user: "bob", name: "Bob" });
   const aliceCard = (await sync("alice")).me,
     bobCard = (await sync("bob")).me;
   const aliceName = aliceCard.name,
@@ -199,9 +225,32 @@ try {
   const aliceApp = alice.locator("#messenger-smoke"),
     bobApp = bob.locator("#messenger-smoke");
   const shots = process.env.MESSENGER_SHOTS;
+  return {
+    alice,
+    bob,
+    errors,
+    aliceName,
+    bobName,
+    bobId,
+    aliceApp,
+    bobApp,
+    shots,
+  };
+}
+
+type Contacts = Awaited<ReturnType<typeof openContacts>>;
+async function acceptContact({
+  aliceApp,
+  bobApp,
+  bobId,
+  aliceName,
+  shots,
+}: Contacts) {
   // Add a Contact from the big toolbar, accept on the other side.
   await aliceApp.getByRole("button", { name: "Add", exact: true }).click();
-  await aliceApp.getByLabel("Add a Contact by player id:").fill(bobId);
+  await aliceApp
+    .getByLabel("Find a friend by name:", { exact: true })
+    .fill(bobId);
   await aliceApp
     .getByRole("form", { name: "Add a Contact" })
     .getByRole("button", { name: "Add", exact: true })
@@ -215,6 +264,14 @@ try {
       .getByRole("dialog", { name: "Fuse Messenger", exact: true })
       .screenshot({ path: `${shots}/buddy-list-live.png` });
   await buddyRow.dblclick();
+}
+
+async function exchangeMessages({
+  aliceApp,
+  bobApp,
+  bobName,
+  aliceName,
+}: Contacts) {
   const aliceIm = aliceApp.getByRole("dialog", {
     name: `${bobName} - Instant Message`,
   });
@@ -239,21 +296,26 @@ try {
     .getByTestId("im-status")
     .getByText(/Last message received at/)
     .waitFor();
-  if (shots) {
-    await alice.screenshot({ path: `${shots}/im-desktop-alice.png` });
-    await bob.screenshot({ path: `${shots}/im-desktop-bob.png` });
-    for (const [label, size] of [
-      ["phone-portrait", { width: 360, height: 780 }],
-      ["phone-landscape", { width: 844, height: 390 }],
-    ] as const) {
-      await bob.setViewportSize(size);
-      await bob.waitForTimeout(400);
-      await bob.screenshot({ path: `${shots}/im-${label}.png` });
-    }
-    await bob.setViewportSize({ width: 1000, height: 700 });
+}
+
+async function captureConversation({ alice, bob, shots }: Contacts) {
+  if (!shots) return;
+  await alice.screenshot({ path: `${shots}/im-desktop-alice.png` });
+  await bob.screenshot({ path: `${shots}/im-desktop-bob.png` });
+  for (const [label, size] of [
+    ["phone-portrait", PORTRAIT],
+    ["phone-landscape", LANDSCAPE],
+  ] as const) {
+    await bob.setViewportSize(size);
+    await bob.waitForTimeout(RESIZE_SETTLE_MS);
+    await bob.screenshot({ path: `${shots}/im-${label}.png` });
   }
+  await bob.setViewportSize(CHAT_VIEWPORT);
+}
+
+async function checkSavedConversation({ alice, bobName, bobId }: Contacts) {
   await alice.reload();
-  await mountMessenger(alice, "alice", "Alice");
+  await mountMessenger(alice, { user: "alice", name: "Alice" });
   await alice
     .locator("#messenger-smoke")
     .getByTestId(`buddy-${bobId}`)
@@ -277,28 +339,29 @@ try {
   const beforeDrag = await reopened.boundingBox();
   const title = await reopened.locator(".title-bar-text").boundingBox();
   assert.ok(beforeDrag && title);
-  await alice.mouse.move(title.x + 50, title.y + 8);
+  await alice.mouse.move(title.x + DRAG_START.x, title.y + DRAG_START.y);
   await alice.mouse.down();
-  await alice.mouse.move(title.x + 180, title.y + 70, { steps: 8 });
+  await alice.mouse.move(title.x + DRAG_END.x, title.y + DRAG_END.y, {
+    steps: DRAG_STEPS,
+  });
   await alice.mouse.up();
   const afterDrag = await reopened.boundingBox();
   assert.ok(
-    afterDrag && afterDrag.x > beforeDrag.x + 50,
+    afterDrag && afterDrag.x > beforeDrag.x + MINIMUM_TRAVEL,
     "Chat window drags inside real desktop bounds",
   );
-  assert.deepEqual(errors, []);
-  console.log(
-    "PASS: two-account Fuse Messenger contact request/accept, Instant Message windows both ways (the reply pops up unopened), plain text, history after reopen; headless browsers, injected auth.",
-  );
+}
+
+async function holdForEvidence(alice: Page) {
   const hold = process.env.MESSENGER_SMOKE_HOLD_FILE;
   if (hold) {
-    await alice.setViewportSize({ width: 1440, height: 1000 });
+    await alice.setViewportSize(EVIDENCE_VIEWPORT);
     writeFileSync(hold, "hold");
     console.log(
       `EVIDENCE READY: CDP ${cdp}; write release to ${hold} to close all test processes.`,
     );
     await new Promise<void>((resolve) =>
-      watchFile(hold, { interval: 250 }, () => {
+      watchFile(hold, { interval: EVIDENCE_POLL_MS }, () => {
         if (readFileSync(hold, "utf8").trim() === "release") {
           unwatchFile(hold);
           resolve();
@@ -306,6 +369,19 @@ try {
       }),
     );
   }
+}
+
+try {
+  const contacts = await openContacts();
+  await acceptContact(contacts);
+  await exchangeMessages(contacts);
+  await captureConversation(contacts);
+  await checkSavedConversation(contacts);
+  assert.deepEqual(contacts.errors, []);
+  console.log(
+    "PASS: two-account Fuse Messenger contact request/accept, Instant Message windows both ways (the reply pops up unopened), plain text, history after reopen; headless browsers, injected auth.",
+  );
+  await holdForEvidence(contacts.alice);
 } finally {
   await browser.close();
   await new Promise<void>((resolve, reject) =>

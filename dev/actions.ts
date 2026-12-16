@@ -18,10 +18,75 @@ export const actionStatuses: readonly (readonly [string, string])[] = [
 ];
 export type ActionFilter = ActionStatus | "";
 
+type OpenRecording = (
+  recordingId: string,
+  reportId?: string,
+  offsetMs?: number,
+) => void;
+
+function showStatus(node: Dom["node"], article: HTMLElement, item: ActionItem) {
+  if (item.lease)
+    article.append(
+      node(
+        "p",
+        "muted",
+        `Claimed by ${item.lease.agentName} · Lease expires ${utcDate(item.lease.expiresAt)}`,
+      ),
+    );
+  if (item.resolution)
+    article.append(
+      node("p", "private-copy", `Resolution: ${item.resolution.note}`),
+    );
+  if (item.retraction)
+    article.append(
+      node("p", "notice", `Directive retracted: “${item.retraction.quote}”`),
+    );
+  if (item.correction)
+    article.append(
+      node(
+        "p",
+        "notice",
+        `Later correction: ${item.correction.title}. ${item.correction.detail}`,
+      ),
+    );
+}
+
+function showEvidence(
+  dom: Dom,
+  article: HTMLElement,
+  item: ActionItem,
+  open: OpenRecording,
+) {
+  const { node, button } = dom;
+  for (const evidence of [
+    ...item.evidence,
+    ...(item.correction?.evidence ?? []),
+  ]) {
+    const quote = node("blockquote", "evidence", evidence.quote);
+    const links = node("div", "inline-controls");
+    links.append(
+      button(
+        `Session · ${timestamp(evidence.startMs)}–${timestamp(evidence.endMs)}`,
+        () => open(item.recordingId, undefined, evidence.startMs),
+        "text-button",
+      ),
+    );
+    for (const reportId of evidence.reportIds)
+      links.append(
+        button(
+          "Related report",
+          () => open(item.recordingId, reportId),
+          "text-button",
+        ),
+      );
+    article.append(quote, links);
+  }
+}
+
 export function renderActions(
   dom: Dom,
   page: ActionsPage,
-  open: (recordingId: string, reportId?: string, offsetMs?: number) => void,
+  open: OpenRecording,
   issue?: (item: ActionItem) => void,
 ): HTMLElement {
   const { node, button } = dom;
@@ -50,53 +115,8 @@ export function renderActions(
     );
     if (issue && item.status !== "retracted" && item.status !== "dismissed")
       article.append(button("Create GitHub issue", () => issue(item), "quiet"));
-    if (item.lease)
-      article.append(
-        node(
-          "p",
-          "muted",
-          `Claimed by ${item.lease.agentName} · Lease expires ${utcDate(item.lease.expiresAt)}`,
-        ),
-      );
-    if (item.resolution)
-      article.append(
-        node("p", "private-copy", `Resolution: ${item.resolution.note}`),
-      );
-    if (item.retraction)
-      article.append(
-        node("p", "notice", `Directive retracted: “${item.retraction.quote}”`),
-      );
-    if (item.correction)
-      article.append(
-        node(
-          "p",
-          "notice",
-          `Later correction: ${item.correction.title}. ${item.correction.detail}`,
-        ),
-      );
-    for (const evidence of [
-      ...item.evidence,
-      ...(item.correction?.evidence ?? []),
-    ]) {
-      const quote = node("blockquote", "evidence", evidence.quote);
-      const links = node("div", "inline-controls");
-      links.append(
-        button(
-          `Session · ${timestamp(evidence.startMs)}–${timestamp(evidence.endMs)}`,
-          () => open(item.recordingId, undefined, evidence.startMs),
-          "text-button",
-        ),
-      );
-      for (const reportId of evidence.reportIds)
-        links.append(
-          button(
-            "Related report",
-            () => open(item.recordingId, reportId),
-            "text-button",
-          ),
-        );
-      article.append(quote, links);
-    }
+    showStatus(node, article, item);
+    showEvidence(dom, article, item, open);
     section.append(article);
   }
   return section;
@@ -109,23 +129,8 @@ export interface MintedToken {
   gameId?: string;
 }
 
-export function tokenTools(
-  dom: Dom,
-  api: ReturnType<typeof createWorkspaceApi>,
-  signal: AbortSignal,
-  tokens: MintedToken[],
-  fail: (error: unknown, target: HTMLElement, retry: () => void) => void,
-): HTMLElement {
-  const { node, field, select, button } = dom;
-  const section = node("details", "token-tools");
-  section.append(node("summary", "", "Create a scoped agent credential"));
-  section.append(
-    node(
-      "p",
-      "muted",
-      "Give an automation access to action proposals for one recording or game. It can claim and complete work, but cannot read audio, screenshots or admin data. Keep the credential private; it is shown once and never saved in this browser.",
-    ),
-  );
+function tokenForm(dom: Dom) {
+  const { node, field, select } = dom;
   const form = node("form", "filters");
   const scope = select(
     [
@@ -155,8 +160,53 @@ export function tokenTools(
     field("Expires after", expiry),
     submit,
   );
-  const result = node("div");
-  const inventory = node("div");
+  return { form, scope, value, expiry, submit };
+}
+
+function showCredential(
+  dom: Dom,
+  result: HTMLElement,
+  minted: MintedToken & { token: string },
+) {
+  const { node, field, button } = dom;
+  const credential = node("textarea");
+  credential.readOnly = true;
+  credential.rows = 3;
+  credential.value = minted.token;
+  credential.autocomplete = "off";
+  credential.spellcheck = false;
+  result.replaceChildren(
+    node(
+      "p",
+      "",
+      "Copy this credential now. Leaving or refreshing this view hides it permanently.",
+    ),
+    field("Private agent credential", credential),
+    button("Hide credential", () => result.replaceChildren()),
+  );
+  credential.focus();
+  credential.select();
+}
+
+interface TokenPanel {
+  dom: Dom;
+  api: ReturnType<typeof createWorkspaceApi>;
+  signal: AbortSignal;
+  tokens: MintedToken[];
+  fail: (error: unknown, target: HTMLElement, retry: () => void) => void;
+  result: HTMLElement;
+  inventory: HTMLElement;
+}
+function tokenInventory({
+  dom,
+  api,
+  signal,
+  tokens,
+  fail,
+  result,
+  inventory,
+}: TokenPanel) {
+  const { node, button } = dom;
   function drawTokens() {
     inventory.replaceChildren();
     for (const token of tokens) {
@@ -194,6 +244,38 @@ export function tokenTools(
       inventory.append(row);
     }
   }
+  return drawTokens;
+}
+
+export function tokenTools(
+  dom: Dom,
+  api: ReturnType<typeof createWorkspaceApi>,
+  signal: AbortSignal,
+  tokens: MintedToken[],
+  fail: TokenPanel["fail"],
+): HTMLElement {
+  const { node } = dom;
+  const section = node("details", "token-tools");
+  section.append(node("summary", "", "Create a scoped agent credential"));
+  section.append(
+    node(
+      "p",
+      "muted",
+      "Give an automation access to action proposals for one recording or game. It can claim and complete work, but cannot read audio, screenshots or admin data. Keep the credential private; it is shown once and never saved in this browser.",
+    ),
+  );
+  const { form, scope, value, expiry, submit } = tokenForm(dom);
+  const result = node("div");
+  const inventory = node("div");
+  const drawTokens = tokenInventory({
+    dom,
+    api,
+    signal,
+    tokens,
+    fail,
+    result,
+    inventory,
+  });
   form.addEventListener("submit", (event) => {
     event.preventDefault();
     if (!value.value.trim()) return;
@@ -216,23 +298,7 @@ export function tokenTools(
           recordingId: minted.recordingId,
           gameId: minted.gameId,
         });
-        const credential = node("textarea");
-        credential.readOnly = true;
-        credential.rows = 3;
-        credential.value = minted.token;
-        credential.autocomplete = "off";
-        credential.spellcheck = false;
-        result.replaceChildren(
-          node(
-            "p",
-            "",
-            "Copy this credential now. Leaving or refreshing this view hides it permanently.",
-          ),
-          field("Private agent credential", credential),
-          button("Hide credential", () => result.replaceChildren()),
-        );
-        credential.focus();
-        credential.select();
+        showCredential(dom, result, minted);
         drawTokens();
       })
       .catch((error) => {

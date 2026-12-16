@@ -53,23 +53,32 @@ class Feet:
             return [L if c == left else R for c in cols], ev
         c = cols[0]
         if held is not None:
-            foot = 1 - held
-        elif gap <= 1.0 + 1e-6 and self.last_foot is not None and len(self.last_cols) == 1:
-            foot = 1 - self.last_foot  # alternate
-            if self.last_cols[0] == c and gap <= 0.5 + 1e-6:
-                ev["jack"] = 1.0
-                foot = self.last_foot
-            elif (foot == R and c == 0) or (foot == L and c == 3):
-                # the alternating foot has to reach the far side's arrow: a crossover
-                ev["crossover"] = 1.0
-            if (self.pos[foot] in (1, 2) and c in (1, 2) and self.pos[foot] != c and gap <= 0.5 + 1e-6):
-                ev["candle"] = 1.0
-        else:  # after a pause or a jump: the natural foot
-            foot = L if X[c] < 1 else R if X[c] > 1 else (1 - self.last_foot if self.last_foot is not None else L)
-            other = self.pos[1 - foot]
-            if other is not None and ((foot == L and X[c] > X[other]) or (foot == R and X[c] < X[other])):
-                foot = 1 - foot
-        return [foot], ev
+            return [1 - held], ev
+        if gap <= 1.0 + 1e-6 and self.last_foot is not None and len(self.last_cols) == 1:
+            return [self._alternate(c, gap, ev)], ev
+        return [self._natural_foot(c)], ev
+
+    def _alternate(self, c: int, gap: float, ev: dict[str, float]) -> int:
+        foot = 1 - self.last_foot
+        if self.last_cols[0] == c and gap <= 0.5 + 1e-6:
+            ev["jack"] = 1.0
+            foot = self.last_foot
+        elif (foot == R and c == 0) or (foot == L and c == 3):
+            ev["crossover"] = 1.0
+        if self.pos[foot] in (1, 2) and c in (1, 2) and self.pos[foot] != c and gap <= 0.5 + 1e-6:
+            ev["candle"] = 1.0
+        return foot
+
+    def _natural_foot(self, c: int) -> int:
+        """Resume after a pause or jump without crossing the other foot."""
+        if X[c] == 1:
+            foot = 1 - self.last_foot if self.last_foot is not None else L
+        else:
+            foot = L if X[c] < 1 else R
+        other = self.pos[1 - foot]
+        if other is not None and ((foot == L and X[c] > X[other]) or (foot == R and X[c] < X[other])):
+            return 1 - foot
+        return foot
 
     def apply(self, cols: list[int], holds: dict[int, float], beat: float) -> dict[str, float]:
         feet, ev = self.assign(cols, beat)

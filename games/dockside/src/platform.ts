@@ -65,6 +65,22 @@ const count = (value: unknown, most: number): value is number =>
 const plain = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
+function validResult(number: (key: Counter) => number) {
+  if (number("roundsPlayed") !== 1) return false;
+  // First place, and only first place, has the round; a winner took at least one round of the match.
+  const won = number("roundWins") === 1;
+  if (
+    won !== (number("matchPlacement") === 1) ||
+    number("matchPlacement") < 1 ||
+    (won && number("launched") === 0) ||
+    number("points") !== number("roundWins") ||
+    number("points") !== number("matchScoreUnits")
+  )
+    return false;
+
+  return true;
+}
+
 /**
  * The storage and wire boundary for one pilot: every field checked, unknown ones refused, rebuilt in one key order.
  * A Dockside match reports as one round, so a result of any other length is not one of ours.
@@ -88,17 +104,7 @@ export function parseDocksideStats(
     return;
   if (!COUNTERS.every((key) => count(raw[key], MOST[key]))) return;
   const number = (key: Counter) => raw[key] as number;
-  if (number("roundsPlayed") !== 1) return;
-  // First place, and only first place, has the round; a winner took at least one round of the match.
-  const won = number("roundWins") === 1;
-  if (
-    won !== (number("matchPlacement") === 1) ||
-    number("matchPlacement") < 1 ||
-    (won && number("launched") === 0) ||
-    number("points") !== number("roundWins") ||
-    number("points") !== number("matchScoreUnits")
-  )
-    return;
+  if (!validResult(number)) return;
   return {
     playerId,
     name,

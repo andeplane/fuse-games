@@ -77,7 +77,8 @@ test("the map covers every screen, centred, with no empty edge; a tall phone pan
   const phone = boardView(390, 844, CITY.map, PHONE);
   assert.ok(phone.compact);
   assert.equal(phone.mapHeight, 844, "as tall as the screen");
-  assert.ok(phone.minX < -600, "and a long way to pan sideways");
+  const leftPanThreshold = -600;
+  assert.ok(phone.minX < leftPanThreshold, "and a long way to pan sideways");
   assert.equal(phone.minY, 0);
   const desktop = boardView(1440, 900, CITY.map, DESKTOP);
   assert.ok(!desktop.compact);

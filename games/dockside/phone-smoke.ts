@@ -126,6 +126,71 @@ async function transform(page: Page, touch: boolean) {
   await hud.getByText(/Travel/).waitFor();
 }
 
+/** Changing seats and adding a practice pilot must not leave a slot reserved for the incoming guest. */
+async function arrangeLobby(host: Page) {
+  const lobby = host.locator(".dockside-lobby");
+  const start = lobby.getByRole("button", { name: "START MATCH", exact: true });
+  const west = lobby.locator('.fui-room-open-slot[data-slot="0"]');
+  const east = lobby.locator('.fui-room-open-slot[data-slot="1"]');
+  const move = { name: "Sit here", exact: true };
+  await east.getByRole("button", move).click();
+  await west.getByRole("button", move).click();
+  await east.getByRole("button", { name: "Add AI", exact: true }).click();
+  const remove = east.getByRole("button", { name: "Remove bot", exact: true });
+  await remove.waitFor();
+  assert.ok(await start.isEnabled(), "Two occupied seats allow a match");
+  await remove.click();
+  await east.getByRole("button", move).waitFor();
+  assert.ok(
+    await start.isDisabled(),
+    "Removing the practice pilot frees its seat",
+  );
+}
+
+async function mapOnKeyboard(pilot: Page) {
+  const hint = pilot
+    .locator(".dockside-hint")
+    .filter({ hasText: "Directions pan" });
+  await pilot.keyboard.press("c");
+  await pilot.keyboard.press("m");
+  await hint.waitFor();
+  await pilot.keyboard.press("ArrowRight");
+  await pilot.keyboard.press("f");
+  await pilot.keyboard.press("m");
+  await hint.waitFor({ state: "hidden" });
+  await pilot
+    .locator(".dockside-hud")
+    .getByText(/Walker/)
+    .waitFor();
+}
+
+async function mapOnController(pilot: Page) {
+  const map = pilot.getByRole("button", {
+    name: /Open or close the tactical map/,
+  });
+  const expanded = pilot.locator(".dockside-controller-map canvas.expanded");
+  await map.tap();
+  await expanded.waitFor();
+  await pilot.getByRole("button", { name: "Rotate right", exact: true }).tap();
+  await map.tap();
+  await pilot
+    .locator(".dockside-controller-map canvas:not(.expanded)")
+    .waitFor();
+}
+
+async function backToLobby(host: Page, guest: Page) {
+  await openTopMenu(host);
+  await host
+    .getByRole("button", { name: "BACK TO LOBBY", exact: true })
+    .click();
+  for (const page of [host, guest]) {
+    await page.locator('main.dockside-room[data-phase="lobby"]').waitFor();
+    assert.ok(await page.locator(pad).isHidden());
+  }
+  assert.ok(await host.locator(".dockside-start").isVisible());
+  assert.ok(await guest.locator(".dockside-start").isHidden());
+}
+
 async function room(shared: boolean) {
   const host = await device(portrait, true);
   const guest = await device(landscape, true);
@@ -134,6 +199,7 @@ async function room(shared: boolean) {
   await host.getByRole("button", { name: "Host room", exact: true }).click();
   await host.waitForURL(/[?&]room=/);
   await takeHostSeat(host, "West pilot");
+  if (!shared) await arrangeLobby(host);
   if (shared) {
     await host.getByRole("checkbox", { name: /Shared TV/ }).check();
     await host.getByRole("button", { name: /Open TV screen/i }).waitFor();
@@ -150,7 +216,7 @@ async function room(shared: boolean) {
   return { host, guest, tv };
 }
 
-try {
+async function checkSoloLayouts() {
   const desktopPilot = await device(desktop, false);
   await singlePlayer(desktopPilot);
   assert.equal(await desktopPilot.locator(pad).isVisible(), false);
@@ -159,6 +225,7 @@ try {
     null,
   );
   await screenshot(desktopPilot, "desktop");
+  await mapOnKeyboard(desktopPilot);
   await transform(desktopPilot, false);
   await closePage(desktopPilot);
 
@@ -179,14 +246,17 @@ try {
     await transform(pilot, true);
     await closePage(pilot);
   }
-
+}
+async function checkPeerLayouts() {
   const { host, guest } = await room(false);
   await Promise.all([
     arenaLayout(host, "WEST · YOU"),
     arenaLayout(guest, "EAST · YOU"),
   ]);
+  await backToLobby(host, guest);
   await Promise.all([closePage(host), closePage(guest)]);
-
+}
+async function checkTvAndControllers() {
   const shared = await room(true);
   for (const [index, controller] of [shared.host, shared.guest].entries()) {
     await controller.locator(".dockside-controller-map canvas").waitFor();
@@ -223,6 +293,7 @@ try {
       index === 0 ? /WEST · YOU/ : /EAST · YOU/,
     );
   }
+  await mapOnController(shared.host);
   assert.ok(shared.tv);
   await shared.tv.locator(arena).waitFor();
   await shared.tv
@@ -230,6 +301,12 @@ try {
     .getByText("CANAL LOCK", { exact: true })
     .waitFor();
   assert.equal(await shared.tv.locator(pad).isVisible(), false);
+}
+
+try {
+  await checkSoloLayouts();
+  await checkPeerLayouts();
+  await checkTvAndControllers();
   assert.deepEqual(pageErrors, []);
   await Promise.all([...coverage.values()].map((finish) => finish()));
   console.log(

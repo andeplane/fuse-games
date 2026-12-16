@@ -112,7 +112,7 @@ function panAtEdge(
 ) {
   if (state.hover && !state.drag) {
     const box = canvas.getBoundingClientRect();
-    const dir = edgePan(state.hover.x, state.hover.y, box.width, box.height);
+    const dir = edgePan(state.hover, box);
     if (dir.x || dir.y)
       field.pan(dir.x * PAN_SPEED * dt, dir.y * PAN_SPEED * dt, world);
     // While aiming, the area follows the ground under a still mouse as the camera moves.

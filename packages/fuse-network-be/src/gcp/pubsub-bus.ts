@@ -61,38 +61,31 @@ export class PubSubRoomBus implements RoomBus {
         message.ack();
         return;
       }
-      const key = message.orderingKey || message.id;
-      const previous = this.receiving.get(key) ?? Promise.resolve();
-      const work = previous
-        .then(async () => {
-          if (message.data.byteLength > BUS_FRAME_MAX_BYTES) {
-            message.ack();
-            return;
-          }
-          let decoded: unknown;
-          try {
-            decoded = JSON.parse(message.data.toString("utf8"));
-          } catch {
-            message.ack();
-            return;
-          }
-          const routed = parseRoutedMessage(decoded);
-          if (routed) await receive(routed);
-          message.ack();
-        })
-        .catch((error) => {
-          message.ack();
-          if (!this.stopping)
-            failed(
-              error instanceof Error ? error : new Error("Bus delivery failed"),
-            );
-        });
-      this.receiving.set(key, work);
-      void work.finally(() => {
-        if (this.receiving.get(key) === work) this.receiving.delete(key);
-      });
+      this.queueMessage(message, receive, failed);
     });
     // Creation is committed and the pull handler is installed before admission can advertise this gateway.
+  }
+
+  private queueMessage(
+    message: Message,
+    receive: (message: RoutedMessage) => Promise<void>,
+    failed: (error: Error) => void,
+  ) {
+    const key = message.orderingKey || message.id;
+    const previous = this.receiving.get(key) ?? Promise.resolve();
+    const work = previous
+      .then(() => deliverFrame(message, receive))
+      .catch((error) => {
+        message.ack();
+        if (!this.stopping)
+          failed(
+            error instanceof Error ? error : new Error("Bus delivery failed"),
+          );
+      });
+    this.receiving.set(key, work);
+    void work.finally(() => {
+      if (this.receiving.get(key) === work) this.receiving.delete(key);
+    });
   }
   async publish(message: RoutedMessage): Promise<void> {
     if (!this.subscription || this.stopping)
@@ -158,4 +151,24 @@ export class PubSubRoomBus implements RoomBus {
     this.receiving.clear();
     this.pendingBytes = 0;
   }
+}
+
+async function deliverFrame(
+  message: Message,
+  receive: (message: RoutedMessage) => Promise<void>,
+) {
+  if (message.data.byteLength > BUS_FRAME_MAX_BYTES) {
+    message.ack();
+    return;
+  }
+  let decoded: unknown;
+  try {
+    decoded = JSON.parse(message.data.toString("utf8"));
+  } catch {
+    message.ack();
+    return;
+  }
+  const routed = parseRoutedMessage(decoded);
+  if (routed) await receive(routed);
+  message.ack();
 }

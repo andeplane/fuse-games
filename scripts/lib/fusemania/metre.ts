@@ -177,18 +177,8 @@ export interface Metre {
 const mean = (values: readonly number[]): number =>
   values.length > 0 ? values.reduce((a, b) => a + b, 0) / values.length : 0;
 
-/**
- * The bar's phase. Every pulse position that could be a beat (the most kick-heavy position within a beat and, if it is nearly as heavy, the one half a beat away) is
- * tried at each of the four beats of a bar, and scored on what a first beat has that others lack:
- *
- * - harmony: chords change on the first beat, so the chroma of the two beats after differs most from the two before;
- * - form: sections change on a bar line, so the song's large steps in loudness fall there;
- * - entry: the first sound of the song is, more often than not, a first beat;
- * - the kick: low-band onsets land on the beat, and on 1 and 3 more than 2 and 4;
- * - the backbeat: mid and high onsets (snare, clap) lean to 2 and 4.
- */
-export function findMetre(input: MetreInput): Metre {
-  const { onsets, pulses, pulsesPerBeat: n, timeOf, duration } = input;
+function drumProfile(input: MetreInput) {
+  const { onsets, pulses, pulsesPerBeat: n } = input;
   const bar = 4 * n;
   let lowPulse = Infinity,
     highPulse = -Infinity;
@@ -226,103 +216,145 @@ export function findMetre(input: MetreInput): Metre {
   const other = (top + n / 2) % n;
   if (n % 2 === 0 && profile[other]! >= 0.55 * profile[top]!)
     positions.push(other);
-  const scored: MetreCandidate[] = [];
-  for (const position of positions) {
-    // Every beat of this position that lies inside the audio, as pulse coordinates.
-    const beats: number[] = [];
-    for (
-      let pulse = first + ((((position - first) % n) + n) % n);
-      pulse < first + count;
-      pulse += n
-    )
-      if (timeOf(pulse) >= 0 && timeOf(pulse + n) <= duration)
-        beats.push(pulse);
-    const total = beats.length;
-    const chromas = beats.map((pulse) =>
-      chromaBetween(
-        input.chroma,
-        input.frames,
-        timeOf(pulse) + 0.03,
-        timeOf(pulse + n) - 0.03,
-      ),
+  return { bar, first, count, n, profile, positions, kick, snare, hat };
+}
+
+type Drums = ReturnType<typeof drumProfile>;
+
+function sampleBeats(
+  input: MetreInput,
+  { n, first, count }: Drums,
+  position: number,
+) {
+  const { timeOf, duration } = input;
+  // Every beat of this position that lies inside the audio, as pulse coordinates.
+  const beats: number[] = [];
+  for (
+    let pulse = first + ((((position - first) % n) + n) % n);
+    pulse < first + count;
+    pulse += n
+  )
+    if (timeOf(pulse) >= 0 && timeOf(pulse + n) <= duration) beats.push(pulse);
+  const total = beats.length;
+  const chromas = beats.map((pulse) =>
+    chromaBetween(
+      input.chroma,
+      input.frames,
+      timeOf(pulse) + 0.03,
+      timeOf(pulse + n) - 0.03,
+    ),
+  );
+  const decibels = beats.map(
+    (pulse) =>
+      20 * Math.log10(input.loudness(timeOf(pulse), timeOf(pulse + n)) + 1e-5),
+  );
+  const chromaOver = (from: number, to: number): Float64Array => {
+    const out = new Float64Array(12);
+    for (let i = Math.max(0, from); i < Math.min(total, to); i++)
+      for (let p = 0; p < 12; p++) out[p] = out[p]! + chromas[i]![p]!;
+    return out;
+  };
+  const change = beats.map((_, i) =>
+    i >= 2 && i + 2 <= total
+      ? cosineDistance(chromaOver(i, i + 2), chromaOver(i - 2, i))
+      : 0,
+  );
+  return { beats, total, decibels, change };
+}
+
+type Beats = ReturnType<typeof sampleBeats>;
+
+function sectionVotes({ beats, total, decibels }: Beats) {
+  // Section changes: the largest steps in loudness between the eight beats before and after a beat.
+  const step = beats.map((_, i) => {
+    if (i < 8 || i + 8 > total) return 0;
+    return Math.abs(
+      mean(decibels.slice(i, i + 8)) - mean(decibels.slice(i - 8, i)),
     );
-    const decibels = beats.map(
-      (pulse) =>
-        20 *
-        Math.log10(input.loudness(timeOf(pulse), timeOf(pulse + n)) + 1e-5),
-    );
-    const chromaOver = (from: number, to: number): Float64Array => {
-      const out = new Float64Array(12);
-      for (let i = Math.max(0, from); i < Math.min(total, to); i++)
-        for (let p = 0; p < 12; p++) out[p] = out[p]! + chromas[i]![p]!;
-      return out;
-    };
-    const change = beats.map((_, i) =>
-      i >= 2 && i + 2 <= total
-        ? cosineDistance(chromaOver(i, i + 2), chromaOver(i - 2, i))
-        : 0,
-    );
-    // Section changes: the largest steps in loudness between the eight beats before and after a beat.
-    const step = beats.map((_, i) => {
-      if (i < 8 || i + 8 > total) return 0;
-      return Math.abs(
-        mean(decibels.slice(i, i + 8)) - mean(decibels.slice(i - 8, i)),
-      );
-    });
-    const turns: number[] = [];
-    for (let i = 0; i < total; i++) {
-      if (step[i]! < 1.5) continue;
-      let top = true;
-      for (let j = Math.max(0, i - 6); j <= Math.min(total - 1, i + 6); j++)
-        if (step[j]! > step[i]!) top = false;
-      if (top) turns.push(i);
-    }
-    turns.sort((a, b) => step[b]! - step[a]!);
-    const votes = [0, 0, 0, 0];
-    for (const i of turns.slice(0, 10)) votes[i % 4]! += step[i]!;
-    const voteTotal = votes.reduce((a, b) => a + b, 0);
-    // The song's first sound: the first beat within 30 dB of the loud parts.
-    const loud = [...decibels].sort((a, b) => a - b)[Math.floor(total * 0.9)]!;
-    const entry = decibels.findIndex((value) => value > loud - 30);
-    const kicks = beats.map((pulse) => kick[pulse - first]!),
-      snares = beats.map(
-        (pulse) => snare[pulse - first]! + 0.5 * hat[pulse - first]!,
-      );
-    const norm = (values: readonly number[]) => Math.max(mean(values), 1e-9);
-    const changeNorm = norm(change),
-      kickNorm = norm(kicks),
-      snareNorm = norm(snares);
-    const beatWeight = profile[position]! / profile[positions[0]!]!;
-    for (let phase = 0; phase < 4; phase++) {
-      const pick = (values: readonly number[], shift: number) =>
-        mean(values.filter((_, i) => (i - phase - shift + 8) % 4 === 0));
-      const harmony = pick(change, 0) / changeNorm,
-        form = votes[phase]! / (voteTotal + 8),
-        drums =
-          (pick(kicks, 0) + 0.6 * pick(kicks, 2)) / kickNorm -
-          (pick(kicks, 1) + pick(kicks, 3)) / (2 * kickNorm),
-        backbeat =
-          (pick(snares, 1) + pick(snares, 3)) / (2 * snareNorm) -
-          (pick(snares, 0) + pick(snares, 2)) / (2 * snareNorm),
-        entryTerm = entry >= 0 && entry % 4 === phase ? 1 : 0;
-      const score =
-        (1.0 * harmony +
-          1.0 * form +
-          0.3 * entryTerm +
-          0.35 * drums +
-          0.35 * backbeat) *
-        (0.6 + 0.4 * beatWeight);
-      scored.push({
-        offset: ((beats[phase]! % bar) + bar) % bar,
-        score,
-        harmony,
-        form,
-        drums,
-        backbeat,
-        entry: entryTerm,
-      });
-    }
+  });
+  const turns: number[] = [];
+  for (let i = 0; i < total; i++) {
+    if (step[i]! < 1.5) continue;
+    let top = true;
+    for (let j = Math.max(0, i - 6); j <= Math.min(total - 1, i + 6); j++)
+      if (step[j]! > step[i]!) top = false;
+    if (top) turns.push(i);
   }
+  turns.sort((a, b) => step[b]! - step[a]!);
+  const votes = [0, 0, 0, 0];
+  for (const i of turns.slice(0, 10)) votes[i % 4]! += step[i]!;
+  const voteTotal = votes.reduce((a, b) => a + b, 0);
+  return { votes, voteTotal };
+}
+
+function scorePosition(
+  input: MetreInput,
+  drums: Drums,
+  position: number,
+  scored: MetreCandidate[],
+) {
+  const { bar, first, kick, snare, hat, profile, positions } = drums;
+  const sample = sampleBeats(input, drums, position);
+  const { beats, change, total, decibels } = sample;
+  const { votes, voteTotal } = sectionVotes(sample);
+  // The song's first sound: the first beat within 30 dB of the loud parts.
+  const loud = [...decibels].sort((a, b) => a - b)[Math.floor(total * 0.9)]!;
+  const entry = decibels.findIndex((value) => value > loud - 30);
+  const kicks = beats.map((pulse) => kick[pulse - first]!),
+    snares = beats.map(
+      (pulse) => snare[pulse - first]! + 0.5 * hat[pulse - first]!,
+    );
+  const norm = (values: readonly number[]) => Math.max(mean(values), 1e-9);
+  const changeNorm = norm(change),
+    kickNorm = norm(kicks),
+    snareNorm = norm(snares);
+  const beatWeight = profile[position]! / profile[positions[0]!]!;
+  for (let phase = 0; phase < 4; phase++) {
+    const pick = (values: readonly number[], shift: number) =>
+      mean(values.filter((_, i) => (i - phase - shift + 8) % 4 === 0));
+    const harmony = pick(change, 0) / changeNorm,
+      form = votes[phase]! / (voteTotal + 8),
+      drums =
+        (pick(kicks, 0) + 0.6 * pick(kicks, 2)) / kickNorm -
+        (pick(kicks, 1) + pick(kicks, 3)) / (2 * kickNorm),
+      backbeat =
+        (pick(snares, 1) + pick(snares, 3)) / (2 * snareNorm) -
+        (pick(snares, 0) + pick(snares, 2)) / (2 * snareNorm),
+      entryTerm = entry >= 0 && entry % 4 === phase ? 1 : 0;
+    const score =
+      (1.0 * harmony +
+        1.0 * form +
+        0.3 * entryTerm +
+        0.35 * drums +
+        0.35 * backbeat) *
+      (0.6 + 0.4 * beatWeight);
+    scored.push({
+      offset: ((beats[phase]! % bar) + bar) % bar,
+      score,
+      harmony,
+      form,
+      drums,
+      backbeat,
+      entry: entryTerm,
+    });
+  }
+}
+
+/**
+ * The bar's phase. Every pulse position that could be a beat (the most kick-heavy position within a beat and, if it is nearly as heavy, the one half a beat away) is
+ * tried at each of the four beats of a bar, and scored on what a first beat has that others lack:
+ *
+ * - harmony: chords change on the first beat, so the chroma of the two beats after differs most from the two before;
+ * - form: sections change on a bar line, so the song's large steps in loudness fall there;
+ * - entry: the first sound of the song is, more often than not, a first beat;
+ * - the kick: low-band onsets land on the beat, and on 1 and 3 more than 2 and 4;
+ * - the backbeat: mid and high onsets (snare, clap) lean to 2 and 4.
+ */
+export function findMetre(input: MetreInput): Metre {
+  const drums = drumProfile(input);
+  const scored: MetreCandidate[] = [];
+  for (const position of drums.positions)
+    scorePosition(input, drums, position, scored);
   scored.sort((a, b) => b.score - a.score);
   const best = scored[0]!,
     next = scored[1]?.score ?? 0;

@@ -15,6 +15,7 @@
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { fit, type Fit, COURT_SAND_Y } from "./lib/volley-fit.js";
 import { chromium, type Page } from "playwright";
 import { format, resolveConfig } from "prettier";
 
@@ -117,11 +118,10 @@ interface Asset {
   transparent: boolean;
   pivot: [number, number];
   sources: string[];
-  fit: "court" | "sprite" | "ball" | "cover";
+  fit: Fit;
   note: string;
 }
 
-const COURT_SAND_Y = 1000;
 const ASSETS: Asset[] = [
   {
     file: "court.webp",
@@ -190,12 +190,7 @@ interface Options {
   picks: Map<string, number>;
 }
 
-function parse(argv: string[]): Options {
-  const value = (flag: string): string | undefined => {
-    const i = argv.indexOf(flag);
-    return i >= 0 ? argv[i + 1] : undefined;
-  };
-  const only = value("--only");
+function candidatePicks(argv: string[]) {
   const picks = new Map<string, number>();
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--pick") {
@@ -203,6 +198,16 @@ function parse(argv: string[]): Options {
       if (id && n) picks.set(id, Number(n));
     }
   }
+
+  return picks;
+}
+function parse(argv: string[]): Options {
+  const value = (flag: string): string | undefined => {
+    const i = argv.indexOf(flag);
+    return i >= 0 ? argv[i + 1] : undefined;
+  };
+  const only = value("--only");
+  const picks = candidatePicks(argv);
   return {
     only: only ? new Set(only.split(",")) : null,
     n: Number(value("--n") ?? 1),
@@ -280,183 +285,40 @@ function edit(
   });
 }
 
-/** Fits images in a headless page's canvas: crops, trims transparent margins and scales to the asset's exact size. */
-async function fit(
-  page: Page,
-  asset: Asset,
-  images: Buffer[],
-): Promise<Buffer> {
-  const urls = images.map(
-    (image) => `data:image/png;base64,${image.toString("base64")}`,
-  );
-  const out = await page.evaluate(
-    async ({ urls, width, height, mode, sandY, opaque }) => {
-      const load = (src: string) =>
-        new Promise<HTMLImageElement>((resolve, reject) => {
-          const image = new Image();
-          image.onload = () => resolve(image);
-          image.onerror = reject;
-          image.src = src;
-        });
-      const imgs = await Promise.all(urls.map(load));
-      const at = (i: number): HTMLImageElement => {
-        const img = imgs[i];
-        if (!img) throw new Error(`missing source image ${i}`);
-        return img;
-      };
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext("2d")!;
-      ctx.imageSmoothingQuality = "high";
-      /** Draws `img` scaled to cover the box, anchored by `ay` (0 = keep top, 1 = keep bottom). */
-      const cover = (
-        img: HTMLImageElement,
-        x: number,
-        y: number,
-        w: number,
-        h: number,
-        ay: number,
-      ) => {
-        const s = Math.max(w / img.width, h / img.height);
-        const sw = w / s;
-        const sh = h / s;
-        ctx.drawImage(
-          img,
-          (img.width - sw) / 2,
-          (img.height - sh) * ay,
-          sw,
-          sh,
-          x,
-          y,
-          w,
-          h,
-        );
-      };
-      const bbox = (img: HTMLImageElement) => {
-        const c = document.createElement("canvas");
-        c.width = img.width;
-        c.height = img.height;
-        const cx = c.getContext("2d")!;
-        cx.drawImage(img, 0, 0);
-        const { data } = cx.getImageData(0, 0, img.width, img.height);
-        let x0 = img.width;
-        let y0 = img.height;
-        let x1 = -1;
-        let y1 = -1;
-        for (let y = 0; y < img.height; y += 1)
-          for (let x = 0; x < img.width; x += 1)
-            if ((data[(y * img.width + x) * 4 + 3] ?? 0) > 24) {
-              if (x < x0) x0 = x;
-              if (x > x1) x1 = x;
-              if (y < y0) y0 = y;
-              if (y > y1) y1 = y;
-            }
-        return { x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
-      };
-      if (mode === "court") {
-        const sky = at(0);
-        const sand = at(1);
-        // Muted so the blobs, ball and net read clearly against it.
-        ctx.filter = "saturate(0.8) brightness(0.78)";
-        cover(sky, 0, 0, width, sandY, 1);
-        ctx.filter = "saturate(0.8) brightness(0.72)";
-        cover(sand, 0, sandY, width, height - sandY, 0);
-        ctx.filter = "none";
-        // A soft shade under the edge and a thin neon lip keep the flat sand line crisp at game scale.
-        const shade = ctx.createLinearGradient(0, sandY, 0, sandY + 60);
-        shade.addColorStop(0, "rgba(255,255,255,0.10)");
-        shade.addColorStop(1, "rgba(255,255,255,0)");
-        ctx.fillStyle = shade;
-        ctx.fillRect(0, sandY, width, 60);
-        const lip = ctx.createLinearGradient(0, 0, width, 0);
-        lip.addColorStop(0, "rgba(22,231,255,0.55)");
-        lip.addColorStop(0.5, "rgba(255,228,107,0.45)");
-        lip.addColorStop(1, "rgba(255,46,157,0.55)");
-        ctx.fillStyle = lip;
-        ctx.fillRect(0, sandY, width, 3);
-      } else if (mode === "cover") {
-        cover(at(0), 0, 0, width, height, 0.5);
-      } else {
-        const img = at(0);
-        const b = bbox(img);
-        if (mode === "sprite") {
-          const s = Math.min((width * 0.85) / b.w, height / b.h);
-          const w = b.w * s;
-          const h = b.h * s;
-          ctx.drawImage(
-            img,
-            b.x,
-            b.y,
-            b.w,
-            b.h,
-            (width - w) / 2,
-            height - h,
-            w,
-            h,
-          );
-        } else {
-          const s = Math.min(width / b.w, height / b.h);
-          const w = b.w * s;
-          const h = b.h * s;
-          ctx.drawImage(
-            img,
-            b.x,
-            b.y,
-            b.w,
-            b.h,
-            (width - w) / 2,
-            (height - h) / 2,
-            w,
-            h,
-          );
-        }
-      }
-      // Opaque art ships as WebP (about a tenth of the PNG's size, which matters on phones); sprites keep PNG alpha.
-      return (
-        (opaque
-          ? canvas.toDataURL("image/webp", 0.9)
-          : canvas.toDataURL("image/png")
-        ).split(",")[1] ?? ""
-      );
-    },
-    {
-      urls,
-      width: asset.width,
-      height: asset.height,
-      mode: asset.fit,
-      sandY: COURT_SAND_Y,
-      opaque: !asset.transparent,
-    },
-  );
-  return Buffer.from(out, "base64");
-}
-
 /** Writes a text file formatted the way the repository's Prettier check expects. */
 async function writeFormatted(path: string, text: string): Promise<void> {
   const config = await resolveConfig(path);
   writeFileSync(path, await format(text, { ...config, filepath: path }));
 }
 
+function manifestEntry({
+  file,
+  role,
+  width,
+  height,
+  transparent,
+  pivot,
+  note,
+}: Asset) {
+  return {
+    file,
+    role,
+    width,
+    height,
+    transparent,
+    sampling: "linear",
+    pivot,
+    trim: [0, 0, width, height],
+    note,
+  };
+}
 function writeManifest(): Promise<void> {
   const manifest = {
     version: 1,
     theme: "neon-dusk-beach",
     provenance:
       "Original assets generated for this project with OpenAI image generation by scripts/fuse-volley-art.ts. Prompts are retained there and in docs/design/fuse-volley-art.md. No Blobby Volley art is used.",
-    assets: ASSETS.map(
-      ({ file, role, width, height, transparent, pivot, note }) => ({
-        file,
-        role,
-        width,
-        height,
-        transparent,
-        sampling: "linear",
-        pivot,
-        trim: [0, 0, width, height],
-        note,
-      }),
-    ),
+    assets: ASSETS.map(manifestEntry),
   };
   return writeFormatted(
     join(OUT, "manifest.json"),
@@ -521,6 +383,31 @@ function writeDoc(): Promise<void> {
   );
 }
 
+async function fitCandidates(page: Page, options: Options, asset: Asset) {
+  const rawOf = (id: string, i: number) => join(options.raw, `${id}-${i}.png`);
+  const count = options.picks.size > 0 ? 1 : options.n;
+  for (let i = 0; i < count; i += 1) {
+    const paths = asset.sources.map((id) =>
+      rawOf(id, options.picks.get(id) ?? i),
+    );
+    if (!paths.every((path) => existsSync(path))) continue;
+    const fitted = await fit(
+      page,
+      asset,
+      paths.map((path) => readFileSync(path)),
+    );
+    if (count > 1)
+      writeFileSync(
+        join(
+          options.raw,
+          `${asset.file.replace(/\.\w+$/, "")}-fit-${i}${asset.file.slice(asset.file.lastIndexOf("."))}`,
+        ),
+        fitted,
+      );
+    if (i === 0) writeFileSync(join(OUT, asset.file), fitted);
+  }
+  console.log(`fitted ${asset.file}`);
+}
 async function main(): Promise<void> {
   const options = parse(process.argv.slice(2));
   mkdirSync(OUT, { recursive: true });
@@ -563,32 +450,7 @@ async function main(): Promise<void> {
     const page = await browser.newPage();
     // tsx keeps function names with an `__name` helper that the page does not have.
     await page.evaluate("window.__name = (f) => f");
-    for (const asset of wanted) {
-      const rawOf = (id: string, i: number) =>
-        join(options.raw, `${id}-${i}.png`);
-      const count = options.picks.size > 0 ? 1 : options.n;
-      for (let i = 0; i < count; i += 1) {
-        const paths = asset.sources.map((id) =>
-          rawOf(id, options.picks.get(id) ?? i),
-        );
-        if (!paths.every((path) => existsSync(path))) continue;
-        const fitted = await fit(
-          page,
-          asset,
-          paths.map((path) => readFileSync(path)),
-        );
-        if (count > 1)
-          writeFileSync(
-            join(
-              options.raw,
-              `${asset.file.replace(/\.\w+$/, "")}-fit-${i}${asset.file.slice(asset.file.lastIndexOf("."))}`,
-            ),
-            fitted,
-          );
-        if (i === 0) writeFileSync(join(OUT, asset.file), fitted);
-      }
-      console.log(`fitted ${asset.file}`);
-    }
+    for (const asset of wanted) await fitCandidates(page, options, asset);
   } finally {
     await browser.close();
   }

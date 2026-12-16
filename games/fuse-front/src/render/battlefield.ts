@@ -54,9 +54,9 @@ export class Battlefield implements Renderer {
   private kinds = new Map<number, UnitKind>();
   /** Last facing (1 east, −1 west) by `u<id>`, `h<seat>` or `b<id>`. */
   private readonly facing = new Map<string, number>();
-  private dpr = 1;
+
   private rows = cam.TARGET_ROWS;
-  private cssBox: [number, number] = [1, 1];
+  private display: cam.Display = { cssW: 1, cssH: 1, dpr: 1 };
 
   constructor(
     readonly canvas: Surface,
@@ -76,9 +76,8 @@ export class Battlefield implements Renderer {
 
   /** Fits the viewport to a `cssW` × `cssH` box: the canvas holds art pixels and CSS scales them by a whole number. */
   resize(cssW: number, cssH: number, dpr: number, world: WorldView): void {
-    this.dpr = dpr;
-    this.cssBox = [cssW, cssH];
-    const v = cam.fitViewport(cssW, cssH, dpr, ...size(world), this.rows);
+    this.display = { cssW, cssH, dpr };
+    const v = cam.fitViewport(this.display, world, this.rows);
     this.view = v;
     if (this.canvas.width !== v.w) this.canvas.width = v.w;
     if (this.canvas.height !== v.h) this.canvas.height = v.h;
@@ -89,11 +88,11 @@ export class Battlefield implements Renderer {
   /** Pans by CSS pixels and stops following the hero. */
   pan(dx: number, dy: number, world: WorldView): void {
     this.follow = false;
-    const k = this.dpr / this.view.scale;
+    const k = this.display.dpr / this.view.scale;
     const { x, y } = this.camera;
     Object.assign(
       this.camera,
-      cam.clampCamera(x + dx * k, y + dy * k, this.view, ...size(world)),
+      cam.clampCamera(x + dx * k, y + dy * k, this.view, world),
     );
   }
 
@@ -107,21 +106,17 @@ export class Battlefield implements Renderer {
     if (!world) return;
     if (anchor) this.follow = false;
     // The art pixel under the anchor holds still, or without one the centre of the view.
-    const before = this.view.scale / this.dpr;
-    const [ax, ay] = anchor
-      ? [anchor.x, anchor.y]
-      : [(this.view.w * before) / 2, (this.view.h * before) / 2];
-    const [px, py] = [this.camera.x + ax / before, this.camera.y + ay / before];
-    this.resize(...this.cssBox, this.dpr, world);
-    const after = this.view.scale / this.dpr;
+    const before = this.view.scale / this.display.dpr;
+    const ax = anchor?.x ?? (this.view.w * before) / 2,
+      ay = anchor?.y ?? (this.view.h * before) / 2;
+    const px = this.camera.x + ax / before,
+      py = this.camera.y + ay / before;
+    const { cssW, cssH, dpr } = this.display;
+    this.resize(cssW, cssH, dpr, world);
+    const after = this.view.scale / this.display.dpr;
     Object.assign(
       this.camera,
-      cam.clampCamera(
-        px - ax / after,
-        py - ay / after,
-        this.view,
-        ...size(world),
-      ),
+      cam.clampCamera(px - ax / after, py - ay / after, this.view, world),
     );
   }
 
@@ -131,24 +126,30 @@ export class Battlefield implements Renderer {
   /** Centres the camera on fractions `fx`, `fy` of the map (a minimap click) and stops following the hero. */
   lookAt(fx: number, fy: number, world: WorldView): void {
     this.follow = false;
-    Object.assign(this.camera, cam.centreOn(fx, fy, this.view, ...size(world)));
+    Object.assign(this.camera, cam.centreOn(fx, fy, this.view, world));
   }
 
   /** The camera's box in fractions of the map, for the minimap. */
   box(world: WorldView) {
-    return cam.cameraBox(this.camera, this.view, ...size(world));
+    return cam.cameraBox(this.camera, this.view, world);
   }
 
   screenOf(at: { x: number; y: number }) {
     const css = (sub: number, from: number) =>
-      ((sub / SUB - from) * this.view.scale) / this.dpr;
+      ((sub / SUB - from) * this.view.scale) / this.display.dpr;
     return { x: css(at.x, this.camera.x), y: css(at.y, this.camera.y) };
   }
 
   /** The map tile under a point `dx`, `dy` CSS pixels from the canvas's top-left. */
   tileAt(dx: number, dy: number, world: WorldView) {
-    const at = cam.screenToArt(dx, dy, this.camera, this.view, this.dpr);
-    return cam.artToTile(at.x, at.y, TILE_PX, world.width, world.height);
+    const at = cam.screenToArt(
+      dx,
+      dy,
+      this.camera,
+      this.view,
+      this.display.dpr,
+    );
+    return cam.artToTile(at, world);
   }
 
   /** A new match starts clean: no effects or decals, the camera back on the hero, the ground baked afresh. */
@@ -338,10 +339,7 @@ export class Battlefield implements Renderer {
       this.follow && mine && prev
         ? [lerp(prev.x, mine.x) - w / 2, lerp(prev.y, mine.y) - h / 2]
         : [this.camera.x, this.camera.y];
-    Object.assign(
-      this.camera,
-      cam.clampCamera(fx, fy, this.view, ...size(world)),
-    );
+    Object.assign(this.camera, cam.clampCamera(fx, fy, this.view, world));
     const { x: cx, y: cy } = this.camera;
     this.ctx.imageSmoothingEnabled = false;
     this.ctx.drawImage(this.ground, cx, cy, w, h, 0, 0, w, h);
@@ -455,11 +453,6 @@ export class Battlefield implements Renderer {
     }
   }
 }
-
-const size = (world: WorldView): [number, number] => [
-  world.width * TILE_PX,
-  world.height * TILE_PX,
-];
 
 type HealthBar = [
   x: number,

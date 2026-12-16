@@ -36,19 +36,20 @@ function paintWater(surface: Surface, map: Terrain) {
     (vnoise(x, y, 6, seed + s) - 0.5) * 5;
   const wet = (x: number, y: number) =>
     WET.has(tileAt(x + wobble(x, y, 1), y + wobble(x, y, 2)));
+  // Reject tiles far from water before sampling noise, without allocating a probe array per pixel.
+  const nearWater = (x: number, y: number) =>
+    WET.has(tileAt(x - 4, y)) ||
+    WET.has(tileAt(x, y)) ||
+    WET.has(tileAt(x + 4, y));
+  const onBank = (x: number, y: number) =>
+    wet(x + 2, y) || wet(x - 2, y) || wet(x, y + 2) || wet(x, y - 2);
   for (let y = 0; y < H; y++)
     for (let x = 0; x < W; x++) {
-      if (![x - 4, x, x + 4].some((at) => WET.has(tileAt(at, y)))) continue;
+      if (!nearWater(x, y)) continue;
       if (wet(x, y)) {
         const deep = wet(x - 3, y) && wet(x + 3, y);
         img.px(x, y, waterColour(surface, deep, x, y));
-      } else if (
-        wet(x + 2, y) ||
-        wet(x - 2, y) ||
-        wet(x, y + 2) ||
-        wet(x, y - 2)
-      )
-        img.px(x, y, biome.bank);
+      } else if (onBank(x, y)) img.px(x, y, biome.bank);
       else if (wet(x + 3, y)) img.px(x, y, SHADOW);
     }
 }
@@ -77,19 +78,18 @@ function paintBridge(
   ty: number,
 ) {
   if (seen.has(ty * map.width + tx)) return;
-  const box = [tx, ty, tx, ty],
-    stack = [[tx, ty] as const];
+  let left = tx,
+    top = ty,
+    right = tx,
+    bottom = ty;
+  const stack = [[tx, ty] as const];
   seen.add(ty * map.width + tx);
   for (let at = stack.pop(); at; at = stack.pop()) {
     const [x, y] = at;
-    box.splice(
-      0,
-      4,
-      Math.min(box[0]!, x),
-      Math.min(box[1]!, y),
-      Math.max(box[2]!, x),
-      Math.max(box[3]!, y),
-    );
+    left = Math.min(left, x);
+    top = Math.min(top, y);
+    right = Math.max(right, x);
+    bottom = Math.max(bottom, y);
     for (const [nx, ny] of [
       [x + 1, y],
       [x - 1, y],
@@ -101,13 +101,12 @@ function paintBridge(
         stack.push([nx, ny]);
       }
   }
-  const [x0, y0, x1, y1] = box.map((v) => v * TILE_PX) as [
-    number,
-    number,
-    number,
-    number,
-  ];
-  bridge(img, x0, y0, x1 - x0 + TILE_PX, y1 - y0 + TILE_PX);
+  bridge(img, {
+    x: left * TILE_PX,
+    y: top * TILE_PX,
+    w: (right - left + 1) * TILE_PX,
+    h: (bottom - top + 1) * TILE_PX,
+  });
 }
 
 export function bakeGround(
@@ -118,8 +117,8 @@ export function bakeGround(
   const W = map.width * TILE_PX,
     H = map.height * TILE_PX;
   const img = new Img(W, H);
-  terrain(img, biome, seed);
   const surface = { img, biome, seed };
+  terrain(surface);
   paintWater(surface, map);
   // Each tile of one kind, top to bottom so later rows overlap earlier ones.
   const each = (ch: string, draw: (tx: number, ty: number) => void) => {
@@ -133,14 +132,19 @@ export function bakeGround(
   // Craters scattered over open ground, a few per screen.
   each(".", (tx, ty) => {
     if (hash(tx, ty, seed + 5) < 0.012)
-      crater(img, biome, tx * TILE_PX + 4, ty * TILE_PX + 4, 5, 3, tx * ty);
+      crater(img, biome, [tx * TILE_PX + 4, ty * TILE_PX + 4, 5, 3], tx * ty);
   });
   // Bridges: one deck over each connected patch of `=` tiles.
   const seen = new Set<number>();
   each("=", (tx, ty) => paintBridge(img, map, seen, tx, ty));
   // Rocks last, so boulders overlap whatever lies under their edge.
   each("#", (tx, ty) =>
-    blob(img, tx * TILE_PX + 4, ty * TILE_PX + 4, 5.5, 4.8, rock, tx * 31 + ty),
+    blob(
+      img,
+      [tx * TILE_PX + 4, ty * TILE_PX + 4, 5.5, 4.8],
+      rock,
+      tx * 31 + ty,
+    ),
   );
   return img;
 }

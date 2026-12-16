@@ -28,48 +28,11 @@ mkdirSync(charts, { recursive: true });
 mkdirSync("public/music/covers", { recursive: true });
 const songs: (SongSpec & { simfile: string })[] = [];
 const deferred: string[] = [];
-for (const entry of readdirSync(source, { withFileTypes: true }).sort((a, b) =>
-  a.name.localeCompare(b.name, "en"),
-)) {
-  if (!entry.isDirectory()) continue;
-  const folder = entry.name;
-  const dir = join(resolve(source), folder);
-  const files = readdirSync(dir);
-  const simfile =
-    files.find((file) => file.toLowerCase().endsWith(".sm")) ??
-    files.find((file) => file.toLowerCase().endsWith(".dwi"));
-  if (!simfile) {
-    deferred.push(folder);
-    continue;
-  }
-  const id = `dukamok-${folder
-    .replace(/^\(DukAmok\)\s*/, "")
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-|-$/g, "")}`;
-  if (songs.some((song) => song.id === id))
-    throw new Error(`Duplicate id: ${id}`);
-  const text = readFileSync(join(dir, simfile), "utf8");
-  const sim = parseSimfile(text);
-  if (basename(sim.music) !== sim.music || !sim.music)
-    throw new Error(`Unsafe audio name: ${sim.music}`);
-  const media = readFileSync(join(dir, sim.music));
-  const sha256 = createHash("sha256").update(media).digest("hex");
-  const object = `fusemania/${pack}/${id}/${sha256}/${sim.music}`;
-  const audio = `https://storage.googleapis.com/andershaf-87-fuse-media/${object.split("/").map(encodeURIComponent).join("/")}`;
-  const library = createLibrary([{ id, audio, ssc: text }]);
-  const loaded = library.song(id);
-  const singles = sim.charts.filter(
-    (chart) => chart.stepsType === "dance-single",
-  );
-  if (!loaded || loaded.charts.length !== singles.length)
-    throw new Error(`Unplayable chart: ${folder}`);
-  const original = `${charts}/${id}${simfile.toLowerCase().endsWith(".dwi") ? ".dwi" : ".sm"}`;
-  // Staged for an explicit GCS sync; never put imported audio into public/ or Git.
-  const staged = join("artifacts/dukamok-media", object);
-  mkdirSync(join(staged, ".."), { recursive: true });
-  copyFileSync(join(dir, sim.music), staged);
-  copyFileSync(join(dir, simfile), original);
+interface SongFolder {
+  dir: string;
+  folder: string;
+}
+function writeCover({ dir, folder }: SongFolder, files: string[], id: string) {
   const cover =
     files.find((file) => /-bg\.(png|jpg)$/i.test(file)) ??
     files.find((file) => /\.(png|jpg)$/i.test(file) && !file.startsWith("!"));
@@ -100,6 +63,49 @@ for (const entry of readdirSync(source, { withFileTypes: true }).sort((a, b) =>
   }
   if (statSync(coverPath).size >= 120_000)
     throw new Error(`${id}: cover exceeds the carousel's size limit`);
+}
+
+function importFolder(entry: SongFolder) {
+  const { dir, folder } = entry;
+
+  const files = readdirSync(dir);
+  const simfile =
+    files.find((file) => file.toLowerCase().endsWith(".sm")) ??
+    files.find((file) => file.toLowerCase().endsWith(".dwi"));
+  if (!simfile) {
+    deferred.push(folder);
+    return;
+  }
+  const id = `dukamok-${folder
+    .replace(/^\(DukAmok\)\s*/, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-|-$/g, "")}`;
+  if (songs.some((song) => song.id === id))
+    throw new Error(`Duplicate id: ${id}`);
+  const text = readFileSync(join(dir, simfile), "utf8");
+  const sim = parseSimfile(text);
+  if (basename(sim.music) !== sim.music || !sim.music)
+    throw new Error(`Unsafe audio name: ${sim.music}`);
+  const media = readFileSync(join(dir, sim.music));
+  const sha256 = createHash("sha256").update(media).digest("hex");
+  const object = `fusemania/${pack}/${id}/${sha256}/${sim.music}`;
+  const audio = `https://storage.googleapis.com/andershaf-87-fuse-media/${object.split("/").map(encodeURIComponent).join("/")}`;
+  const library = createLibrary([{ id, audio, ssc: text }]);
+  const loaded = library.song(id);
+  const singles = sim.charts.filter(
+    (chart) => chart.stepsType === "dance-single",
+  );
+  if (!loaded || loaded.charts.length !== singles.length)
+    throw new Error(`Unplayable chart: ${folder}`);
+  const original = `${charts}/${id}${simfile.toLowerCase().endsWith(".dwi") ? ".dwi" : ".sm"}`;
+  // Staged for an explicit GCS sync; never put imported audio into public/ or Git.
+  const staged = join("artifacts/dukamok-media", object);
+  mkdirSync(join(staged, ".."), { recursive: true });
+  copyFileSync(join(dir, sim.music), staged);
+  copyFileSync(join(dir, simfile), original);
+  writeCover(entry, files, id);
+
   songs.push({
     id,
     title: sim.title,
@@ -109,6 +115,15 @@ for (const entry of readdirSync(source, { withFileTypes: true }).sort((a, b) =>
     pack,
     simfile: original,
   });
+}
+
+for (const entry of readdirSync(source, { withFileTypes: true }).sort((a, b) =>
+  a.name.localeCompare(b.name, "en"),
+)) {
+  if (!entry.isDirectory()) continue;
+  const folder = entry.name;
+  const dir = join(resolve(source), folder);
+  importFolder({ dir, folder });
 }
 writeFileSync(
   "scripts/lib/fusemania/dukamok-songs.ts",

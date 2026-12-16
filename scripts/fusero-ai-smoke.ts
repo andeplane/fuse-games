@@ -60,14 +60,13 @@ async function converge(pages: Page[]): Promise<number> {
   }
   throw new Error("Native AI replicas did not converge at a shared log tick");
 }
-try {
-  const pages = await Promise.all(contexts.map((context) => context.newPage()));
-  const [host, phone, tv] = pages;
-  assert.ok(host && phone && tv);
-  for (const page of pages) {
-    page.setDefaultTimeout(30000);
-    page.on("pageerror", (error) => errors.push(error.message));
-  }
+interface Room {
+  host: Page;
+  phone: Page;
+  tv: Page;
+  pages: Page[];
+}
+async function startRoom({ host, phone, tv, pages }: Room) {
   await host.goto(new URL("fusero/?mute", base).href);
   await openPlayOptions(host);
   await host
@@ -115,6 +114,9 @@ try {
       ),
     ),
   );
+}
+
+async function checkBot({ host, pages }: Room) {
   const started = await sample(host),
     bot = started.seats.find((seat) => seat.bot);
   assert.ok(bot);
@@ -146,6 +148,9 @@ try {
   console.log(
     `Native AI active across host/phone/TV; common hash tick ${await converge(pages)}`,
   );
+}
+
+async function checkReload({ phone, tv, pages }: Room) {
   await phone.reload();
   await phone.waitForFunction(
     "window.fusero?.state()?.stage==='running'&&window.fusero.state().world?.elapsedMs>1500",
@@ -161,7 +166,14 @@ try {
   console.log(
     `TV reload recovered native AI while the match continued; common hash tick ${await converge(pages)}`,
   );
+}
+
+async function checkPhoneLayout(phone: Page) {
   await phone.setViewportSize({ width: 844, height: 390 });
+  // The viewport can resize before the play screen drops its portrait rotation.
+  await phone.waitForFunction(
+    () => document.documentElement.dataset.fuiPlay === "phone",
+  );
   const landscape = await phone.evaluate(() => {
     const arena = document
       .querySelector(".liero-arena")!
@@ -211,6 +223,21 @@ try {
     narrow.hud.bottom <= narrow.scores.top,
     "narrow landscape HUD never wraps into scores",
   );
+}
+
+try {
+  const pages = await Promise.all(contexts.map((context) => context.newPage()));
+  const [host, phone, tv] = pages;
+  assert.ok(host && phone && tv);
+  for (const page of pages) {
+    page.setDefaultTimeout(30000);
+    page.on("pageerror", (error) => errors.push(error.message));
+  }
+  const room = { host, phone, tv, pages };
+  await startRoom(room);
+  await checkBot(room);
+  await checkReload(room);
+  await checkPhoneLayout(phone);
   assert.deepEqual(errors, []);
   console.log("Fusero native AI room smoke passed");
 } finally {

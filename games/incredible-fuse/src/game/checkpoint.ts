@@ -30,35 +30,63 @@ export function encodeRoom(room: IncredibleFuseRoom): unknown[] {
     room.history,
   ];
 }
+
+function readSeat(item: unknown, seats: ReadonlyMap<string, SeatRecord>) {
+  if (!plain(item)) return;
+  const {
+    id,
+    name,
+    slot,
+    avatarId,
+    connected,
+    away,
+    watcher,
+    generation,
+    bot,
+  } = item;
+  if (
+    !memberId(id) ||
+    seats.has(id) ||
+    !validName(name) ||
+    typeof connected !== "boolean" ||
+    bot !== false ||
+    !uint32(generation) ||
+    (away !== undefined && (away !== true || connected)) ||
+    (watcher !== undefined && watcher !== true)
+  )
+    return;
+  return {
+    id,
+    name,
+    slot,
+    avatarId,
+    connected,
+    bot,
+    generation,
+    watcher,
+    away,
+  } as const;
+}
+
 function decodeSeats(raw: unknown): Map<string, SeatRecord> | undefined {
   if (!Array.isArray(raw) || raw.length > CAPACITY + MAX_WATCHERS) return;
   const seats = new Map<string, SeatRecord>(),
     slots = new Set<number>();
   let watchers = 0;
   for (const item of raw) {
-    if (!plain(item)) return;
+    const seat = readSeat(item, seats);
+    if (!seat) return;
     const {
       id,
       name,
       slot,
       avatarId,
       connected,
-      away,
-      watcher,
-      generation,
       bot,
-    } = item;
-    if (
-      !memberId(id) ||
-      seats.has(id) ||
-      !validName(name) ||
-      typeof connected !== "boolean" ||
-      bot !== false ||
-      !uint32(generation) ||
-      (away !== undefined && (away !== true || connected)) ||
-      (watcher !== undefined && watcher !== true)
-    )
-      return;
+      generation,
+      watcher,
+      away,
+    } = seat;
     if (watcher) {
       if (slot !== -1 || avatarId !== "" || ++watchers > MAX_WATCHERS) return;
     } else if (
@@ -83,28 +111,11 @@ function decodeSeats(raw: unknown): Map<string, SeatRecord> | undefined {
   }
   return seats;
 }
-function record(
-  raw: unknown,
-  start: number,
-  now: number,
-): RoundRecord | undefined {
-  if (
-    !plain(raw) ||
-    raw.round !== 1 ||
-    !uint32(raw.tick) ||
-    raw.tick < start ||
-    raw.tick > now ||
-    raw.durationTicks !== raw.tick - start ||
-    !Array.isArray(raw.players) ||
-    !raw.players.length ||
-    raw.players.length > CAPACITY ||
-    !Array.isArray(raw.finishers)
-  )
-    return;
+function finishedPlayers(values: readonly unknown[]) {
   const players: FinishedPlayer[] = [],
     ids = new Set<string>();
   let previous = -1;
-  for (const p of raw.players) {
+  for (const p of values) {
     if (
       !plain(p) ||
       !memberId(p.id) ||
@@ -125,6 +136,29 @@ function record(
       finished: p.finished,
     });
   }
+  return players;
+}
+
+function record(
+  raw: unknown,
+  start: number,
+  now: number,
+): RoundRecord | undefined {
+  if (
+    !plain(raw) ||
+    raw.round !== 1 ||
+    !uint32(raw.tick) ||
+    raw.tick < start ||
+    raw.tick > now ||
+    raw.durationTicks !== raw.tick - start ||
+    !Array.isArray(raw.players) ||
+    !raw.players.length ||
+    raw.players.length > CAPACITY ||
+    !Array.isArray(raw.finishers)
+  )
+    return;
+  const players = finishedPlayers(raw.players);
+  if (!players) return;
   const finishers = players
     .filter((p) => p.finished)
     .map((p) => p.id)
@@ -141,6 +175,31 @@ function record(
     players,
     finishers,
   };
+}
+function roomMachine(
+  machine: unknown,
+  privateWorkshop: boolean,
+): machine is IncredibleFuseRoom["machine"] {
+  return (
+    validMachine(machine) &&
+    machine.imported === (privateWorkshop && machine.puzzle === FREE_WORKSHOP)
+  );
+}
+function stageHistory(
+  stage: IncredibleFuseRoom["stage"],
+  records: unknown,
+  roundStartTick: number,
+  machine: IncredibleFuseRoom["machine"],
+): records is unknown[] {
+  if (
+    !Array.isArray(records) ||
+    records.length !== (stage === "over" ? 1 : 0) ||
+    (stage === "lobby") !== (roundStartTick === 0) ||
+    (stage === "over") !== (machine.mode === "solved") ||
+    (stage === "lobby" && machine.mode !== "build")
+  )
+    return false;
+  return true;
 }
 export function decodeRoom(
   fields: readonly unknown[],
@@ -166,14 +225,8 @@ export function decodeRoom(
     !uint32(roundStartTick) ||
     roundStartTick > tick ||
     (stage !== "lobby" && stage !== "running" && stage !== "over") ||
-    !validMachine(machine) ||
-    machine.imported !==
-      (privateWorkshop && machine.puzzle === FREE_WORKSHOP) ||
-    !Array.isArray(records) ||
-    records.length !== (stage === "over" ? 1 : 0) ||
-    (stage === "lobby") !== (roundStartTick === 0) ||
-    (stage === "over") !== (machine.mode === "solved") ||
-    (stage === "lobby" && machine.mode !== "build")
+    !roomMachine(machine, privateWorkshop) ||
+    !stageHistory(stage, records, roundStartTick, machine)
   )
     return;
   const history: RoundRecord[] = [];

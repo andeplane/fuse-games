@@ -337,6 +337,97 @@ const arenaPath = existsSync(`${game}src/render/phaser/arena.ts`)
 const themesPath = existsSync(`${game}src/render/themes.ts`)
   ? `/${game}src/render/themes.ts`
   : `/${game}src/client/themes.ts`;
+type CaptureInputs = {
+  arenaPath: string;
+  themesPath: string;
+  backend: "auto" | "canvas" | "portrait";
+  scenes: { name: string; frames: { view: object; capture: boolean }[] }[];
+};
+async function captureFrames({
+  arenaPath,
+  themesPath,
+  backend,
+  scenes,
+}: CaptureInputs) {
+  const portrait = backend === "portrait";
+  const { createPhaserArena } = (await import(
+    arenaPath
+  )) as typeof import("../games/fuse-riders/src/render/phaser/arena.js");
+  const { themes } = (await import(
+    themesPath
+  )) as typeof import("../games/fuse-riders/src/render/themes.js");
+  const canvas = document.createElement("canvas");
+  canvas.width = 1600;
+  canvas.height = 900;
+  canvas.style.cssText = "width:1600px;height:900px";
+  const box = document.createElement("div");
+  box.style.cssText = "width:450px;height:800px";
+  if (portrait) box.append(canvas);
+  document.body.append(portrait ? box : canvas);
+  const arena = createPhaserArena(
+    canvas,
+    portrait
+      ? { renderer: "auto", rotateToFit: true }
+      : { renderer: backend, resolution: "world" },
+  );
+  await arena.ready;
+  const pictures: {
+    name: string;
+    tick: number;
+    theme: string;
+    data: string;
+    orientation: string;
+  }[] = [];
+  type Frame = Parameters<typeof arena.render>[0];
+  async function warmUp() {
+    // Warm-up: a theme's sprites and fonts load on first use, so draw everything once before hashing anything.
+    for (const theme of Object.values(themes))
+      for (const scene of scenes) {
+        arena.reset();
+        const view = scene.frames[scene.frames.length - 1]!.view as Frame;
+        arena.render(view, 100_000, theme, "parity", view.players[1]?.id);
+      }
+    await document.fonts.ready;
+    await new Promise((done) => setTimeout(done, 500));
+  }
+  await warmUp();
+
+  for (const theme of Object.values(themes))
+    for (const [index, scene] of scenes.entries()) {
+      // One reset per scene: within it the frames follow each other, as they do on a real screen.
+      arena.reset();
+      // A fixed clock per scene: pulses, dashes and rings are functions of `now`.
+      const now = 100_000 + index * 137;
+      const captures = scene.frames.filter((frame) => frame.capture).length;
+      for (const [step, frame] of scene.frames.entries()) {
+        // The second rider's own screen, so the self ring and (in a countdown) the locator are drawn too.
+        const view = frame.view as Frame;
+        arena.render(
+          view,
+          now - (scene.frames.length - 1 - step) * 50,
+          theme,
+          "parity",
+          view.players[1]?.id,
+        );
+        if (!frame.capture) continue;
+        pictures.push({
+          name: captures > 1 ? `${scene.name}@${step}` : scene.name,
+          tick: view.tick,
+          theme: theme.id,
+          data: canvas.toDataURL("image/png"),
+          orientation: canvas.dataset.arenaOrientation ?? "",
+        });
+      }
+    }
+  const renderer = arena.metrics().renderer;
+  arena.destroy();
+  canvas.remove();
+  box.remove();
+  return {
+    renderer: portrait ? `${renderer}-portrait` : renderer,
+    pictures,
+  };
+}
 const server = await createServer({
   server: { port: 0, host: "127.0.0.1", hmr: false },
   logLevel: "error",
@@ -378,94 +469,18 @@ try {
   }[] = [];
   // "portrait" is WebGL on a tall 450x800 box with rotateToFit, as a phone held upright sees the arena (#326).
   for (const backend of ["auto", "canvas", "portrait"] as const) {
-    const pictures = await page.evaluate(
-      async ({ arenaPath, themesPath, backend, scenes }) => {
-        const portrait = backend === "portrait";
-        const { createPhaserArena } = (await import(
-          arenaPath
-        )) as typeof import("../games/fuse-riders/src/render/phaser/arena.js");
-        const { themes } = (await import(
-          themesPath
-        )) as typeof import("../games/fuse-riders/src/render/themes.js");
-        const canvas = document.createElement("canvas");
-        canvas.width = 1600;
-        canvas.height = 900;
-        canvas.style.cssText = "width:1600px;height:900px";
-        const box = document.createElement("div");
-        box.style.cssText = "width:450px;height:800px";
-        if (portrait) box.append(canvas);
-        document.body.append(portrait ? box : canvas);
-        const arena = createPhaserArena(
-          canvas,
-          portrait
-            ? { renderer: "auto", rotateToFit: true }
-            : { renderer: backend, resolution: "world" },
-        );
-        await arena.ready;
-        const pictures: {
-          name: string;
-          tick: number;
-          theme: string;
-          data: string;
-          orientation: string;
-        }[] = [];
-        type Frame = Parameters<typeof arena.render>[0];
-        // Warm-up: a theme's sprites and fonts load on first use, so draw everything once before hashing anything.
-        for (const theme of Object.values(themes))
-          for (const scene of scenes) {
-            arena.reset();
-            const view = scene.frames[scene.frames.length - 1]!.view as Frame;
-            arena.render(view, 100_000, theme, "parity", view.players[1]?.id);
-          }
-        await document.fonts.ready;
-        await new Promise((done) => setTimeout(done, 500));
-        for (const theme of Object.values(themes))
-          for (const [index, scene] of scenes.entries()) {
-            // One reset per scene: within it the frames follow each other, as they do on a real screen.
-            arena.reset();
-            // A fixed clock per scene: pulses, dashes and rings are functions of `now`.
-            const now = 100_000 + index * 137;
-            const captures = scene.frames.filter(
-              (frame) => frame.capture,
-            ).length;
-            for (const [step, frame] of scene.frames.entries()) {
-              // The second rider's own screen, so the self ring and (in a countdown) the locator are drawn too.
-              const view = frame.view as Frame;
-              arena.render(
-                view,
-                now - (scene.frames.length - 1 - step) * 50,
-                theme,
-                "parity",
-                view.players[1]?.id,
-              );
-              if (!frame.capture) continue;
-              pictures.push({
-                name: captures > 1 ? `${scene.name}@${step}` : scene.name,
-                tick: view.tick,
-                theme: theme.id,
-                data: canvas.toDataURL("image/png"),
-                orientation: canvas.dataset.arenaOrientation ?? "",
-              });
-            }
-          }
-        const renderer = arena.metrics().renderer;
-        arena.destroy();
-        canvas.remove();
-        box.remove();
-        return {
-          renderer: portrait ? `${renderer}-portrait` : renderer,
-          pictures,
-        };
-      },
+    const pictures = await page.evaluate<
+      Awaited<ReturnType<typeof captureFrames>>,
+      CaptureInputs
+    >(
+      captureFrames,
+
       {
         arenaPath,
         themesPath,
         backend,
         // Plain data either way; the page gives it back its type.
-        scenes: JSON.parse(JSON.stringify(scenes)) as {
-          name: string;
-          frames: { view: object; capture: boolean }[];
-        }[],
+        scenes: JSON.parse(JSON.stringify(scenes)) as CaptureInputs["scenes"],
       },
     );
     assert.equal(

@@ -1,3 +1,4 @@
+import type { Rooms } from "../service/party-service.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -42,16 +43,10 @@ async function setup(failures: number[] = [], capacity = 60) {
   const db = new MemoryPartyDatabase(now);
   const provisions = new Map<string, string[]>();
   let calls = 0;
-  const rooms = {
+  const rooms: Rooms = {
     database: new MemoryRoomDatabase(),
     gameIds: new Set(partyGames.map((g) => g.id)),
-    async provisionPartyRoom(
-      code: string,
-      incarnation: string,
-      gameId: string,
-      token: string,
-      allowed: string[],
-    ) {
+    async provisionPartyRoom(code, incarnation, gameId, token, allowed) {
       const failure = failures.shift();
       if (failure) throw new RoomError(failure, "Provision interrupted");
       assert.ok(allowed.includes(peerId(token)));
@@ -429,39 +424,43 @@ test("a lost lobby seat and TV have a grace period and never permanently block t
   await send(third, join("", true));
 });
 
-test("a TV can hold an abandoned full lobby for a returning host or a new player", async () => {
-  for (const returning of [true, false]) {
-    const { send, advance, checkStored, b } = await setup();
-    const newcomer = "1".repeat(64);
-    for (const token of [guest, third, "e".repeat(64), "f".repeat(64)])
-      await send(token, join(token[0]!));
-    await send(display, join("", true));
-    advance(119_999);
-    const tv = await send(display, sync);
-    assert.equal(tv.hostId, peerId(host));
-    assert.ok(tv.players.every((m) => !m.online));
-    await assert.rejects(send(newcomer, join("Fran")), { status: 409 });
-    advance(1);
-    await assert.rejects(send(display, join("TV")), { status: 409 });
-    await assert.rejects(send(newcomer, join("")), { status: 400 });
-    const next = await send(returning ? host : newcomer, join("Fran"), b);
-    assert.equal(next.hostId, next.selfId);
-    assert.equal(next.players.length, 1);
-    assert.equal(next.players[0]!.name, returning ? "Ada" : "Fran");
-    assert.ok(next.players[0]!.ready);
-    assert.ok(next.tvOnline);
-    const stored = (await checkStored())!;
-    assert.equal(stored.tvId, tv.selfId);
-    assert.deepEqual(
-      new Set(Object.keys(stored.seen)),
-      new Set([tv.selfId, next.selfId]),
-    );
-    if (!returning) {
-      const back = await send(host, join("Ada"));
-      assert.equal(back.hostId, next.selfId);
-      assert.ok(!back.players.find((p) => p.id === back.selfId)!.ready);
-    }
+async function holdAbandonedLobby(nextHost: "returning" | "new") {
+  const returning = nextHost === "returning";
+  const { send, advance, checkStored, b } = await setup();
+  const newcomer = "1".repeat(64);
+  for (const token of [guest, third, "e".repeat(64), "f".repeat(64)])
+    await send(token, join(token[0]!));
+  await send(display, join("", true));
+  advance(119_999);
+  const tv = await send(display, sync);
+  assert.equal(tv.hostId, peerId(host));
+  assert.ok(tv.players.every((m) => !m.online));
+  await assert.rejects(send(newcomer, join("Fran")), { status: 409 });
+  advance(1);
+  await assert.rejects(send(display, join("TV")), { status: 409 });
+  await assert.rejects(send(newcomer, join("")), { status: 400 });
+  const next = await send(returning ? host : newcomer, join("Fran"), b);
+  assert.equal(next.hostId, next.selfId);
+  assert.equal(next.players.length, 1);
+  assert.equal(next.players[0]!.name, returning ? "Ada" : "Fran");
+  assert.ok(next.players[0]!.ready);
+  assert.ok(next.tvOnline);
+  const stored = (await checkStored())!;
+  assert.equal(stored.tvId, tv.selfId);
+  assert.deepEqual(
+    new Set(Object.keys(stored.seen)),
+    new Set([tv.selfId, next.selfId]),
+  );
+  if (!returning) {
+    const back = await send(host, join("Ada"));
+    assert.equal(back.hostId, next.selfId);
+    assert.ok(!back.players.find((p) => p.id === back.selfId)!.ready);
   }
+}
+
+test("a TV can hold an abandoned full lobby for a returning host or a new player", async () => {
+  await holdAbandonedLobby("returning");
+  await holdAbandonedLobby("new");
 });
 
 test("a TV cannot open an abandoned playing Cup to new players", async () => {
@@ -483,6 +482,74 @@ test("a TV cannot open an abandoned playing Cup to new players", async () => {
   assert.equal(stored.active?.attempt, started.assignment!.attempt);
   assert.equal(stored.players.length, 2);
 });
+
+function partyRequests(url: string) {
+  const post = (body: string) =>
+    fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body,
+    });
+  const issue = async (
+    { token, code }: { token: string; code: string },
+    command: PartyCommand,
+  ): Promise<PartySnapshot> => {
+    const response = await post(JSON.stringify({ token, code, command }));
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), "no-store");
+    return response.json();
+  };
+  return { post, issue };
+}
+
+async function checkEdgeBudget(post: ReturnType<typeof partyRequests>["post"]) {
+  // Ten menu actions per person can burst together. Even malformed requests
+  // consume the edge budget before any database access.
+  let status = 0;
+  for (let i = 0; i < 120 && status !== 429; i++)
+    status = (await post("bad")).status;
+  assert.equal(status, 429);
+}
+
+async function checkProvisioning(
+  issue: ReturnType<typeof partyRequests>["issue"],
+  parked: Promise<void>,
+) {
+  const { code, revision } = await issue(
+    { token: host, code: "" },
+    {
+      type: "create",
+      name: "Ada",
+    },
+  );
+  const waiting = issue({ token: host, code }, { type: "sync", revision });
+  // Ensure the guest joins while the host has an outstanding HTTP poll.
+  assert.equal(await Promise.race([parked, waiting]), undefined);
+  const { lobbyGeneration } = await issue({ token: guest, code }, join("Ben"));
+  assert.deepEqual(
+    (await waiting).players.map((p) => p.name),
+    ["Ada", "Ben"],
+  );
+  const ready = await issue(
+    { token: guest, code },
+    {
+      type: "ready",
+      ready: true,
+      lobbyGeneration,
+    },
+  );
+  const game = await issue(
+    { token: host, code },
+    {
+      type: "start",
+      revision: ready.revision,
+    },
+  );
+  const second = await issue({ token: guest, code }, sync);
+  assert.ok(game.assignment?.token);
+  assert.notEqual(game.assignment.token, second.assignment?.token);
+  assert.equal(game.assignment.attempt, second.assignment?.attempt);
+}
 
 test("the party HTTP route creates, resumes and provisions a real private game room", async () => {
   const now = () => 100_000;
@@ -508,56 +575,12 @@ test("the party HTTP route creates, resumes and provisions a real private game r
     const address = service.server.address();
     assert.ok(address && typeof address !== "string");
     const url = `http://127.0.0.1:${address.port}/api/party`;
-    const post = (body: string) =>
-      fetch(url, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body,
-      });
-    const issue = async (
-      token: string,
-      code: string,
-      command: PartyCommand,
-    ): Promise<PartySnapshot> => {
-      const response = await post(JSON.stringify({ token, code, command }));
-      assert.equal(response.status, 200);
-      assert.equal(response.headers.get("Cache-Control"), "no-store");
-      return response.json();
-    };
+    const { post, issue } = partyRequests(url);
     assert.equal((await fetch(url)).status, 405);
     assert.equal((await post("invalid")).status, 400);
     assert.equal((await post("x".repeat(12_500))).status, 413);
-    const { code, revision } = await issue(host, "", {
-      type: "create",
-      name: "Ada",
-    });
-    const waiting = issue(host, code, { type: "sync", revision });
-    // Ensure the guest joins while the host has an outstanding HTTP poll.
-    assert.equal(await Promise.race([parked, waiting]), undefined);
-    const { lobbyGeneration } = await issue(guest, code, join("Ben"));
-    assert.deepEqual(
-      (await waiting).players.map((p) => p.name),
-      ["Ada", "Ben"],
-    );
-    const ready = await issue(guest, code, {
-      type: "ready",
-      ready: true,
-      lobbyGeneration,
-    });
-    const game = await issue(host, code, {
-      type: "start",
-      revision: ready.revision,
-    });
-    const second = await issue(guest, code, sync);
-    assert.ok(game.assignment?.token);
-    assert.notEqual(game.assignment.token, second.assignment?.token);
-    assert.equal(game.assignment.attempt, second.assignment?.attempt);
-    // Ten menu actions per person can burst together. Even malformed requests
-    // consume the edge budget before any database access.
-    let status = 0;
-    for (let i = 0; i < 120 && status !== 429; i++)
-      status = (await post("bad")).status;
-    assert.equal(status, 429);
+    await checkProvisioning(issue, parked);
+    await checkEdgeBudget(post);
   } finally {
     await service.close();
   }

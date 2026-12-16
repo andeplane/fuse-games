@@ -79,18 +79,13 @@ export function materialFromLxFlag(flag: number): MaterialIndex {
   return material;
 }
 
-export function decodeLxl(
-  bytes: Uint8Array,
-  sourcePath = SOURCE_PATH,
-): ClassicLevelData {
-  const source = Buffer.from(bytes);
-  if (source.length < HEADER_BYTES || source.length > MAX_TERRAIN_PIXELS * 8)
-    throw new Error("Invalid LXL source size");
+function readHeader(source: Buffer) {
   const text = (start: number, length: number) => {
     const field = source.subarray(start, start + length),
       end = field.indexOf(0);
     return field.subarray(0, end < 0 ? field.length : end).toString("utf8");
   };
+
   if (text(0, 32) !== "LieroX Level" || source.readInt32LE(32) !== 0)
     throw new Error("Unsupported LXL identity or version");
   const name = text(36, 64),
@@ -98,6 +93,10 @@ export function decodeLxl(
     height = source.readInt32LE(104);
   const type = source.readInt32LE(108),
     theme = text(112, 32);
+  return { name, width, height, type, theme };
+}
+
+function checkDimensions({ width, height }: { width: number; height: number }) {
   if (
     !Number.isInteger(width) ||
     !Number.isInteger(height) ||
@@ -108,11 +107,10 @@ export function decodeLxl(
     width * height > MAX_TERRAIN_PIXELS
   )
     throw new Error("LXL dimensions exceed terrain snapshot limits");
-  if (type !== 1)
-    throw new Error("Only native LXL image maps are supported by this decoder");
+}
+function imagePayload(source: Buffer, pixels: number) {
   const compressedBytes = source.readUInt32LE(148),
-    inflatedBytes = source.readUInt32LE(152),
-    pixels = width * height;
+    inflatedBytes = source.readUInt32LE(152);
   if (
     compressedBytes === 0 ||
     HEADER_BYTES + compressedBytes > source.length ||
@@ -128,6 +126,24 @@ export function decodeLxl(
     throw new Error(
       "LXL image payload is smaller than its physical pixel plane",
     );
+  return { compressedBytes, pixels, payload };
+}
+
+export function decodeLxl(
+  bytes: Uint8Array,
+  sourcePath = SOURCE_PATH,
+): ClassicLevelData {
+  const source = Buffer.from(bytes);
+  if (source.length < HEADER_BYTES || source.length > MAX_TERRAIN_PIXELS * 8)
+    throw new Error("Invalid LXL source size");
+  const { name, width, height, type, theme } = readHeader(source);
+  checkDimensions({ width, height });
+  if (type !== 1)
+    throw new Error("Only native LXL image maps are supported by this decoder");
+  const { compressedBytes, pixels, payload } = imagePayload(
+    source,
+    width * height,
+  );
   const flags = payload.subarray(pixels * 6, pixels * 7),
     materials = new Uint8Array(pixels);
   for (let i = 0; i < pixels; i++) materials[i] = materialFromLxFlag(flags[i]!);

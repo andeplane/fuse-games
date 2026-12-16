@@ -86,7 +86,7 @@ export function buildingArt(kind: BuildingKind, team: number, ruined: boolean, f
   const turned = kind === "turret" && !ruined ? dir : 1;
   const key = ["building", kind, ruined ? "ruin" : team, smoke, turned];
   const char = (img: Img, cx: number, cy: number, r: number) =>
-    ruined && scorch(img, cx, cy, r, Math.ceil(r / 2), cx + cy);
+    ruined && scorch(img,[cx,cy,r,Math.ceil(r/2)],cx+cy);
   if (kind === "fort")
     return recipe(key, 72, 58, 33, 52, (img) => (fort(img, 4, 2, tm), char(img, 33, 40, 26)));
   if (kind === "turret")
@@ -121,7 +121,7 @@ export const ringArt = (r: number, colour: string, cy = Math.ceil(r / 2) + 2): S
   recipe(["ring", r, colour], r * 2 + 4, r + 5, r + 2, cy, (img) => selRing(img, r + 2, cy, r, r / 2, colour));
 // prettier-ignore
 export const scorchArt = (r: number, seed: number, ry = Math.ceil(r / 2)): SpriteArt =>
-  recipe(["scorch", r, seed], r * 2 + 2, r + 2, r + 1, ry + 1, (img) => scorch(img, r + 1, ry + 1, r, ry, seed));
+  recipe(["scorch", r, seed], r * 2 + 2, r + 2, r + 1, ry + 1, (img) => scorch(img,[r+1,ry+1,r,ry],seed));
 
 /** The marker over a stunned (twinkling stars, two frames) or rallied (a green chevron) unit. */
 export const markArt = (mark: "stun" | "rally", frame: number): SpriteArt =>

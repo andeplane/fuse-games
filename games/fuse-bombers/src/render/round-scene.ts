@@ -1,7 +1,8 @@
 import Phaser from "phaser";
+import { RoundHud } from "./round-hud.js";
+import { DEPTH, INK, VIEW_WIDTH, VIEW_HEIGHT } from "./round-layout.js";
 import { registerPhaserPlaytestCapture } from "fuse-ui/playtest-renderer";
 import {
-  fuseProgress,
   GHOST_FLIGHT,
   GUNSHIP_FLIGHT,
   ghostOf,
@@ -34,7 +35,6 @@ import {
   minScreenScale,
   viewportShipMarkers,
   skyRect,
-  type ShipMarker,
 } from "./framing.js";
 import {
   GHOST_HOOK,
@@ -98,27 +98,10 @@ export const ROUND_EVENTS = "round-events";
  */
 export const ROUND_START = "round-start";
 
-/** Draw order. Effects slot in between, e.g. explosions at `DEPTH.rockets + 1`. */
-export const DEPTH = {
-  backdrop: 0,
-  gates: 10,
-  crates: 15,
-  terrain: 20,
-  castles: 30,
-  rockets: 40,
-  hud: 50,
-  fuse: 60,
-  banner: 70,
-} as const;
-
-/** The canvas size: the HUD's coordinates, and the screen the world camera frames the world into. */
-export const VIEW_WIDTH = 1600;
-export const VIEW_HEIGHT = 900;
+export { DEPTH, VIEW_WIDTH, VIEW_HEIGHT } from "./round-layout.js";
 const [W, H] = [VIEW_WIDTH, VIEW_HEIGHT];
-const INK = 0x1b1d26;
 /** Ticks at the start of a round during which the `prompt` badges show (the countdown counts as tick 0). */
 const PROMPT_TICKS = 240;
-const FUSE = { y: 28, x0: 70, x1: 1510 } as const;
 /** Screen rows kept clear of the world: the fuse along the top, the match's score bar (DOM) along the bottom. */
 const HUD_BAND = 52;
 /** What the framing camera frames into: the screen between the HUD bands (the world still shows under them). */
@@ -191,12 +174,8 @@ export class RoundScene extends Phaser.Scene {
   private current: unknown = null; // `RoundSource.round`, or the view
   private backdrop!: Phaser.GameObjects.Image;
   private terrain!: TerrainLayer;
-  private hud!: Phaser.GameObjects.Graphics;
+  private overlay!: RoundHud;
   private gateGfx!: Phaser.GameObjects.Graphics;
-  private flame!: Phaser.GameObjects.Image;
-  private bomb!: Phaser.GameObjects.Image;
-  private suddenDeath!: Phaser.GameObjects.Text;
-  private banner!: Phaser.GameObjects.Text;
   private ships: GunshipArt[] = [];
   private looks: GunshipLook[] = [];
   private tags: Phaser.GameObjects.Text[] = [];
@@ -271,43 +250,14 @@ export class RoundScene extends Phaser.Scene {
       this.game,
     );
     this.events.once(Phaser.Scenes.Events.SHUTDOWN, stopCapture);
-    // The framing camera starts on the whole world between the HUD bands. The main camera fills the screen with the
-    // pose's centre in the middle, which is the bands' middle too.
-    this.camera = createCamera({ view: REGION, world: WORLD });
-    this.setFrame();
-    const { zoom, x, y } = this.frame;
-    this.cameras.main.setZoom(zoom).centerOn(x, y);
-    this.ui = this.cameras.add(0, 0, W, H, false, "hud");
-    // Everything belongs to the world camera until `toHud()` moves it.
-    const added = Phaser.Scenes.Events.ADDED_TO_SCENE;
-    const world = (object: Phaser.GameObjects.GameObject) =>
-      this.ui.ignore(object);
-    this.events.on(added, world);
-    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () =>
-      this.events.off(added, world),
-    );
+    this.createCameras();
     art.paintBackdrops(this, W, H);
     this.backdrop = this.add.image(0, 0, "backdrop-0");
     this.placeSky();
     this.gateGfx = this.add.graphics().setDepth(DEPTH.gates);
     this.terrain = new TerrainLayer(this, DEPTH.terrain);
-    this.hud = this.toHud(this.add.graphics().setDepth(DEPTH.hud));
-    this.flame = this.toHud(this.add.image(0, 0, "flame").setDepth(DEPTH.fuse));
-    this.bomb = this.toHud(
-      this.add.image(FUSE.x1 + 34, FUSE.y + 4, "bomb").setDepth(DEPTH.fuse),
-    );
-    this.suddenDeath = this.text(W / 2, 72, "SUDDEN DEATH!", 26, DEPTH.fuse);
-    this.suddenDeath.setColor("#ff4a3a");
-    this.banner = this.text(W / 2, H * 0.32, "", 56, DEPTH.banner);
-    this.banner.setVisible(false);
+    this.overlay = new RoundHud(this, (id) => this.look(id));
     this.effects = new Effects(this, { frame: () => this.frame });
-  }
-
-  /** Moves an object from the world camera to the HUD camera (screen pixels). */
-  private toHud<T extends Phaser.GameObjects.GameObject>(object: T): T {
-    object.cameraFilter = 0;
-    this.cameras.main.ignore(object);
-    return object;
   }
 
   private setFrame(): void {
@@ -326,6 +276,58 @@ export class RoundScene extends Phaser.Scene {
   }
 
   update(time: number, delta: number): void {
+    const viewport = this.resizeViewport();
+    // Raw frame time: Phaser's smoothed delta is clamped to 1/60 s while the window is unfocused.
+    const events = this.source.advance(this.game.loop.rawDelta);
+    const view = this.source.view;
+    const round = this.source.round ?? view;
+    const started = round !== this.current;
+    if (started) this.startRound(view, round);
+    // The camera's easing and the ships' animation are cosmetic and run on Phaser's smoothed frame time.
+    const dt = delta / 1000;
+    const ships = framingPoints(view);
+    this.followShips(view, ships, started, dt);
+    this.drawWorld(view, events, time, dt);
+    this.drawMarkers(view, ships, viewport);
+    this.overlay.drawFuse(view, time);
+    this.overlay.drawBanner(view);
+    if (started) this.events.emit(ROUND_START, view);
+    this.events.emit(ROUND_EVENTS, events, view);
+  }
+
+  private drawWorld(
+    view: RoundView,
+    events: readonly TickEvent[],
+    time: number,
+    dt: number,
+  ): void {
+    this.terrain.update(view.terrain, events);
+    this.overlay.hud.clear();
+    this.drawGates(view);
+    this.drawCrates(view);
+    this.drawShips(view, time, dt);
+    this.drawRockets(view);
+  }
+
+  private createCameras(): void {
+    // The framing camera starts on the whole world between the HUD bands. The main camera fills the screen with the
+    // pose's centre in the middle, which is the bands' middle too.
+    this.camera = createCamera({ view: REGION, world: WORLD });
+    this.setFrame();
+    const { zoom, x, y } = this.frame;
+    this.cameras.main.setZoom(zoom).centerOn(x, y);
+    this.ui = this.cameras.add(0, 0, W, H, false, "hud");
+    // Everything belongs to the world camera until `toHud()` moves it.
+    const added = Phaser.Scenes.Events.ADDED_TO_SCENE;
+    const world = (object: Phaser.GameObjects.GameObject) =>
+      this.ui.ignore(object);
+    this.events.on(added, world);
+    this.events.once(Phaser.Scenes.Events.SHUTDOWN, () =>
+      this.events.off(added, world),
+    );
+  }
+
+  private resizeViewport() {
     const { width, height } = this.scale.gameSize;
     const main = this.cameras.main;
     if (main.width !== width || main.height !== height)
@@ -337,15 +339,38 @@ export class RoundScene extends Phaser.Scene {
       this.ui.scrollY !== (H - height) / 2
     )
       this.ui.setScroll((W - width) / 2, (H - height) / 2);
-    // Raw frame time: Phaser's smoothed delta is clamped to 1/60 s while the window is unfocused.
-    const events = this.source.advance(this.game.loop.rawDelta);
-    const view = this.source.view;
-    const round = this.source.round ?? view;
-    const started = round !== this.current;
-    if (started) this.startRound(view, round);
-    // The camera's easing and the ships' animation are cosmetic and run on Phaser's smoothed frame time.
-    const dt = delta / 1000;
-    const ships = framingPoints(view);
+    return { width, height, main };
+  }
+
+  private drawCrates(view: RoundView): void {
+    const least = minScreenScale(CRATE_SIZE, this.frame.zoom, CRATE_MIN_PX);
+    sync(
+      this.crates,
+      view.crates,
+      (c) => this.createCrate(c.card),
+      (crate, c) => {
+        const grow = Math.min(1, (view.tick - c.spawnTick) / 15);
+        crate.setPosition(c.x, c.y).setScale(grow * least);
+      },
+    );
+  }
+
+  private drawShips(view: RoundView, time: number, dt: number): void {
+    for (const c of view.castles) this.drawCastle(view, c, time, dt);
+    sync(
+      this.ghosts,
+      view.ghosts.map((g) => ({ id: g.owner, g })),
+      ({ g }) => this.createGhost(g.owner),
+      (sprite, { g }) => this.drawGhost(view, g, sprite, time, dt),
+    );
+  }
+
+  private followShips(
+    view: RoundView,
+    ships: ReturnType<typeof framingPoints>,
+    started: boolean,
+    dt: number,
+  ) {
     // A personal device follows its gunship, or its ghost, with the others in view while they fit.
     const id = this.source.follow ?? -1;
     const own = view.castles[id]?.alive ? view.castles[id] : ghostOf(view, id);
@@ -358,27 +383,17 @@ export class RoundScene extends Phaser.Scene {
     // trail the world by a frame (this frame's explosions shake from the next one).
     this.effects.applyShake();
     this.placeSky();
-    this.terrain.update(view.terrain, events);
-    this.hud.clear();
-    this.drawGates(view);
-    const least = minScreenScale(CRATE_SIZE, this.frame.zoom, CRATE_MIN_PX);
-    sync(
-      this.crates,
-      view.crates,
-      (c) => this.createCrate(c.card),
-      (crate, c) => {
-        const grow = Math.min(1, (view.tick - c.spawnTick) / 15);
-        crate.setPosition(c.x, c.y).setScale(grow * least);
-      },
-    );
-    for (const c of view.castles) this.drawCastle(view, c, time, dt);
-    sync(
-      this.ghosts,
-      view.ghosts.map((g) => ({ id: g.owner, g })),
-      ({ g }) => this.createGhost(g.owner),
-      (sprite, { g }) => this.drawGhost(view, g, sprite, time, dt),
-    );
-    this.drawRockets(view);
+  }
+
+  private drawMarkers(
+    view: RoundView,
+    ships: ReturnType<typeof framingPoints>,
+    {
+      width,
+      height,
+      main,
+    }: { width: number; height: number; main: Phaser.Cameras.Scene2D.Camera },
+  ) {
     const markerPose =
       width === W && height === H
         ? this.camera.pose
@@ -394,35 +409,13 @@ export class RoundScene extends Phaser.Scene {
       { width: W, height: H },
       HUD_BAND,
     ))
-      this.drawMarker(view, m);
-    this.drawFuse(view, time);
-    this.drawBanner(view);
-    if (started) this.events.emit(ROUND_START, view);
-    this.events.emit(ROUND_EVENTS, events, view);
+      this.overlay.drawMarker(view, m);
   }
 
   private look(id: number): PlayerLook {
     return (
       this.players[id] ?? { name: `PLAYER ${id + 1}`, color: playerColor(id) }
     );
-  }
-
-  private text(
-    x: number,
-    y: number,
-    value: string,
-    size: number,
-    depth: number,
-  ) {
-    const style = {
-      fontFamily: '"Press Start 2P", monospace',
-      fontSize: `${size}px`,
-      stroke: css(INK),
-      strokeThickness: Math.round(size / 4),
-    };
-    return this.toHud(this.add.text(x, y, value, style))
-      .setOrigin(0.5)
-      .setDepth(depth);
   }
 
   /** A wooden crate with its card's badge pinned on it. */
@@ -446,16 +439,20 @@ export class RoundScene extends Phaser.Scene {
       pool.clear();
     }
     this.tags = view.castles.map((c) =>
-      this.text(0, 0, this.look(c.id).tag ?? "", 12, DEPTH.hud).setColor(
-        css(this.look(c.id).color),
-      ),
+      this.overlay
+        .text(0, 0, this.look(c.id).tag ?? "", 12, DEPTH.hud)
+        .setColor(css(this.look(c.id).color)),
     );
     this.prompts = view.castles.map((c) => {
       const prompt = this.look(c.id).prompt;
       return prompt === undefined
         ? undefined
-        : this.text(0, 0, prompt, 14, DEPTH.hud + 1);
+        : this.overlay.text(0, 0, prompt, 14, DEPTH.hud + 1);
     });
+    this.createShips(view);
+  }
+
+  private createShips(view: RoundView): void {
     // Geometry from the engine: the hit circle, the shield bubble and the launcher's pivot and barrel, so the drawn
     // barrel ends where the dotted guide starts. The HUD draws the reload ring, crisp at any zoom.
     const t = view.tuning;
@@ -502,7 +499,7 @@ export class RoundScene extends Phaser.Scene {
     if (!c.alive) return;
 
     // Health bar above the turret; the shield shows as a cyan strip inside it.
-    const hud = this.hud;
+    const hud = this.overlay.hud;
     const [w, x0, y0] = [44 * k, top.x - 22 * k, top.y - 10];
     hud.fillStyle(INK, 0.85).fillRoundedRect(x0 - 2, y0 - 2, w + 4, 10, 4);
     hud
@@ -556,7 +553,7 @@ export class RoundScene extends Phaser.Scene {
     const y = label.y - 40 + 4 * Math.sin(time / 160);
     prompt.setPosition(x, y);
     const [w, h] = [prompt.width + 22, prompt.height + 16];
-    const hud = this.hud;
+    const hud = this.overlay.hud;
     hud
       .fillStyle(INK)
       .fillRoundedRect(x - w / 2 - 3, y - h / 2 - 3, w + 6, h + 6, 9);
@@ -579,7 +576,7 @@ export class RoundScene extends Phaser.Scene {
     // Humans get a badge with their key over the blimp, so everyone knows whose it is.
     const badge =
       prompt !== undefined && tag
-        ? this.text(0, 0, tag, 12, DEPTH.hud + 1)
+        ? this.overlay.text(0, 0, tag, 12, DEPTH.hud + 1)
         : undefined;
     return {
       art,
@@ -608,7 +605,7 @@ export class RoundScene extends Phaser.Scene {
     const { x: thrustX, y: thrustY } = thrustDirection(g.thrust);
     const look = { color, radius: GHOST_FLIGHT.shape.radius, seed: g.owner };
     sprite.art.update(look, { ...g, thrustX, thrustY, loaded }, dt);
-    const [hud, k] = [this.hud, this.marks];
+    const [hud, k] = [this.overlay.hud, this.marks];
     if (sprite.badge) {
       // Over the envelope, which is smaller than the badge.
       const b = sprite.badge.setScale(textScale(k));
@@ -642,31 +639,6 @@ export class RoundScene extends Phaser.Scene {
       hud.arc(hook.x, hook.y, 8 * k, start, start + done * Math.PI * 2);
       hud.strokePath();
     }
-  }
-
-  /**
-   * An arrow at the screen's edge pointing at a ship out of view, in its player's colour, smaller the farther the
-   * ship is; a gunship's carries a tiny health bar, a ghost's is fainter.
-   */
-  private drawMarker(view: RoundView, m: ShipMarker): void {
-    const hud = this.hud;
-    const color = this.look(m.id).color;
-    const [s, alpha] = m.ghost ? [m.scale * 0.8, 0.65] : [m.scale, 1];
-    const [cos, sin] = [Math.cos(m.angle), Math.sin(m.angle)];
-    const at = (u: number, v: number) => ({
-      x: m.x + s * (u * cos - v * sin),
-      y: m.y + s * (u * sin + v * cos),
-    });
-    const [tip, left, right] = [at(14, 0), at(-9, -11), at(-9, 11)];
-    hud.lineStyle(6, INK, 0.85 * alpha);
-    hud.strokeTriangle(tip.x, tip.y, left.x, left.y, right.x, right.y);
-    hud.fillStyle(color, alpha);
-    hud.fillTriangle(tip.x, tip.y, left.x, left.y, right.x, right.y);
-    const c = view.castles[m.id];
-    if (m.ghost || !c) return;
-    const [w, x0, y0] = [26 * s, m.x - 13 * s, m.y + 17 * s];
-    hud.fillStyle(INK, 0.85).fillRect(x0 - 2, y0 - 2, w + 4, 7);
-    hud.fillStyle(color).fillRect(x0, y0, (w * Math.max(0, c.hp)) / c.maxHp, 3);
   }
 
   /** One pooled image per live rocket, the smoke streak baked into its texture. */
@@ -739,57 +711,13 @@ export class RoundScene extends Phaser.Scene {
       this.gateLabels,
       view.gates,
       (gate) =>
-        this.text(0, 0, `×${gate.multiplier}`, 14, DEPTH.gates).setColor(
-          css(gateColor(gate.multiplier)),
-        ),
+        this.overlay
+          .text(0, 0, `×${gate.multiplier}`, 14, DEPTH.gates)
+          .setColor(css(gateColor(gate.multiplier))),
       (label, gate) => {
         const at = this.to.point(gate.x, gate.y - gate.height / 2 - 8 * k);
         label.setPosition(at.x, at.y - 16).setAlpha(fade(gate));
       },
     );
-  }
-
-  /** A rope across the top burning toward a bomb; sudden death when it is gone. */
-  private drawFuse(view: RoundView, time: number): void {
-    const hud = this.hud;
-    const p = fuseProgress(view);
-    const burn = FUSE.x0 + (FUSE.x1 - FUSE.x0) * p;
-    hud.lineStyle(4, 0x2b2226, 0.55).lineBetween(FUSE.x0, FUSE.y, burn, FUSE.y);
-    if (p < 1) {
-      hud
-        .lineStyle(10, 0x4a2f1a)
-        .lineBetween(burn, FUSE.y, FUSE.x1 + 14, FUSE.y);
-      hud
-        .lineStyle(6, 0xe0b878)
-        .lineBetween(burn, FUSE.y, FUSE.x1 + 14, FUSE.y);
-      hud.lineStyle(2, 0x8a5a30);
-      for (let x = FUSE.x1; x > burn + 3; x -= 12)
-        hud.lineBetween(x - 3, FUSE.y + 3, x + 3, FUSE.y - 3);
-    }
-    const flicker =
-      0.8 + 0.1 * Math.sin(time / 45) + 0.05 * Math.sin(time / 17);
-    this.flame
-      .setVisible(p < 1)
-      .setPosition(burn, FUSE.y - 10)
-      .setScale(flicker);
-    const sudden = view.phase === "sudden-death";
-    this.bomb
-      .setScale(sudden ? 1 + 0.12 * Math.sin(time / 80) : 1)
-      .setTint(sudden ? 0xff8080 : 0xffffff);
-    this.suddenDeath
-      .setVisible(sudden)
-      .setAlpha(0.65 + 0.35 * Math.sin(time / 120));
-  }
-
-  private drawBanner(view: RoundView): void {
-    const result = view.result;
-    if (!result) return void this.banner.setVisible(false);
-    this.hud.fillStyle(INK, 0.45).fillRect(0, this.banner.y - 64, W, 128);
-    if (this.banner.visible) return; // Text re-rasterises on every setText/setColor.
-    const winner = result.winner === null ? null : this.look(result.winner);
-    this.banner
-      .setVisible(true)
-      .setText(winner ? `${winner.name} WINS!` : "DRAW!")
-      .setColor(winner ? css(winner.color) : "#ffffff");
   }
 }

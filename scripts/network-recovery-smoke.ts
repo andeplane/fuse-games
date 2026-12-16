@@ -1,9 +1,9 @@
-import { openPlayOptions, takeHostSeat } from "./lib/main-menu.js";
+import type { Page } from "playwright";
+import { joinProbeRoom } from "./lib/riders/probe-room.js";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { execFileSync } from "node:child_process";
 import { launchSelected } from "./lib/browser.js";
-import { ridersPageUrl } from "./lib/riders-url.js";
 import { readyRoom } from "./lib/ready-room.js";
 import { instrument } from "./p2p-measure.js";
 
@@ -31,6 +31,14 @@ interface Trace {
   renders: Render[];
   dropFastUntil: number;
 }
+
+const MAX_SAMPLE_GAP_MS = 50;
+const MIN_FRAMES = 10;
+const CORRECTION_DEGREES = 30;
+const RELEASE_DELAY_MS = 500;
+const STALL_MS = 100;
+const SETTLE_MS = 250;
+
 const browser = await launchSelected("chromium", { headless: true });
 const errors: string[] = [];
 const pages = await Promise.all(
@@ -44,44 +52,20 @@ const pages = await Promise.all(
     return page;
   }),
 );
-const [host, guest] = pages;
+const [host, guest] = pages as [Page, Page];
 assert.ok(host && guest);
-try {
-  const entrance = new URL(
-    ridersPageUrl(process.env.ONLINE_URL ?? "http://localhost:8787/"),
-  );
-  entrance.searchParams.set("mute", "");
-  entrance.searchParams.set("benchmark", "1");
-  entrance.searchParams.set("renderer", "phaser-canvas");
+async function startRound() {
   await host.addInitScript(() =>
     localStorage.setItem("fuse-riders-player-name", "Anchor"),
   );
   await guest.addInitScript(() =>
     localStorage.setItem("fuse-riders-player-name", "Pilot"),
   );
-  await host.goto(entrance.href);
-  await openPlayOptions(host);
-  await host.getByRole("button", { name: "Host room", exact: true }).click();
-  await host.waitForURL(/room=/);
-  await takeHostSeat(host, "Anchor");
-  // Admission awaits ICE configuration. Let it finish before a parameter-normalizing navigation,
-  // otherwise WebKit reports the cancelled fetch as a page error from the departing document.
-  await host
-    .locator(".room-rider strong")
-    .filter({ hasText: "Anchor" })
-    .waitFor();
-  const invite = new URL(host.url());
-  for (const [key, value] of entrance.searchParams)
-    invite.searchParams.set(key, value);
-  if (host.url() !== invite.href) {
-    await host.goto(invite.href);
-    await takeHostSeat(host, "Anchor");
-  }
-  await guest.goto(invite.href);
-  await host
-    .locator(".room-rider strong")
-    .filter({ hasText: "Pilot" })
-    .waitFor();
+  await joinProbeRoom(
+    host,
+    guest,
+    process.env.ONLINE_URL ?? "http://localhost:8787/",
+  );
   await readyRoom(host);
   for (const page of pages) {
     await page.waitForFunction(
@@ -94,6 +78,9 @@ try {
   const peerId = await guest.evaluate(
     () => (Reflect.get(window, "__trace") as Trace).snapshots.at(-1)!.playerId,
   );
+  return peerId;
+}
+async function delaySteeringRelease(peerId: string) {
   await guest.keyboard.down("ArrowLeft");
   await host.waitForFunction(
     (id) =>
@@ -106,10 +93,10 @@ try {
   const start = await host.evaluate(
     () => performance.timeOrigin + performance.now(),
   );
-  await guest.evaluate(() => {
+  await guest.evaluate((delay) => {
     (Reflect.get(window, "__trace") as Trace).dropFastUntil =
-      performance.timeOrigin + performance.now() + 500;
-  });
+      performance.timeOrigin + performance.now() + delay;
+  }, RELEASE_DELAY_MS);
   await guest.keyboard.up("ArrowLeft");
   await host.waitForFunction((id) => {
     const latest = (Reflect.get(window, "__trace") as Trace).snapshots.at(-1);
@@ -119,7 +106,11 @@ try {
       latest.players.find((p) => p.id === id)?.heldMotion?.left === false
     );
   }, peerId);
-  await host.waitForTimeout(250);
+  await host.waitForTimeout(SETTLE_MS);
+  return start;
+}
+
+async function stallDuringRelease(peerId: string) {
   // A short foreground main-thread stall is application impairment, not IP packet loss.
   await guest.keyboard.down("ArrowRight");
   await host.waitForFunction(
@@ -130,12 +121,12 @@ try {
     peerId,
   );
   await Promise.all([
-    host.evaluate(() => {
-      const end = performance.now() + 100;
+    host.evaluate((duration) => {
+      const end = performance.now() + duration;
       while (performance.now() < end) {
         /* deliberate 100 ms browser workload */
       }
-    }),
+    }, STALL_MS),
     guest.keyboard.up("ArrowRight"),
   ]);
   await host.waitForFunction((id) => {
@@ -144,10 +135,10 @@ try {
       ?.players.find((p) => p.id === id)?.heldMotion;
     return motion && !motion.left && !motion.right;
   }, peerId);
-  await host.waitForTimeout(250);
-  const trace = await host.evaluate(
-    () => Reflect.get(window, "__trace") as Trace,
-  );
+  await host.waitForTimeout(SETTLE_MS);
+}
+
+function measureRecovery(trace: Trace, start: number, peerId: string) {
   const renders = trace.renders.filter(
     (render) => render.epochAt >= start && render.phase === "playing",
   );
@@ -162,29 +153,51 @@ try {
   let rawDegrees = 0,
     shownDegrees = 0,
     sampled = 0;
-  const delta = (a: number, b: number) =>
-    (Math.abs(Math.atan2(Math.sin(a - b), Math.cos(a - b))) * 180) / Math.PI;
+  const angleDegrees = (difference: number) =>
+    (Math.abs(Math.atan2(Math.sin(difference), Math.cos(difference))) * 180) /
+    Math.PI;
   for (let i = 1; i < renders.length; i++) {
     const prior = renders[i - 1]!,
       current = renders[i]!;
-    if (current.epochAt - prior.epochAt > 50) continue;
+    if (current.epochAt - prior.epochAt > MAX_SAMPLE_GAP_MS) continue;
     const a = prior.players.find((p) => p.id === peerId),
       b = current.players.find((p) => p.id === peerId);
     if (!a?.alive || !b?.alive) continue;
     sampled++;
     rawDegrees = Math.max(
       rawDegrees,
-      delta(a.canonical.angle, b.canonical.angle),
+      angleDegrees(a.canonical.angle - b.canonical.angle),
     );
-    shownDegrees = Math.max(shownDegrees, delta(a.shown.angle, b.shown.angle));
+    shownDegrees = Math.max(
+      shownDegrees,
+      angleDegrees(a.shown.angle - b.shown.angle),
+    );
   }
-  assert.ok(sampled > 10, "real rendered frames recorded");
-  assert.ok(rawDegrees > 30, `blackout exercised a correction: ${rawDegrees}`);
+  assert.ok(sampled > MIN_FRAMES, "real rendered frames recorded");
   assert.ok(
-    shownDegrees < 30 && shownDegrees < rawDegrees,
+    rawDegrees > CORRECTION_DEGREES,
+    `blackout exercised a correction: ${rawDegrees}`,
+  );
+  assert.ok(
+    shownDegrees < CORRECTION_DEGREES && shownDegrees < rawDegrees,
     `portrait correction was bounded: raw ${rawDegrees}, shown ${shownDegrees}`,
   );
   assert.equal(trace.snapshots.at(-1)!.metrics.mismatches, 0);
+  return { sampled, rawDegrees, shownDegrees };
+}
+
+try {
+  const peerId = await startRound();
+  const start = await delaySteeringRelease(peerId);
+  await stallDuringRelease(peerId);
+  const trace = await host.evaluate(
+    () => Reflect.get(window, "__trace") as Trace,
+  );
+  const { sampled, rawDegrees, shownDegrees } = measureRecovery(
+    trace,
+    start,
+    peerId,
+  );
   assert.deepEqual(errors, []);
   const name = process.env.BROWSER === "webkit" ? "webkit" : "chromium";
   await mkdir("artifacts", { recursive: true });
@@ -196,7 +209,7 @@ try {
     browser: name,
     scenario:
       "two browser contexts, 500 ms sender-side input-channel blackout on steering release",
-    foregroundStallMs: 100,
+    foregroundStallMs: STALL_MS,
     sampled,
     rawDegrees,
     shownDegrees,

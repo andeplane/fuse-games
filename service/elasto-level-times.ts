@@ -130,21 +130,11 @@ async function loadOverview(
   return { levels, standings };
 }
 
-export function elastoLevelTimesHttp(
-  database: TelemetryDatabase,
-  accounts: Pick<HistoryDatabase, "accounts">,
-  identity: IdentityVerifier,
-  rateLimitKey: string | undefined,
-  now: () => number,
-): HttpExtension {
-  const admission = new TelemetryAdmission(now, 8, 2);
-  const quota = rateLimitKey
-    ? new SharedTelemetryQuota(database, rateLimitKey, now)
-    : undefined;
+function overviewReader(database: TelemetryDatabase, now: () => number) {
   let overview:
     { expiresAt: number; data: Required<LevelBoardPage> } | undefined;
   let refresh: Promise<Required<LevelBoardPage>> | undefined;
-  function readOverview() {
+  return function readOverview() {
     if (overview && overview.expiresAt > now())
       return Promise.resolve(overview.data);
     refresh ??= loadOverview(database)
@@ -156,109 +146,181 @@ export function elastoLevelTimesHttp(
         refresh = undefined;
       });
     return refresh;
+  };
+}
+
+function rank(database: TelemetryDatabase, key: string, entry: RankedTime) {
+  const { uid, steps: time } = entry;
+  return database.transact(async (tx) => {
+    const players = entries((await tx.getMany([key]))[0]);
+    const previous = players.find((row) => row.uid === uid);
+    if (previous && previous.steps <= time) return true;
+    const next = players.filter((row) => row.uid !== uid);
+    next.push(entry);
+    next.sort(
+      (a, b) =>
+        a.steps - b.steps ||
+        a.endedAt - b.endedAt ||
+        a.uid.localeCompare(b.uid),
+    );
+    const top = next.slice(0, MAX_PLAYERS);
+    if (!top.includes(entry)) return false;
+    tx.set(key, { players: top });
+    return true;
+  });
+}
+
+function readLevel(rawLevel: string): number {
+  const level = /^\d{1,4}$/.test(rawLevel) ? Number(rawLevel) : undefined;
+  if (!isLevel(level)) throw new RoomError(400, "Unknown level");
+  return level;
+}
+
+function readOffset(rawLevel: string, rawFrom: string): number {
+  const from = /^\d{1,4}$/.test(rawFrom) ? Number(rawFrom) : undefined;
+  if (rawLevel || !isLevel(from))
+    throw new RoomError(400, "Unknown leaderboard offset");
+  return from;
+}
+
+function overviewPage(
+  data: Required<LevelBoardPage>,
+  from: number,
+): LevelBoardPage {
+  return {
+    levels: data.levels.slice(from, from + LEVEL_BOARD_PAGE_SIZE),
+    ...(from === 0 ? { standings: data.standings } : {}),
+  };
+}
+
+function verifyRun(raw: unknown, level: number): number {
+  const run = record(raw);
+  if (run?.level !== level)
+    throw new RoomError(400, "Run belongs to another level");
+  const time = verifiedTime(run);
+  if (time === undefined) throw new RoomError(400, "Run did not verify");
+  return time;
+}
+
+function chargeAddress(
+  quota: SharedTelemetryQuota,
+  address: string,
+  read: boolean,
+) {
+  return quota.consume([
+    {
+      dimension: read ? "level-times-read-address" : "level-times-post-address",
+      identity: rateLimitAddress(address),
+      cost: 1,
+      limit: read ? 300 : 60,
+      windowMs: HOUR,
+    },
+  ]);
+}
+function chargeSubmission(quota: SharedTelemetryQuota, uid: string) {
+  return quota.consume([
+    {
+      dimension: "level-times-account",
+      identity: uid,
+      cost: 1,
+      limit: 60,
+      windowMs: HOUR,
+    },
+    {
+      dimension: "level-times-post-global",
+      identity: "all",
+      cost: 1,
+      limit: 600,
+      windowMs: HOUR,
+    },
+  ]);
+}
+
+interface TimingService {
+  database: TelemetryDatabase;
+  accounts: Pick<HistoryDatabase, "accounts">;
+  identity: IdentityVerifier;
+  now: () => number;
+  readOverview: ReturnType<typeof overviewReader>;
+}
+
+type RequestDetails = {
+  req: IncomingMessage;
+  res: Parameters<HttpExtension["handle"]>[1];
+  address: string;
+  url: URL;
+};
+
+async function serveTimes(
+  service: TimingService,
+  quota: SharedTelemetryQuota,
+  { req, res, address, url }: RequestDetails,
+) {
+  const { database, accounts, identity, now, readOverview } = service;
+  const read = req.method === "GET";
+  if (!read && req.method !== "POST")
+    throw new RoomError(405, "Use GET for leaderboards or POST for runs");
+  await chargeAddress(quota, address, read);
+  const rawLevel = url.searchParams.get("level") ?? "";
+  const rawFrom = url.searchParams.get("from");
+  let value: unknown;
+  if (read && rawFrom !== null) {
+    const from = readOffset(rawLevel, rawFrom);
+    value = overviewPage(await readOverview(), from);
+  } else {
+    const level = readLevel(rawLevel);
+    const key = levelKey(level);
+    if (read) {
+      value = {
+        players: entries((await database.readMany([key]))[0]).map(publicTime),
+      };
+    } else {
+      const token = /^Bearer (.+)$/.exec(req.headers.authorization ?? "")?.[1];
+      const uid = token ? await identity(token) : undefined;
+      if (!uid) throw new RoomError(401, "Sign in to save a time");
+      await chargeSubmission(quota, uid);
+      const time = verifyRun(await runBody(req), level);
+      const account = (await accounts.accounts([uid])).get(uid);
+      const name = account?.username ?? account?.name;
+      if (!name) throw new RoomError(409, "Choose an account name first");
+      const entry = { uid, name, steps: time, endedAt: now() };
+      const ranked = await rank(database, key, entry);
+      value = { steps: time, ranked };
+    }
   }
+  res.writeHead(200, {
+    "Content-Type": "application/json",
+    "Cache-Control": "no-store",
+  });
+  res.end(JSON.stringify(value));
+}
+
+export function elastoLevelTimesHttp(
+  database: TelemetryDatabase,
+  accounts: Pick<HistoryDatabase, "accounts">,
+  identity: IdentityVerifier,
+  rateLimitKey: string | undefined,
+  now: () => number,
+): HttpExtension {
+  const admission = new TelemetryAdmission(now, 8, 2);
+  const quota = rateLimitKey
+    ? new SharedTelemetryQuota(database, rateLimitKey, now)
+    : undefined;
+  const service = {
+    database,
+    accounts,
+    identity,
+    now,
+    readOverview: overviewReader(database, now),
+  };
   return {
     async handle(req, res, address) {
       const url = new URL(req.url ?? "/", "http://times");
       if (url.pathname !== PATH) return false;
       if (!quota) throw new RoomError(503, "Level times are unavailable");
-      await admission.run(address, async () => {
-        const read = req.method === "GET";
-        if (!read && req.method !== "POST")
-          throw new RoomError(405, "Use GET for leaderboards or POST for runs");
-        await quota.consume([
-          {
-            dimension: read
-              ? "level-times-read-address"
-              : "level-times-post-address",
-            identity: rateLimitAddress(address),
-            cost: 1,
-            limit: read ? 300 : 60,
-            windowMs: HOUR,
-          },
-        ]);
-        const rawLevel = url.searchParams.get("level") ?? "";
-        const rawFrom = url.searchParams.get("from");
-        let value: unknown;
-        if (read && rawFrom !== null) {
-          const from = /^\d{1,4}$/.test(rawFrom) ? Number(rawFrom) : undefined;
-          if (rawLevel || !isLevel(from))
-            throw new RoomError(400, "Unknown leaderboard offset");
-          const data = await readOverview();
-          value = {
-            levels: data.levels.slice(from, from + LEVEL_BOARD_PAGE_SIZE),
-            ...(from === 0 ? { standings: data.standings } : {}),
-          } satisfies LevelBoardPage;
-        } else {
-          const level = /^\d{1,4}$/.test(rawLevel)
-            ? Number(rawLevel)
-            : undefined;
-          if (!isLevel(level)) throw new RoomError(400, "Unknown level");
-          const key = levelKey(level);
-          if (read) {
-            value = {
-              players: entries((await database.readMany([key]))[0]).map(
-                publicTime,
-              ),
-            };
-          } else {
-            const token = /^Bearer (.+)$/.exec(
-              req.headers.authorization ?? "",
-            )?.[1];
-            const uid = token ? await identity(token) : undefined;
-            if (!uid) throw new RoomError(401, "Sign in to save a time");
-            await quota.consume([
-              {
-                dimension: "level-times-account",
-                identity: uid,
-                cost: 1,
-                limit: 60,
-                windowMs: HOUR,
-              },
-              {
-                dimension: "level-times-post-global",
-                identity: "all",
-                cost: 1,
-                limit: 600,
-                windowMs: HOUR,
-              },
-            ]);
-            const run = record(await runBody(req));
-            if (run?.level !== level)
-              throw new RoomError(400, "Run belongs to another level");
-            const time = verifiedTime(run);
-            if (time === undefined)
-              throw new RoomError(400, "Run did not verify");
-            const account = (await accounts.accounts([uid])).get(uid);
-            const name = account?.username ?? account?.name;
-            if (!name) throw new RoomError(409, "Choose an account name first");
-            const entry = { uid, name, steps: time, endedAt: now() };
-            const ranked = await database.transact(async (tx) => {
-              const players = entries((await tx.getMany([key]))[0]);
-              const previous = players.find((row) => row.uid === uid);
-              if (previous && previous.steps <= time) return true;
-              const next = players.filter((row) => row.uid !== uid);
-              next.push(entry);
-              next.sort(
-                (a, b) =>
-                  a.steps - b.steps ||
-                  a.endedAt - b.endedAt ||
-                  a.uid.localeCompare(b.uid),
-              );
-              const top = next.slice(0, MAX_PLAYERS);
-              if (!top.includes(entry)) return false;
-              tx.set(key, { players: top });
-              return true;
-            });
-            value = { steps: time, ranked };
-          }
-        }
-        res.writeHead(200, {
-          "Content-Type": "application/json",
-          "Cache-Control": "no-store",
-        });
-        res.end(JSON.stringify(value));
-      });
+      await admission.run(address, () =>
+        serveTimes(service, quota, { req, res, address, url }),
+      );
       return true;
     },
   };

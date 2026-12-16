@@ -1,17 +1,20 @@
 import { readFile, writeFile } from "node:fs/promises";
 import {
   advance,
-  candidateVector,
   decodeState,
   encodeState,
   hashState,
-  legalVector,
-  traceShot,
   RULES,
   type Action,
   type Match,
   type Vector,
 } from "fuse-birds-game";
+
+import {
+  findDirect,
+  excavationRoute,
+  type Entry,
+} from "./lib/fuse-birds-shots.js";
 
 interface Case {
   seed: number;
@@ -43,61 +46,79 @@ function restore(item: Case): Match {
   return state;
 }
 const results: { verified?: unknown }[] = [];
-type Entry = { tick: number; actions: Action[] };
+
+interface Witness {
+  initial: Match;
+  targetId: string;
+  state: Match;
+}
+
+function advanceWitness(
+  { initial, state, targetId }: Witness,
+  actions: Action[],
+) {
+  const target = state.players.find((p) => p.id === targetId)!;
+  const hp = target.hp,
+    water = state.water,
+    feet = target.y / 256 + 6;
+  const facts = advance(state, actions);
+  if (process.env.FUSE_BIRDS_WITNESS_TRACE && target.hp < hp)
+    console.log(
+      JSON.stringify({
+        initialTurn: initial.turn,
+        target: targetId,
+        tick: state.tick,
+        hp,
+        after: target.hp,
+        water,
+        afterWater: state.water,
+        feet,
+        afterFeet: target.y / 256 + 6,
+        facts,
+      }),
+    );
+  // A shot may remove support and drop the target into existing water. Only
+  // automatic water-rise damage is excluded from an excavation witness.
+  if (
+    target.hp < hp &&
+    feet < Math.min(water, state.water) &&
+    (state.water === water || target.y / 256 + 6 < state.water)
+  )
+    return true;
+  return false;
+}
+
+function validateActions(state: Match, entry: Entry) {
+  if (state.phase !== "aiming") throw new Error("Witness acts outside aiming");
+  for (const action of entry.actions) {
+    const actor = state.players[state.active]!;
+    if (
+      action.actor !== actor.id ||
+      action.round !== state.round ||
+      action.turn !== state.turn ||
+      action.ordinal !== actor.ordinal + 1 ||
+      (action.type !== "pass" &&
+        (action.type !== "launch" || action.weapon !== "pebble"))
+    )
+      throw new Error("Witness contains an invalid or non-Pebble action");
+  }
+}
+
 function verifyRoute(initial: Match, targetId: string, entries: Entry[]) {
   const state = decodeState(encodeState(initial))!;
   const owner = state.players[state.active]!.id;
   const before = state.players.find((p) => p.id === targetId)!.hp;
   let damageBeforeWaterRise = false;
-  const step = (actions: Action[] = []) => {
-    const target = state.players.find((p) => p.id === targetId)!;
-    const hp = target.hp,
-      water = state.water,
-      feet = target.y / 256 + 6;
-    const facts = advance(state, actions);
-    if (process.env.FUSE_BIRDS_WITNESS_TRACE && target.hp < hp)
-      console.log(
-        JSON.stringify({
-          initialTurn: initial.turn,
-          target: targetId,
-          tick: state.tick,
-          hp,
-          after: target.hp,
-          water,
-          afterWater: state.water,
-          feet,
-          afterFeet: target.y / 256 + 6,
-          facts,
-        }),
-      );
-    // A shot may remove support and drop the target into existing water. Only
-    // automatic water-rise damage is excluded from an excavation witness.
-    if (
-      target.hp < hp &&
-      feet < Math.min(water, state.water) &&
-      (state.water === water || target.y / 256 + 6 < state.water)
-    )
-      damageBeforeWaterRise = true;
-  };
+  const witness = { initial, targetId, state };
+  function step(actions: Action[] = []) {
+    if (advanceWitness(witness, actions)) damageBeforeWaterRise = true;
+  }
   let previous = state.tick;
   for (const entry of entries) {
     if (entry.tick <= previous || entry.tick > initial.tick + 20_000)
       throw new Error("Invalid witness tick order or length");
     while (state.tick < entry.tick - 1) step();
-    if (state.phase !== "aiming")
-      throw new Error("Witness acts outside aiming");
-    for (const action of entry.actions) {
-      const actor = state.players[state.active]!;
-      if (
-        action.actor !== actor.id ||
-        action.round !== state.round ||
-        action.turn !== state.turn ||
-        action.ordinal !== actor.ordinal + 1 ||
-        (action.type !== "pass" &&
-          (action.type !== "launch" || action.weapon !== "pebble"))
-      )
-        throw new Error("Witness contains an invalid or non-Pebble action");
-    }
+    validateActions(state, entry);
     step(entry.actions);
     previous = entry.tick;
   }
@@ -121,7 +142,8 @@ function verifyRoute(initial: Match, targetId: string, entries: Entry[]) {
     targetHp: target.hp,
   };
 }
-if (process.argv.includes("--verify-saved")) {
+
+async function verifySaved() {
   const saved = JSON.parse(
     await readFile(
       new URL(
@@ -213,190 +235,14 @@ if (process.argv.includes("--verify-saved")) {
     JSON.stringify({ verified: verified.length - unresolved, unresolved }),
   );
   process.exitCode = unresolved ? 1 : 0;
-} else {
-  function excavationRoute(
-    initial: Match,
-    targetId: string,
-    local = false,
-    firstChoice = 0,
-  ): Entry[] | undefined {
-    let state = decodeState(encodeState(initial))!;
-    const owner = state.players[state.active]!.id,
-      entries: Entry[] = [];
-    for (let depth = 0; depth < 12; depth++) {
-      const actor = state.players.find((p) => p.id === owner)!,
-        target = state.players.find((p) => p.id === targetId)!;
-      if (
-        actor.hp <= 0 ||
-        target.hp <= 0 ||
-        state.phase !== "aiming" ||
-        state.players[state.active]!.id !== owner
-      )
-        return;
-      const branches: {
-        state: Match;
-        entries: Entry[];
-        score: number;
-        key: string;
-      }[] = [];
-      const vectors: Vector[] = [];
-      for (let candidate = 0; candidate < 281; candidate += 5) {
-        const vector = candidateVector(actor, target, state.wind, candidate);
-        if (vector) vectors.push(vector);
-      }
-      const toward = Math.sign(target.x - actor.x) || 1;
-      if (local)
-        for (const vx of [64, 128, 256, 512, 768, 1024])
-          for (const vy of [-2560, -1920, -1280, -768, -384])
-            vectors.push({ vx: vx * toward, vy });
-      for (const vector of vectors) {
-        const copy = decodeState(encodeState(state))!;
-        const shot: Action = {
-          type: "launch",
-          actor: owner,
-          round: copy.round,
-          turn: copy.turn,
-          ordinal: actor.ordinal + 1,
-          weapon: "pebble",
-          ...vector,
-        };
-        const route: Entry[] = [{ tick: copy.tick + 1, actions: [shot] }];
-        const direct = traceShot(
-          state.terrain,
-          state.players,
-          actor,
-          vector,
-          state.wind,
-          target.id,
-        ).hit;
-        const facts = advance(copy, [shot]);
-        for (
-          let ticks = 0;
-          ticks < 400 && copy.turn === state.turn && copy.phase !== "over";
-          ticks++
-        )
-          facts.push(...advance(copy));
-        if (copy.players.find((p) => p.id === owner)!.hp <= 0) continue;
-        if (
-          (direct ||
-            (copy.water === state.water &&
-              copy.terrain.version > state.terrain.version)) &&
-          copy.players.find((p) => p.id === targetId)!.hp < target.hp
-        )
-          return [...entries, ...route];
-        if (
-          copy.phase === "over" ||
-          copy.terrain.version === state.terrain.version
-        )
-          continue;
-        const blasts = facts.filter(
-          (f) => f.type === "blast" && f.x !== undefined && f.y !== undefined,
-        );
-        if (!blasts.length) continue;
-        // Prefer excavation toward the target, then retain health. Every candidate is an ordinary live shot.
-        const distance = Math.min(
-          ...blasts.map((f) =>
-            Math.hypot(f.x! - target.x / 256, f.y! - target.y / 256),
-          ),
-        );
-        const score =
-          distance +
-          (actor.hp - copy.players.find((p) => p.id === owner)!.hp) * 2;
-        for (
-          let ticks = 0;
-          ticks < 1500 &&
-          !["over", "fault"].includes(copy.phase) &&
-          copy.players[copy.active]!.id !== owner;
-          ticks++
-        ) {
-          const other = copy.players[copy.active]!;
-          const actions: Action[] =
-            copy.phase === "aiming"
-              ? [
-                  {
-                    type: "pass",
-                    actor: other.id,
-                    round: copy.round,
-                    turn: copy.turn,
-                    ordinal: other.ordinal + 1,
-                  },
-                ]
-              : [];
-          if (actions.length) route.push({ tick: copy.tick + 1, actions });
-          advance(copy, actions);
-        }
-        if (
-          copy.phase !== "aiming" ||
-          copy.players.find((p) => p.id === owner)!.hp <= 0
-        )
-          continue;
-        const blast = blasts[0]!;
-        const key = `${Math.round(blast.x! / 8)}:${Math.round(blast.y! / 8)}:${copy.players.find((p) => p.id === owner)!.hp}`;
-        if (!branches.some((branch) => branch.key === key))
-          branches.push({ state: copy, entries: route, score, key });
-      }
-      const best = branches.sort((a, b) => a.score - b.score)[
-        depth === 0 ? firstChoice : 0
-      ];
-      if (!best) return;
-      entries.push(...best.entries);
-      state = best.state;
-    }
-  }
+}
+
+async function findWitnesses() {
   for (const item of input.failures) {
     const state = restore(item),
       actor = state.players[state.active]!,
       target = state.players.find((p) => p.id === item.target)!;
-    let found: Vector | undefined,
-      tried = 0;
-    const seen = new Set<string>();
-    for (let index = 0; index < 281 && !found; index++) {
-      const candidate = candidateVector(actor, target, state.wind, index);
-      if (!candidate) continue;
-      for (const dx of [0, -16, 16, -32, 32])
-        for (const dy of [0, -16, 16, -32, 32]) {
-          const vector = { vx: candidate.vx + dx, vy: candidate.vy + dy },
-            key = `${vector.vx}:${vector.vy}`;
-          if (seen.has(key) || !legalVector(vector.vx, vector.vy)) continue;
-          seen.add(key);
-          tried++;
-          if (
-            !traceShot(
-              state.terrain,
-              state.players,
-              actor,
-              vector,
-              state.wind,
-              target.id,
-            ).hit
-          )
-            continue;
-          const shot: Action = {
-            type: "launch",
-            actor: actor.id,
-            round: state.round,
-            turn: state.turn,
-            ordinal: actor.ordinal + 1,
-            weapon: "pebble",
-            ...vector,
-          };
-          const copy = decodeState(encodeState(state))!;
-          advance(copy, [shot]);
-          for (
-            let tick = 0;
-            tick < 400 && copy.turn === state.turn && copy.phase !== "over";
-            tick++
-          )
-            advance(copy);
-          if (
-            copy.players.find((p) => p.id === actor.id)!.hp > 0 &&
-            copy.players.find((p) => p.id === target.id)!.hp < target.hp
-          ) {
-            found = vector;
-            break;
-          }
-        }
-    }
+    const { found, tried } = findDirect(state, actor, target);
     let route: Entry[] | undefined;
     if (!found)
       for (const local of [false, true])
@@ -449,3 +295,5 @@ if (process.argv.includes("--verify-saved")) {
   );
   process.exitCode = unresolved ? 1 : 0;
 }
+if (process.argv.includes("--verify-saved")) await verifySaved();
+else await findWitnesses();

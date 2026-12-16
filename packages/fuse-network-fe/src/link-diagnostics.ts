@@ -28,21 +28,19 @@ export interface LinkDiagnostic {
 }
 const NAT =
   "candidates exchanged, direct connection failed — the networks may block direct WebRTC (no TURN relay; try another connection)";
-export function explainLink(d: LinkDiagnostic): string {
+function connectedState(d: LinkDiagnostic): string {
+  // Chrome stops gathering once a pair connects, so a connected LAN link legitimately shows host candidates only.
+  if (d.channel === "open" || d.channel.startsWith("open/"))
+    return "direct link connected — waiting for gameplay probe acknowledgements";
+  return `ICE connected, data channel ${d.channel} (DTLS ${d.dtls ?? "?"}, SCTP ${d.sctp ?? "?"})`;
+}
+
+function negotiationFailure(d: LinkDiagnostic): string | undefined {
   const total = (record: Partial<Record<string, number>>) =>
     Object.entries(record).reduce(
       (sum, [type, count]) => sum + (type === "end" ? 0 : (count ?? 0)),
       0,
     );
-  if (d.healthy) return "direct link healthy";
-  // Chrome stops gathering once a pair connects, so a connected LAN link legitimately shows host candidates only.
-  if (
-    d.connection === "connected" &&
-    (d.channel === "open" || d.channel.startsWith("open/"))
-  )
-    return "direct link connected — waiting for gameplay probe acknowledgements";
-  if (d.connection === "connected")
-    return `ICE connected, data channel ${d.channel} (DTLS ${d.dtls ?? "?"}, SCTP ${d.sctp ?? "?"})`;
   const offerer = d.offerer ?? d.peer === "guest";
   if (!offerer && d.signalling.offersIn === 0)
     return "no offer received from peer — signalling never delivered the offer";
@@ -56,6 +54,15 @@ export function explainLink(d: LinkDiagnostic): string {
     return "no remote candidates — signalling delivered no ICE candidates";
   if (!d.remote.srflx && !d.remote.relay)
     return "peer sent no reflexive candidate — the peer cannot reach STUN (UDP blocked?)";
+
+  return undefined;
+}
+
+export function explainLink(d: LinkDiagnostic): string {
+  if (d.healthy) return "direct link healthy";
+  if (d.connection === "connected") return connectedState(d);
+  const failure = negotiationFailure(d);
+  if (failure) return failure;
   if (d.restarts.exhausted)
     return `gave up after ${d.restarts.attempts} ICE restarts: ${NAT}`;
   if (

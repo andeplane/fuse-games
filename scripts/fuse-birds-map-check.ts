@@ -57,30 +57,33 @@ const missing: {
   wind: number;
 }[] = [];
 let rangeCases = 0;
+function checkRange({
+  x,
+  targetX,
+  y,
+  targetY,
+  wind,
+}: (typeof missing)[number]) {
+  if (x === targetX && y === targetY) return;
+  rangeCases++;
+  const from = { ...empty.players[0]!, x: x * UNIT, y: y * UNIT },
+    to = { ...empty.players[1]!, x: targetX * UNIT, y: targetY * UNIT };
+  let hit = false;
+  for (let candidate = 0; candidate < 201 && !hit; candidate++) {
+    const vector = candidateVector(from, to, wind, candidate);
+    if (vector)
+      hit = traceShot(empty.terrain, [from, to], from, vector, wind, to.id).hit;
+  }
+  if (!hit) missing.push({ x, targetX, y, targetY, wind });
+}
 for (const x of [10, 256, 768, 1280, 1526])
   for (const targetX of [10, 256, 768, 1280, 1526])
     for (const y of [329, 500, 698])
       for (const targetY of [329, 500, 698])
         for (const wind of WINDS) {
-          if (x === targetX && y === targetY) continue;
-          rangeCases++;
-          const from = { ...empty.players[0]!, x: x * UNIT, y: y * UNIT },
-            to = { ...empty.players[1]!, x: targetX * UNIT, y: targetY * UNIT };
-          let hit = false;
-          for (let candidate = 0; candidate < 201 && !hit; candidate++) {
-            const vector = candidateVector(from, to, wind, candidate);
-            if (vector)
-              hit = traceShot(
-                empty.terrain,
-                [from, to],
-                from,
-                vector,
-                wind,
-                to.id,
-              ).hit;
-          }
-          if (!hit) missing.push({ x, targetX, y, targetY, wind });
+          checkRange({ x, targetX, y, targetY, wind });
         }
+
 times.sort((a, b) => a - b);
 const report = {
   rules: RULES,

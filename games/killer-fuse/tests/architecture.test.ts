@@ -151,47 +151,61 @@ export function renderViolation(
   return `${specifier}: the renderer imports only engine/view.ts (types) and engine/view-kit.ts`;
 }
 
+interface ImportEdge {
+  specifier: string;
+  typeOnly: boolean;
+}
+
+function importsTypes(clause: ts.ImportClause | undefined): boolean {
+  if (!clause) return false;
+  if (clause.isTypeOnly) return true;
+  const bindings = clause.namedBindings;
+  return (
+    !clause.name &&
+    !!bindings &&
+    ts.isNamedImports(bindings) &&
+    bindings.elements.every((e) => e.isTypeOnly)
+  );
+}
+
+function exportEdge(node: ts.ExportDeclaration): ImportEdge | undefined {
+  const source = node.moduleSpecifier;
+  if (!source || !ts.isStringLiteralLike(source)) return;
+  const bindings = node.exportClause;
+  const typeOnly =
+    node.isTypeOnly ||
+    (!!bindings &&
+      ts.isNamedExports(bindings) &&
+      bindings.elements.every((e) => e.isTypeOnly));
+  return { specifier: source.text, typeOnly };
+}
+function importEdge(node: ts.Node): ImportEdge | undefined {
+  if (
+    ts.isImportDeclaration(node) &&
+    ts.isStringLiteralLike(node.moduleSpecifier)
+  )
+    return {
+      specifier: node.moduleSpecifier.text,
+      typeOnly: importsTypes(node.importClause),
+    };
+  if (ts.isExportDeclaration(node)) return exportEdge(node);
+  if (
+    ts.isCallExpression(node) &&
+    node.expression.kind === ts.SyntaxKind.ImportKeyword
+  ) {
+    const source = node.arguments[0];
+    if (source && ts.isStringLiteralLike(source))
+      return { specifier: source.text, typeOnly: false };
+  }
+  return undefined;
+}
+
 /** Every module `file` imports, with whether the import brings no values (`import type`, or every binding typed). */
-export function importEdges(
-  file: ts.SourceFile,
-): { specifier: string; typeOnly: boolean }[] {
-  const found: { specifier: string; typeOnly: boolean }[] = [];
+export function importEdges(file: ts.SourceFile): ImportEdge[] {
+  const found: ImportEdge[] = [];
   const visit = (node: ts.Node): void => {
-    if (
-      ts.isImportDeclaration(node) &&
-      ts.isStringLiteralLike(node.moduleSpecifier)
-    ) {
-      const clause = node.importClause;
-      found.push({
-        specifier: node.moduleSpecifier.text,
-        typeOnly:
-          !!clause &&
-          (clause.isTypeOnly ||
-            (!clause.name &&
-              !!clause.namedBindings &&
-              ts.isNamedImports(clause.namedBindings) &&
-              clause.namedBindings.elements.every((e) => e.isTypeOnly))),
-      });
-    } else if (
-      ts.isExportDeclaration(node) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteralLike(node.moduleSpecifier)
-    )
-      found.push({
-        specifier: node.moduleSpecifier.text,
-        typeOnly:
-          node.isTypeOnly ||
-          (!!node.exportClause &&
-            ts.isNamedExports(node.exportClause) &&
-            node.exportClause.elements.every((e) => e.isTypeOnly)),
-      });
-    else if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments[0] &&
-      ts.isStringLiteralLike(node.arguments[0])
-    )
-      found.push({ specifier: node.arguments[0].text, typeOnly: false });
+    const edge = importEdge(node);
+    if (edge) found.push(edge);
     ts.forEachChild(node, visit);
   };
   visit(file);

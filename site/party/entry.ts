@@ -19,12 +19,93 @@ interface PartyEntryOptions {
   submit(name: string, code: string): void;
 }
 
+function entryMode(opts: PartyEntryOptions) {
+  if (opts.display)
+    return {
+      host: false,
+      title: "Shared TV",
+      action: "Connect",
+      explanation:
+        "Show the game on this screen. Players use their phones as controllers.",
+    };
+  if (opts.host)
+    return {
+      host: true,
+      title: "Host Party",
+      action: "Create",
+      explanation:
+        "Choose the games and invite friends to compete for the Cup.",
+    };
+  return {
+    host: false,
+    title: "Join Party",
+    action: "Join",
+    explanation:
+      "Use the code from your host to take a seat for the whole Cup.",
+  };
+}
+
+function setCodeInput(
+  code: HTMLInputElement,
+  initial: string,
+  error: HTMLElement,
+) {
+  code.dataset.partyCode = "";
+  code.placeholder = "ABC123";
+  code.value = initial.trim().toUpperCase();
+  code.autocapitalize = "characters";
+  code.autocomplete = "off";
+  code.maxLength = 12;
+  code.spellcheck = false;
+  code.setAttribute("aria-required", "true");
+  code.addEventListener("input", () => {
+    error.hidden = true;
+    code.removeAttribute("aria-invalid");
+  });
+}
+
+function focusEntry(
+  player: ReturnType<typeof createNameEntry> | undefined,
+  host: boolean,
+  code: HTMLInputElement,
+  submit: HTMLButtonElement,
+) {
+  if (player && (host || !seatPlayerName(player.input.value)))
+    player.input.focus();
+  else if (!validRoomCode(code.value)) code.focus();
+  else submit.focus();
+}
+
+function partyScanner(
+  document: Document,
+  fields: {
+    code: HTMLInputElement;
+    error: HTMLElement;
+    player: ReturnType<typeof createNameEntry> | undefined;
+  },
+  inactive: () => boolean,
+  invalid: (message: string) => void,
+) {
+  const { code, error, player } = fields;
+  return createQrScanButton({
+    document,
+    valid: validRoomCode,
+    className: "fui-button",
+    onRoom(room) {
+      if (inactive()) return;
+      code.value = room.code;
+      error.hidden = true;
+      code.removeAttribute("aria-invalid");
+      if (player) player.input.focus();
+    },
+    onOtherGame: () => invalid("Scan the QR code from the party lobby."),
+  });
+}
+
 export function createPartyEntry(root: HTMLElement, opts: PartyEntryOptions) {
   const document = root.ownerDocument;
   const el = elementsFor(document);
-  const host = opts.host && !opts.display;
-  const title = opts.display ? "Shared TV" : host ? "Host Party" : "Join Party";
-  const action = opts.display ? "Connect" : host ? "Create" : "Join";
+  const { host, title, action, explanation } = entryMode(opts);
   let pending = false;
   let disposed = false;
   const code = el("input");
@@ -71,11 +152,6 @@ export function createPartyEntry(root: HTMLElement, opts: PartyEntryOptions) {
   const back = createBackButton({ document, onBack: opts.back });
   const header = createPageHeader({ document, back, actions: [submit] });
   const body = el("section", "", "party-entry-panel");
-  const explanation = opts.display
-    ? "Show the game on this screen. Players use their phones as controllers."
-    : host
-      ? "Choose the games and invite friends to compete for the Cup."
-      : "Use the code from your host to take a seat for the whole Cup.";
   body.append(el("h1", title), el("p", explanation));
   const fields = el("div", "", "party-entry-fields");
   function addField(text: string, input: HTMLInputElement, hint: HTMLElement) {
@@ -91,33 +167,15 @@ export function createPartyEntry(root: HTMLElement, opts: PartyEntryOptions) {
   }
   let scan: HTMLButtonElement | undefined;
   if (!host) {
-    code.dataset.partyCode = "";
-    code.placeholder = "ABC123";
-    code.value = opts.code.trim().toUpperCase();
-    code.autocapitalize = "characters";
-    code.autocomplete = "off";
-    code.maxLength = 12;
-    code.spellcheck = false;
-    code.setAttribute("aria-required", "true");
-    code.addEventListener("input", () => {
-      error.hidden = true;
-      code.removeAttribute("aria-invalid");
-    });
+    setCodeInput(code, opts.code, error);
     addField("Party code", code, error);
     if (!opts.display)
-      scan = createQrScanButton({
+      scan = partyScanner(
         document,
-        valid: validRoomCode,
-        className: "fui-button",
-        onRoom(room) {
-          if (disposed || pending) return;
-          code.value = room.code;
-          error.hidden = true;
-          code.removeAttribute("aria-invalid");
-          if (player) player.input.focus();
-        },
-        onOtherGame: () => invalid("Scan the QR code from the party lobby."),
-      });
+        { code, error, player },
+        () => disposed || pending,
+        invalid,
+      );
   }
   body.append(fields);
   if (scan) body.append(scan);
@@ -128,10 +186,7 @@ export function createPartyEntry(root: HTMLElement, opts: PartyEntryOptions) {
   form.replaceChildren(header.element, body);
   root.replaceChildren(form);
   const release = backOnEscape(back, { document });
-  if (player && (host || !seatPlayerName(player.input.value)))
-    player.input.focus();
-  else if (!validRoomCode(code.value)) code.focus();
-  else submit.focus();
+  focusEntry(player, host, code, submit);
 
   return {
     busy(busy: boolean) {

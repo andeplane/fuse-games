@@ -33,30 +33,7 @@ async function renderedArena(page: Page): Promise<void> {
   });
 }
 
-const origin = process.env.ONLINE_URL ?? "http://localhost:8797/";
-const browser = await launchSelected("chrome");
-const failures: string[] = [];
-const collectCoverage: (() => Promise<void>)[] = [];
-await mkdir("artifacts/fuse-drivers", { recursive: true });
-const contexts = await Promise.all([
-  browser.newContext({ viewport: { width: 1440, height: 900 } }),
-  browser.newContext({
-    viewport: { width: 390, height: 844 },
-    isMobile: true,
-    hasTouch: true,
-  }),
-  browser.newContext({ viewport: { width: 1440, height: 900 } }),
-]);
-try {
-  const host = await contexts[0]!.newPage();
-  const peer = await contexts[1]!.newPage();
-  const tv = await contexts[2]!.newPage();
-  for (const page of [host, peer, tv]) {
-    page.on("pageerror", (error) => failures.push(error.message));
-    collectCoverage.push(
-      await startGameCoverage(page, { gameId: "fuse-drivers" }),
-    );
-  }
+async function soloRace(host: Page) {
   await host.goto(new URL("fuse-drivers/?mute", origin).href);
   await host.getByRole("button", { name: "Fuse games", exact: true }).click();
   await host.getByRole("link", { name: /Fuse Drivers/ }).click();
@@ -111,6 +88,10 @@ try {
     return race?.track === "offroad-7-reverse" && race.trucks?.length === 3;
   });
   assert.equal(await host.locator(".fd-pad").isVisible(), false);
+  return { rules, graphics };
+}
+
+async function phoneControls(peer: Page) {
   await peer.goto(new URL("fuse-drivers/?solo=1&mute&probe", origin).href);
   await peer.getByLabel("Rules", { exact: true }).selectOption("battle");
   await peer.getByRole("button", { name: "START RACE", exact: true }).click();
@@ -146,6 +127,9 @@ try {
     );
   }
   await peer.setViewportSize({ width: 390, height: 844 });
+}
+
+async function soloHud(host: Page) {
   assert.equal(
     await host
       .locator(".fui-round-controls")
@@ -157,6 +141,18 @@ try {
   await host.locator(".fd-arena").waitFor({ state: "visible" });
   await renderedArena(host);
   await host.screenshot({ path: "artifacts/fuse-drivers/solo.png" });
+}
+
+interface RacePages {
+  host: Page;
+  peer: Page;
+  tv: Page;
+}
+
+async function configureRoom(
+  { host, peer, tv }: RacePages,
+  { rules, graphics }: Awaited<ReturnType<typeof soloRace>>,
+) {
   await host.goto(new URL("fuse-drivers/?mute", origin).href);
   await openPlayOptions(host);
   await host.getByRole("button", { name: "Host room", exact: true }).click();
@@ -206,6 +202,9 @@ try {
       page.locator(".fd-hud").filter({ hasText: "LAP" }).waitFor(),
     ),
   );
+}
+
+async function raceOnTV({ host, peer, tv }: RacePages) {
   await tv.locator(".fd-arena").waitFor({ state: "visible" });
   await renderedArena(tv);
   await host.locator(".fd-arena").waitFor({ state: "hidden" });
@@ -248,6 +247,13 @@ try {
   } finally {
     await peer.mouse.up();
   }
+  return start;
+}
+
+async function recoverAfterRaceInput(
+  { host, peer, tv }: RacePages,
+  start: Awaited<ReturnType<typeof raceOnTV>>,
+) {
   // Compare actual accepted game-state hashes after the controls have crossed the mesh.
   const checked = await peer.evaluate(
     () => window.__driversRaceProbe!().hashChecks,
@@ -292,49 +298,103 @@ try {
     0,
   );
   assert.deepEqual(failures, []);
-  if (process.env.OFFROAD_CAMPAIGN_SMOKE === "1") {
-    const shop = peer.getByRole("button", { name: "Speed shop", exact: true });
-    await shop.waitFor({ timeout: 180000 });
-    await shop.click();
-    const tires = peer.getByRole("button", { name: /^Tires/i });
-    await tires.click();
-    await tires.filter({ hasText: "Level 1/5" }).waitFor();
-    assert.equal(
-      await tv.getByRole("button", { name: "Speed shop", exact: true }).count(),
-      0,
+}
+
+async function buyTires({ peer, tv }: RacePages) {
+  const shop = peer.getByRole("button", { name: "Speed shop", exact: true });
+  await shop.waitFor({ timeout: 180000 });
+  await shop.click();
+  const tires = peer.getByRole("button", { name: /^Tires/i });
+  await tires.click();
+  await tires.filter({ hasText: "Level 1/5" }).waitFor();
+  assert.equal(
+    await tv.getByRole("button", { name: "Speed shop", exact: true }).count(),
+    0,
+  );
+  await peer.screenshot({ path: "artifacts/fuse-drivers/phone-shop.png" });
+}
+
+async function reloadTruck(peer: Page) {
+  await peer.reload();
+  await peer.waitForFunction(() => {
+    const state = window.__driversRaceProbe?.();
+    return (
+      state?.track === "offroad-7" &&
+      state.trucks?.[1]?.tires === 1 &&
+      state.hashChecks >= 2
     );
-    await peer.screenshot({ path: "artifacts/fuse-drivers/phone-shop.png" });
-    await host.getByRole("button", { name: /^NEXT RACE/i }).click();
-    await Promise.all(
-      [host, peer, tv].map((page) =>
-        page.locator(".fui-round-controls").waitFor({ state: "visible" }),
-      ),
-    );
-    await tv.waitForFunction(() => {
-      const state = window.__driversRaceProbe?.();
-      return state?.track === "offroad-7" && state.trucks?.[1]?.tires === 1;
-    });
-    await peer.reload();
-    await peer.waitForFunction(() => {
-      const state = window.__driversRaceProbe?.();
-      return (
-        state?.track === "offroad-7" &&
-        state.trucks?.[1]?.tires === 1 &&
-        state.hashChecks >= 2
-      );
-    });
-    assert.equal(
-      await peer.evaluate(() => window.__driversRaceProbe!().mismatches),
-      0,
-    );
-    assert.deepEqual(failures, []);
-    console.log(
-      "Four laps, classified standings, guest purchase, next course and restored upgraded truck passed",
+  });
+  assert.equal(
+    await peer.evaluate(() => window.__driversRaceProbe!().mismatches),
+    0,
+  );
+  assert.deepEqual(failures, []);
+}
+
+async function followCampaign(pages: RacePages) {
+  if (process.env.OFFROAD_CAMPAIGN_SMOKE !== "1") return;
+  const { host, peer, tv } = pages;
+  await buyTires(pages);
+  await host.getByRole("button", { name: /^NEXT RACE/i }).click();
+  await Promise.all(
+    [host, peer, tv].map((page) =>
+      page.locator(".fui-round-controls").waitFor({ state: "visible" }),
+    ),
+  );
+  await tv.waitForFunction(() => {
+    const state = window.__driversRaceProbe?.();
+    return state?.track === "offroad-7" && state.trucks?.[1]?.tires === 1;
+  });
+  await reloadTruck(peer);
+  console.log(
+    "Four laps, classified standings, guest purchase, next course and restored upgraded truck passed",
+  );
+}
+
+async function racePages(): Promise<RacePages> {
+  const host = await contexts[0]!.newPage();
+  const peer = await contexts[1]!.newPage();
+  const tv = await contexts[2]!.newPage();
+  for (const page of [host, peer, tv]) {
+    page.on("pageerror", (error) => failures.push(error.message));
+    collectCoverage.push(
+      await startGameCoverage(page, { gameId: "fuse-drivers" }),
     );
   }
+  return { host, peer, tv };
+}
+
+async function exerciseDrivers() {
+  const pages = await racePages();
+  const { host, peer } = pages;
+  const options = await soloRace(host);
+  await phoneControls(peer);
+  await soloHud(host);
+  await configureRoom(pages, options);
+  const start = await raceOnTV(pages);
+  await recoverAfterRaceInput(pages, start);
+  await followCampaign(pages);
   console.log(
     "Fuse Drivers solo, portal, two-peer room and reload smoke passed",
   );
+}
+
+const origin = process.env.ONLINE_URL ?? "http://localhost:8797/";
+const browser = await launchSelected("chrome");
+const failures: string[] = [];
+const collectCoverage: (() => Promise<void>)[] = [];
+await mkdir("artifacts/fuse-drivers", { recursive: true });
+const contexts = await Promise.all([
+  browser.newContext({ viewport: { width: 1440, height: 900 } }),
+  browser.newContext({
+    viewport: { width: 390, height: 844 },
+    isMobile: true,
+    hasTouch: true,
+  }),
+  browser.newContext({ viewport: { width: 1440, height: 900 } }),
+]);
+try {
+  await exerciseDrivers();
 } catch (error) {
   for (const [index, context] of contexts.entries())
     for (const page of context.pages()) {

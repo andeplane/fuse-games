@@ -1,0 +1,3 @@
+{
+  "scripts": ["coverage-play.ts", "report-preview-smoke.ts"]
+}

@@ -103,7 +103,8 @@ test("gas drives the bike the way it faces, a turn reverses that, the brake stop
   stepBike(prepared, bike, TURN | GAS, TURN | GAS, 0n);
   for (let step = 0; step < 100; step++) stepBike(prepared, bike, GAS, 0, 0n);
   assert.equal(bike.flipped, 0);
-  assert.ok(bike.fvx < -2, "facing left it drives left");
+  const leftwardVelocityThreshold = -2;
+  assert.ok(bike.fvx < leftwardVelocityThreshold, "facing left it drives left");
   for (let step = 0; step < 240; step++) stepBike(prepared, bike, BRAKE, 0, 0n);
   assert.ok(Math.abs(bike.fvx) < 1.5, "braked to a crawl");
 });
@@ -116,7 +117,8 @@ test("a volt turns the bike in the air, one way each, and waits before the next"
     return bike.frot;
   };
   assert.ok(spin(VOLT_LEFT) > 0.5, "left is counter-clockwise");
-  assert.ok(spin(VOLT_RIGHT) < -0.5, "right is clockwise");
+  const clockwiseThreshold = -0.5;
+  assert.ok(spin(VOLT_RIGHT) < clockwiseThreshold, "right is clockwise");
   const bike = resetBike(prepared);
   stepBike(prepared, bike, VOLT_LEFT, 0, 0n);
   const first = bike.lastVolt;

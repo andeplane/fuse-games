@@ -31,22 +31,7 @@ export interface AuthFrame {
   /** The connection id the page was welcomed with before its socket dropped (`RoomStore.admit`). */
   resume?: string;
 }
-/**
- * A room socket's first frame: the member token and, when the page names them, its game and the connection it would
- * resume. Undefined for anything but one small `auth` frame with a valid token and, if present, a well-formed
- * `gameId` and `resume`.
- */
-export function readAuthFrame(
-  raw: string,
-  binary: boolean,
-): AuthFrame | undefined {
-  if (binary || Buffer.byteLength(raw) > AUTH_FRAME_MAX_BYTES) return undefined;
-  let frame: unknown;
-  try {
-    frame = JSON.parse(raw);
-  } catch {
-    return undefined;
-  }
+function authFields(frame: unknown): AuthFrame | undefined {
   if (!frame || typeof frame !== "object" || Array.isArray(frame))
     return undefined;
   const { type, token, gameId, resume } = frame as {
@@ -72,4 +57,23 @@ export function readAuthFrame(
     ...(gameId === undefined ? {} : { gameId }),
     ...(resume === undefined ? {} : { resume }),
   };
+}
+
+/**
+ * A room socket's first frame: the member token and, when the page names them, its game and the connection it would
+ * resume. Undefined for anything but one small `auth` frame with a valid token and, if present, a well-formed
+ * `gameId` and `resume`.
+ */
+export function readAuthFrame(
+  raw: string,
+  binary: boolean,
+): AuthFrame | undefined {
+  if (binary || Buffer.byteLength(raw) > AUTH_FRAME_MAX_BYTES) return undefined;
+  let frame: unknown;
+  try {
+    frame = JSON.parse(raw);
+  } catch {
+    return undefined;
+  }
+  return authFields(frame);
 }

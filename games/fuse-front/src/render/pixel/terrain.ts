@@ -1,5 +1,5 @@
 /** Ground, plateaus, rivers, bridges, rocks, craters, scorch marks and trees. */
-import { Img, SHADOW } from "./image.js";
+import { Img, SHADOW, type Rgba } from "./image.js";
 import { hash, vnoise } from "./noise.js";
 import type { Biome, Ramp5 } from "./palette.js";
 
@@ -28,36 +28,34 @@ function scatter({ img, biome: B, seed: s }: Surface, x: number, y: number) {
   }
 }
 
-/** Noisy biome ground with pebbles and specks over the box (x0, y0, w, h), seeded by `s`. */
-export function terrain(
-  img: Img,
-  B: Biome,
-  s: number,
-  x0 = 0,
-  y0 = 0,
-  w = img.w,
-  h = img.h,
-): void {
-  const surface = { img, biome: B, seed: s };
-  for (let y = y0; y < y0 + h; y++)
-    for (let x = x0; x < x0 + w; x++) img.px(x, y, soil(surface, x, y));
-  for (let y = y0; y < y0 + h; y++)
-    for (let x = x0; x < x0 + w; x++) scatter(surface, x, y);
+/** The art tables store each weathered stamp as a centre and two radii. */
+type Stamp = readonly [cx: number, cy: number, rx: number, ry: number];
+
+/** Fill the image before adding raised pebbles so later rows never bury their highlights. */
+export function terrain(surface: Surface): void {
+  const { img } = surface;
+  for (let y = 0; y < img.h; y++)
+    for (let x = 0; x < img.w; x++) img.px(x, y, soil(surface, x, y));
+  for (let y = 0; y < img.h; y++)
+    for (let x = 0; x < img.w; x++) scatter(surface, x, y);
 }
 
-/** A lumpy shaded boulder (or bush) lit from the top left, with an optional drop shadow. */
+function rockShade(ramp: Ramp5, distance: number, light: number) {
+  if (distance > 0.86) return ramp[0];
+  if (light > 0.75) return ramp[4];
+  if (light > 0.28) return ramp[3];
+  return light > -0.25 ? ramp[2] : ramp[1];
+}
+
+/** A lumpy shaded boulder or treetop lit from the top left. */
 export function blob(
   img: Img,
-  cx: number,
-  cy: number,
-  rx: number,
-  ry: number,
-  P: Ramp5,
+  [cx, cy, rx, ry]: Stamp,
+  ramp: Ramp5,
   s: number,
-  { shadow = true, rough = 0.35 }: { shadow?: boolean; rough?: number } = {},
+  rough = 0.35,
 ): void {
-  if (shadow)
-    img.ell(cx + rx * 0.35 + 1, cy + ry * 0.45 + 1, rx, ry * 0.9, SHADOW);
+  img.ell(cx + rx * 0.35 + 1, cy + ry * 0.45 + 1, rx, ry * 0.9, SHADOW);
   for (let y = -Math.ceil(ry) - 2; y <= ry + 2; y++)
     for (let x = -Math.ceil(rx) - 2; x <= rx + 2; x++) {
       const nx = x / rx;
@@ -67,56 +65,42 @@ export function blob(
       if (d > 1) continue;
       const l =
         -(nx * 0.6 + ny * 0.85) + (hash(cx + x, cy + y, s) - 0.5) * 0.35;
-      img.px(
-        cx + x,
-        cy + y,
-        d > 0.86
-          ? P[0]
-          : l > 0.75
-            ? P[4]
-            : l > 0.28
-              ? P[3]
-              : l > -0.25
-                ? P[2]
-                : P[1],
-      );
+      img.px(cx + x, cy + y, rockShade(ramp, d, l));
     }
 }
 
+const PIT_SHADOW: Rgba = [0, 0, 0, 110],
+  PIT_LIGHT: Rgba = [0, 0, 0, 50];
+
 export function crater(
   img: Img,
-  B: Biome,
-  cx: number,
-  cy: number,
-  rx: number,
-  ry: number,
+  biome: Biome,
+  [cx, cy, rx, ry]: Stamp,
   s: number,
 ): void {
+  const [dark, light] = biome.crater;
   for (let y = -ry - 1; y <= ry + 1; y++)
     for (let x = -rx - 1; x <= rx + 1; x++) {
       const nx = x / rx;
       const ny = y / ry;
       const d = Math.hypot(nx, ny) + (hash(cx + x, cy + y, s) - 0.5) * 0.2;
       if (d > 1.15) continue;
-      if (d > 0.85) img.px(cx + x, cy + y, ny > 0 ? B.crater[1] : B.crater[0]);
-      else img.px(cx + x, cy + y, ny < 0 ? [0, 0, 0, 110] : [0, 0, 0, 50]);
+      const rim = ny > 0 ? light : dark;
+      const pit = ny < 0 ? PIT_SHADOW : PIT_LIGHT;
+      img.px(cx + x, cy + y, d > 0.85 ? rim : pit);
     }
 }
 
-export function scorch(
-  img: Img,
-  cx: number,
-  cy: number,
-  rx: number,
-  ry: number,
-  s: number,
-): void {
+export function scorch(img: Img, [cx, cy, rx, ry]: Stamp, s: number): void {
+  const ash: [number, number, number, number] = [20, 14, 10, 0];
   for (let y = -ry; y <= ry; y++)
     for (let x = -rx; x <= rx; x++) {
       const d =
         Math.hypot(x / rx, y / ry) + (vnoise(cx + x, cy + y, 3, s) - 0.5) * 0.6;
-      if (d < 1)
-        img.px(cx + x, cy + y, [20, 14, 10, Math.round(150 * (1 - d))]);
+      if (d < 1) {
+        ash[3] = Math.round(150 * (1 - d));
+        img.px(cx + x, cy + y, ash);
+      }
     }
 }
 
@@ -142,19 +126,29 @@ function cliffFace(surface: Surface, x: number, y: number, t: number) {
 
 interface Plateau extends Surface {
   side: "left" | "right";
-  ex(y: number): number;
-  ey(x: number): number;
+  edgeX: number;
+  baseY: number;
+}
+
+function edgeAt({ edgeX, seed }: Plateau, y: number) {
+  return edgeX + (vnoise(0, y, 9, seed) - 0.5) * 16;
 }
 
 function onPlateau(edge: Plateau, x: number, y: number) {
-  return edge.side === "left" ? x < edge.ex(y) : x >= edge.ex(y);
+  return edge.side === "left" ? x < edgeAt(edge, y) : x >= edgeAt(edge, y);
+}
+
+function onRim(edge: Plateau, x: number, y: number) {
+  const xe = Math.round(edgeAt(edge, y));
+  return edge.side === "left" ? x >= xe && x < xe + 3 : x < xe && x >= xe - 3;
 }
 
 function plateauPixel(edge: Plateau, x: number, y: number) {
-  const { ex, ey, side, img, biome: B } = edge;
-  const e = Math.round(ey(x));
+  const { baseY, seed, side, img, biome: B } = edge;
+  const top = baseY + (vnoise(x, 0, 11, seed + 1) - 0.5) * 10;
+  const e = Math.round(top);
   const hin = onPlateau(edge, x, Math.min(y, e - 1));
-  if (onPlateau(edge, x, y) && y < ey(x)) {
+  if (onPlateau(edge, x, y) && y < top) {
     img.px(x, y, B.lift);
     if (y === e - 1) img.px(x, y, B.rock[4]);
     return;
@@ -163,31 +157,17 @@ function plateauPixel(edge: Plateau, x: number, y: number) {
     img.px(x, y, y < e + 7 ? cliffFace(edge, x, y, y - e) : SHADOW);
     return;
   }
-  const xe = Math.round(ex(y));
-  if (
-    y < e + 7 &&
-    (side === "left" ? x >= xe && x < xe + 3 : x < xe && x >= xe - 3)
-  )
+  if (y < e + 7 && onRim(edge, x, y))
     img.px(x, y, side === "left" ? B.rock[1] : B.rock[2]);
 }
 
 /**
  * A raised plateau along the top of the image: everything left (or right) of a noisy vertical edge near `edgeX` and
- * above a noisy cliff near `yb`, with a rock cliff face and shadow below it.
+ * above a noisy cliff near `baseY`, with a rock cliff face and shadow below it.
  */
-export function plateau(
-  img: Img,
-  B: Biome,
-  s: number,
-  side: "left" | "right",
-  edgeX: number,
-  yb: number,
-): void {
-  const ex = (y: number): number => edgeX + (vnoise(0, y, 9, s) - 0.5) * 16;
-  const ey = (x: number): number => yb + (vnoise(x, 0, 11, s + 1) - 0.5) * 10;
-  const edge = { img, biome: B, seed: s, side, ex, ey };
-  for (let y = 0; y < yb + 20; y++)
-    for (let x = 0; x < img.w; x++) plateauPixel(edge, x, y);
+export function plateau(edge: Plateau): void {
+  for (let y = 0; y < edge.baseY + 20; y++)
+    for (let x = 0; x < edge.img.w; x++) plateauPixel(edge, x, y);
 }
 
 /** Shared water highlights, before the decorative river's extra foam at the bank. */
@@ -203,53 +183,45 @@ export function waterColour(
   return c;
 }
 
-/** A vertical river `wid` wide whose centre at row y is `cxf(y)`, with banks and a shadow on its left. */
+/** A river whose centre at row y is cxf(y), with banks and a shadow on its left. */
 export function river(
-  img: Img,
-  B: Biome,
-  s: number,
+  surface: Surface,
   cxf: (y: number) => number,
-  wid: number,
-  y0 = 0,
-  y1 = img.h,
+  width: number,
 ): void {
-  const surface = { img, biome: B, seed: s };
-  for (let y = y0; y < y1; y++) {
+  const { img, biome: B, seed } = surface;
+  const half = width / 2;
+  for (let y = 0; y < img.h; y++) {
     const cx = cxf(y);
-    for (let x = Math.floor(cx - wid / 2 - 3); x <= cx + wid / 2 + 3; x++) {
+    for (let x = Math.floor(cx - half - 3); x <= cx + half + 3; x++) {
       const dx = Math.abs(x - cx);
-      if (dx <= wid / 2) {
-        let c = waterColour(surface, dx < wid / 4, x, y);
-        if (dx > wid / 2 - 1 && hash(x, y, s + 1) < 0.5) c = B.water[3];
-        img.px(x, y, c);
-      } else if (dx <= wid / 2 + 2) img.px(x, y, B.bank);
-      else if (x < cx && dx <= wid / 2 + 3) img.px(x, y, SHADOW);
+      if (dx <= half) {
+        const foam = dx > half - 1 && hash(x, y, seed + 1) < 0.5;
+        img.px(
+          x,
+          y,
+          foam ? B.water[3] : waterColour(surface, dx < half / 2, x, y),
+        );
+      } else if (dx <= half + 2) img.px(x, y, B.bank);
+      else if (x < cx && dx <= half + 3) img.px(x, y, SHADOW);
     }
   }
+}
+
+function plank(i: number, j: number) {
+  if (i % 4 === 3) return "#3a2410";
+  if (j === 0) return "#b88a58";
+  return i % 2 ? "#7a5030" : "#8a6038";
 }
 
 /** A plank bridge with posts. */
 export function bridge(
   img: Img,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
+  { x, y, w, h }: { x: number; y: number; w: number; h: number },
 ): void {
   img.rect(x + 2, y + h, w, 3, SHADOW);
   for (let i = 0; i < w; i++)
-    for (let j = 0; j < h; j++)
-      img.px(
-        x + i,
-        y + j,
-        i % 4 === 3
-          ? "#3a2410"
-          : j === 0
-            ? "#b88a58"
-            : i % 2
-              ? "#7a5030"
-              : "#8a6038",
-      );
+    for (let j = 0; j < h; j++) img.px(x + i, y + j, plank(i, j));
   img.rect(x, y - 1, w, 1, "#2a1a0a");
   img.rect(x, y + h, w, 1, "#2a1a0a");
   for (let i = 0; i < w; i += 6) {
@@ -268,12 +240,9 @@ export function tree(
   img.rect(cx, cy + r - 1, 2, 3, "#3a2a14");
   blob(
     img,
-    cx,
-    cy,
-    r,
-    r * 0.85,
+    [cx, cy, r, r * 0.85],
     ["#0e200a", "#1a3a14", "#2c5a1e", "#4a8030", "#7ab04a"],
     s,
-    { rough: 0.5 },
+    0.5,
   );
 }

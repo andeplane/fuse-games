@@ -1,22 +1,10 @@
 import { createEndpoints, validRoomCode } from "fuse-network-fe";
 import type { PartyCommand, PartySnapshot } from "fuse-network-protocol";
-import { createAppPortal, createTopBar, el, button } from "fuse-ui";
-import { safeStorage } from "fuse-ui/safe-storage";
-import { createBrowserAnalytics } from "fuse-ui/analytics";
-import { isEmbeddedPage } from "fuse-ui/embedded";
+import { partyIdentity } from "./identity.js";
 import { browserTransport, connectParty } from "./client.js";
 import { createPartyEntry } from "./entry.js";
-import { createPartyLobby } from "./lobby.js";
-import { createPartyRound } from "./live.js";
-import { createPartyResults } from "./results.js";
-import "fuse-ui/tokens.css";
-import "fuse-ui/components.css";
-import "fuse-ui/portal.css";
-import "fuse-ui/results.css";
-import "./party.css";
-import "./entry.css";
-import "./lobby.css";
-import "./results.css";
+import { mountStage } from "./stage.js";
+import { createPartyShell } from "./shell.js";
 
 const app = document.getElementById("app")!;
 const { search } = location;
@@ -40,60 +28,16 @@ const transport = browserTransport(
   ).apiUrl("/api/party"),
   window,
 );
-const storage = safeStorage(() => localStorage);
-const session = safeStorage(() => sessionStorage);
-const key = (code: string) =>
-  "fuse.party." + (display ? "display." : "player.") + code;
-function previous(code: string) {
-  const token = session.getItem(key(code)) ?? storage.getItem(key(code));
-  return token && /^[0-9a-f]{64}$/.test(token) ? token : undefined;
-}
-const analytics = createBrowserAnalytics("fuseos");
-analytics.start({ role: "party" });
-analytics.track("App Opened", { embedded: isEmbeddedPage(window) });
-document.body.classList.add("party-page");
-const header = el("header");
-header.append(createAppPortal({ document, current: "", search, base }).element);
-createTopBar({ element: header, gameId: "fuseos", music: false });
-const main = el("main", "", "party-page-main");
-const notice = el("aside", "", "party-notice");
-notice.setAttribute("role", "alert");
-notice.hidden = true;
-app.replaceChildren(header, main, notice);
+const identity = partyIdentity(display);
+const { header, main, showNotice } = createPartyShell(app, { search, base });
 let connection: ReturnType<typeof connectParty> | undefined;
 let page:
   { update: (state: PartySnapshot) => void; destroy: () => void } | undefined;
 let stage = "";
 const send = (command: PartyCommand) => void connection?.send(command);
 function alertUser(message: string, retry?: () => void) {
-  notice.hidden = !message;
-  const action = button(retry ? "Retry" : "Dismiss");
-  action.onclick = () => {
-    notice.hidden = true;
-    retry?.();
-  };
-  notice.replaceChildren(el("span", message), action);
+  showNotice(message, retry);
   if (message && !stage) entry.busy(false);
-}
-function mount(s: PartySnapshot) {
-  if (s.phase === "lobby") return createPartyLobby(main, send);
-  if (s.phase !== "playing") return createPartyResults(main, send);
-  if (s.assignment) return createPartyRound(main, s, send, base, muted);
-  const idle = el(
-    "div",
-    "This Cup is playing on individual screens.",
-    "party-tv-idle",
-  );
-  const leave = button("Leave");
-  leave.onclick = () => send({ type: "leave" });
-  idle.append(leave);
-  main.replaceChildren(idle);
-  return {
-    update() {},
-    destroy() {
-      idle.remove();
-    },
-  };
 }
 function render(s: PartySnapshot) {
   const next = s.assignment?.attempt ?? s.phase;
@@ -104,7 +48,7 @@ function render(s: PartySnapshot) {
     stage = next;
     header.hidden = !!s.assignment;
     document.body.classList.toggle("party-live", !!s.assignment);
-    page = mount(s);
+    page = mountStage(s, { main, send, base, muted });
     window.scrollTo(0, 0);
   }
   page?.update(s);
@@ -112,13 +56,7 @@ function render(s: PartySnapshot) {
 function submit(name: string, code: string) {
   entry.busy(true);
   connection?.cancel();
-  const token =
-    previous(code) ??
-    Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) =>
-      byte.toString(16).padStart(2, "0"),
-    ).join("");
-  // A lost reply can leave a seat already occupied. Retry with the same identity.
-  if (code) session.setItem(key(code), token);
+  const token = identity.prepare(code);
   let joined = "";
   connection = connectParty(
     transport,
@@ -126,14 +64,7 @@ function submit(name: string, code: string) {
       update(s) {
         if (!joined) {
           joined = s.code;
-          storage.setItem(key(joined), token);
-          // A browser can allow sessionStorage while blocking persistent writes.
-          session.setItem(key(joined), token);
-          if (!display)
-            storage.setItem(
-              "fuse.party.name",
-              s.players.find((p) => p.id === s.selfId)!.name,
-            );
+          identity.remember(s, token);
           const url = new URL("party/", base);
           url.searchParams.set("room", joined);
           if (display) url.searchParams.set("display", "1");
@@ -144,10 +75,7 @@ function submit(name: string, code: string) {
       },
       notice: alertUser,
       left() {
-        if (stage === "lobby") {
-          storage.removeItem(key(joined));
-          session.removeItem(key(joined));
-        }
+        if (stage === "lobby") identity.forget(joined);
         back();
       },
     },
@@ -157,7 +85,7 @@ function submit(name: string, code: string) {
   );
   send(host ? { type: "create", name } : { type: "join", name, display });
 }
-const name = storage.getItem("fuse.party.name") ?? "";
+const name = identity.playerName();
 const entry = createPartyEntry(main, {
   host,
   code: room,
@@ -166,7 +94,8 @@ const entry = createPartyEntry(main, {
   back,
   submit,
 });
-if (validRoomCode(room) && (display || previous(room))) submit(name, room);
+if (validRoomCode(room) && (display || identity.previous(room)))
+  submit(name, room);
 window.addEventListener("pagehide", () => {
   connection?.cancel();
   page?.destroy();

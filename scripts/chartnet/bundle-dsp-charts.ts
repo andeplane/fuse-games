@@ -39,7 +39,9 @@ const manifest: Record<string, unknown> = existsSync(manifestPath)
   : {};
 let canonical = 0;
 mkdirSync("games/fusemania/charts/dsp", { recursive: true });
-for (const job of jobs) {
+type Job = (typeof jobs)[number];
+
+function validateRhythm(job: Job) {
   const levels = ["Easy", "Medium", "Hard", "Challenge"];
   if (
     !Array.isArray(job.charts) ||
@@ -56,8 +58,9 @@ for (const job of jobs) {
     )
   )
     throw Error(`${job.id}: invalid fixed-rhythm chart contract`);
-  const source = SONGS.find((s) => s.id === job.id);
-  if (!source) throw Error(`Unknown original ${job.id}`);
+}
+
+function readGeneration(job: Job, directory: string) {
   const text = readFileSync(join(directory, `${job.id}.ssc`), "utf8"),
     sim = parseSimfile(text);
   const report = JSON.parse(
@@ -94,26 +97,41 @@ for (const job of jobs) {
     throw Error(`${job.id}: stale or unverified pattern generation`);
   if (sim.charts.length !== 4)
     throw Error(`${job.id}: expected four playable charts`);
+  return { text, sim, report };
+}
+
+type Generation = ReturnType<typeof readGeneration>;
+
+function verifiedPattern(
+  job: Job,
+  expected: Job["charts"][number],
+  report: Generation["report"],
+) {
+  const verified = report.charts.find((c) => c.level === expected.level);
+  const pattern = expected.pattern;
+  if (
+    !verified?.finalPatternVerified ||
+    !verified.fixedTimingVerified ||
+    !pattern ||
+    pattern.allowHolds !== false ||
+    pattern.allowCrossovers !== false ||
+    verified.pattern.maxPanels !== pattern.maxPanels ||
+    verified.pattern.allowHolds !== pattern.allowHolds ||
+    verified.pattern.allowCrossovers !== pattern.allowCrossovers ||
+    JSON.stringify(verified.pattern.allowedPanels) !==
+      JSON.stringify(pattern.allowedPanels)
+  )
+    throw Error(
+      `${job.id}/${expected.level}: pattern constraints were not verified`,
+    );
+  return pattern;
+}
+
+function validatePatterns(job: Job, { sim, report }: Generation) {
   for (const expected of job.charts) {
     const chart = sim.charts.find((c) => c.difficulty === expected.level);
     if (!chart) throw Error(`${job.id}: missing ${expected.level}`);
-    const verified = report.charts.find((c) => c.level === expected.level);
-    const pattern = expected.pattern;
-    if (
-      !verified?.finalPatternVerified ||
-      !verified.fixedTimingVerified ||
-      !pattern ||
-      pattern.allowHolds !== false ||
-      pattern.allowCrossovers !== false ||
-      verified.pattern.maxPanels !== pattern.maxPanels ||
-      verified.pattern.allowHolds !== pattern.allowHolds ||
-      verified.pattern.allowCrossovers !== pattern.allowCrossovers ||
-      JSON.stringify(verified.pattern.allowedPanels) !==
-        JSON.stringify(pattern.allowedPanels)
-    )
-      throw Error(
-        `${job.id}/${expected.level}: pattern constraints were not verified`,
-      );
+    const pattern = verifiedPattern(job, expected, report);
     const notes = placeChart(sim, chart, "check", "generated").notes;
     const counts = new Map<number, number>();
     for (const note of notes) {
@@ -130,6 +148,15 @@ for (const job of jobs) {
     )
       throw Error(`${job.id}/${expected.level}: SSC changed DSP timing`);
   }
+}
+
+for (const job of jobs) {
+  validateRhythm(job);
+  const source = SONGS.find((s) => s.id === job.id);
+  if (!source) throw Error(`Unknown original ${job.id}`);
+  const generation = readGeneration(job, directory);
+  validatePatterns(job, generation);
+  const { text, report } = generation;
   const id = `dsp-${job.id}`,
     simfile = `games/fusemania/charts/dsp/${id}.ssc`;
   manifest[source.simfile ? id : source.id] = report;

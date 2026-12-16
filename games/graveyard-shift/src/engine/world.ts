@@ -173,28 +173,35 @@ export function carried(w: World, h: Hunter): number {
   );
 }
 type Point = { x: number; y: number };
+const clear = (a: Point, b: Point) =>
+  !WALLS.some((r) => {
+    let enter = 0,
+      leave = 1;
+    for (const [start, delta, low, high] of [
+      [a.x, b.x - a.x, r.x - 16, r.x + r.w + 16],
+      [a.y, b.y - a.y, r.y - 16, r.y + r.h + 16],
+    ]) {
+      if (delta === 0) {
+        if (start! <= low! || start! >= high!) return false;
+      } else {
+        const t1 = (low! - start!) / delta!,
+          t2 = (high! - start!) / delta!;
+        enter = Math.max(enter, Math.min(t1, t2));
+        leave = Math.min(leave, Math.max(t1, t2));
+        if (enter > leave) return false;
+      }
+    }
+    return leave > Math.max(0, enter);
+  });
+
+function closestUnvisited(cost: number[], seen: Set<number>) {
+  let at = -1;
+  for (let i = 0; i < cost.length; i++)
+    if (!seen.has(i) && (at < 0 || cost[i]! < cost[at]!)) at = i;
+  return at;
+}
 /** Visibility graph around the two walls. Stable node order breaks equal route costs. */
 function waypoint(from: Point, to: Point): Point {
-  const clear = (a: Point, b: Point) =>
-    !WALLS.some((r) => {
-      let enter = 0,
-        leave = 1;
-      for (const [start, delta, low, high] of [
-        [a.x, b.x - a.x, r.x - 16, r.x + r.w + 16],
-        [a.y, b.y - a.y, r.y - 16, r.y + r.h + 16],
-      ]) {
-        if (delta === 0) {
-          if (start! <= low! || start! >= high!) return false;
-        } else {
-          const t1 = (low! - start!) / delta!,
-            t2 = (high! - start!) / delta!;
-          enter = Math.max(enter, Math.min(t1, t2));
-          leave = Math.min(leave, Math.max(t1, t2));
-          if (enter > leave) return false;
-        }
-      }
-      return leave > Math.max(0, enter);
-    });
   if (clear(from, to)) return to;
   const nodes = [
     from,
@@ -211,9 +218,7 @@ function waypoint(from: Point, to: Point): Point {
     seen = new Set<number>();
   cost[0] = 0;
   for (let n = 0; n < nodes.length; n++) {
-    let at = -1;
-    for (let i = 0; i < nodes.length; i++)
-      if (!seen.has(i) && (at < 0 || cost[i]! < cost[at]!)) at = i;
+    const at = closestUnvisited(cost, seen);
     if (at < 0 || !Number.isFinite(cost[at]) || at === 1) break;
     seen.add(at);
     for (let i = 1; i < nodes.length; i++) {
@@ -256,10 +261,10 @@ export function botInput(w: World, h: Hunter): number {
     bits |= PULSE;
   return bits;
 }
-/** Move, resolve pulse intents, suction/capture, deposits, then replenish. */
-export function stepWorld(w: World, inputs: ReadonlyMap<string, number>): void {
-  if (w.tick >= DURATION) return;
-  w.tick++;
+
+type Inputs = ReadonlyMap<string, number>;
+
+function moveHunters(w: World, inputs: Inputs): Hunter[] {
   const pulses: Hunter[] = [];
   for (const h of w.hunters) {
     h.beam = 0;
@@ -283,6 +288,10 @@ export function stepWorld(w: World, inputs: ReadonlyMap<string, number>): void {
       h.pulse = 8;
     }
   }
+  return pulses;
+}
+
+function resolvePulses(w: World, pulses: Hunter[]) {
   const hits = new Map<string, Hunter>();
   for (const a of pulses)
     for (const b of w.hunters)
@@ -306,6 +315,9 @@ export function stepWorld(w: World, inputs: ReadonlyMap<string, number>): void {
       g.emerge = 12;
     }
   }
+}
+
+function suctionTargets(w: World, inputs: Inputs) {
   const targets = new Map<number, Hunter[]>();
   for (const h of w.hunters) {
     if (
@@ -324,6 +336,51 @@ export function stepWorld(w: World, inputs: ReadonlyMap<string, number>): void {
       targets.set(g.id, group);
     }
   }
+  return targets;
+}
+
+function settleClaim(w: World, g: Ghost, group: Hunter[]) {
+  g.tug++;
+  if ((group.length === 1 && g.tug >= 8) || g.tug >= 24) {
+    const priority = (w.tick - g.tug + g.id) % 5;
+    group.sort(
+      (a, b) =>
+        (g.claim[b.slot] ?? 0) - (g.claim[a.slot] ?? 0) ||
+        ((a.slot - priority + 5) % 5) - ((b.slot - priority + 5) % 5),
+    );
+    const winner = group[0]!;
+    g.carrier = winner.id;
+    winner.tank.push(g.id);
+    winner.beam = 0;
+  }
+}
+
+function resistSuction(w: World, g: Ghost, group: Hunter[]) {
+  for (const h of group) {
+    g.claim[h.slot] = (g.claim[h.slot] ?? 0) + 1;
+    if (g.kind === 4 && w.tick % 2 === 0)
+      move(h, Math.sign(g.x - h.x), Math.sign(g.y - h.y));
+  }
+  g.resistance = Math.max(0, g.resistance - group.length);
+  if (g.resistance === 0) {
+    settleClaim(w, g, group);
+    return;
+  }
+  const nearest = group[0]!;
+  g.x = Math.max(45, Math.min(955, g.x + Math.sign(g.x - nearest.x)));
+  g.y = Math.max(100, Math.min(570, g.y + Math.sign(g.y - nearest.y)));
+}
+
+function drift(w: World, g: Ghost) {
+  g.tug = 0;
+  g.claim = g.claim.map((n) => Math.max(0, n - 1));
+  if (w.tick % 4 === 0) {
+    g.x = Math.max(45, Math.min(955, g.x + random(w, 7) - 3));
+    g.y = Math.max(100, Math.min(570, g.y + random(w, 7) - 3));
+  }
+}
+
+function moveGhosts(w: World, targets: Map<number, Hunter[]>) {
   for (const g of w.ghosts) {
     if (g.carrier) continue;
     if (g.emerge) {
@@ -331,41 +388,12 @@ export function stepWorld(w: World, inputs: ReadonlyMap<string, number>): void {
       continue;
     }
     const group = targets.get(g.id) ?? [];
-    if (group.length) {
-      for (const h of group) {
-        g.claim[h.slot] = (g.claim[h.slot] ?? 0) + 1;
-        if (g.kind === 4 && w.tick % 2 === 0)
-          move(h, Math.sign(g.x - h.x), Math.sign(g.y - h.y));
-      }
-      g.resistance = Math.max(0, g.resistance - group.length);
-      if (g.resistance === 0) {
-        g.tug++;
-        if ((group.length === 1 && g.tug >= 8) || g.tug >= 24) {
-          const priority = (w.tick - g.tug + g.id) % 5;
-          group.sort(
-            (a, b) =>
-              (g.claim[b.slot] ?? 0) - (g.claim[a.slot] ?? 0) ||
-              ((a.slot - priority + 5) % 5) - ((b.slot - priority + 5) % 5),
-          );
-          const winner = group[0]!;
-          g.carrier = winner.id;
-          winner.tank.push(g.id);
-          winner.beam = 0;
-        }
-      } else {
-        const nearest = group[0]!;
-        g.x = Math.max(45, Math.min(955, g.x + Math.sign(g.x - nearest.x)));
-        g.y = Math.max(100, Math.min(570, g.y + Math.sign(g.y - nearest.y)));
-      }
-    } else {
-      g.tug = 0;
-      g.claim = g.claim.map((n) => Math.max(0, n - 1));
-      if (w.tick % 4 === 0) {
-        g.x = Math.max(45, Math.min(955, g.x + random(w, 7) - 3));
-        g.y = Math.max(100, Math.min(570, g.y + random(w, 7) - 3));
-      }
-    }
+    if (group.length) resistSuction(w, g, group);
+    else drift(w, g);
   }
+}
+
+function deposit(w: World, inputs: Inputs) {
   for (const h of w.hunters) {
     const b = inputs.get(h.id) ?? 0;
     const at = SHRINES.some((s) => dist2(h, s) < 48 ** 2);
@@ -380,5 +408,15 @@ export function stepWorld(w: World, inputs: ReadonlyMap<string, number>): void {
       }
     } else h.deposit = 0;
   }
+}
+
+/** Move, resolve pulse intents, suction/capture, deposits, then replenish. */
+export function stepWorld(w: World, inputs: ReadonlyMap<string, number>): void {
+  if (w.tick >= DURATION) return;
+  w.tick++;
+  const pulses = moveHunters(w, inputs);
+  resolvePulses(w, pulses);
+  moveGhosts(w, suctionTargets(w, inputs));
+  deposit(w, inputs);
   if (w.tick % 25 === 0) spawn(w);
 }

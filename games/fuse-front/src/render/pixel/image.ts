@@ -55,21 +55,23 @@ export class Img {
   px(x: number, y: number, colour: Colour | null | undefined): void {
     if (!colour) return;
     const c = rgba(colour);
-    this.over(Math.floor(x), Math.floor(y), c[0], c[1], c[2], c[3]);
+    this.over(Math.floor(x), Math.floor(y), c);
   }
 
-  /** Source-over composites one colour onto the pixel at integer (x, y); out of bounds draws nothing. */
+  /** Blend an RGBA tuple or an image pixel in place. The byte offset avoids a sliced array for each blit pixel. */
   private over(
     x: number,
     y: number,
-    r: number,
-    g: number,
-    b: number,
-    alpha: number,
+    source: Rgba | Uint8ClampedArray,
+    offset = 0,
   ): void {
     if (x < 0 || y < 0 || x >= this.w || y >= this.h) return;
     const i = (y * this.w + x) * 4;
     const d = this.d;
+    const r = source[offset] ?? 0,
+      g = source[offset + 1] ?? 0,
+      b = source[offset + 2] ?? 0,
+      alpha = source[offset + 3] ?? 0;
     if (alpha >= 255) {
       d[i] = r;
       d[i + 1] = g;
@@ -181,16 +183,7 @@ export class Img {
     for (let j = 0; j < src.h; j++)
       for (let i = 0; i < src.w; i++) {
         const k = (j * src.w + i) * 4;
-        const a = src.d[k + 3] ?? 0;
-        if (a)
-          this.over(
-            x + i,
-            y + j,
-            src.d[k] ?? 0,
-            src.d[k + 1] ?? 0,
-            src.d[k + 2] ?? 0,
-            a,
-          );
+        if (src.d[k + 3]) this.over(x + i, y + j, src.d, k);
       }
   }
 

@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { launchSelected } from "../../scripts/lib/browser.js";
+import { startGameCoverage } from "../../scripts/lib/game-browser-coverage.js";
 import { openPlayOptions } from "../../scripts/lib/main-menu.js";
 
 const origin = process.env.ONLINE_URL ?? "http://localhost:8792/";
@@ -13,6 +14,9 @@ try {
     hasTouch: true,
     isMobile: true,
   });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const finish = await startGameCoverage(page, { gameId: "fuse-surge" });
   await page.goto(new URL("fuse-surge/?mute", origin).href);
   await openPlayOptions(page, "single");
   await page.locator(".fs-canvas canvas.fs-layer-world").waitFor();
@@ -48,6 +52,8 @@ try {
     arenaCoverage > 0.08,
     `The report preview omitted the arena (${arenaCoverage} lit fraction)`,
   );
+  assert.deepEqual(errors, []);
+  await finish();
   console.log("PASS: the report preview includes the WebGL arena.");
 } finally {
   await browser.close();

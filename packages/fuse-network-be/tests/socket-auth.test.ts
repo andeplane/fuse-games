@@ -292,32 +292,38 @@ test("a token in the query string does not authenticate a socket", async () => {
   }
 });
 
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+async function checkMalformedFrames(f: Fixture, code: string, token: string) {
+  const attempts: Array<[string, string | Buffer]> = [
+    ["garbage", "not json"],
+    ["malformed token", authFrame("z".repeat(64))],
+    ["wrong frame", JSON.stringify({ type: "signal", to: "x", data: {} })],
+    [
+      "oversized",
+      JSON.stringify({ type: "auth", token, padding: "x".repeat(300) }),
+    ],
+    ["binary", Buffer.from(authFrame(token))],
+  ];
+  for (const [name, first] of attempts) {
+    const before = f.database.charged,
+      peer = f.open(code);
+    await peer.opened;
+    const charged = f.database.nextCharge();
+    peer.socket.send(first);
+    assert.equal((await peer.closed).code, CLOSE_UNAUTHENTICATED, name);
+    await charged;
+    assert.deepEqual(peer.frames, [], name);
+    assert.equal(f.database.charged, before + 1, name);
+    assert.equal(f.deadlines().at(-1)!.cancelled, true, name);
+  }
+  return attempts.length;
+}
+
 test("garbage, oversized, binary and wrong first frames are refused and charged to the failure budget", async () => {
   const f = await fixture();
   try {
     const { code, token } = await f.create();
-    const attempts: Array<[string, string | Buffer]> = [
-      ["garbage", "not json"],
-      ["malformed token", authFrame("z".repeat(64))],
-      ["wrong frame", JSON.stringify({ type: "signal", to: "x", data: {} })],
-      [
-        "oversized",
-        JSON.stringify({ type: "auth", token, padding: "x".repeat(300) }),
-      ],
-      ["binary", Buffer.from(authFrame(token))],
-    ];
-    for (const [name, first] of attempts) {
-      const before = f.database.charged,
-        peer = f.open(code);
-      await peer.opened;
-      const charged = f.database.nextCharge();
-      peer.socket.send(first);
-      assert.equal((await peer.closed).code, CLOSE_UNAUTHENTICATED, name);
-      await charged;
-      assert.deepEqual(peer.frames, [], name);
-      assert.equal(f.database.charged, before + 1, name);
-      assert.equal(f.deadlines().at(-1)!.cancelled, true, name);
-    }
+    const refused = await checkMalformedFrames(f, code, token);
     // Past the socket's own 32 kB payload limit ws drops the connection itself; that is charged as well.
     const before = f.database.charged,
       huge = f.open(code);
@@ -335,7 +341,7 @@ test("garbage, oversized, binary and wrong first frames are refused and charged 
     missing.socket.send(authFrame("a".repeat(64)));
     assert.equal((await missing.closed).code, 4004);
     await missingCharge;
-    assert.equal(f.database.charged, attempts.length + 2);
+    assert.equal(f.database.charged, refused + 2);
   } finally {
     await f.close();
   }
@@ -478,6 +484,46 @@ test("a full room is not an admission failure: its own close code, no charge, ho
   }
 });
 
+async function checkCloseDeadline(f: Fixture, code: string) {
+  // A raw client upgrades and then ignores everything, including the close frame.
+  const raw = connect(f.port, "127.0.0.1");
+  let received = Buffer.alloc(0),
+    ended = false;
+  const waiting: Array<() => void> = [];
+  raw.on("data", (chunk) => {
+    received = Buffer.concat([received, chunk]);
+    for (const resolve of waiting.splice(0)) resolve();
+  });
+  const gone = new Promise<void>((resolve) =>
+    raw.on("close", () => {
+      ended = true;
+      resolve();
+    }),
+  );
+  raw.on("error", () => {});
+  const until = async (done: () => boolean) => {
+    while (!done()) await new Promise<void>((resolve) => waiting.push(resolve));
+  };
+  raw.write(
+    `GET /api/rooms/${code}/ws HTTP/1.1\r\nHost: 127.0.0.1:${f.port}\r\nOrigin: ${ORIGIN}\r\n` +
+      `Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n` +
+      `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\n\r\n`,
+  );
+  await until(() => received.includes("\r\n\r\n"));
+  assert.match(received.toString(), /^HTTP\/1\.1 101 /);
+  const head = received.length;
+  f.deadlines().at(-1)!.callback();
+  // The close frame (opcode 0x8) with the refusal code arrives, and the socket is still open after it.
+  await until(() => received.length >= head + 4);
+  assert.equal(received[head], 0x88);
+  assert.equal(received.readUInt16BE(head + 2), CLOSE_UNAUTHENTICATED);
+  const cutOff = f.cutOffs().at(-1)!;
+  assert.equal(f.cutOffs().length, 2);
+  assert.equal(cutOff.cancelled, false);
+  assert.equal(ended, false, "ws alone would hold this socket for 30 s");
+  cutOff.callback();
+  await gone;
+}
 test("a refused socket that never answers the close frame is cut off; one that answers is left alone", async () => {
   const f = await fixture();
   try {
@@ -490,45 +536,7 @@ test("a refused socket that never answers the close frame is cut off; one that a
     assert.equal(f.cutOffs().length, 1);
     await f.cutOffs()[0]!.whenCancelled;
 
-    // A raw client upgrades and then ignores everything, including the close frame.
-    const raw = connect(f.port, "127.0.0.1");
-    let received = Buffer.alloc(0),
-      ended = false;
-    const waiting: Array<() => void> = [];
-    raw.on("data", (chunk) => {
-      received = Buffer.concat([received, chunk]);
-      for (const resolve of waiting.splice(0)) resolve();
-    });
-    const gone = new Promise<void>((resolve) =>
-      raw.on("close", () => {
-        ended = true;
-        resolve();
-      }),
-    );
-    raw.on("error", () => {});
-    const until = async (done: () => boolean) => {
-      while (!done())
-        await new Promise<void>((resolve) => waiting.push(resolve));
-    };
-    raw.write(
-      `GET /api/rooms/${code}/ws HTTP/1.1\r\nHost: 127.0.0.1:${f.port}\r\nOrigin: ${ORIGIN}\r\n` +
-        `Upgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n` +
-        `Sec-WebSocket-Key: ${randomBytes(16).toString("base64")}\r\n\r\n`,
-    );
-    await until(() => received.includes("\r\n\r\n"));
-    assert.match(received.toString(), /^HTTP\/1\.1 101 /);
-    const head = received.length;
-    f.deadlines().at(-1)!.callback();
-    // The close frame (opcode 0x8) with the refusal code arrives, and the socket is still open after it.
-    await until(() => received.length >= head + 4);
-    assert.equal(received[head], 0x88);
-    assert.equal(received.readUInt16BE(head + 2), CLOSE_UNAUTHENTICATED);
-    const cutOff = f.cutOffs().at(-1)!;
-    assert.equal(f.cutOffs().length, 2);
-    assert.equal(cutOff.cancelled, false);
-    assert.equal(ended, false, "ws alone would hold this socket for 30 s");
-    cutOff.callback();
-    await gone;
+    await checkCloseDeadline(f, code);
   } finally {
     await f.close();
   }

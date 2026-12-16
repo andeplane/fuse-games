@@ -5,18 +5,16 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 function option(
   name: string,
-  fallback: number,
-  min: number,
-  max: number,
+  { fallback, min, max }: { fallback: number; min: number; max: number },
 ): number {
   const value = Number(process.env[name] ?? fallback);
   if (!Number.isFinite(value) || value < min || value > max)
     throw Error(`Invalid ${name}`);
   return value;
 }
-const width = option("VIEWPORT_WIDTH", 1600, 200, 4096),
-  height = option("VIEWPORT_HEIGHT", 1000, 200, 4096),
-  dpr = option("DPR", 1, 1, 4);
+const width = option("VIEWPORT_WIDTH", { fallback: 1600, min: 200, max: 4096 }),
+  height = option("VIEWPORT_HEIGHT", { fallback: 1000, min: 200, max: 4096 }),
+  dpr = option("DPR", { fallback: 1, min: 1, max: 4 });
 const quality = process.env.QUALITY ?? (width <= 700 ? "low" : "high");
 if (quality !== "low" && quality !== "high")
   throw Error("QUALITY must be low or high");
@@ -31,7 +29,7 @@ const config = {
   dpr,
   quality,
   resolution,
-  duration: option("DURATION_MS", 15000, 2000, 1800000),
+  duration: option("DURATION_MS", { fallback: 15000, min: 2000, max: 1800000 }),
 };
 const revision = execFileSync("git", ["rev-parse", "HEAD"], {
   encoding: "utf8",
@@ -57,6 +55,117 @@ const sourceHashes = Object.fromEntries(
     ]),
   ),
 );
+type Measurement = {
+  config: typeof config;
+  mode: "phaser-canvas" | "phaser-webgl";
+};
+async function measureRenderer({ config, mode }: Measurement) {
+  const { createPhaserArena } = (await import(
+    String("/games/fuse-riders/src/render/phaser/arena.ts")
+  )) as typeof import("../games/fuse-riders/src/render/phaser/arena.js");
+  const { visualFixture } = (await import(
+    String("/scripts/lib/benchmark-fixture.ts")
+  )) as typeof import("./lib/benchmark-fixture.js");
+  const { defaultTheme } = (await import(
+    String("/games/fuse-riders/src/render/themes.ts")
+  )) as typeof import("../games/fuse-riders/src/render/themes.js");
+  const wrapper = document.createElement("div");
+  const fitWidth = Math.min(config.width, (config.height * 16) / 9);
+  wrapper.style.cssText = `width:${fitWidth}px;height:${(fitWidth * 9) / 16}px`;
+  document.body.append(wrapper);
+  const canvas = document.createElement("canvas");
+  canvas.width = 1600;
+  canvas.height = 900;
+  canvas.style.cssText = "width:100%;height:100%;object-fit:contain";
+  wrapper.append(canvas);
+  const engine = createPhaserArena(canvas, {
+    renderer: mode === "phaser-canvas" ? "canvas" : "auto",
+    quality: config.quality as "low" | "high",
+    resolution: config.resolution as "display" | "world",
+  });
+  // Test-only cleanup keeps the final frame alive until Node takes its screenshot.
+  Reflect.set(window, "__disposeRendererBenchmark", () => {
+    engine.destroy();
+    wrapper.remove();
+  });
+  await engine.ready;
+  if (mode === "phaser-webgl" && engine.metrics().renderer !== "webgl")
+    throw Error("WebGL benchmark requested but unavailable");
+  const frames: number[] = [],
+    cpu: number[] = [],
+    objects: number[] = [],
+    particles: number[] = [];
+  let start = performance.now(),
+    previous = start;
+  await new Promise<void>((resolve, reject) => {
+    function frame(now: number) {
+      try {
+        const elapsed = now - start;
+        // A fractional tick, as presentation hands a renderer: 20 Hz of world under frames that come faster.
+        const snapshot = visualFixture(elapsed / 50);
+        const before = performance.now();
+        engine.render(snapshot, now, defaultTheme, "benchmark");
+        const cost = performance.now() - before;
+        if (elapsed > 1000) {
+          frames.push(now - previous);
+          cpu.push(cost);
+          objects.push(engine.metrics().objects);
+          particles.push(engine.metrics().particles);
+        }
+        previous = now;
+        if (elapsed < config.duration) requestAnimationFrame(frame);
+        else resolve();
+      } catch (error) {
+        reject(error);
+      }
+    }
+    requestAnimationFrame(frame);
+  });
+  const percentile = (v: number[], p: number) =>
+    [...v].sort((a, b) => a - b)[
+      Math.min(v.length - 1, Math.floor(v.length * p))
+    ] ?? 0;
+  if (!frames.length) throw Error("No timing samples");
+  const fitScale =
+    Math.min(config.width / 1600, config.height / 900) * config.dpr;
+  const expectedScale =
+    config.resolution === "display" ? Math.min(fitScale, 2.4) : 1;
+  if (
+    canvas.width !== Math.round(1600 * expectedScale) ||
+    canvas.height !== Math.round(900 * expectedScale)
+  )
+    throw Error("Backing dimensions differ from requested workload");
+  // This all-living fixture samples blast geometry; only deaths now emit pooled particles.
+  if (engine.metrics().automaticLoopRunning)
+    throw Error("Phaser automatic loop still running");
+  if (Math.max(...particles) > (config.quality === "low" ? 160 : 480))
+    throw Error("Particle bound regression");
+  return {
+    mode,
+    backing: { width: canvas.width, height: canvas.height },
+    css: {
+      width: canvas.getBoundingClientRect().width,
+      height: canvas.getBoundingClientRect().height,
+    },
+    backend: engine.metrics().renderer,
+    samples: frames.length,
+    frame: {
+      p50: percentile(frames, 0.5),
+      p95: percentile(frames, 0.95),
+      p99: percentile(frames, 0.99),
+      max: Math.max(...frames),
+    },
+    cpu: {
+      p50: percentile(cpu, 0.5),
+      p95: percentile(cpu, 0.95),
+      p99: percentile(cpu, 0.99),
+    },
+    maxObjects: Math.max(0, ...objects),
+    maxParticles: Math.max(0, ...particles),
+    trailHistoryBuilds: engine.metrics().trailHistoryBuilds,
+    raw: { frames, cpu },
+  };
+}
 const server = await createServer({
   server: { port: 0, host: "127.0.0.1", hmr: false },
 });
@@ -91,114 +200,12 @@ try {
     const results = [];
     for (const mode of ["phaser-canvas", "phaser-webgl"] as const) {
       console.log(`Measuring ${mode}`);
-      const result = await page.evaluate(
-        async ({ config, mode }) => {
-          const { createPhaserArena } = (await import(
-            String("/games/fuse-riders/src/render/phaser/arena.ts")
-          )) as typeof import("../games/fuse-riders/src/render/phaser/arena.js");
-          const { visualFixture } = (await import(
-            String("/scripts/lib/benchmark-fixture.ts")
-          )) as typeof import("./lib/benchmark-fixture.js");
-          const { defaultTheme } = (await import(
-            String("/games/fuse-riders/src/render/themes.ts")
-          )) as typeof import("../games/fuse-riders/src/render/themes.js");
-          const wrapper = document.createElement("div");
-          const fitWidth = Math.min(config.width, (config.height * 16) / 9);
-          wrapper.style.cssText = `width:${fitWidth}px;height:${(fitWidth * 9) / 16}px`;
-          document.body.append(wrapper);
-          const canvas = document.createElement("canvas");
-          canvas.width = 1600;
-          canvas.height = 900;
-          canvas.style.cssText = "width:100%;height:100%;object-fit:contain";
-          wrapper.append(canvas);
-          const engine = createPhaserArena(canvas, {
-            renderer: mode === "phaser-canvas" ? "canvas" : "auto",
-            quality: config.quality as "low" | "high",
-            resolution: config.resolution as "display" | "world",
-          });
-          // Test-only cleanup keeps the final frame alive until Node takes its screenshot.
-          Reflect.set(window, "__disposeRendererBenchmark", () => {
-            engine.destroy();
-            wrapper.remove();
-          });
-          await engine.ready;
-          if (mode === "phaser-webgl" && engine.metrics().renderer !== "webgl")
-            throw Error("WebGL benchmark requested but unavailable");
-          const frames: number[] = [],
-            cpu: number[] = [],
-            objects: number[] = [],
-            particles: number[] = [];
-          let start = performance.now(),
-            previous = start;
-          await new Promise<void>((resolve, reject) => {
-            function frame(now: number) {
-              try {
-                const elapsed = now - start;
-                // A fractional tick, as presentation hands a renderer: 20 Hz of world under frames that come faster.
-                const snapshot = visualFixture(elapsed / 50);
-                const before = performance.now();
-                engine.render(snapshot, now, defaultTheme, "benchmark");
-                const cost = performance.now() - before;
-                if (elapsed > 1000) {
-                  frames.push(now - previous);
-                  cpu.push(cost);
-                  objects.push(engine.metrics().objects);
-                  particles.push(engine.metrics().particles);
-                }
-                previous = now;
-                if (elapsed < config.duration) requestAnimationFrame(frame);
-                else resolve();
-              } catch (error) {
-                reject(error);
-              }
-            }
-            requestAnimationFrame(frame);
-          });
-          const percentile = (v: number[], p: number) =>
-            [...v].sort((a, b) => a - b)[
-              Math.min(v.length - 1, Math.floor(v.length * p))
-            ] ?? 0;
-          if (!frames.length) throw Error("No timing samples");
-          const fitScale =
-            Math.min(config.width / 1600, config.height / 900) * config.dpr;
-          const expectedScale =
-            config.resolution === "display" ? Math.min(fitScale, 2.4) : 1;
-          if (
-            canvas.width !== Math.round(1600 * expectedScale) ||
-            canvas.height !== Math.round(900 * expectedScale)
-          )
-            throw Error("Backing dimensions differ from requested workload");
-          // This all-living fixture samples blast geometry; only deaths now emit pooled particles.
-          if (engine.metrics().automaticLoopRunning)
-            throw Error("Phaser automatic loop still running");
-          if (Math.max(...particles) > (config.quality === "low" ? 160 : 480))
-            throw Error("Particle bound regression");
-          return {
-            mode,
-            backing: { width: canvas.width, height: canvas.height },
-            css: {
-              width: canvas.getBoundingClientRect().width,
-              height: canvas.getBoundingClientRect().height,
-            },
-            backend: engine.metrics().renderer,
-            samples: frames.length,
-            frame: {
-              p50: percentile(frames, 0.5),
-              p95: percentile(frames, 0.95),
-              p99: percentile(frames, 0.99),
-              max: Math.max(...frames),
-            },
-            cpu: {
-              p50: percentile(cpu, 0.5),
-              p95: percentile(cpu, 0.95),
-              p99: percentile(cpu, 0.99),
-            },
-            maxObjects: Math.max(0, ...objects),
-            maxParticles: Math.max(0, ...particles),
-            trailHistoryBuilds: engine.metrics().trailHistoryBuilds,
-            raw: { frames, cpu },
-          };
-        },
+      const result = await page.evaluate<
+        Awaited<ReturnType<typeof measureRenderer>>,
+        Measurement
+      >(
+        measureRenderer,
+
         { config, mode },
       );
       results.push(result);

@@ -1,5 +1,7 @@
+import type { Page } from "playwright";
 import assert from "node:assert/strict";
 import { launchSelected } from "./lib/browser.js";
+import { startGameCoverage } from "./lib/game-browser-coverage.js";
 import type { SongBoard } from "../games/fusemania/src/song-scores.js";
 
 /** Real menu and composed page. HTTP fixtures exercise populated/error states without submitting scores. */
@@ -8,16 +10,7 @@ const browser = await launchSelected("chrome", {
   headless: true,
   args: ["--mute-audio"],
 });
-try {
-  const page = await browser.newPage();
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(new URL("fusemania/?mute", base).href);
-  await page
-    .getByRole("button", { name: "Song highscores", exact: true })
-    .click();
-  await page.locator("tr[data-song]").first().waitFor();
-  assert.equal(await page.locator(".fm-score-more-charts").count(), 0);
+async function checkViewports(page: Page) {
   for (const viewport of [
     { width: 1440, height: 900 },
     { width: 360, height: 800 },
@@ -46,6 +39,9 @@ try {
       );
     }
   }
+}
+
+async function checkSongNavigation(page: Page) {
   await page.getByLabel("Search songs or packs").fill("Cold Pizza");
   await page
     .getByRole("button", { name: "Cold Pizza: open leaderboard", exact: true })
@@ -70,7 +66,9 @@ try {
     "Cold Pizza",
   );
   assert.equal(await page.locator("tr[data-song]").count(), 1);
+}
 
+async function checkRecovery(page: Page) {
   const fixtures: SongBoard[] = [
     {
       song: "fixture-a",
@@ -154,7 +152,28 @@ try {
     await page.getByRole("cell", { name: "Ada", exact: true }).count(),
     1,
   );
+}
+
+async function openScores(page: Page) {
+  await page.goto(new URL("fusemania/?mute", base).href);
+  await page
+    .getByRole("button", { name: "Song highscores", exact: true })
+    .click();
+  await page.locator("tr[data-song]").first().waitFor();
+  assert.equal(await page.locator(".fm-score-more-charts").count(), 0);
+}
+
+try {
+  const page = await browser.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const finish = await startGameCoverage(page, { gameId: "fusemania" });
+  await openScores(page);
+  await checkViewports(page);
+  await checkSongNavigation(page);
+  await checkRecovery(page);
   assert.deepEqual(errors, []);
+  await finish();
   console.log(
     "Scores smoke passed: menu, three viewports, song navigation, Escape, chart ID, search, sorting, errors, retry and populated leaderboard.",
   );

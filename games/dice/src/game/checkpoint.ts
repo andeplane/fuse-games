@@ -7,7 +7,6 @@ import {
 import {
   BETWEEN_TICKS,
   CAPACITY,
-  MAX_PARTICIPANTS,
   MAX_POINTS,
   MAX_ROUNDS,
   MAX_TURN_TICKS,
@@ -21,10 +20,8 @@ import {
   validMatchId,
   validName,
   type DiceRoom,
-  type PlayerStats,
-  type RosterEntry,
-  type RoundRecord,
 } from "./rules.js";
+import { readTallies } from "./checkpoint-tallies.js";
 
 /**
  * The room as snapshot fields, and back. `decode` checks every field and how the fields fit together, and builds a
@@ -98,10 +95,14 @@ export function encodeRoom(room: DiceRoom): unknown[] {
   ];
 }
 
-const plain = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 const optionalId = (value: unknown): value is string =>
   value === "" || playerKey(value);
+
+function validPosition(watcher: boolean, slot: unknown, avatarId: unknown) {
+  return watcher
+    ? slot === -1 && avatarId === ""
+    : uint32(slot) && slot < CAPACITY && isAvatar(avatarId);
+}
 
 function decodeSeat(raw: unknown): SeatRecord | undefined {
   if (!Array.isArray(raw) || raw.length !== 7) return;
@@ -110,8 +111,7 @@ function decodeSeat(raw: unknown): SeatRecord | undefined {
   if (
     !playerKey(id) ||
     !validName(name) ||
-    !(watcher ? slot === -1 : uint32(slot) && slot < CAPACITY) ||
-    !(watcher ? avatarId === "" : isAvatar(avatarId)) ||
+    !validPosition(watcher, slot, avatarId) ||
     typeof connected !== "boolean" ||
     (!watcher && typeof role !== "boolean") ||
     // A bot follows no stream; every human seat and watcher follows one.
@@ -129,60 +129,7 @@ function decodeSeat(raw: unknown): SeatRecord | undefined {
     ...(generation === null ? {} : { generation }),
   };
 }
-/** A record of counts keyed by known players, rebuilt as own data properties. */
-function counts(
-  raw: unknown,
-  known: ReadonlySet<string>,
-  most: number,
-): Record<string, number> | undefined {
-  if (!plain(raw)) return;
-  const entries = Object.entries(raw);
-  if (
-    entries.length > MAX_PARTICIPANTS ||
-    !entries.every(
-      ([id, count]) => known.has(id) && uint32(count) && count <= most,
-    )
-  )
-    return;
-  return Object.fromEntries(entries) as Record<string, number>;
-}
-
-/** A sorted list of distinct known players, at most a room's seats: who was present when a round was decided. */
-function idList(
-  raw: unknown,
-  known: ReadonlySet<string>,
-): string[] | undefined {
-  if (
-    !Array.isArray(raw) ||
-    raw.length > CAPACITY ||
-    !raw.every(
-      (id, index) =>
-        typeof id === "string" &&
-        known.has(id) &&
-        (index === 0 || (raw[index - 1] as string) < id),
-    )
-  )
-    return;
-  return [...(raw as string[])];
-}
-
-export function decodeRoom(
-  fields: readonly unknown[],
-  tick: number,
-): DiceRoom | undefined {
-  if (fields.length !== 5 || !uint32(tick)) return;
-  const [header, rawSeats, rawSettings, rawTurn, tallies] = fields;
-  if (
-    !Array.isArray(header) ||
-    header.length !== 7 ||
-    !Array.isArray(rawSeats) ||
-    rawSeats.length > CAPACITY + MAX_WATCHERS ||
-    !Array.isArray(rawTurn) ||
-    rawTurn.length !== 10 ||
-    !Array.isArray(tallies) ||
-    tallies.length !== 6
-  )
-    return;
+function readHeader(header: readonly unknown[], rawSettings: unknown) {
   const [matchId, round, stage, rng, turnNo, rolls, turnTicks] = header;
   const settings = parseSettings(rawSettings);
   if (
@@ -200,7 +147,19 @@ export function decodeRoom(
     !settings
   )
     return;
+  return {
+    matchId,
+    round,
+    stage: stage as Stage,
+    rng,
+    turnNo,
+    rolls,
+    turnTicks,
+    settings,
+  };
+}
 
+function readSeats(rawSeats: readonly unknown[]) {
   const seats = new Map<string, SeatRecord>(),
     slots = new Set<number>();
   let watchers = 0;
@@ -213,101 +172,88 @@ export function decodeRoom(
     seats.set(seat.id, seat);
   }
   if (watchers > MAX_WATCHERS) return;
+  return seats;
+}
 
-  const [rawScores, rawWins, rawPlayed, rawRoster, rawHistory, rawStats] =
-    tallies;
+type Tallies = NonNullable<ReturnType<typeof readTallies>>;
+type Header = NonNullable<ReturnType<typeof readHeader>>;
+
+function readActiveTurn(
+  turn: unknown,
+  total: unknown,
+  seat: SeatRecord | undefined,
+  stage: Stage,
+) {
   if (
-    !Array.isArray(rawRoster) ||
-    rawRoster.length > MAX_PARTICIPANTS ||
-    !Array.isArray(rawHistory) ||
-    rawHistory.length > MAX_ROUNDS ||
-    !Array.isArray(rawStats) ||
-    rawStats.length > MAX_PARTICIPANTS
+    !optionalId(turn) ||
+    (turn !== "" && (stage !== "running" || !seat || seat.watcher)) ||
+    !uint32(total) ||
+    total > MAX_POINTS ||
+    (turn === "" && total !== 0)
   )
     return;
-  const roster: Record<string, RosterEntry> = {};
-  for (const raw of rawRoster) {
-    if (!Array.isArray(raw) || raw.length !== 3) return;
-    const [id, name, slot] = raw;
-    if (
-      !playerKey(id) ||
-      Object.hasOwn(roster, id) ||
-      !validName(name) ||
-      !uint32(slot) ||
-      slot >= CAPACITY
-    )
-      return;
-    roster[id] = { name, slot };
-  }
-  const known = new Set(Object.keys(roster));
-  const scores = counts(rawScores, known, MAX_POINTS),
-    wins = counts(rawWins, known, WINS_NEEDED),
-    played = counts(rawPlayed, known, MAX_ROUNDS);
-  if (!scores || !wins || !played) return;
-  const history: RoundRecord[] = [];
-  for (const raw of rawHistory) {
-    if (!Array.isArray(raw) || raw.length !== 7) return;
-    const [
-      at,
-      winnerId,
-      roundScores,
-      decidedAt,
-      rawPresent,
-      rawFinishers,
-      durationTicks,
-    ] = raw;
-    const decided = counts(roundScores, known, MAX_POINTS),
-      present = idList(rawPresent, known),
-      finishers = idList(rawFinishers, known);
-    if (
-      !present ||
-      !finishers ||
-      !finishers.every((id) => present.includes(id)) ||
-      !uint32(at) ||
-      at < 1 ||
-      at > round ||
-      // Rounds are decided in order, one record each, and none after the room's tick.
-      at <= (history.at(-1)?.round ?? 0) ||
-      !uint32(decidedAt) ||
-      !uint32(durationTicks) ||
-      durationTicks > decidedAt ||
-      decidedAt > tick ||
-      decidedAt < (history.at(-1)?.tick ?? 0) ||
-      !known.has(winnerId as string) ||
-      !decided
-    )
-      return;
-    history.push({
-      round: at,
-      winnerId: winnerId as string,
-      tick: decidedAt,
-      durationTicks,
-      scores: decided,
-      present,
-      finishers,
-    });
-  }
-  // Anyone who took a turn: seated now, or remembered from a round.
-  const players = new Set([...known, ...seats.keys()]);
-  const stats: Record<string, PlayerStats> = {};
-  for (const raw of rawStats) {
-    if (!Array.isArray(raw) || raw.length !== 5) return;
-    const [id, rolls, holds, busts, bestTurn] = raw;
-    if (
-      typeof id !== "string" ||
-      !players.has(id) ||
-      Object.hasOwn(stats, id) ||
-      !uint32(rolls) ||
-      !uint32(holds) ||
-      !uint32(busts) ||
-      busts > rolls ||
-      !uint32(bestTurn) ||
-      bestTurn > MAX_POINTS
-    )
-      return;
-    stats[id] = { rolls, holds, busts, bestTurn };
-  }
+  return { turn, turnTotal: total };
+}
 
+function readWinner(
+  winner: unknown,
+  roundWinner: unknown,
+  stage: Stage,
+  { known, wins, history }: Tallies,
+) {
+  if (
+    !optionalId(roundWinner) ||
+    (roundWinner !== "" && !known.has(roundWinner)) ||
+    !optionalId(winner) ||
+    // A winner exactly when the match is over: one with the round wins for it, or the leader of a match that ran to
+    // `MAX_ROUNDS` (`leader` in the rules).
+    (stage === "over") !== (winner !== "") ||
+    (winner !== "" &&
+      (!known.has(winner) ||
+        ((wins[winner] ?? 0) < WINS_NEEDED && history.length !== MAX_ROUNDS)))
+  )
+    return;
+  return { roundWinner, winner };
+}
+
+function readSchedule(
+  resumeAt: unknown,
+  roundStartTick: unknown,
+  turn: string,
+  { tick, head, data }: { tick: number; head: Header; data: Tallies },
+) {
+  const { round, turnNo } = head;
+  const { history, wins } = data;
+  if (
+    !uint32(resumeAt) ||
+    !uint32(roundStartTick) ||
+    roundStartTick > tick ||
+    resumeAt > tick + BETWEEN_TICKS ||
+    (turn !== "" && turnNo === 0) ||
+    // A round win is exactly one decided round.
+    history.length > round ||
+    Object.values(wins).reduce((sum, count) => sum + count, 0) !==
+      history.length
+  )
+    return;
+  return { resumeAt, roundStartTick };
+}
+
+function readTurn(
+  rawTurn: readonly unknown[],
+  {
+    tick,
+    seats,
+    head,
+    data,
+  }: {
+    tick: number;
+    seats: Map<string, SeatRecord>;
+    head: Header;
+    data: Tallies;
+  },
+) {
+  const { stage } = head;
   const [
     turn,
     turnTotal,
@@ -321,12 +267,9 @@ export function decodeRoom(
     roundStartTick,
   ] = rawTurn;
   const turnSeat = typeof turn === "string" ? seats.get(turn) : undefined;
+  const active = readActiveTurn(turn, turnTotal, turnSeat, stage);
+  if (!active) return;
   if (
-    !optionalId(turn) ||
-    (turn !== "" && (stage !== "running" || !turnSeat || turnSeat.watcher)) ||
-    !uint32(turnTotal) ||
-    turnTotal > MAX_POINTS ||
-    (turn === "" && turnTotal !== 0) ||
     !uint32(deadline) ||
     deadline > tick + MAX_TURN_TICKS ||
     !uint32(nextAct) ||
@@ -334,49 +277,65 @@ export function decodeRoom(
     !uint32(lastRoll) ||
     lastRoll > 6 ||
     !optionalId(lastRoller) ||
-    (lastRoll === 0) !== (lastRoller === "") ||
-    !optionalId(roundWinner) ||
-    (roundWinner !== "" && !known.has(roundWinner)) ||
-    !optionalId(winner) ||
-    // A winner exactly when the match is over: one with the round wins for it, or the leader of a match that ran to
-    // `MAX_ROUNDS` (`leader` in the rules).
-    (stage === "over") !== (winner !== "") ||
-    (winner !== "" &&
-      (!known.has(winner) ||
-        ((wins[winner] ?? 0) < WINS_NEEDED &&
-          history.length !== MAX_ROUNDS))) ||
-    !uint32(resumeAt) ||
-    !uint32(roundStartTick) ||
-    roundStartTick > tick ||
-    resumeAt > tick + BETWEEN_TICKS ||
-    (turn !== "" && turnNo === 0) ||
-    // A round win is exactly one decided round.
-    history.length > round ||
-    Object.values(wins).reduce((sum, count) => sum + count, 0) !==
-      history.length
+    (lastRoll === 0) !== (lastRoller === "")
   )
     return;
-  return {
+  const winners = readWinner(winner, roundWinner, stage, data);
+  if (!winners) return;
+  const schedule = readSchedule(resumeAt, roundStartTick, active.turn, {
     tick,
-    matchId,
-    round,
-    stage: stage as Stage,
-    seats,
-    settings,
-    turnTicks,
-    rng,
-    turnNo,
-    rolls,
-    turn,
-    turnTotal,
+    head,
+    data,
+  });
+  if (!schedule) return;
+  return {
+    ...active,
     deadline,
     nextAct,
     lastRoll,
     lastRoller,
-    roundWinner,
-    winner,
-    resumeAt,
-    roundStartTick,
+    ...winners,
+    ...schedule,
+  };
+}
+export function decodeRoom(
+  fields: readonly unknown[],
+  tick: number,
+): DiceRoom | undefined {
+  if (fields.length !== 5 || !uint32(tick)) return;
+  const [header, rawSeats, rawSettings, rawTurn, tallies] = fields;
+  if (
+    !Array.isArray(header) ||
+    header.length !== 7 ||
+    !Array.isArray(rawSeats) ||
+    rawSeats.length > CAPACITY + MAX_WATCHERS ||
+    !Array.isArray(rawTurn) ||
+    rawTurn.length !== 10 ||
+    !Array.isArray(tallies) ||
+    tallies.length !== 6
+  )
+    return;
+  const head = readHeader(header, rawSettings);
+  if (!head) return;
+  const seats = readSeats(rawSeats);
+  if (!seats) return;
+  const data = readTallies(tallies, { round: head.round, tick }, seats);
+  if (!data) return;
+  const turn = readTurn(rawTurn, { tick, seats, head, data });
+  if (!turn) return;
+  const { scores, wins, played, roster, history, stats } = data;
+  return {
+    tick,
+    matchId: head.matchId,
+    round: head.round,
+    stage: head.stage,
+    seats,
+    settings: head.settings,
+    turnTicks: head.turnTicks,
+    rng: head.rng,
+    turnNo: head.turnNo,
+    rolls: head.rolls,
+    ...turn,
     scores,
     wins,
     played,

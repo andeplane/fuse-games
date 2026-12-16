@@ -29,6 +29,22 @@ def volumes(directory):
         yield path.name, path.read_bytes(), True
 
 
+def read_connections(words, owner, edges):
+    belt, _, _ = words(3)
+    if belt:
+        endpoints = words(2)
+        if all(i != 0xFFFF for i in endpoints):
+            edges.append(("belt", *endpoints))
+    for _ in range(2):
+        rope, _ = words(2)
+        if rope:
+            end1, end2, _ = words(3)
+            if 0xFFFF not in (end1, end2):
+                edges.append(("rope", end1, end2))
+    _, _, plug1, plug2 = words(4)
+    edges.extend(("plug", owner, plug) for plug in (plug1, plug2) if plug != 0xFFFF)
+
+
 def read_level(data, freeform=False):
     offset = 0
 
@@ -58,19 +74,7 @@ def read_level(data, freeform=False):
             group.append(kind)
             owner = len(kinds)
             kinds.append(kind)
-            belt, _, _ = words(3)
-            if belt:
-                endpoints = words(2)
-                if all(i != 0xFFFF for i in endpoints):
-                    edges.append(("belt", *endpoints))
-            for _ in range(2):
-                rope, _ = words(2)
-                if rope:
-                    end1, end2, _ = words(3)
-                    if 0xFFFF not in (end1, end2):
-                        edges.append(("rope", end1, end2))
-            _, _, plug1, plug2 = words(4)
-            edges.extend(("plug", owner, plug) for plug in (plug1, plug2) if plug != 0xFFFF)
+            read_connections(words, owner, edges)
             if kind == 7:
                 words(1)
         groups.append(group)

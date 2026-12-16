@@ -4,33 +4,24 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import { randomBytes } from "node:crypto";
 import { readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { WebSocketServer, type WebSocket } from "ws";
 import { AdmissionGate } from "./admission-gate.js";
-import { AddressBudget } from "./address-budget.js";
-import {
-  RoomError,
-  RoomFullError,
-  digest,
-  peerId,
-  validCode,
-  validToken,
-  type RoomStore,
-} from "./room-store.js";
+import { RoomError, validCode, type RoomStore } from "./room-store.js";
 import type { RoomGateway } from "./gateway.js";
 import {
-  AUTH_DEADLINE_MS,
-  REFUSED_CLOSE_GRACE_MS,
-  readAuthFrame,
-} from "./socket-auth.js";
+  RoomSocket,
+  closeRefusedRoomSocket,
+  type RoomSchedule,
+} from "./room-socket.js";
 import {
-  CLOSE_ROOM_ENDED,
-  CLOSE_ROOM_FULL,
-  CLOSE_UNAUTHENTICATED,
-  DEFAULT_ICE_SERVERS,
-} from "fuse-network-protocol";
+  ROOM_ROUTE,
+  createRoomResponse,
+  roomLookupHandlers,
+  type RoomJson,
+} from "./room-routes.js";
+export { ROOM_LOOKUP_BURST, ROOM_LOOKUP_PER_SECOND } from "./room-routes.js";
 
 /** Optional game-owned HTTP routes, behind the common Origin and error boundaries. */
 export interface HttpExtension {
@@ -61,18 +52,6 @@ export interface RoomHttpOptions {
   revision?: string;
 }
 
-/**
- * `/ice` and `/end` read the room for any caller, member or not, so each address has a budget of each: 14 at once and
- * 30 per hour thereafter, per instance. A page asks for ICE servers once per admission and ends a
- * room once, so a whole room of devices behind one address joining together is well inside it. A refused `/ice`
- * costs the page nothing: it falls back to the same STUN servers this service would have named. The two are counted
- * apart, so a venue's worth of pages asking for ICE servers cannot keep a creator from ending their room.
- */
-export const ROOM_LOOKUP_BURST = 14,
-  ROOM_LOOKUP_PER_SECOND = 30 / 3600;
-/** What `ws` reports for a socket that ended without a close frame. */
-const CLOSE_ABNORMAL = 1006;
-const ROOM_ROUTE = /^\/api\/rooms\/([A-Z0-9]{6})\/(end|ice|ws)$/;
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript",
@@ -88,9 +67,6 @@ const MIME: Record<string, string> = {
   ".woff2": "font/woff2",
   ".ico": "image/x-icon",
 };
-const bearer = (req: IncomingMessage): string =>
-  req.headers.authorization?.replace(/^Bearer /, "") ?? "";
-
 async function serveStatic(
   root: string,
   pathname: string,
@@ -175,241 +151,169 @@ function acceptHttpRequest(
   return true;
 }
 
-type RoomJson = (value: unknown, status?: number) => void;
-
-async function createRoomResponse(
-  options: RoomHttpOptions,
-  store: RoomStore,
-  now: () => number,
-  req: IncomingMessage,
-  url: URL,
-  json: RoomJson,
-): Promise<void> {
-  // The game rides in the query, not a body, so creation stays a simple request with no CORS preflight.
-  // Absent means `LEGACY_GAME_ID`: a page from before rooms carried a game. Checked before the creation budget.
-  const gameId = url.searchParams.get("gameId") ?? undefined;
-  if (gameId !== undefined && !store.gameIds.has(gameId)) {
-    json({ error: "Unknown game" }, 400);
-    return;
-  }
-  if (
-    !(await store.database.allowance(
-      digest(options.clientAddress(req)),
-      now(),
-      30,
-    ))
-  ) {
-    json({ error: "Room creation limit; try later" }, 429);
-    return;
-  }
-  const token = randomBytes(32).toString("hex"),
-    code = await store.createAvailable(token, undefined, gameId);
-  json({ code, token }, 201);
-  return;
+type LogFailure = (kind: string, error: unknown) => void;
+interface RoomEndpoint {
+  options: RoomHttpOptions;
+  store: RoomStore;
+  gateway: RoomGateway;
+  now: () => number;
+  logFailure: LogFailure;
 }
-
-function roomLookupHandlers(
+function healthResponse(
+  pathname: string,
   options: RoomHttpOptions,
-  now: () => number,
-  recordLookupMiss: () => void,
-) {
-  const { store } = options;
-  const budget = () =>
-    new AddressBudget(now, ROOM_LOOKUP_BURST, ROOM_LOOKUP_PER_SECOND);
-  const iceLookups = budget();
-  const endLookups = budget();
-  const missing = (json: RoomJson) => {
-    recordLookupMiss();
-    json({ error: "Room expired or not found" }, 404);
-  };
-  const end = async (room: string, token: string, json: RoomJson) => {
-    try {
-      await store.end(room, token);
-    } catch (error) {
-      if (
-        error instanceof RoomError &&
-        (error.status === 403 || error.status === 404)
-      ) {
-        missing(json);
-        return;
-      }
-      throw error;
-    }
-    json({ ok: true });
-  };
-  const ice = async (code: string, token: string, json: RoomJson) => {
-    if (!validToken(token)) {
-      json({ error: "Invalid identity" }, 401);
-      return;
-    }
-    let room;
-    try {
-      room = await store.get(code);
-    } catch (error) {
-      if (error instanceof RoomError && error.status === 404) {
-        missing(json);
-        return;
-      }
-      throw error;
-    }
-    const member = room.members[peerId(token)];
-    if (!member || member.expiresAt <= now()) {
-      missing(json);
-      return;
-    }
-    json({ iceServers: DEFAULT_ICE_SERVERS, relayConfigured: false });
-  };
-  return async (
-    req: IncomingMessage,
-    url: URL,
-    json: RoomJson,
-  ): Promise<boolean> => {
-    const route = url.pathname.match(ROOM_ROUTE);
-    if (!route) return false;
-    const code = route[1]!;
-    const operation = route[2];
-    const budget =
-      operation === "ice"
-        ? iceLookups
-        : operation === "end" && req.method === "POST"
-          ? endLookups
-          : undefined;
-    if (!budget) return false;
-    if (!budget.take(options.clientAddress(req))) {
-      json({ error: "Too many requests; try later" }, 429);
-      return true;
-    }
-    const action = operation === "ice" ? ice : end;
-    await action(code, bearer(req), json);
-    return true;
-  };
-}
-
-type RoomSchedule = NonNullable<RoomHttpOptions["schedule"]>;
-
-/** Own the authentication deadline, buffered frames and room membership for one upgraded socket. */
-function listenForRoomSocket(
-  ws: WebSocket,
-  code: string,
-  address: string,
   gateway: RoomGateway,
-  schedule: RoomSchedule,
-  resolve: () => void,
-  reject: (error: unknown) => void,
-): void {
-  const untilClosed = new Promise<void>((resolve) => ws.once("close", resolve));
-  let connectionId: string | undefined,
-    closed = false,
-    pending: string[] = [],
-    // "auth": only an `auth` frame is read. "rejected": nothing is read again.
-    phase: "auth" | "admitted" | "rejected" = "auth",
-    cancelDeadline: (() => void) | undefined;
-  const refuse = (error: RoomError) => {
-    phase = "rejected";
-    cancelDeadline?.();
-    reject(error);
-  };
-  // Set once the socket has closed: whether the seat is kept for the page to resume. A socket that
-  // just stops (1006: the platform's hourly cut, a network change, a stopped instance) said no goodbye,
-  // so its page is taken to be coming back; a close frame from the page is the page leaving.
-  let hold = false;
-  const admit = (token: string, gameId?: string, resume?: string) => {
-    phase = "admitted";
-    cancelDeadline?.();
-    void gateway
-      .connect(code, token, ws, gameId, resume, address, untilClosed)
-      .then((id) => {
-        connectionId = id;
-        if (closed) {
-          void gateway.disconnect(id, { socket: ws, hold });
-          resolve();
-          return;
-        }
-        for (const data of pending) void gateway.receive(id, data, ws);
-        pending = [];
-        resolve();
-      })
-      .catch(reject);
-  };
-  cancelDeadline = schedule(() => {
-    if (phase === "auth")
-      refuse(new RoomError(401, "Authentication timed out"));
-  }, AUTH_DEADLINE_MS);
-  ws.on("message", (raw, binary) => {
-    if (phase === "rejected") return;
-    if (phase === "auth") {
-      // Whatever arrives first is the authentication attempt; it is never handed to the gateway.
-      const frame = readAuthFrame(raw.toString(), binary);
-      if (frame === undefined)
-        // Nothing about the frame is echoed or logged.
-        refuse(new RoomError(401, "Authentication required"));
-      else admit(frame.token, frame.gameId, frame.resume);
-      return;
-    }
-    if (binary) {
-      ws.close(1003, "Text frames required");
-      return;
-    }
-    const data = raw.toString();
-    if (connectionId) void gateway.receive(connectionId, data, ws);
-    else if (pending.length < 4) pending.push(data);
-    else ws.close(1008, "Wait for welcome");
-  });
-  ws.on("close", (closeCode) => {
-    closed = true;
-    hold = closeCode === CLOSE_ABNORMAL;
-    pending = [];
-    // Leaving before authenticating frees the slot and is not a failure. Charging it would stop nobody —
-    // a slot can be held to the deadline and then authenticated for free — and it would land on honest
-    // pages: one closed, frozen or dropped within a round trip of the upgrade.
-    if (phase === "auth") {
-      phase = "rejected";
-      cancelDeadline?.();
-      resolve();
-    }
-    if (connectionId)
-      void gateway.disconnect(connectionId, { socket: ws, hold });
-  });
-  ws.on("error", () => {
-    // `ws` reports a frame it will not parse (a protocol violation, or one past `maxPayload`) here, not a
-    // network drop. As a first frame that is a bad authentication attempt like any other.
-    if (phase === "auth") refuse(new RoomError(401, "Authentication required"));
-    ws.close();
-  });
-}
-
-const REFUSAL_CODES: ReadonlyMap<number, number> = new Map([
-  [503, 1013],
-  [404, CLOSE_ROOM_ENDED],
-  [401, CLOSE_UNAUTHENTICATED],
-]);
-
-/** Hold the admission slot until a refused upgraded socket finishes closing. */
-async function closeRefusedRoomSocket(
-  socket: WebSocket,
-  error: unknown,
-  schedule: RoomSchedule,
-): Promise<void> {
-  const closed = new Promise<void>((resolve) => {
-    if (socket.readyState === socket.CLOSED) return resolve();
-    socket.once("close", resolve);
-  });
-  const code =
-    error instanceof RoomFullError
-      ? CLOSE_ROOM_FULL
-      : error instanceof RoomError
-        ? REFUSAL_CODES.get(error.status)
-        : undefined;
-  socket.close(
-    code ?? 4000,
-    error instanceof RoomError ? error.message : "Room service unavailable",
-  );
-  if (socket.readyState !== socket.CLOSED)
-    socket.once(
-      "close",
-      schedule(() => socket.terminate(), REFUSED_CLOSE_GRACE_MS),
+  json: RoomJson,
+): boolean {
+  if (pathname === "/api/health" || pathname === "/healthz") {
+    json({
+      ok: true,
+      ...(options.revision ? { revision: options.revision } : {}),
+    });
+    return true;
+  }
+  if (pathname === "/api/ready" || pathname === "/readyz") {
+    json(
+      {
+        ok: gateway.state !== "failed",
+        state: gateway.state,
+        connections: gateway.connections,
+        socketCapacity: gateway.capacity,
+      },
+      gateway.state === "failed" ? 503 : 200,
     );
-  await closed;
+    return true;
+  }
+  return false;
+}
+function roomRequests(
+  { options, store, gateway, now, logFailure }: RoomEndpoint,
+  handleRoomLookup: ReturnType<typeof roomLookupHandlers>,
+) {
+  return async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
+    if (!acceptHttpRequest(options, req, res)) return;
+    const json = (value: unknown, status = 200) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(value));
+    };
+    try {
+      const url = new URL(req.url ?? "/", "http://gateway");
+      if (healthResponse(url.pathname, options, gateway, json)) return;
+      if (url.pathname === "/api/rooms" && req.method === "POST") {
+        await createRoomResponse(options, store, now, req, url, json);
+        return;
+      }
+      if (await handleRoomLookup(req, url, json)) return;
+      if (await options.extension?.handle(req, res, options.clientAddress(req)))
+        return;
+      if (
+        url.pathname !== "/api" &&
+        !url.pathname.startsWith("/api/") &&
+        options.staticDirectory &&
+        (await serveStatic(
+          options.staticDirectory,
+          url.pathname,
+          req.method ?? "GET",
+          res,
+        ))
+      )
+        return;
+      json({ error: "Not found" }, 404);
+    } catch (error) {
+      logFailure("http-operation", error);
+      json(
+        {
+          error:
+            error instanceof RoomError
+              ? error.message
+              : "Room service unavailable",
+        },
+        error instanceof RoomError ? error.status : 503,
+      );
+    }
+  };
+}
+function requestedRoom(
+  req: IncomingMessage,
+  options: RoomHttpOptions,
+): string | undefined {
+  // An unparsable request target must be refused, not thrown: this handler runs outside the HTTP try/catch.
+  let url: URL;
+  try {
+    url = new URL(req.url ?? "/", "http://gateway");
+  } catch {
+    return;
+  }
+  const origin = req.headers.origin,
+    route = url.pathname.match(ROOM_ROUTE);
+  if (
+    !origin ||
+    !options.allowOrigin(origin, req) ||
+    route?.[2] !== "ws" ||
+    !validCode(route[1]!)
+  ) {
+    return;
+  }
+  return route[1]!;
+}
+function roomUpgrades(
+  server: Server,
+  sockets: WebSocketServer,
+  { options, gateway, logFailure }: RoomEndpoint,
+  admissions: AdmissionGate,
+  schedule: RoomSchedule,
+) {
+  server.on("upgrade", (req, socket, head) => {
+    const forbidden = () => {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+    };
+    const code = requestedRoom(req, options);
+    if (code === undefined) return forbidden();
+    // The request carries no credential: the socket authenticates with its first frame, inside the admission
+    // slot taken below, so unauthenticated sockets are bounded per address and in total like any other admission.
+    let upgraded: WebSocket | undefined;
+    socket.on("error", () => socket.destroy());
+    const address = options.clientAddress(req);
+    void admissions
+      .run(address, () =>
+        new Promise<void>((resolve, reject) => {
+          if (socket.destroyed) {
+            reject(new RoomError(503, "Connection closed"));
+            return;
+          }
+          // ws can reject malformed upgrade headers without invoking its callback.
+          // Release the pending slot when that rejected connection closes.
+          const aborted = () =>
+            reject(new RoomError(400, "Invalid WebSocket upgrade"));
+          socket.once("close", aborted);
+          sockets.handleUpgrade(req, socket, head, (ws) => {
+            socket.off("close", aborted);
+            upgraded = ws;
+            new RoomSocket({
+              ws,
+              code,
+              address,
+              gateway,
+              schedule,
+              resolve,
+              reject,
+            }).listen();
+          });
+        }).catch(async (error: unknown) => {
+          // A refused upgraded socket still occupies a Cloud Run request until the close handshake finishes.
+          // Keep its pending slot until then, so repeated refusals cannot bypass the concurrency budget.
+          if (upgraded) await closeRefusedRoomSocket(upgraded, error, schedule);
+          throw error;
+        }),
+      )
+      .catch((error) => {
+        logFailure("admission", error);
+        if (!upgraded && !socket.destroyed)
+          socket.end(
+            `HTTP/1.1 ${error instanceof RoomError && error.status === 429 ? "429 Too Many Requests" : "503 Service Unavailable"}\r\nConnection: close\r\n\r\n`,
+          );
+      });
+  });
 }
 
 /** The room service's HTTP and WebSocket surface, shared by the Cloud Run service and the local development service. */
@@ -444,69 +348,8 @@ export function createRoomServer(options: RoomHttpOptions): RoomServer {
     }
   };
   const handleRoomLookup = roomLookupHandlers(options, now, recordLookupMiss);
-  const handle = async (
-    req: IncomingMessage,
-    res: ServerResponse,
-  ): Promise<void> => {
-    if (!acceptHttpRequest(options, req, res)) return;
-    const json = (value: unknown, status = 200) => {
-      res.writeHead(status, { "Content-Type": "application/json" });
-      res.end(JSON.stringify(value));
-    };
-    try {
-      const url = new URL(req.url ?? "/", "http://gateway");
-      if (url.pathname === "/api/health" || url.pathname === "/healthz") {
-        json({
-          ok: true,
-          ...(options.revision ? { revision: options.revision } : {}),
-        });
-        return;
-      }
-      if (url.pathname === "/api/ready" || url.pathname === "/readyz") {
-        json(
-          {
-            ok: gateway.state !== "failed",
-            state: gateway.state,
-            connections: gateway.connections,
-            socketCapacity: gateway.capacity,
-          },
-          gateway.state === "failed" ? 503 : 200,
-        );
-        return;
-      }
-      if (url.pathname === "/api/rooms" && req.method === "POST") {
-        await createRoomResponse(options, store, now, req, url, json);
-        return;
-      }
-      if (await handleRoomLookup(req, url, json)) return;
-      if (await options.extension?.handle(req, res, options.clientAddress(req)))
-        return;
-      if (
-        url.pathname !== "/api" &&
-        !url.pathname.startsWith("/api/") &&
-        options.staticDirectory &&
-        (await serveStatic(
-          options.staticDirectory,
-          url.pathname,
-          req.method ?? "GET",
-          res,
-        ))
-      )
-        return;
-      json({ error: "Not found" }, 404);
-    } catch (error) {
-      logFailure("http-operation", error);
-      json(
-        {
-          error:
-            error instanceof RoomError
-              ? error.message
-              : "Room service unavailable",
-        },
-        error instanceof RoomError ? error.status : 503,
-      );
-    }
-  };
+  const endpoint = { options, store, gateway, now, logFailure };
+  const handle = roomRequests(endpoint, handleRoomLookup);
   const server = createServer((req, res) => {
     // node:http drops the handler's promise. What rejects here is whatever the boundary above could
     // not answer, so it must neither hang nor become an unhandled rejection that ends the process.
@@ -532,75 +375,7 @@ export function createRoomServer(options: RoomHttpOptions): RoomServer {
     maxPayload: 32_000,
     perMessageDeflate: false,
   });
-  server.on("upgrade", (req, socket, head) => {
-    const forbidden = () => {
-      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
-    };
-    // An unparsable request target must be refused, not thrown: this handler runs outside the HTTP try/catch.
-    let url: URL;
-    try {
-      url = new URL(req.url ?? "/", "http://gateway");
-    } catch {
-      forbidden();
-      return;
-    }
-    const origin = req.headers.origin,
-      route = url.pathname.match(ROOM_ROUTE);
-    if (
-      !origin ||
-      !options.allowOrigin(origin, req) ||
-      route?.[2] !== "ws" ||
-      !validCode(route[1]!)
-    ) {
-      forbidden();
-      return;
-    }
-    const code = route[1]!;
-    // The request carries no credential: the socket authenticates with its first frame, inside the admission
-    // slot taken below, so unauthenticated sockets are bounded per address and in total like any other admission.
-    let upgraded: WebSocket | undefined;
-    socket.on("error", () => socket.destroy());
-    const address = options.clientAddress(req);
-    void admissions
-      .run(address, () =>
-        new Promise<void>((resolve, reject) => {
-          if (socket.destroyed) {
-            reject(new RoomError(503, "Connection closed"));
-            return;
-          }
-          // ws can reject malformed upgrade headers without invoking its callback.
-          // Release the pending slot when that rejected connection closes.
-          const aborted = () =>
-            reject(new RoomError(400, "Invalid WebSocket upgrade"));
-          socket.once("close", aborted);
-          sockets.handleUpgrade(req, socket, head, (ws) => {
-            socket.off("close", aborted);
-            upgraded = ws;
-            listenForRoomSocket(
-              ws,
-              code,
-              address,
-              gateway,
-              schedule,
-              resolve,
-              reject,
-            );
-          });
-        }).catch(async (error: unknown) => {
-          // A refused upgraded socket still occupies a Cloud Run request until the close handshake finishes.
-          // Keep its pending slot until then, so repeated refusals cannot bypass the concurrency budget.
-          if (upgraded) await closeRefusedRoomSocket(upgraded, error, schedule);
-          throw error;
-        }),
-      )
-      .catch((error) => {
-        logFailure("admission", error);
-        if (!upgraded && !socket.destroyed)
-          socket.end(
-            `HTTP/1.1 ${error instanceof RoomError && error.status === 429 ? "429 Too Many Requests" : "503 Service Unavailable"}\r\nConnection: close\r\n\r\n`,
-          );
-      });
-  });
+  roomUpgrades(server, sockets, endpoint, admissions, schedule);
   server.on("close", () => {
     sockets.close();
   });

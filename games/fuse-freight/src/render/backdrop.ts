@@ -414,43 +414,62 @@ export function drawDocks(
   busy: readonly boolean[],
 ): void {
   DOCKS_PX.forEach((dock, index) => {
-    const left = index === 0,
-      cy = (dock.top + dock.bottom) / 2,
-      w = dock.right - dock.left;
-    g.save();
-    g.beginPath();
-    g.rect(dock.left, dock.top, w, dock.bottom - dock.top);
-    g.clip();
-    for (let i = 0; i < 4; i++) {
-      const phase = (((time / 700 + i / 4) % 1) + 1) % 1,
-        x = left ? dock.right - phase * w : dock.left + phase * w,
-        alpha =
-          (0.15 + 0.35 * urgency + (busy[index] ? 0.3 : 0)) *
-          Math.sin(phase * Math.PI);
-      g.strokeStyle = hexA(DEPOT.lamp, Math.max(0, alpha));
-      g.lineWidth = 4;
-      g.beginPath();
-      const dir = left ? -1 : 1;
-      g.moveTo(x - dir * 8, cy - 22);
-      g.lineTo(x + dir * 6, cy);
-      g.lineTo(x - dir * 8, cy + 22);
-      g.stroke();
-    }
-    g.restore();
-    // The sign above the bay.
-    const sx = left ? dock.left + 40 : dock.right - 40,
-      sy = dock.top - 20;
-    g.fillStyle = "#0d0f19";
-    roundRect(g, sx - 34, sy - 9, 68, 18, 3);
-    g.fill();
-    g.strokeStyle = hexA(DEPOT.lamp, 0.55 + 0.45 * urgency);
-    g.lineWidth = 1.5;
-    g.stroke();
-    g.fillStyle =
-      urgency > 0 && Math.floor(time / 300) % 2 ? "#fff1c4" : DEPOT.lamp;
-    g.font = "8px 'Press Start 2P', monospace";
-    g.textAlign = "center";
-    g.textBaseline = "middle";
-    g.fillText("DELIVER", sx, sy + 1);
+    const frame = { time, urgency, left: index === 0 };
+    paintChevrons(g, dock, frame, busy[index] === true);
+    paintSign(g, dock, frame);
   });
+}
+interface DockFrame {
+  time: number;
+  urgency: number;
+  left: boolean;
+}
+function paintChevrons(
+  g: Paint,
+  dock: Rect,
+  { time, urgency, left }: DockFrame,
+  busy: boolean,
+): void {
+  const cy = (dock.top + dock.bottom) / 2,
+    w = dock.right - dock.left;
+  g.save();
+  g.beginPath();
+  g.rect(dock.left, dock.top, w, dock.bottom - dock.top);
+  g.clip();
+  for (let i = 0; i < 4; i++) {
+    const phase = (((time / 700 + i / 4) % 1) + 1) % 1,
+      x = left ? dock.right - phase * w : dock.left + phase * w,
+      alpha =
+        (0.15 + 0.35 * urgency + (busy ? 0.3 : 0)) * Math.sin(phase * Math.PI);
+    g.strokeStyle = hexA(DEPOT.lamp, Math.max(0, alpha));
+    g.lineWidth = 4;
+    g.beginPath();
+    const dir = left ? -1 : 1;
+    g.moveTo(x - dir * 8, cy - 22);
+    g.lineTo(x + dir * 6, cy);
+    g.lineTo(x - dir * 8, cy + 22);
+    g.stroke();
+  }
+  g.restore();
+}
+function paintSign(
+  g: Paint,
+  dock: Rect,
+  { time, urgency, left }: DockFrame,
+): void {
+  // The sign above the bay.
+  const sx = left ? dock.left + 40 : dock.right - 40,
+    sy = dock.top - 20;
+  g.fillStyle = "#0d0f19";
+  roundRect(g, sx - 34, sy - 9, 68, 18, 3);
+  g.fill();
+  g.strokeStyle = hexA(DEPOT.lamp, 0.55 + 0.45 * urgency);
+  g.lineWidth = 1.5;
+  g.stroke();
+  g.fillStyle =
+    urgency > 0 && Math.floor(time / 300) % 2 ? "#fff1c4" : DEPOT.lamp;
+  g.font = "8px 'Press Start 2P', monospace";
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText("DELIVER", sx, sy + 1);
 }

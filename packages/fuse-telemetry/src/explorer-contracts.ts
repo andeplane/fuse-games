@@ -12,6 +12,24 @@ export interface EventConstraint {
 export interface EventFilters {
   groups: EventConstraint[][];
 }
+
+function validField(field: unknown) {
+  return (
+    typeof field === "string" &&
+    (baseEventFields.some((key) => key === field) ||
+      /^properties\.[A-Za-z_][A-Za-z0-9_]{0,47}$/.test(field)) &&
+    !/(?:__proto__|constructor|prototype)/.test(field)
+  );
+}
+function validValue(value: unknown) {
+  return (
+    value === null ||
+    typeof value === "boolean" ||
+    (typeof value === "string" && value.length <= 200) ||
+    (typeof value === "number" && Number.isFinite(value))
+  );
+}
+
 export function isEventFilters(value: unknown): value is EventFilters {
   if (
     !value ||
@@ -36,10 +54,7 @@ export function isEventFilters(value: unknown): value is EventFilters {
           Object.keys(rule).every((key) =>
             ["field", "operator", "value"].includes(key),
           ) &&
-          typeof field === "string" &&
-          (baseEventFields.some((key) => key === field) ||
-            /^properties\.[A-Za-z_][A-Za-z0-9_]{0,47}$/.test(field)) &&
-          !/(?:__proto__|constructor|prototype)/.test(field) &&
+          validField(field) &&
           [
             "eq",
             "neq",
@@ -50,10 +65,7 @@ export function isEventFilters(value: unknown): value is EventFilters {
             "lte",
             "exists",
           ].includes(String(operator)) &&
-          (value === null ||
-            typeof value === "boolean" ||
-            (typeof value === "string" && value.length <= 200) ||
-            (typeof value === "number" && Number.isFinite(value)))
+          validValue(value)
         );
       }),
   );
@@ -139,6 +151,37 @@ export function eventValue(
     return event[field as (typeof baseEventFields)[number]];
   return undefined;
 }
+function compareNumeric(
+  actual: TelemetryProperty | undefined,
+  rule: EventConstraint,
+) {
+  if (typeof actual !== "number" || typeof rule.value !== "number")
+    return false;
+  if (rule.operator === "gt") return actual > rule.value;
+  if (rule.operator === "gte") return actual >= rule.value;
+  if (rule.operator === "lt") return actual < rule.value;
+  return actual <= rule.value;
+}
+
+function matchesRule(event: ExplorerEvent, rule: EventConstraint) {
+  const actual = eventValue(event, rule.field);
+  switch (rule.operator) {
+    case "exists":
+      return (actual !== undefined) === (rule.value !== false);
+    case "eq":
+      return actual === rule.value;
+    case "neq":
+      return actual !== undefined && actual !== rule.value;
+    case "contains":
+      return (
+        actual !== undefined &&
+        String(actual).toLowerCase().includes(String(rule.value).toLowerCase())
+      );
+    default:
+      return compareNumeric(actual, rule);
+  }
+}
+
 export function matchesEvent(
   event: ExplorerEvent,
   filters: EventFilters,
@@ -146,35 +189,7 @@ export function matchesEvent(
   return (
     !filters.groups.length ||
     filters.groups.some((group) =>
-      group.every((rule) => {
-        const actual = eventValue(event, rule.field);
-        switch (rule.operator) {
-          case "exists":
-            return (actual !== undefined) === (rule.value !== false);
-          case "eq":
-            return actual === rule.value;
-          case "neq":
-            return actual !== undefined && actual !== rule.value;
-          case "contains":
-            return (
-              actual !== undefined &&
-              String(actual)
-                .toLowerCase()
-                .includes(String(rule.value).toLowerCase())
-            );
-          default: {
-            if (typeof actual !== "number" || typeof rule.value !== "number")
-              return false;
-            return rule.operator === "gt"
-              ? actual > rule.value
-              : rule.operator === "gte"
-                ? actual >= rule.value
-                : rule.operator === "lt"
-                  ? actual < rule.value
-                  : actual <= rule.value;
-          }
-        }
-      }),
+      group.every((rule) => matchesRule(event, rule)),
     )
   );
 }

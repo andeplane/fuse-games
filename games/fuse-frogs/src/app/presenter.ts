@@ -224,6 +224,50 @@ function result(
   };
 }
 
+function countdownFor(view: FuseFrogsView, running: boolean, clock: number) {
+  return running && clock < view.startMs
+    ? Math.max(1, Math.ceil((view.startMs - clock) / 1000))
+    : 0;
+}
+
+function screenLayout(viewer: Viewer, seated: boolean): FrogsModel["layout"] {
+  if (viewer.display) return "display";
+  if (!seated) return "watch";
+  if (viewer.solo) return "solo";
+  return viewer.shared ? "controller" : "room";
+}
+
+function tapEnabled(
+  running: boolean,
+  seated: boolean,
+  countdown: number,
+  ownBoard: BoardModel | undefined,
+) {
+  return (
+    running &&
+    seated &&
+    countdown === 0 &&
+    !!ownBoard &&
+    !ownBoard.done &&
+    ownBoard.remainingMs > 0
+  );
+}
+
+function activeBoards(
+  view: FuseFrogsView,
+  viewer: Viewer,
+  ownBoard: BoardModel | undefined,
+) {
+  return view.players
+    .filter((player) => player.playing)
+    .sort((a, b) => a.slot - b.slot)
+    .map((player) =>
+      player.id === viewer.me && ownBoard
+        ? ownBoard
+        : board(player, player, viewer.me, view.nowMs, view.startMs),
+    );
+}
+
 /**
  * The screen for one frame. `own` is this device's predicted run (a tap shows before the log has it); `clockMs` is the
  * clock taps are stamped with, so the time left is what the rules will judge the next tap against. `best` is the
@@ -248,42 +292,16 @@ export function presentFrogs(
     seated && playing
       ? board(me!, own ?? me!, viewer.me, clock, view.startMs)
       : undefined;
-  const boards = playing
-    ? view.players
-        .filter((player) => player.playing)
-        .sort((a, b) => a.slot - b.slot)
-        .map((player) =>
-          player.id === viewer.me && ownBoard
-            ? ownBoard
-            : board(player, player, viewer.me, view.nowMs, view.startMs),
-        )
-    : [];
-  const countdown =
-    running && clock < view.startMs
-      ? Math.max(1, Math.ceil((view.startMs - clock) / 1000))
-      : 0;
+  const boards = playing ? activeBoards(view, viewer, ownBoard) : [];
+  const countdown = countdownFor(view, running, clock);
   return {
     screen: view.phase === "lobby" ? "lobby" : "play",
-    layout: viewer.display
-      ? "display"
-      : !seated
-        ? "watch"
-        : viewer.solo
-          ? "solo"
-          : viewer.shared
-            ? "controller"
-            : "room",
+    layout: screenLayout(viewer, seated),
     seated,
     askName: !me && !viewer.display && viewer.me !== "",
     live: running,
     countdown,
-    canTap:
-      running &&
-      seated &&
-      countdown === 0 &&
-      !!ownBoard &&
-      !ownBoard.done &&
-      ownBoard.remainingMs > 0,
+    canTap: tapEnabled(running, seated, countdown, ownBoard),
     ...(ownBoard ? { own: ownBoard } : {}),
     others: boards.filter((entry) => !entry.you),
     boards,

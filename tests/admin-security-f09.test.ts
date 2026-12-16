@@ -1,3 +1,4 @@
+import { serveTelemetry } from "./fixtures/telemetry-server.js";
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, request as nodeRequest } from "node:http";
@@ -5,7 +6,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
 import { RoomError } from "fuse-network-be";
 import { MemoryActionDatabase } from "fuse-telemetry/action-adapters";
 import {
@@ -24,11 +25,30 @@ import {
 import { createTelemetryServices } from "../service/telemetry.js";
 import { pcmWav } from "../packages/fuse-ui/src/playtest-audio.js";
 
-test("F-09: private reads are audited; step-up and per-person policy fence recording and agent access", async (t) => {
+function auditRequest(address: { port: number }) {
+  const request = (
+    path: string,
+    {
+      token,
+      method = "GET",
+      body,
+    }: { token: string; method?: "GET" | "POST"; body?: string },
+  ) =>
+    fetch(`http://127.0.0.1:${address.port}${path}`, {
+      method,
+      headers: {
+        authorization: `Bearer ${token}`,
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body }),
+    });
+  return request;
+}
+
+async function auditFixture(t: TestContext) {
   const now = Date.UTC(2026, 10, 14, 12);
   let policyClock = now - STEP_UP_MS - 2000;
-  let authTime = now;
-  let emailAllowed = true;
+  const access = { authTime: now, emailAllowed: true };
   class AuditStore extends MemoryDeveloperSecurityStore {
     fail = false;
     override async append(
@@ -42,19 +62,26 @@ test("F-09: private reads are audited; step-up and per-person policy fence recor
   await security.setPolicy("admin", ["read", "record", "token"]);
   policyClock = now;
   const debugDatabase = new MemoryDebugDatabase();
+  const principal = (token: string) => {
+    const stale = now - STEP_UP_MS - 1;
+    const admin = { uid: "admin", email: "admin@example.test" };
+    switch (token) {
+      case "fresh":
+        return { ...admin, authTime: access.authTime };
+      case "old":
+        return { ...admin, authTime: stale };
+      case "recreated":
+        return { ...admin, uid: "recreated_uid", authTime: stale };
+      default:
+        return undefined;
+    }
+  };
   const services = createTelemetryServices({
     gameIds: ["dice"],
     now: () => now,
     security,
-    agentEmailAllowed: () => emailAllowed,
-    developer: async (token) =>
-      token === "fresh" || token === "old" || token === "recreated"
-        ? {
-            uid: token === "recreated" ? "recreated_uid" : "admin",
-            email: "admin@example.test",
-            authTime: token === "fresh" ? authTime : now - STEP_UP_MS - 1,
-          }
-        : undefined,
+    agentEmailAllowed: () => access.emailAllowed,
+    developer: async (token) => principal(token),
     metricsDatabase: new MemoryTelemetryDatabase(),
     debugDatabase,
     actionDatabase: new MemoryActionDatabase(),
@@ -67,44 +94,14 @@ test("F-09: private reads are audited; step-up and per-person policy fence recor
       },
     },
   });
-  const server = createServer((req, res) => {
-    void services.http
-      .handle(req, res, "127.0.0.1")
-      .then((handled) => {
-        if (!handled) {
-          res.writeHead(404);
-          res.end();
-        }
-      })
-      .catch((error: unknown) => {
-        res.writeHead(error instanceof RoomError ? error.status : 500);
-        res.end();
-      });
-  });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  });
-  const address = server.address();
-  assert.ok(address && typeof address === "object");
-  const request = (
-    path: string,
-    token: string,
-    method = "GET",
-    body?: string,
-  ) =>
-    fetch(`http://127.0.0.1:${address.port}${path}`, {
-      method,
-      headers: {
-        authorization: `Bearer ${token}`,
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-      },
-      ...(body === undefined ? {} : { body }),
-    });
+  const address = await serveTelemetry(t, services.http);
+  const request = auditRequest(address);
+  return { now, security, services, debugDatabase, request, address, access };
+}
+
+test("F-09: private reads are audited; step-up and per-person policy fence recording and agent access", async (t) => {
+  const { now, security, services, debugDatabase, request, address, access } =
+    await auditFixture(t);
   for (const path of [
     "/api/dev/me",
     "/api/dev/metrics",
@@ -126,7 +123,10 @@ test("F-09: private reads are audited; step-up and per-person policy fence recor
     );
     assert.equal(response.status, 401, path);
   }
-  assert.equal((await request("/api/dev/reports", "old")).status, 200);
+  assert.equal(
+    (await request("/api/dev/reports", { token: "old" })).status,
+    200,
+  );
   assert.deepEqual(security.events.at(-1), {
     uid: "admin",
     email: "admin@example.test",
@@ -136,38 +136,51 @@ test("F-09: private reads are audited; step-up and per-person policy fence recor
   });
   // The rejected request contains invalid JSON: authorization must precede body parsing.
   assert.equal(
-    (await request("/api/telemetry/recordings", "old", "POST", "{")).status,
+    (
+      await request("/api/telemetry/recordings", {
+        token: "old",
+        method: "POST",
+        body: "{",
+      })
+    ).status,
     401,
   );
   assert.equal(
-    (await request("/api/dev/agent-tokens", "old", "POST", "{")).status,
+    (
+      await request("/api/dev/agent-tokens", {
+        token: "old",
+        method: "POST",
+        body: "{",
+      })
+    ).status,
     401,
   );
   const id = randomUUID();
   assert.equal(
     (
-      await request(
-        "/api/telemetry/recordings",
-        "fresh",
-        "POST",
-        JSON.stringify({ id, gameId: "dice", startedAt: now }),
-      )
+      await request("/api/telemetry/recordings", {
+        token: "fresh",
+        method: "POST",
+        body: JSON.stringify({ id, gameId: "dice", startedAt: now }),
+      })
     ).status,
     200,
   );
-  assert.equal((await request(`/api/dev/recordings/${id}`, "old")).status, 200);
+  assert.equal(
+    (await request(`/api/dev/recordings/${id}`, { token: "old" })).status,
+    200,
+  );
   assert.ok(
     security.events.some(
       (event) =>
         event.uid === "admin" && event.resource === `/api/dev/recordings/${id}`,
     ),
   );
-  const minted = await request(
-    "/api/dev/agent-tokens",
-    "fresh",
-    "POST",
-    JSON.stringify({ gameId: "dice" }),
-  );
+  const minted = await request("/api/dev/agent-tokens", {
+    token: "fresh",
+    method: "POST",
+    body: JSON.stringify({ gameId: "dice" }),
+  });
   assert.equal(minted.status, 201);
   const credential = (await minted.json()) as { id: string; token: string };
   assert.ok(
@@ -178,12 +191,12 @@ test("F-09: private reads are audited; step-up and per-person policy fence recor
     ),
   );
   assert.ok(await services.actions.verifyAgentToken(credential.token));
-  emailAllowed = false;
+  access.emailAllowed = false;
   assert.equal(
     await services.actions.verifyAgentToken(credential.token),
     undefined,
   );
-  emailAllowed = true;
+  access.emailAllowed = true;
   assert.ok(await services.actions.verifyAgentToken(credential.token));
   const stillRecording = await security.setPolicy("admin", ["read", "record"]);
   assert.equal(stillRecording.recordingGeneration, 0);
@@ -203,32 +216,59 @@ test("F-09: private reads are audited; step-up and per-person policy fence recor
   assert.equal((await services.debug.detail(id)).recording.status, "recording");
   await security.setPolicy("admin", ["read", "record", "token"]);
   assert.equal(
-    (await request("/api/dev/agent-tokens", "fresh", "POST", "{")).status,
+    (
+      await request("/api/dev/agent-tokens", {
+        token: "fresh",
+        method: "POST",
+        body: "{",
+      })
+    ).status,
     401,
   );
   await security.setPolicy("admin", ["read"]);
-  authTime = now + 1000;
+  access.authTime = now + 1000;
   assert.equal(
     await services.actions.verifyAgentToken(credential.token),
     undefined,
   );
   assert.equal(
-    (await request("/api/telemetry/recordings", "fresh", "POST", "{")).status,
+    (
+      await request("/api/telemetry/recordings", {
+        token: "fresh",
+        method: "POST",
+        body: "{",
+      })
+    ).status,
     403,
   );
   assert.equal(
-    (await request("/api/dev/agent-tokens", "fresh", "POST", "{")).status,
+    (
+      await request("/api/dev/agent-tokens", {
+        token: "fresh",
+        method: "POST",
+        body: "{",
+      })
+    ).status,
     403,
   );
-  assert.equal((await request("/api/dev/reports", "old")).status, 200);
-  assert.equal((await request("/api/dev/reports", "fresh")).status, 200);
+  assert.equal(
+    (await request("/api/dev/reports", { token: "old" })).status,
+    200,
+  );
+  assert.equal(
+    (await request("/api/dev/reports", { token: "fresh" })).status,
+    200,
+  );
   await security.setPolicy("admin", ["read", "record", "token"]);
   assert.equal(
     await services.actions.verifyAgentToken(credential.token),
     undefined,
   );
   const revoked = await security.setPolicy("admin", []);
-  assert.equal((await request("/api/dev/reports", "recreated")).status, 403);
+  assert.equal(
+    (await request("/api/dev/reports", { token: "recreated" })).status,
+    403,
+  );
   await assert.rejects(
     services.actions.mintToken(
       { gameId: "dice" },
@@ -332,12 +372,30 @@ test("F-09: private reads are audited; step-up and per-person policy fence recor
     "recording",
   );
   await security.setPolicy("admin", []);
-  assert.equal((await request("/api/dev/reports", "fresh")).status, 403);
-  assert.equal((await request("/api/dev/me", "fresh")).status, 403);
+  assert.equal(
+    (await request("/api/dev/reports", { token: "fresh" })).status,
+    403,
+  );
+  assert.equal((await request("/api/dev/me", { token: "fresh" })).status, 403);
   await security.setPolicy("admin", ["read"]);
   security.fail = true;
-  assert.equal((await request("/api/dev/reports", "fresh")).status, 500);
+  assert.equal(
+    (await request("/api/dev/reports", { token: "fresh" })).status,
+    500,
+  );
 });
+
+async function checkReopenedPolicy(directory: string) {
+  const reopened = await FileDeveloperSecurityStore.open(directory);
+  assert.deepEqual((await reopened.policy("another_uid")).capabilities, []);
+  assert.deepEqual((await reopened.policy("admin")).capabilities, []);
+  assert.equal((await reopened.policy("admin")).generation, 1);
+  const event = JSON.parse(
+    await readFile(join(directory, "audit.jsonl"), "utf8"),
+  );
+  assert.equal(event.email, "admin@example.test");
+  assert.equal(event.resource, "recording-id");
+}
 
 test("F-09: local audit and revoked policy survive reopening", async () => {
   const directory = await mkdtemp(join(tmpdir(), "f09-security-"));
@@ -352,15 +410,7 @@ test("F-09: local audit and revoked policy survive reopening", async () => {
       operation: "read",
       resource: "recording-id",
     });
-    const reopened = await FileDeveloperSecurityStore.open(directory);
-    assert.deepEqual((await reopened.policy("another_uid")).capabilities, []);
-    assert.deepEqual((await reopened.policy("admin")).capabilities, []);
-    assert.equal((await reopened.policy("admin")).generation, 1);
-    const event = JSON.parse(
-      await readFile(join(directory, "audit.jsonl"), "utf8"),
-    );
-    assert.equal(event.email, "admin@example.test");
-    assert.equal(event.resource, "recording-id");
+    await checkReopenedPolicy(directory);
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
