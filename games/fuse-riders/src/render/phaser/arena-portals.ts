@@ -2,7 +2,9 @@ import type { WorldView } from "../../engine/view.js";
 import { portalPalettes } from "../portal-palettes.js";
 import { uprightOffset } from "../arena-views.js";
 
-import { type Frame, type ArenaArt, cross } from "./arena-frame.js";
+import { type Frame, type ArenaArt, color, cross } from "./arena-frame.js";
+const BAR_HALF_WIDTH = 24;
+const DASH_SPACING = 20;
 interface PortalAppearance {
   forming: boolean;
   warmup: number;
@@ -78,12 +80,24 @@ export class PortalLayer {
       this.art.label("FORMING", bar.x, bar.y, "#a7b5c8", 8);
       return;
     }
-    const start = uprightOffset(bar.x, bar.y, -24, 0, this.art.rotated);
-    const end = uprightOffset(bar.x, bar.y, 24, 0, this.art.rotated);
+    const start = uprightOffset(
+      bar.x,
+      bar.y,
+      -BAR_HALF_WIDTH,
+      0,
+      this.art.rotated,
+    );
+    const end = uprightOffset(
+      bar.x,
+      bar.y,
+      BAR_HALF_WIDTH,
+      0,
+      this.art.rotated,
+    );
     const fill = uprightOffset(
       bar.x,
       bar.y,
-      -24 + 48 * remaining,
+      -BAR_HALF_WIDTH + 2 * BAR_HALF_WIDTH * remaining,
       0,
       this.art.rotated,
     );
@@ -93,16 +107,24 @@ export class PortalLayer {
       .lineBetween(start.x, start.y, fill.x, fill.y);
     const top = gate.y - gate.halfLength;
     const bottom = gate.y + gate.halfLength;
-    const stroke = (width: number, tint: number, alpha: number) =>
+    const stroke = ({
+      width,
+      tint,
+      alpha,
+    }: {
+      width: number;
+      tint: number;
+      alpha: number;
+    }) =>
       g.lineStyle(width, tint, alpha).lineBetween(gate.x, top, gate.x, bottom);
-    stroke(22, tint, 0.12);
-    stroke(8, tint, 0.9);
+    stroke({ width: 22, tint, alpha: 0.12 });
+    stroke({ width: 8, tint, alpha: 0.9 });
     if (shotGlow > 0) {
-      stroke(30, tint, 0.3 * shotGlow);
-      stroke(3, 0xffffff, 0.9 * shotGlow);
+      stroke({ width: 30, tint, alpha: 0.3 * shotGlow });
+      stroke({ width: 3, tint: 0xffffff, alpha: 0.9 * shotGlow });
     }
-    for (let y = -gate.halfLength; y < gate.halfLength; y += 20) {
-      const offset = (now / 35) % 20;
+    for (let y = -gate.halfLength; y < gate.halfLength; y += DASH_SPACING) {
+      const offset = (now / 35) % DASH_SPACING;
       g.fillStyle(0xffffff, 0.75).fillRect(
         gate.x - 1,
         gate.y + y + offset,

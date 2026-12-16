@@ -74,7 +74,7 @@ export interface ArenaPicture {
   replay?: boolean;
   riderPoses?: RiderPoses;
 }
-const NO_GHOSTS = [{ dx: 0, dy: 0 }] as const;
+export const NO_GHOSTS = [{ dx: 0, dy: 0 }] as const;
 export function composeFrame(
   { s, now, theme, matchId, selfId, replay = false, riderPoses }: ArenaPicture,
   dynamic: Frame["g"],

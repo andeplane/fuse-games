@@ -14,7 +14,7 @@ import {
 } from "../arena-maps.js";
 import { trackPose, wrapImages } from "../../engine/view-kit.js";
 
-import { color, type Frame } from "./arena-frame.js";
+import { color, NO_GHOSTS, type Frame } from "./arena-frame.js";
 import { gravityWells, gridLine } from "./arena-grid.js";
 export class ArenaFloor {
   private floor: Phaser.GameObjects.Graphics;

@@ -27,7 +27,10 @@ export function gravityWells(s: WorldView) {
 
 type Wells = ReturnType<typeof gravityWells>;
 // Each point slides toward a core by pull·(1-d/R)², which keeps order along every ray, so lines bunch up without ever crossing.
-function warp(wells: Wells, x: number, y: number): [number, number] {
+function warp(
+  wells: Wells,
+  { x, y }: { x: number; y: number },
+): [number, number] {
   let dx = 0,
     dy = 0;
   for (const well of wells) {
@@ -79,8 +82,8 @@ export function gridLine(
           2,
       );
     if (depth <= 0) continue;
-    const [px, py] = warp(wells, ax, ay),
-      [qx, qy] = warp(wells, bx, by);
+    const [px, py] = warp(wells, { x: ax, y: ay }),
+      [qx, qy] = warp(wells, { x: bx, y: by });
     floor.lineStyle(1, 0xa98bff, 0.48 * depth).lineBetween(px, py, qx, qy);
   }
 }

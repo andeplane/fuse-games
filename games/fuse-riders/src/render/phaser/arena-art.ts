@@ -5,24 +5,29 @@ import { AVATAR_ATLAS } from "../avatar-atlas.js";
 import { obstacleArtSources, obstacleTextureKey } from "../arena-maps.js";
 import { PICKUP_TYPES } from "../../engine/view-kit.js";
 
+const RIDER_SIZE = 64;
+const ITEM_SIZE = 128;
+const SHELL_SIZE = 40;
+const SHELL_CENTER = SHELL_SIZE / 2;
+
 export function loadArenaArt(load: Phaser.Loader.LoaderPlugin) {
   load.image("avatars", assetUrl(AVATAR_ATLAS.url));
   for (const art of obstacleArtSources())
     load.image(obstacleTextureKey(art), assetUrl(art.file));
   for (const theme of Object.values(themes)) {
     load.svg(`${theme.id}:rider`, assetUrl(theme.sprites.rider), {
-      width: 64,
-      height: 64,
+      width: RIDER_SIZE,
+      height: RIDER_SIZE,
     });
     load.svg(`${theme.id}:bomb`, assetUrl(theme.sprites.bomb), {
-      width: 128,
-      height: 128,
+      width: ITEM_SIZE,
+      height: ITEM_SIZE,
     });
     for (const type of PICKUP_TYPES)
       load.svg(
         `${theme.id}:${type}`,
         assetUrl(`/themes/${theme.id}/pickup-${type}.svg`),
-        { width: 128, height: 128 },
+        { width: ITEM_SIZE, height: ITEM_SIZE },
       );
   }
 }
@@ -31,12 +36,12 @@ export function makeArenaArt(scene: Phaser.Scene) {
   g.fillStyle(0xffffff).fillRect(0, 0, 4, 4).generateTexture("spark", 4, 4);
   g.clear();
   g.fillStyle(0x49e062)
-    .fillCircle(20, 20, 15)
+    .fillCircle(SHELL_CENTER, SHELL_CENTER, 15)
     .lineStyle(3, 0xe0ffcc)
-    .strokeCircle(20, 20, 15)
+    .strokeCircle(SHELL_CENTER, SHELL_CENTER, 15)
     .lineStyle(2, 0x14762f)
-    .strokeCircle(20, 20, 8);
-  g.generateTexture("shell", 40, 40);
+    .strokeCircle(SHELL_CENTER, SHELL_CENTER, 8);
+  g.generateTexture("shell", SHELL_SIZE, SHELL_SIZE);
   g.destroy();
   if (scene.textures.exists("avatars")) {
     const texture = scene.textures.get("avatars");
