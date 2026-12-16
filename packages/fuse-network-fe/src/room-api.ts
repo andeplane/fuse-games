@@ -111,7 +111,7 @@ export function openRoomSocket<S extends RoomSocket>(
   const socket = create(roomSocketUrl(apiUrl, code));
   socket.addEventListener(
     "open",
-    () => socket.send(authFrame(token, gameId, resume)),
+    () => socket.send(authFrame(token, { gameId, resume })),
     { once: true },
   );
   return socket;

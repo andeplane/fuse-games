@@ -1,4 +1,11 @@
-import { validPick, type PartyPick } from "./party-catalog.js";
+import {
+  validPick,
+  type PartyPick,
+  DOUBLES_PLAYERS,
+  PARTNER_ROTATION,
+  isDoublesGame,
+} from "./party-catalog.js";
+import { isRecord, isBoolean } from "./fields.js";
 
 export interface PartyMember {
   id: string;
@@ -94,43 +101,62 @@ export type PartyCommand =
   | { type: "lobby"; revision: number }
   | { type: "leave" };
 
+const CONFIG_FIELDS = 4;
+const MAX_PICKS = 6;
+const MS_PER_MINUTE = 60_000;
+
+function validPicks(
+  picks: unknown,
+  { group, minPicks }: { group: number; minPicks: number },
+): picks is PartyPick[] {
+  return (
+    Array.isArray(picks) &&
+    picks.length >= minPicks &&
+    picks.length <= MAX_PICKS &&
+    picks.every((pick) => validPick(pick, group)) &&
+    new Set(picks.map((p) => p.gameId)).size === picks.length
+  );
+}
+
 export function validPartyConfig(
   raw: unknown,
   players: number,
 ): raw is PartyConfig {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-  const c = raw as Partial<PartyConfig>;
-  const picks = c.picks;
+  const group = Math.max(2, players);
   return (
-    Object.keys(raw).length === 4 &&
-    typeof c.shared === "boolean" &&
-    typeof c.homePicks === "boolean" &&
-    typeof c.trailingPicks === "boolean" &&
-    Array.isArray(picks) &&
-    picks.length >= (c.homePicks ? Math.max(2, players) : 2) &&
-    picks.length <= 6 &&
-    picks.every((pick) => validPick(pick, Math.max(2, players))) &&
-    new Set(picks.map((p) => p.gameId)).size === picks.length
+    isRecord(raw) &&
+    Object.keys(raw).length === CONFIG_FIELDS &&
+    isBoolean(raw.shared) &&
+    isBoolean(raw.homePicks) &&
+    isBoolean(raw.trailingPicks) &&
+    validPicks(raw.picks, { group, minPicks: raw.homePicks ? group : 2 })
   );
+}
+
+type Placement = Pick<PartyStanding, "id" | "place">;
+
+function pointsFor(id: string, places: readonly Placement[]): number {
+  const place = places.find((p) => p.id === id)?.place;
+  if (place === undefined) return 0;
+  let points = 0;
+  for (const rival of places) {
+    if (rival.id === id) continue;
+    if (rival.place > place) points += 2;
+    else if (rival.place === place) points++;
+  }
+  return points;
 }
 
 /** Apply this once per round inside a game, and once to the final game ranks for the Cup. */
 export function partyStandings(
   players: readonly { id: string }[],
   previous: readonly PartyScore[],
-  places: readonly { id: string; place: number }[],
+  places: readonly Placement[],
 ): PartyStanding[] {
   const rows = players
     .map(({ id }) => {
-      const place = places.find((p) => p.id === id)?.place;
-      let points = previous.find((p) => p.id === id)?.points ?? 0;
-      if (place !== undefined) {
-        for (const rival of places) {
-          if (rival.id !== id)
-            points += rival.place > place ? 2 : rival.place === place ? 1 : 0;
-        }
-      }
-      return { id, points, place: 1 };
+      const previousPoints = previous.find((p) => p.id === id)?.points ?? 0;
+      return { id, points: previousPoints + pointsFor(id, places), place: 1 };
     })
     .sort((a, b) => b.points - a.points);
   rows.forEach((row, i) => {
@@ -143,10 +169,11 @@ export function partyStandings(
 /** The game reports its completed native scoring unit, including ties. Never cut play short. */
 export const partyRoundComplete = (
   pick: PartyPick,
-  rounds: number,
-  elapsedMs: number,
+  { rounds, elapsedMs }: { rounds: number; elapsedMs: number },
 ): boolean =>
-  pick.minutes > 0 ? elapsedMs >= pick.minutes * 60_000 : rounds >= pick.rounds;
+  pick.minutes > 0
+    ? elapsedMs >= pick.minutes * MS_PER_MINUTE
+    : rounds >= pick.rounds;
 
 /** Opposing teams alternate even and odd slots. The Cup identity never changes with a game seat. */
 export function partySlots(
@@ -155,19 +182,16 @@ export function partySlots(
   round: number,
 ): { id: string; name: string; slot: number }[] {
   const ordered = [...players].sort((a, b) => a.slot - b.slot);
+  const hasQueens = gameId === "killer-fuse";
   if (
-    ordered.length === 4 &&
-    (gameId === "fuseball" ||
-      gameId === "fuse-volley" ||
-      gameId === "killer-fuse")
+    ordered.length === DOUBLES_PLAYERS &&
+    (isDoublesGame(gameId) || hasQueens)
   ) {
-    const partner = 1 + ((round - 1) % 3);
+    const partner = 1 + ((round - 1) % PARTNER_ROTATION);
     [ordered[2], ordered[partner]] = [ordered[partner]!, ordered[2]!];
-    if (gameId === "killer-fuse") {
-      // Keep the pairing, alternating which two players take the Queen roles.
-      if (round % 2 === 0) ordered.push(...ordered.splice(0, 2));
-    }
-  } else if (gameId === "killer-fuse" && ordered.length > 2) {
+    // Keep the pairing, alternating which two players take the Queen roles.
+    if (hasQueens && round % 2 === 0) ordered.push(...ordered.splice(0, 2));
+  } else if (hasQueens && ordered.length > 2) {
     // Move both Queens on each match. For odd groups this covers everyone
     // in three matches and rotates the side receiving the extra bot.
     ordered.push(...ordered.splice(0, (2 * (round - 1)) % ordered.length));

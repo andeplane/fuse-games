@@ -24,8 +24,7 @@ export const RESUME_ID_MAX_LENGTH = 64;
  */
 export const authFrame = (
   token: string,
-  gameId?: string,
-  resume?: string,
+  { gameId, resume }: { gameId?: string; resume?: string } = {},
 ): string =>
   JSON.stringify({
     type: "auth",

@@ -365,7 +365,7 @@ function report(
   p.elapsedMs += vote.elapsedMs;
   p.roundScores = partyStandings(p.players, p.roundScores, vote.places);
   const { pick, round } = active;
-  if (!partyRoundComplete(pick, round, p.elapsedMs)) {
+  if (!partyRoundComplete(pick, { rounds: round, elapsedMs: p.elapsedMs })) {
     beginRound(p, pick, round + 1, draw);
     return;
   }

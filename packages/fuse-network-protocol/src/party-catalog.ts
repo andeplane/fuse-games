@@ -1,3 +1,5 @@
+import { isRecord } from "./fields.js";
+
 /** Cup choices shared by the host editor, game adapters and admission checks. */
 export interface PartyGame {
   id: string;
@@ -257,35 +259,63 @@ export function defaultPick(gameId: string, players: number): PartyPick {
   };
 }
 
+const pickKeys = ["gameId", "rounds", "minutes", "preset"] as const;
+const MAX_ROUNDS = 30;
+const MAX_MINUTES = 30;
+export const DOUBLES_PLAYERS = 4;
+export const PARTNER_ROTATION = DOUBLES_PLAYERS - 1;
+const doublesGames = new Set(["fuseball", "fuse-volley"]);
+export const isDoublesGame = (id: string): boolean => doublesGames.has(id);
+
+function boundedInteger(
+  value: unknown,
+  bounds: { min: number; max: number },
+): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= bounds.min &&
+    value <= bounds.max
+  );
+}
+
+function validRounds(
+  game: PartyGame,
+  players: number,
+  rounds: unknown,
+): boolean {
+  if (!boundedInteger(rounds, { min: 1, max: MAX_ROUNDS })) return false;
+  // In doubles every player partners each other player once per rotation.
+  return (
+    players !== DOUBLES_PLAYERS ||
+    !isDoublesGame(game.id) ||
+    rounds % PARTNER_ROTATION === 0
+  );
+}
+
+function validMinutes(game: PartyGame, minutes: unknown): boolean {
+  return (
+    boundedInteger(minutes, { min: 0, max: MAX_MINUTES }) &&
+    (game.timed || minutes === 0)
+  );
+}
+
 /** Bound both fields even when one is dormant. Matches with no reliable clock use counts only. */
 export function validPick(raw: unknown, players: number): raw is PartyPick {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  if (!isRecord(raw)) return false;
   const fields = Object.keys(raw);
   if (
-    fields.length !== 4 ||
-    !["gameId", "rounds", "minutes", "preset"].every((key) =>
-      fields.includes(key),
-    )
+    fields.length !== pickKeys.length ||
+    !pickKeys.every((key) => fields.includes(key))
   )
     return false;
-  const { gameId, rounds, minutes, preset } = raw as Record<string, unknown>;
+  const { gameId, rounds, minutes, preset } = raw;
   const game = typeof gameId === "string" ? partyGame(gameId) : undefined;
   return (
     !!game &&
     game.counts.includes(players) &&
-    typeof rounds === "number" &&
-    Number.isInteger(rounds) &&
-    rounds >= 1 &&
-    rounds <= 30 &&
-    // In doubles every player partners each other player once per three matches.
-    (players !== 4 ||
-      (gameId !== "fuseball" && gameId !== "fuse-volley") ||
-      rounds % 3 === 0) &&
-    typeof minutes === "number" &&
-    Number.isInteger(minutes) &&
-    minutes >= 0 &&
-    minutes <= 30 &&
-    (game.timed || minutes === 0) &&
+    validRounds(game, players, rounds) &&
+    validMinutes(game, minutes) &&
     game.presets.some((choice) => choice.id === preset)
   );
 }

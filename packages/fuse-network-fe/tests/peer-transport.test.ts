@@ -85,7 +85,7 @@ test("the room socket authenticates with its first frame and the welcome names t
   );
   assert.deepEqual(
     harness.socket.sent[0],
-    JSON.parse(authFrame("token", "fuse-riders")),
+    JSON.parse(authFrame("token", { gameId: "fuse-riders" })),
   );
 
   await harness.socket.deliver({

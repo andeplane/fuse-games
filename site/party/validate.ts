@@ -186,7 +186,10 @@ export function validPartySnapshot(value: unknown): value is PartySnapshot {
     a.shared !== p.config.shared ||
     a.display !== p.display ||
     a.seats.length !== n ||
-    partyRoundComplete(a.pick, a.round - 1, p.elapsedMs) ||
+    partyRoundComplete(a.pick, {
+      rounds: a.round - 1,
+      elapsedMs: p.elapsedMs,
+    }) ||
     (a.round === 1) !== (p.roundScores.length === 0)
   )
     return false;

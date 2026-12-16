@@ -432,7 +432,7 @@ export class PeerTransport implements RoomTransport {
     if (sent === undefined || sent !== message.sentAt) return;
     this.probes.delete(message.id);
     this.acceptGrant(message.grant);
-    this.authorityClock.synchronize(sent, message.serviceTime);
+    this.authorityClock.synchronize({ sent, service: message.serviceTime });
     if (
       this.id === this.hostId &&
       this.grant &&
