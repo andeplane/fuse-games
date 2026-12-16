@@ -47,7 +47,7 @@ try {
         };
         const read = () => readArenaPixels(canvas, renderer);
         const regionDifference = arenaRegionDifference(canvas, renderer);
-        for (const theme of Object.values(themes)) {
+        function checkGate(theme: (typeof themes)[keyof typeof themes]) {
           const paint = (tick: number, portals = [pair]) => {
             arena.render(
               { ...base, tick, presentationTick: tick, portalPairs: portals },
@@ -73,6 +73,10 @@ try {
           if (!expired.every((value, index) => value === empty[index]))
             throw Error("Expired gates left graphics behind");
         }
+        for (const theme of Object.values(themes)) {
+          checkGate(theme);
+        }
+
         arena.destroy();
         return `${backend}: forming appearance, two countdown bars, solid active gates, expiry passed`;
       }, backend),
