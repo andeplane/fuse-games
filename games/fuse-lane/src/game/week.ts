@@ -99,8 +99,7 @@ function weekend(room: FuseLaneRoom, player: PlayerState): void {
   }
 }
 
-/** Monday upkeep for one player (from week 2 on). */
-function upkeep(room: FuseLaneRoom, player: PlayerState): void {
+function updateComfort(room: FuseLaneRoom, player: PlayerState) {
   // The shine wears off: a happy life needs topping up, and the higher it is, the faster it fades.
   const fade = fading(player.happiness);
   addHappiness(player, comfort(player) - fade);
@@ -111,7 +110,9 @@ function upkeep(room: FuseLaneRoom, player: PlayerState): void {
     notify(player, `Your laptop landed a side gig: +$${fee}.`);
   }
   if (!owns(player, "hottub")) player.relax = Math.max(10, player.relax - 1);
+}
 
+function checkBreakIn(room: FuseLaneRoom, player: PlayerState) {
   // Break-ins: Roomshare only, 1 in (rest + 1).
   const portable = DURABLES.filter(
     (id) => owns(player, id) && !BOLTED_DOWN.includes(id),
@@ -131,7 +132,9 @@ function upkeep(room: FuseLaneRoom, player: PlayerState): void {
       );
     }
   }
+}
 
+function consumeFood(player: PlayerState) {
   // Food.
   let spoiled = false;
   const hadMeal = player.meal > 0;
@@ -152,6 +155,11 @@ function upkeep(room: FuseLaneRoom, player: PlayerState): void {
   player.meal = 0;
   // A meal out covers the week, so the groceries keep.
   if (!hadMeal && player.groceries > 0) player.groceries--;
+  return { eaten, spoiled };
+}
+
+function checkHealth(room: FuseLaneRoom, player: PlayerState) {
+  const { eaten, spoiled } = consumeFood(player);
   let doctor = false;
   if (!eaten) {
     addHappiness(player, -2);
@@ -174,7 +182,8 @@ function upkeep(room: FuseLaneRoom, player: PlayerState): void {
       `Urgent care visit: -$${bill} and 10 hours in the waiting room.`,
     );
   }
-
+}
+function clothesAndRent(room: FuseLaneRoom, player: PlayerState) {
   // Clothes wear out together, a week per stack.
   player.clothes = player.clothes.map((weeks) => Math.max(0, weeks - 1));
   const best = wearing(player);
@@ -192,7 +201,9 @@ function upkeep(room: FuseLaneRoom, player: PlayerState): void {
     player.rentBooked = false;
     notify(player, `Rent day: $${player.rent} due at KeyNest this week.`);
   }
+}
 
+function checkBreakdown(room: FuseLaneRoom, player: PlayerState) {
   // One breakdown at most, and only for someone who can pay for it.
   if (player.cash > 500)
     for (const id of DURABLES) {
@@ -211,6 +222,15 @@ function upkeep(room: FuseLaneRoom, player: PlayerState): void {
       );
       break;
     }
+}
+
+/** Monday upkeep for one player (from week 2 on). */
+function upkeep(room: FuseLaneRoom, player: PlayerState): void {
+  updateComfort(room, player);
+  checkBreakIn(room, player);
+  checkHealth(room, player);
+  clothesAndRent(room, player);
+  checkBreakdown(room, player);
 }
 
 /** Orders two players: winners by overshoot then net worth, the rest by goal progress then net worth; 0 is a tie. */
@@ -242,12 +262,8 @@ export function winnersOf(room: FuseLaneRoom, ranking: string[]): string[] {
     : ranking.filter((id) => compare(room, id, top) === 0);
 }
 
-/**
- * Between two weeks. Returns true when the match is over (someone met all goals, or the week limit).
- */
-export function endWeek(room: FuseLaneRoom): boolean {
-  const ids = playerOrder(room),
-    economy = room.economy;
+type News = ReturnType<typeof stepEconomy>;
+function settleWeek(room: FuseLaneRoom, ids: string[]) {
   for (const id of ids) {
     const player = room.players[id]!;
     player.notices = [];
@@ -262,12 +278,9 @@ export function endWeek(room: FuseLaneRoom): boolean {
 
   for (const id of ids)
     if (active(room.seats.get(id))) weekend(room, room.players[id]!);
-
-  const living = ids.filter((id) => active(room.seats.get(id))).length;
-  const news = stepEconomy(economy, room, Math.max(1, living));
-  room.headlines = news.headlines;
-  room.week++;
-
+}
+function settleIncome(room: FuseLaneRoom, ids: string[], news: News) {
+  const { economy } = room;
   for (const id of ids) {
     const player = room.players[id]!;
     const savings = interest(economy, player.bank);
@@ -285,6 +298,8 @@ export function endWeek(room: FuseLaneRoom): boolean {
     room,
     ids.map((id) => room.players[id]!),
   );
+}
+function layoffs(room: FuseLaneRoom, ids: string[], news: News) {
   // Layoffs: the least dependable player on each struggling company's staff; a crash hits everyone's job.
   for (const company of news.layoffs) {
     const staff = ids
@@ -306,7 +321,9 @@ export function endWeek(room: FuseLaneRoom): boolean {
       )
         layOff(player, "The crash took your job with it. Laid off.");
     }
-
+}
+function checkGoals(room: FuseLaneRoom, ids: string[]): boolean {
+  const { economy } = room;
   // The goal check, every Monday.
   const winners = ids.filter((id) => {
     const player = room.players[id]!;
@@ -328,24 +345,41 @@ export function endWeek(room: FuseLaneRoom): boolean {
     return true;
   }
 
-  for (const id of ids) {
-    const player = room.players[id]!;
-    upkeep(room, player);
-    // Monday: home, a fresh clock (minus hunger or the doctor), and the week's flags cleared.
-    player.pos = doorOf(homePlace(player.home));
-    player.dest = -1;
-    player.inside = -1;
-    player.time = Math.min(WEEK_UNITS, player.penalty * 15);
-    player.penalty = 0;
-    player.done = player.time >= WEEK_UNITS;
-    player.ready = false;
-    player.flags = 0;
-    player.failed = [];
-    player.botActs = 0;
-    player.trail = [];
-    player.weekShifts = 0;
-    player.weekClasses = 0;
-    player.scratched = 0;
-  }
+  return false;
+}
+function beginMonday(room: FuseLaneRoom, player: PlayerState) {
+  upkeep(room, player);
+  // Monday: home, a fresh clock (minus hunger or the doctor), and the week's flags cleared.
+  player.pos = doorOf(homePlace(player.home));
+  player.dest = -1;
+  player.inside = -1;
+  player.time = Math.min(WEEK_UNITS, player.penalty * 15);
+  player.penalty = 0;
+  player.done = player.time >= WEEK_UNITS;
+  player.ready = false;
+  player.flags = 0;
+  player.failed = [];
+  player.botActs = 0;
+  player.trail = [];
+  player.weekShifts = 0;
+  player.weekClasses = 0;
+  player.scratched = 0;
+}
+/**
+ * Between two weeks. Returns true when the match is over (someone met all goals, or the week limit).
+ */
+export function endWeek(room: FuseLaneRoom): boolean {
+  const ids = playerOrder(room),
+    economy = room.economy;
+  settleWeek(room, ids);
+  const living = ids.filter((id) => active(room.seats.get(id))).length;
+  const news = stepEconomy(economy, room, Math.max(1, living));
+  room.headlines = news.headlines;
+  room.week++;
+
+  settleIncome(room, ids, news);
+  layoffs(room, ids, news);
+  if (checkGoals(room, ids)) return true;
+  for (const id of ids) beginMonday(room, room.players[id]!);
   return false;
 }

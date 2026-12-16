@@ -177,37 +177,33 @@ const payloads = {
 };
 const small = (value: unknown, most: number): value is number =>
   uint32(value) && value <= most;
-/** The wire boundary for every entry: the shared management entries and the play entries above. */
-export function isFuseLaneEntry(raw: unknown): raw is FuseLaneEntry {
-  if (isManagementEntry(raw, payloads)) {
-    if (raw[2] === ACTION) return validMatchId(raw[4]);
-    const at =
-      raw[2] === BOT || raw[2] === SPECTATOR ? 4 : raw[2] <= PRESENCE ? 3 : -1;
-    return at < 0 || playerKey((raw as unknown[])[at]);
-  }
-  if (
-    !Array.isArray(raw) ||
-    raw.length < 4 ||
-    !uint32(raw[0]) ||
-    raw[0] < 1 ||
-    !uint32(raw[1]) ||
-    raw[1] < 1 ||
-    !small(raw[3], 100_000)
-  )
-    return false;
+function validActivity(raw: unknown[]): boolean {
+  return (
+    raw.length === 8 &&
+    small(raw[4], PLACES.length - 1) &&
+    uint32(raw[5]) &&
+    raw[5] >= 1 &&
+    raw[5] <= LAST_ACTION &&
+    small(raw[6], MAX_AMOUNT) &&
+    small(raw[7], MAX_AMOUNT)
+  );
+}
+function validGoals(raw: unknown[]): boolean {
+  return (
+    raw.length === 8 &&
+    raw[3] === 0 &&
+    validGoal(raw[4]) &&
+    validGoal(raw[5]) &&
+    validGoal(raw[6]) &&
+    validGoal(raw[7])
+  );
+}
+function validPlayEntry(raw: unknown[]): boolean {
   switch (raw[2]) {
     case WALK:
       return raw.length === 5 && small(raw[4], PLACES.length - 1);
     case ACT:
-      return (
-        raw.length === 8 &&
-        small(raw[4], PLACES.length - 1) &&
-        uint32(raw[5]) &&
-        raw[5] >= 1 &&
-        raw[5] <= LAST_ACTION &&
-        small(raw[6], MAX_AMOUNT) &&
-        small(raw[7], MAX_AMOUNT)
-      );
+      return validActivity(raw);
     case END_WEEK:
       return raw.length === 4;
     case READY:
@@ -216,17 +212,29 @@ export function isFuseLaneEntry(raw: unknown): raw is FuseLaneEntry {
         (raw.length === 5 && small(raw[4], MAX_PARTICIPANTS - 1))
       );
     case GOALS:
-      return (
-        raw.length === 8 &&
-        raw[3] === 0 &&
-        validGoal(raw[4]) &&
-        validGoal(raw[5]) &&
-        validGoal(raw[6]) &&
-        validGoal(raw[7])
-      );
+      return validGoals(raw);
     default:
       return false;
   }
+}
+/** The wire boundary for every entry: the shared management entries and the play entries above. */
+export function isFuseLaneEntry(raw: unknown): raw is FuseLaneEntry {
+  if (isManagementEntry(raw, payloads)) {
+    if (raw[2] === ACTION) return validMatchId(raw[4]);
+    const at =
+      raw[2] === BOT || raw[2] === SPECTATOR ? 4 : raw[2] <= PRESENCE ? 3 : -1;
+    return at < 0 || playerKey((raw as unknown[])[at]);
+  }
+  return (
+    Array.isArray(raw) &&
+    raw.length >= 4 &&
+    uint32(raw[0]) &&
+    raw[0] > 0 &&
+    uint32(raw[1]) &&
+    raw[1] > 0 &&
+    small(raw[3], 100_000) &&
+    validPlayEntry(raw)
+  );
 }
 
 export function createRoom(
@@ -456,6 +464,21 @@ function botEntries(room: FuseLaneRoom, id: string, tick: number): PlayEntry[] {
   return [[0, tick, END_WEEK, room.week]];
 }
 
+function chooseGoals(
+  room: FuseLaneRoom,
+  seats: SeatRecord[],
+  streams: Streams,
+  tick: number,
+) {
+  for (const seat of seats) {
+    if (seat.bot) continue;
+    for (const entry of playEntries(seat, streams, tick)) {
+      if (entry[2] !== GOALS) continue;
+      room.goals[seat.id] = [entry[4], entry[5], entry[6], entry[7]];
+    }
+  }
+}
+
 /**
  * One log tick: management, then (in the lobby) goal picks, or (in a match) every player's entries in slot order,
  * the applications of the tick together, walking, and the week and briefing clocks.
@@ -470,11 +493,7 @@ export function foldTick(
   applyManagementTick(room, tick, creatorId, streams, lifecycle);
   const seats = seated(room);
   if (room.stage === "lobby") {
-    for (const seat of seats)
-      if (!seat.bot)
-        for (const entry of playEntries(seat, streams, tick))
-          if (entry[2] === GOALS)
-            room.goals[seat.id] = [entry[4], entry[5], entry[6], entry[7]];
+    chooseGoals(room, seats, streams, tick);
   } else if (room.stage === "running") {
     enrol(room, tick);
     if (room.turns) turnsTick(room, seats, streams, tick, events);
@@ -488,6 +507,64 @@ export function foldTick(
 const mondayReady = (entry: PlayEntry): boolean =>
   entry[2] === READY && entry.length === 4;
 
+type Streams = ReadonlyMap<string, StreamEntries<FuseLaneEntry>>;
+
+function entriesForSeat(
+  room: FuseLaneRoom,
+  seat: SeatRecord,
+  streams: Streams,
+  tick: number,
+) {
+  if (seat.bot) return botEntries(room, seat.id, tick);
+  return seat.connected ? playEntries(seat, streams, tick) : [];
+}
+
+type Application = { id: string; job: number; slot: number };
+
+/** Together mode resolves applications after all seats have played. A single turn can resolve one immediately. */
+function applyEntry(
+  room: FuseLaneRoom,
+  seat: SeatRecord,
+  entry: PlayEntry,
+  submit: (application: Application) => void,
+) {
+  const player = room.players[seat.id]!;
+  if (entry[2] === WALK) return walkTo(player, entry[4]);
+  if (entry[2] === END_WEEK) {
+    player.done = true;
+    return;
+  }
+  if (entry[2] !== ACT) return;
+  if (entry[5] !== APPLY)
+    return act(room, player, entry[4], entry[5], entry[6], entry[7]);
+  const job = entry[6];
+  if (
+    player.inside === entry[4] &&
+    !player.done &&
+    job >= 0 &&
+    job < JOBS.length
+  )
+    submit({ id: seat.id, job, slot: seat.slot });
+}
+
+function playTogether(
+  room: FuseLaneRoom,
+  seat: SeatRecord,
+  entries: PlayEntry[],
+  applications: Application[],
+) {
+  const player = room.players[seat.id]!;
+  for (const entry of entries) {
+    if (entry[2] === GOALS || entry[3] !== room.week) continue;
+    if (room.phase === BRIEFING) {
+      if (mondayReady(entry)) player.ready = true;
+      continue;
+    }
+    applyEntry(room, seat, entry, (application) =>
+      applications.push(application),
+    );
+  }
+}
 /** A week everyone plays at once: every seat's entries in slot order, the tick's applications together, walking. */
 function togetherTick(
   room: FuseLaneRoom,
@@ -496,37 +573,16 @@ function togetherTick(
   tick: number,
   events: FuseLaneEvent[],
 ): void {
-  const applications: { id: string; job: number; slot: number }[] = [];
-  for (const seat of seats) {
-    const player = room.players[seat.id]!;
-    const entries = seat.bot
-      ? botEntries(room, seat.id, tick)
-      : seat.connected
-        ? playEntries(seat, streams, tick)
-        : [];
-    for (const entry of entries) {
-      if (entry[2] === GOALS || entry[3] !== room.week) continue;
-      if (room.phase === BRIEFING) {
-        if (mondayReady(entry)) player.ready = true;
-        continue;
-      }
-      if (entry[2] === WALK) walkTo(player, entry[4]);
-      else if (entry[2] === END_WEEK) player.done = true;
-      else if (entry[2] === ACT) {
-        if (entry[5] === APPLY) {
-          if (player.inside === entry[4] && !player.done)
-            applications.push({ id: seat.id, job: entry[6], slot: seat.slot });
-        } else act(room, player, entry[4], entry[5], entry[6], entry[7]);
-      }
-    }
-  }
-  if (room.phase === WEEK) {
-    resolveApplications(
+  const applications: Application[] = [];
+  for (const seat of seats)
+    playTogether(
       room,
-      applications.filter(
-        (application) => application.job >= 0 && application.job < JOBS.length,
-      ),
+      seat,
+      entriesForSeat(room, seat, streams, tick),
+      applications,
     );
+  if (room.phase === WEEK) {
+    resolveApplications(room, applications);
     for (const id of playerOrder(room)) {
       const player = room.players[id]!;
       walkTick(player);
@@ -541,6 +597,18 @@ function togetherTick(
   } else briefingTick(room, seats, tick, events);
 }
 
+function collectReady(
+  room: FuseLaneRoom,
+  seats: SeatRecord[],
+  streams: Streams,
+  tick: number,
+) {
+  for (const seat of seats) {
+    const entries = entriesForSeat(room, seat, streams, tick);
+    if (entries.some((entry) => mondayReady(entry) && entry[3] === room.week))
+      room.players[seat.id]!.ready = true;
+  }
+}
 /**
  * A hot-seat week: only the player whose turn it is plays (their READY ends the handoff and starts their clock); the
  * turn ends when they call it a week, run out of hours or the clock runs out, and unspent hours are sleep as ever.
@@ -553,15 +621,7 @@ function turnsTick(
   events: FuseLaneEvent[],
 ): void {
   if (room.phase === BRIEFING) {
-    for (const seat of seats) {
-      const entries = seat.bot
-        ? botEntries(room, seat.id, tick)
-        : seat.connected
-          ? playEntries(seat, streams, tick)
-          : [];
-      if (entries.some((entry) => mondayReady(entry) && entry[3] === room.week))
-        room.players[seat.id]!.ready = true;
-    }
+    collectReady(room, seats, streams, tick);
     briefingTick(room, seats, tick, events);
     return;
   }
@@ -588,21 +648,10 @@ function turnsTick(
       startTurn(room, tick);
     return;
   }
-  for (const entry of entries) {
-    if (entry[2] === WALK) walkTo(player, entry[4]);
-    else if (entry[2] === END_WEEK) player.done = true;
-    else if (entry[2] === ACT) {
-      if (entry[5] !== APPLY)
-        act(room, player, entry[4], entry[5], entry[6], entry[7]);
-      else if (
-        player.inside === entry[4] &&
-        !player.done &&
-        entry[6] >= 0 &&
-        entry[6] < JOBS.length
-      )
-        resolveApplications(room, [{ id, job: entry[6], slot: seat!.slot }]);
-    }
-  }
+  for (const entry of entries)
+    applyEntry(room, seat!, entry, (application) =>
+      resolveApplications(room, [application]),
+    );
   walkTick(player);
   if (player.time >= WEEK_UNITS || tick >= room.phaseEnd) player.done = true;
   if (player.done) nextTurn(room, tick, events);
