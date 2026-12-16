@@ -50,6 +50,38 @@ function screen(
   };
 }
 
+function checkSoloSetup(ui: ReturnType<typeof screen>) {
+  assert.ok(ui.element.classList.contains("fui-room-configuration"));
+  assert.equal(
+    ui.start
+      .closest(".fui-room-head")
+      ?.querySelector("a")
+      ?.getAttribute("href"),
+    "/fuseparticles/",
+  );
+  assert.equal(ui.element.querySelector(".fui-room-configure"), null);
+  assert.equal(ui.element.querySelector(".fui-room-open-slot"), null);
+  assert.equal(ui.element.querySelector(".fui-room-code"), null);
+  const controls = ui.element.querySelector(".fp-solo-setup")!;
+  assert.equal(controls.closest(".fui-roster"), null);
+  assert.ok(controls.closest(".fui-room-seats"));
+  assert.equal(controls.querySelector("legend")?.textContent, "AI opponents");
+  const counts = [
+    ...controls.querySelectorAll<HTMLButtonElement>("fieldset button"),
+  ];
+  assert.deepEqual(
+    counts.map((button) => button.textContent),
+    ["1", "2", "3"],
+  );
+  assert.equal(counts[0]?.getAttribute("aria-pressed"), "true");
+  const visibleCores = () =>
+    [...ui.element.querySelectorAll(".fp-solo-cores li:not([hidden])")].map(
+      (label) => label.textContent,
+    );
+  assert.deepEqual(visibleCores(), ["You", "AI 1"]);
+  assert.equal(ui.rendered.at(-1)?.cores.length, 2);
+  return { counts, visibleCores };
+}
 test("solo previews one to three AI cores and starts with the chosen roster", () => {
   let now = 0;
   let runTick: (() => void) | undefined;
@@ -90,35 +122,7 @@ test("solo previews one to three AI cores and starts with the chosen roster", ()
   };
   runtime.start();
   try {
-    assert.ok(ui.element.classList.contains("fui-room-configuration"));
-    assert.equal(
-      ui.start
-        .closest(".fui-room-head")
-        ?.querySelector("a")
-        ?.getAttribute("href"),
-      "/fuseparticles/",
-    );
-    assert.equal(ui.element.querySelector(".fui-room-configure"), null);
-    assert.equal(ui.element.querySelector(".fui-room-open-slot"), null);
-    assert.equal(ui.element.querySelector(".fui-room-code"), null);
-    const controls = ui.element.querySelector(".fp-solo-setup")!;
-    assert.equal(controls.closest(".fui-roster"), null);
-    assert.ok(controls.closest(".fui-room-seats"));
-    assert.equal(controls.querySelector("legend")?.textContent, "AI opponents");
-    const counts = [
-      ...controls.querySelectorAll<HTMLButtonElement>("fieldset button"),
-    ];
-    assert.deepEqual(
-      counts.map((button) => button.textContent),
-      ["1", "2", "3"],
-    );
-    assert.equal(counts[0]?.getAttribute("aria-pressed"), "true");
-    const visibleCores = () =>
-      [...ui.element.querySelectorAll(".fp-solo-cores li:not([hidden])")].map(
-        (label) => label.textContent,
-      );
-    assert.deepEqual(visibleCores(), ["You", "AI 1"]);
-    assert.equal(ui.rendered.at(-1)?.cores.length, 2);
+    const { counts, visibleCores } = checkSoloSetup(ui);
 
     counts[1]!.click();
     assert.equal(ui.rendered.at(-1)?.cores.length, 3);
