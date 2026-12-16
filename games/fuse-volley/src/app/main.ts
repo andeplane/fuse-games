@@ -901,7 +901,7 @@ function room(solo: boolean): void {
         ]
       : [];
   };
-  function recordFrameProbe(view: WorldView, local: number, now: number) {
+  function recordPlayerProbe(view: WorldView, local: number) {
     if (probe) {
       const mine = view.blobs[local];
       Reflect.set(window, "__fuseVolleyProbe", {
@@ -911,6 +911,9 @@ function room(solo: boolean): void {
         y: mine?.y,
       });
     }
+  }
+
+  function recordBallTrace(view: WorldView, now: number) {
     if (trace) {
       trace.push({
         t: now,
@@ -934,7 +937,8 @@ function room(solo: boolean): void {
       view = drawn && latch(drawn, runtime.frameTiming()?.newer.matchId ?? "");
     if (view) {
       const local = model?.localSlot ?? -1;
-      recordFrameProbe(view, local, now);
+      recordPlayerProbe(view, local);
+      recordBallTrace(view, now);
       const cues = stage.hidden
         ? feel(view)
         : scene.draw(

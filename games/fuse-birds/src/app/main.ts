@@ -887,10 +887,12 @@ function room(
     });
   }
 
+  type ActiveBird = WorldView["players"][number];
+
   function followSoloTurn(
     view: WorldView,
     previousWorld: WorldView | null | undefined,
-    player: WorldView["players"][number],
+    player: ActiveBird,
   ) {
     if (
       solo &&
@@ -935,9 +937,10 @@ function room(
       turnKey = key;
     }
     if (!canPlay() || (weapon === "scatter" && player.ammo === 0)) cancelAim();
+    return player;
   }
 
-  function showScorebar(view: WorldView) {
+  function showScorebar(view: WorldView, player: ActiveBird) {
     scorebar.replaceChildren(
       ...view.players.map((p) => {
         let card = cards.get(p.id);
@@ -963,8 +966,7 @@ function room(
     );
   }
 
-  function showTurnActions(view: WorldView) {
-    const player = view.players[view.active]!;
+  function showTurnActions(view: WorldView, player: ActiveBird) {
     turn.textContent = practice
       ? `SOLO PRACTICE · WIND ${view.wind}`
       : `${player.id === me ? "YOUR TURN" : `${player.name}'S TURN`}  ·  ${view.phase === "aiming" ? `${Math.ceil(view.timeLeft)}s` : view.phase.toUpperCase()}  ·  WIND ${view.wind < 0 ? "←" : view.wind > 0 ? "→" : "—"} ${Math.abs(view.wind)}`;
@@ -982,8 +984,7 @@ function room(
     cameraBar.hidden = display;
   }
 
-  function showTurnHint(view: WorldView) {
-    const player = view.players[view.active]!;
+  function showTurnHint(view: WorldView, player: ActiveBird) {
     hint.textContent = display
       ? "Scan the room QR on your phone to play."
       : !battlefieldReady
@@ -1075,10 +1076,10 @@ function room(
         cancel();
         return;
       }
-      syncTurn(view, previousWorld);
-      showScorebar(view);
-      showTurnActions(view);
-      showTurnHint(view);
+      const player = syncTurn(view, previousWorld);
+      showScorebar(view, player);
+      showTurnActions(view, player);
+      showTurnHint(view, player);
       showMapOverlay(view);
     },
   };
