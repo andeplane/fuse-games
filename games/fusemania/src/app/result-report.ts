@@ -138,6 +138,37 @@ function sessionList(result: Result, parts: ReportParts): HTMLElement {
   return block;
 }
 
+function sessionHeadline(
+  leader: NonNullable<Result["session"]>["rows"][number] | undefined,
+  parts: ReportParts,
+) {
+  return leader
+    ? {
+        summary: `${leader.points} of the session maximum${leader.wins ? ` · ${leader.wins.toLowerCase()}` : ""}`,
+        ...(leader.slot >= 0 ? { accent: parts.color(leader.slot) } : {}),
+      }
+    : {};
+}
+
+function songHeadline(
+  result: Result,
+  first: Result["rows"][number] | undefined,
+  alone: boolean,
+  parts: ReportParts,
+) {
+  return {
+    // Alone the grade is the banner; with others it is who won.
+    headline: alone ? result.song : result.title,
+    ...(alone && first ? { emblem: first.grade } : {}),
+    ...(first
+      ? {
+          summary: `${first.score} · ${first.chart}`,
+          accent: parts.color(first.slot),
+        }
+      : {}),
+  };
+}
+
 /** A finished song, or a finished session, as the shared results screen shows it. */
 export function resultReport(
   result: Result,
@@ -179,12 +210,7 @@ export function resultReport(
       kicker: "SESSION COMPLETE",
       context,
       headline: result.title,
-      ...(leader
-        ? {
-            summary: `${leader.points} of the session maximum${leader.wins ? ` · ${leader.wins.toLowerCase()}` : ""}`,
-            ...(leader.slot >= 0 ? { accent: parts.color(leader.slot) } : {}),
-          }
-        : {}),
+      ...sessionHeadline(leader, parts),
       standings: {
         title: "FINAL STANDINGS",
         nameLabel: "PLAYER",
@@ -218,15 +244,7 @@ export function resultReport(
     game: "FUSEMANIA",
     kicker: "SONG COMPLETE",
     context,
-    // Alone the grade is the banner; with others it is who won.
-    headline: alone ? result.song : result.title,
-    ...(alone && first ? { emblem: first.grade } : {}),
-    ...(first
-      ? {
-          summary: `${first.score} · ${first.chart}`,
-          accent: parts.color(first.slot),
-        }
-      : {}),
+    ...songHeadline(result, first, alone, parts),
     standings: songStandings,
     highlights,
     sections,

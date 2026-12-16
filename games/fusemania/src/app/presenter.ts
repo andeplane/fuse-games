@@ -130,13 +130,27 @@ function controllerStatus(
   return alone ? score : `${score} · ${ordinal(player.place)}`;
 }
 
+function songCountChanged(
+  session: NonNullable<View["session"]>,
+  songs: number,
+) {
+  return session.done > 0 && session.length !== songs;
+}
+
 function lobbyMessage(
   view: View,
   viewer: Viewer,
-  seats: number,
-  inMatch: boolean,
-  waiting: readonly string[],
-  guestReady: boolean | undefined,
+  {
+    seats,
+    inMatch,
+    waiting,
+    guestReady,
+  }: {
+    seats: number;
+    inMatch: boolean;
+    waiting: readonly string[];
+    guestReady: boolean | undefined;
+  },
 ): string {
   if (!seats) return "Pick a name to take a seat";
   if (!viewer.host)
@@ -145,12 +159,7 @@ function lobbyMessage(
       : "Waiting for the host to start";
   const session = view.session;
   // Changing the song count ends the current session unless the host changes it back.
-  if (
-    !inMatch &&
-    session &&
-    session.done > 0 &&
-    session.length !== view.settings.songs
-  )
+  if (!inMatch && session && songCountChanged(session, view.settings.songs))
     return `Another number of songs starts a new session: pick ${session.length} again to go on with this one.`;
   if (waiting.length) return `Waiting for ${waiting.join(", ")} to get ready.`;
   if (view.settings.display)
@@ -161,6 +170,18 @@ function lobbyMessage(
   return view.settings.mode === BATTLE_MODE
     ? "A battle needs a rival: add an AI player or invite a friend."
     : "";
+}
+
+function guestVote(view: View, viewer: Viewer, seats: View["seats"]) {
+  const ownSeat = seats.find((seat) => seat.id === viewer.me && seat.connected);
+  return !viewer.host && ownSeat && !viewer.display
+    ? view.lobbyReady.includes(ownSeat.id)
+    : undefined;
+}
+
+function startSong(between: View["session"], songs: number) {
+  if (between) return `START SONG ${between.done + 1} OF ${between.length}`;
+  return songs > 1 ? `START SONG 1 OF ${songs}` : "START";
 }
 
 function presentLobby(
@@ -177,16 +198,8 @@ function presentLobby(
   const waiting = viewer.host
     ? unreadyGuests(seats, view.lobbyReady, viewer.me)
     : [];
-  const ownSeat = seats.find((seat) => seat.id === viewer.me && seat.connected);
-  const guestReady =
-    !viewer.host && ownSeat && !viewer.display
-      ? view.lobbyReady.includes(ownSeat.id)
-      : undefined;
-  const startText = between
-    ? `START SONG ${between.done + 1} OF ${between.length}`
-    : view.settings.songs > 1
-      ? `START SONG 1 OF ${view.settings.songs}`
-      : "START";
+  const guestReady = guestVote(view, viewer, seats);
+  const startText = startSong(between, view.settings.songs);
   return {
     members: seats.map((seat) => ({
       id: seat.id,
@@ -212,14 +225,12 @@ function presentLobby(
         ? { kind: "ready", pressed: guestReady }
         : { kind: "none" },
     editable: viewer.host,
-    note: lobbyMessage(
-      view,
-      viewer,
-      seats.length,
+    note: lobbyMessage(view, viewer, {
+      seats: seats.length,
       inMatch,
-      waiting.map((seat) => seat.name),
+      waiting: waiting.map((seat) => seat.name),
       guestReady,
-    ),
+    }),
     session:
       between && between.done > 0
         ? {
@@ -230,13 +241,7 @@ function presentLobby(
   };
 }
 
-export function present(
-  library: Library,
-  view: View,
-  viewer: Viewer,
-  /** This device's best rating on the chart before this match, if there was one. */
-  bestBefore?: number,
-): Model {
+function audience(view: View, viewer: Viewer) {
   const mine = view.seats.find((seat) => seat.id === viewer.me);
   const seated = !!mine && !mine.watcher;
   const world = view.stage === "lobby" ? null : view.world;
@@ -251,6 +256,42 @@ export function present(
     : shared && !viewer.display && localSlot !== -1
       ? "controller"
       : "play";
+  return { mine, seated, world, inMatch, localSlot, player, playing, screen };
+}
+
+function waitingFor(view: View, viewer: Viewer) {
+  return view.waiting
+    ? [
+        ...view.waiting.ids
+          .filter((id) => id !== viewer.me)
+          .map((id) => view.seats.find((seat) => seat.id === id)?.name ?? "")
+          .filter((name) => name !== ""),
+        ...(view.waiting.screen && !viewer.display ? ["THE TV"] : []),
+      ]
+    : [];
+}
+
+function sessionTotals(view: View, world: View["world"] | null) {
+  const session = view.session;
+  return world && session
+    ? world.players.map((each) => {
+        const points =
+          session.standings.find((score) => score.id === each.id)?.points ?? 0;
+        // Once the song is decided its rating is in the total already.
+        return Math.max(0, points - (view.stage === "over" ? each.rating : 0));
+      })
+    : [];
+}
+
+export function present(
+  library: Library,
+  view: View,
+  viewer: Viewer,
+  /** This device's best rating on the chart before this match, if there was one. */
+  bestBefore?: number,
+): Model {
+  const { mine, seated, world, inMatch, localSlot, player, playing, screen } =
+    audience(view, viewer);
   const song = library.song(inMatch ? view.play.song : view.settings.song);
   const session = view.session;
   const songTitle = (song?.title ?? "").toUpperCase();
@@ -279,15 +320,7 @@ export function present(
     seated,
     playing,
     localSlot,
-    waiting: view.waiting
-      ? [
-          ...view.waiting.ids
-            .filter((id) => id !== viewer.me)
-            .map((id) => view.seats.find((seat) => seat.id === id)?.name ?? "")
-            .filter((name) => name !== ""),
-          ...(view.waiting.screen && !viewer.display ? ["THE TV"] : []),
-        ]
-      : [],
+    waiting: waitingFor(view, viewer),
     get lobby() {
       return (lobby ??= presentLobby(library, view, lobbyViewer, inMatch));
     },
@@ -295,19 +328,7 @@ export function present(
     chartNames: world
       ? world.players.map((each) => chartLabel(library, world.song, each.chart))
       : [],
-    totals:
-      world && session
-        ? world.players.map((each) => {
-            const points =
-              session.standings.find((score) => score.id === each.id)?.points ??
-              0;
-            // Once the song is decided its rating is in the total already.
-            return Math.max(
-              0,
-              points - (view.stage === "over" ? each.rating : 0),
-            );
-          })
-        : [],
+    totals: sessionTotals(view, world),
     totalSongs: session?.length ?? 1,
     title,
     status,

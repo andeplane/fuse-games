@@ -3,16 +3,29 @@ import { chartSlots } from "../chart-slots.js";
 import {
   SCORE_DIFFICULTIES,
   scorePercent,
-  type ScoreEntry,
   type SongBoard,
+  type ScoreEntry,
 } from "../song-scores.js";
-import { packsOf, type SongPack } from "./packs.js";
+import { packsOf } from "./packs.js";
 import { PACKS_DATA } from "./packs-data.js";
+import {
+  playerName,
+  showRanking,
+  type LeaderboardOptions,
+  type ScorePage,
+} from "./song-ranking.js";
 
 export interface ScoreSort {
   column: "song" | "pack" | "plays" | (typeof SCORE_DIFFICULTIES)[number];
   direction: "asc" | "desc";
 }
+function scoreValue(song: SongBoard, column: ScoreSort["column"]) {
+  return column === "plays"
+    ? song.plays
+    : chartSlots(song.charts).find((chart) => chart.slot === column)?.top
+        ?.rating;
+}
+
 export function sortScoreSongs(
   songs: readonly SongBoard[],
   sort: ScoreSort,
@@ -33,13 +46,8 @@ export function sortScoreSongs(
             packNames.get(b.song) ?? "",
           ) || title(a, b)
       );
-    const value = (song: SongBoard) =>
-      sort.column === "plays"
-        ? song.plays
-        : chartSlots(song.charts).find((chart) => chart.slot === sort.column)
-            ?.top?.rating;
-    const left = value(a),
-      right = value(b);
+    const left = scoreValue(a, sort.column),
+      right = scoreValue(b, sort.column);
     if (left === undefined || right === undefined)
       return left === right ? title(a, b) : left === undefined ? 1 : -1;
     return sign * (left - right) || title(a, b);
@@ -49,16 +57,9 @@ export interface ScoreReader {
   catalog(): Promise<SongBoard[]>;
   leaderboard(song: string, chart: number): Promise<ScoreEntry[]>;
 }
-export function createSongLeaderboards(
-  reader: ScoreReader,
-  doc: Document = document,
-  options: {
-    packs?: readonly SongPack[];
-    openPlayer?(publicId: string, name: string): void;
-    playHref?(song: string, chart: number): string;
-    onViewChange?(song?: string): void;
-  } = {},
-) {
+const columns = ["song", "pack", "plays", ...SCORE_DIFFICULTIES] as const;
+const labels = ["Song", "Pack", "Verified plays", ...SCORE_DIFFICULTIES];
+function browserElements(doc: Document) {
   const element = el("section", "", "fm-song-scores", doc);
   element.setAttribute("aria-label", "Song highscores");
   const browse = el("div", "", "fm-score-browse", doc);
@@ -85,8 +86,6 @@ export function createSongLeaderboards(
   const sortLabel = el("label", "Sort by", "", doc);
   const sortSelect = el("select", "", "fm-score-sort-select", doc);
   sortSelect.setAttribute("aria-label", "Sort by");
-  const columns = ["song", "pack", "plays", ...SCORE_DIFFICULTIES] as const;
-  const labels = ["Song", "Pack", "Verified plays", ...SCORE_DIFFICULTIES];
   for (const [index, column] of columns.entries()) {
     for (const direction of ["asc", "desc"] as const) {
       const option = el(
@@ -117,157 +116,196 @@ export function createSongLeaderboards(
   detail.setAttribute("aria-label", "Selected song leaderboard");
   browse.append(intro, toolbar, state, retry, wrap, footnote);
   element.append(browse, detail);
-  let songs: SongBoard[] = [],
-    generation = 0,
-    disposed = false;
-  let sort: ScoreSort = { column: "song", direction: "asc" };
-  let packNames = new Map<string, string>();
-  let returnFocus: HTMLElement | undefined;
-  const playerName = (player: ScoreEntry) => {
-    if (!options.openPlayer || !player.publicId)
-      return el("span", player.name, "fm-score-player", doc);
-    const link = button(player.name, "fm-score-player-link", doc);
-    link.setAttribute("aria-label", `View ${player.name}'s activity`);
-    link.onclick = () => options.openPlayer?.(player.publicId!, player.name);
-    return link;
+  return {
+    element,
+    search,
+    packFilter,
+    sortSelect,
+    state,
+    retry,
+    wrap,
+    toolbar,
+    detail,
+    browse,
   };
+}
+type BrowserElements = ReturnType<typeof browserElements>;
+
+type OpenSong = (song: SongBoard, chart: number, trigger: HTMLElement) => void;
+function songRow(song: SongBoard, page: ScorePage, open: OpenSong) {
+  const { doc, packNames } = page;
+  const charts = chartSlots(song.charts);
+  const row = el("tr", "", "", doc);
+  row.dataset.song = song.song;
+  const name = el("th", "", "fm-score-song", doc);
+  name.scope = "row";
+  const songButton = button(song.title, "fm-score-song-link", doc);
+  songButton.setAttribute("aria-label", `${song.title}: open leaderboard`);
+  songButton.onclick = () => open(song, charts.at(-1)?.chart ?? 0, songButton);
+  name.append(songButton);
+  row.append(
+    name,
+    el("td", packNames.get(song.song) ?? "", "fm-score-pack", doc),
+    el("td", song.plays?.toLocaleString() ?? "—", "fm-score-plays", doc),
+  );
+  for (const slot of SCORE_DIFFICULTIES) {
+    const cell = el("td", "", "fm-score-cell", doc);
+    cell.dataset.label = slot;
+    cell.dataset.level = slot.toLowerCase();
+    const chart = charts.find((item) => item.slot === slot);
+    if (chart) {
+      const pick = button(
+        chart.top ? scorePercent(chart.top.rating) : "Set a score",
+        "fm-score-pick",
+        doc,
+      );
+      pick.dataset.empty = String(!chart.top);
+      pick.setAttribute(
+        "aria-label",
+        `${song.title}, ${slot}: ${chart.top ? `${chart.top.name}, ${scorePercent(chart.top.rating)}` : "no scores yet"}. Open leaderboard`,
+      );
+      pick.onclick = () => open(song, chart.chart, pick);
+      cell.append(pick);
+      if (chart.top) cell.append(playerName(chart.top, page));
+    } else {
+      cell.append(el("span", "—", "fm-score-unavailable", doc));
+      cell.setAttribute("aria-label", `${slot}: chart unavailable`);
+    }
+    row.append(cell);
+  }
+  return row;
+}
+
+function scoreHeader(
+  doc: Document,
+  sort: ScoreSort,
+  resort: (
+    column: ScoreSort["column"],
+    index: number,
+    keyboard: boolean,
+  ) => void,
+) {
+  const head = el("thead", "", "", doc),
+    header = el("tr", "", "", doc);
+  for (const [index, column] of columns.entries()) {
+    const cell = el("th", "", "", doc);
+    cell.scope = "col";
+    cell.dataset.column = column.toLowerCase();
+    cell.setAttribute("aria-label", labels[index]!);
+    if (sort.column === column)
+      cell.setAttribute(
+        "aria-sort",
+        sort.direction === "asc" ? "ascending" : "descending",
+      );
+    const pick = button(labels[index]!, "fm-score-sort", doc);
+    pick.setAttribute(
+      "aria-label",
+      `Sort by ${labels[index]}${SCORE_DIFFICULTIES.some((slot) => slot === column) ? " top score" : ""}`,
+    );
+    pick.onclick = (event) => resort(column, index, event.detail === 0);
+    cell.append(pick);
+    header.append(cell);
+  }
+  head.append(header);
+  return head;
+}
+function nextSort(sort: ScoreSort, column: ScoreSort["column"]): ScoreSort {
+  return {
+    column,
+    direction:
+      sort.column === column
+        ? sort.direction === "asc"
+          ? "desc"
+          : "asc"
+        : column === "song" || column === "pack"
+          ? "asc"
+          : "desc",
+  };
+}
+
+function updatePacks(
+  songs: SongBoard[],
+  page: ScorePage,
+  packFilter: HTMLSelectElement,
+) {
+  const { doc, options } = page;
+  const packs = packsOf(
+    songs.map((song) => ({ id: song.song })),
+    undefined,
+    options.packs ?? PACKS_DATA,
+  );
+  page.packNames = new Map(
+    packs.flatMap((pack) =>
+      pack.songs.map((song) => [song, pack.name] as const),
+    ),
+  );
+  const all = el("option", "All packs", "", doc);
+  all.value = "";
+  packFilter.replaceChildren(all);
+  for (const pack of packs) {
+    const option = el("option", pack.name, "", doc);
+    option.value = pack.name;
+    packFilter.append(option);
+  }
+}
+
+function visibleSongs(
+  { search, packFilter }: BrowserElements,
+  songs: SongBoard[],
+  packNames: ReadonlyMap<string, string>,
+  sort: ScoreSort,
+) {
+  const query = search.value.trim().toLocaleLowerCase();
+  return sortScoreSongs(
+    songs.filter(
+      (song) =>
+        `${song.title} ${packNames.get(song.song) ?? ""}`
+          .toLocaleLowerCase()
+          .includes(query) &&
+        (!packFilter.value || packNames.get(song.song) === packFilter.value),
+    ),
+    sort,
+    packNames,
+  );
+}
+export function createSongLeaderboards(
+  reader: ScoreReader,
+  doc: Document = document,
+  options: LeaderboardOptions = {},
+) {
+  const controls = browserElements(doc);
+  const {
+    element,
+    search,
+    packFilter,
+    sortSelect,
+    state,
+    retry,
+    wrap,
+    toolbar,
+    detail,
+    browse,
+  } = controls;
+  const page: ScorePage = {
+    doc,
+    options,
+    packNames: new Map(),
+    generation: 0,
+    disposed: false,
+  };
+  let songs: SongBoard[] = [];
+  let sort: ScoreSort = { column: "song", direction: "asc" };
+  let returnFocus: HTMLElement | undefined;
   function open(song: SongBoard, chartIndex: number, trigger: HTMLElement) {
     returnFocus = trigger;
-    const charts = chartSlots(song.charts);
     browse.hidden = true;
     detail.hidden = false;
     options.onViewChange?.(song.title);
-    const heading = el("h1", song.title, "", doc);
-    heading.tabIndex = -1;
-    const meta = el(
-      "p",
-      `${packNames.get(song.song) ?? ""} · ${song.plays === undefined ? "Play count unavailable" : `${song.plays.toLocaleString()} verified plays`}`,
-      "fm-score-meta",
-      doc,
-    );
-    const tabs = el("div", "", "fm-score-tabs", doc);
-    tabs.setAttribute("role", "group");
-    tabs.setAttribute("aria-label", "Chart difficulty");
-    const actions = el("div", "", "fm-score-detail-actions", doc);
-    const play = el("a", "Play this chart", "fm-score-play", doc);
-    const help = el(
-      "p",
-      "Sign in and finish a song in Score mode to join the leaderboard.",
-      "fm-score-help",
-      doc,
-    );
-    if (options.playHref) actions.append(play);
-    actions.append(help);
-    const message = el("p", "", "fm-score-board-state", doc);
-    message.setAttribute("role", "status");
-    message.setAttribute("aria-live", "polite");
-    const ranking = el("div", "", "fm-score-ranking", doc);
-    detail.replaceChildren(heading, meta, tabs, actions, message, ranking);
-    const loadChart = async (chosen: (typeof charts)[number]) => {
-      const own = ++generation;
-      for (const tab of tabs.querySelectorAll<HTMLButtonElement>("button"))
-        tab.setAttribute(
-          "aria-pressed",
-          String(Number(tab.dataset.chart) === chosen.chart),
-        );
-      if (options.playHref)
-        play.href = options.playHref(song.song, chosen.chart);
-      message.textContent = `Loading ${chosen.slot.toLowerCase()} leaderboard…`;
-      ranking.replaceChildren();
-      try {
-        const players = await reader.leaderboard(song.song, chosen.chart);
-        if (disposed || own !== generation) return;
-        message.textContent = players.length
-          ? `${players.length} verified ${players.length === 1 ? "score" : "scores"} · ${chosen.slot}`
-          : "No scores yet. Set the first one.";
-        if (!players.length) {
-          ranking.append(
-            el(
-              "p",
-              "This leaderboard is waiting for its first finisher.",
-              "fm-score-empty",
-              doc,
-            ),
-          );
-          return;
-        }
-        const table = el("table", "", "fm-score-board", doc);
-        const caption = el(
-          "caption",
-          `${song.title} · ${chosen.slot} leaderboard`,
-          "fm-score-sr-only",
-          doc,
-        );
-        const head = el("thead", "", "", doc),
-          header = el("tr", "", "", doc);
-        for (const label of ["Rank", "Player", "Accuracy"]) {
-          const cell = el("th", label, "", doc);
-          cell.scope = "col";
-          header.append(cell);
-        }
-        head.append(header);
-        const body = el("tbody", "", "", doc);
-        for (const [index, player] of players.entries()) {
-          const row = el("tr", "", "", doc);
-          const name = el("td", "", "", doc);
-          name.append(playerName(player));
-          row.append(
-            el("td", String(index + 1).padStart(2, "0"), "fm-score-rank", doc),
-            name,
-            el("td", scorePercent(player.rating), "fm-score-accuracy", doc),
-          );
-          body.append(row);
-        }
-        table.append(caption, head, body);
-        ranking.append(table);
-      } catch {
-        if (disposed || own !== generation) return;
-        message.textContent = "Could not load this leaderboard.";
-        const again = button("Try again", "fm-score-retry", doc);
-        again.onclick = () => {
-          void loadChart(chosen);
-        };
-        ranking.append(again);
-      }
-    };
-    for (const slot of SCORE_DIFFICULTIES) {
-      const chart = charts.find((item) => item.slot === slot);
-      const tab = button(slot, "fm-score-tab", doc);
-      tab.dataset.level = slot.toLowerCase();
-      tab.disabled = !chart;
-      tab.setAttribute("aria-pressed", "false");
-      if (chart) {
-        tab.dataset.chart = String(chart.chart);
-        if (chart.meter !== undefined)
-          tab.append(el("span", String(chart.meter), "fm-score-meter", doc));
-        tab.onclick = () => {
-          void loadChart(chart);
-        };
-      }
-      tabs.append(tab);
-    }
-    const selected =
-      charts.find((chart) => chart.chart === chartIndex) ?? charts.at(-1);
-    play.hidden = !selected;
-    if (selected) void loadChart(selected);
-    else
-      message.textContent = "No playable charts are available for this song.";
-    heading.focus?.({ preventScroll: true });
+    showRanking(page, song, chartIndex, detail, reader);
     element.scrollIntoView?.({ block: "start" });
   }
   function draw() {
-    const query = search.value.trim().toLocaleLowerCase();
-    const visible = sortScoreSongs(
-      songs.filter(
-        (song) =>
-          `${song.title} ${packNames.get(song.song) ?? ""}`
-            .toLocaleLowerCase()
-            .includes(query) &&
-          (!packFilter.value || packNames.get(song.song) === packFilter.value),
-      ),
-      sort,
-      packNames,
-    );
+    const visible = visibleSongs(controls, songs, page.packNames, sort);
     sortSelect.value = `${sort.column}:${sort.direction}`;
     const table = el("table", "", "fm-score-table", doc);
     const caption = el(
@@ -276,89 +314,16 @@ export function createSongLeaderboards(
       "fm-score-sr-only",
       doc,
     );
-    const head = el("thead", "", "", doc),
-      header = el("tr", "", "", doc);
-    for (const [index, column] of columns.entries()) {
-      const cell = el("th", "", "", doc);
-      cell.scope = "col";
-      cell.dataset.column = column.toLowerCase();
-      cell.setAttribute("aria-label", labels[index]!);
-      if (sort.column === column)
-        cell.setAttribute(
-          "aria-sort",
-          sort.direction === "asc" ? "ascending" : "descending",
-        );
-      const pick = button(labels[index]!, "fm-score-sort", doc);
-      pick.setAttribute(
-        "aria-label",
-        `Sort by ${labels[index]}${SCORE_DIFFICULTIES.some((slot) => slot === column) ? " top score" : ""}`,
-      );
-      pick.onclick = (event) => {
-        sort = {
-          column,
-          direction:
-            sort.column === column
-              ? sort.direction === "asc"
-                ? "desc"
-                : "asc"
-              : column === "song" || column === "pack"
-                ? "asc"
-                : "desc",
-        };
-        draw();
-        if (event.detail === 0)
-          wrap
-            .querySelectorAll<HTMLButtonElement>("thead button")
-            [index]?.focus({ preventScroll: true });
-      };
-      cell.append(pick);
-      header.append(cell);
-    }
-    head.append(header);
+    const head = scoreHeader(doc, sort, (column, index, keyboard) => {
+      sort = nextSort(sort, column);
+      draw();
+      if (keyboard)
+        wrap
+          .querySelectorAll<HTMLButtonElement>("thead button")
+          [index]?.focus({ preventScroll: true });
+    });
     const body = el("tbody", "", "", doc);
-    for (const song of visible) {
-      const charts = chartSlots(song.charts);
-      const row = el("tr", "", "", doc);
-      row.dataset.song = song.song;
-      const name = el("th", "", "fm-score-song", doc);
-      name.scope = "row";
-      const songButton = button(song.title, "fm-score-song-link", doc);
-      songButton.setAttribute("aria-label", `${song.title}: open leaderboard`);
-      songButton.onclick = () =>
-        open(song, charts.at(-1)?.chart ?? 0, songButton);
-      name.append(songButton);
-      row.append(
-        name,
-        el("td", packNames.get(song.song) ?? "", "fm-score-pack", doc),
-        el("td", song.plays?.toLocaleString() ?? "—", "fm-score-plays", doc),
-      );
-      for (const slot of SCORE_DIFFICULTIES) {
-        const cell = el("td", "", "fm-score-cell", doc);
-        cell.dataset.label = slot;
-        cell.dataset.level = slot.toLowerCase();
-        const chart = charts.find((item) => item.slot === slot);
-        if (chart) {
-          const pick = button(
-            chart.top ? scorePercent(chart.top.rating) : "Set a score",
-            "fm-score-pick",
-            doc,
-          );
-          pick.dataset.empty = String(!chart.top);
-          pick.setAttribute(
-            "aria-label",
-            `${song.title}, ${slot}: ${chart.top ? `${chart.top.name}, ${scorePercent(chart.top.rating)}` : "no scores yet"}. Open leaderboard`,
-          );
-          pick.onclick = () => open(song, chart.chart, pick);
-          cell.append(pick);
-          if (chart.top) cell.append(playerName(chart.top));
-        } else {
-          cell.append(el("span", "—", "fm-score-unavailable", doc));
-          cell.setAttribute("aria-label", `${slot}: chart unavailable`);
-        }
-        row.append(cell);
-      }
-      body.append(row);
-    }
+    for (const song of visible) body.append(songRow(song, page, open));
     table.append(caption, head, body);
     wrap.replaceChildren(table);
     state.textContent = visible.length
@@ -371,30 +336,13 @@ export function createSongLeaderboards(
     toolbar.hidden = true;
     try {
       const loaded = await reader.catalog();
-      if (disposed) return;
+      if (page.disposed) return;
       songs = loaded;
-      const packs = packsOf(
-        songs.map((song) => ({ id: song.song })),
-        undefined,
-        options.packs ?? PACKS_DATA,
-      );
-      packNames = new Map(
-        packs.flatMap((pack) =>
-          pack.songs.map((song) => [song, pack.name] as const),
-        ),
-      );
-      const all = el("option", "All packs", "", doc);
-      all.value = "";
-      packFilter.replaceChildren(all);
-      for (const pack of packs) {
-        const option = el("option", pack.name, "", doc);
-        option.value = pack.name;
-        packFilter.append(option);
-      }
+      updatePacks(songs, page, packFilter);
       toolbar.hidden = false;
       draw();
     } catch {
-      if (!disposed) {
+      if (!page.disposed) {
         state.textContent = "Could not load song scores. Try again.";
         retry.hidden = false;
       }
@@ -418,7 +366,7 @@ export function createSongLeaderboards(
     element,
     back() {
       if (detail.hidden) return false;
-      generation++;
+      page.generation++;
       detail.hidden = true;
       browse.hidden = false;
       options.onViewChange?.();
@@ -427,8 +375,8 @@ export function createSongLeaderboards(
       return true;
     },
     dispose() {
-      disposed = true;
-      generation++;
+      page.disposed = true;
+      page.generation++;
     },
   };
 }

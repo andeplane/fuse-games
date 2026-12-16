@@ -108,6 +108,7 @@ export const RESTART_MS = 1000;
 export const LEAD_MS = 60;
 /** Samples of a running audio clock before playback starts, so the start is placed on a settled mapping. */
 export const SETTLE_SAMPLES = 8;
+const MS_PER_SECOND = 1000;
 
 /** A reading this far from the estimate is a different clock (a resumed context, a long stall): take it as it is. */
 const SNAP_S = 0.05;
@@ -139,24 +140,209 @@ const PAIR_MAX_LAG_S = 2,
 /** Without a usable pair for this long, the mapping goes back to the stepped clock. */
 const PAIR_HOLD_S = 1;
 
-export function createSongClock(deps: SongClockDeps): SongClock {
+interface SampleTiming {
+  at: number;
+  elapsed: number;
+  fresh: boolean;
+}
+
+function smoothReading(
+  {
+    reading,
+    before,
+    elapsed,
+  }: { reading: number; before: number; elapsed: number },
+  recent: number[],
+  settled: number,
+): number {
+  if (reading >= before)
+    return settled <= SETTLE_SAMPLES
+      ? reading
+      : Math.min(reading, before + RISE * elapsed);
+  let fallen = Math.max(reading, before - FALL * elapsed);
+  if (recent.length === WINDOW) {
+    const newest = Math.max(...recent),
+      step = newest - Math.min(...recent);
+    // Not one of them came near: the audio clock itself lost time. Half a step keeps a coarse clock, whose
+    // readings are all well behind now and then, from counting.
+    if (newest < fallen - Math.max(FELL_BACK_S, step / 2)) fallen = newest;
+  }
+  return fallen;
+}
+
+class ClockMapping {
+  constructor(private readonly deps: SongClockDeps) {}
   /** Audio-clock seconds minus performance seconds, smoothed; undefined while the audio clock is not running. */
-  let skew: number | undefined;
+  skew: number | undefined;
   /** Output latency in seconds, smoothed. */
-  let latency = 0;
-  let sampledAt = 0;
-  let newest: number | undefined;
-  let settled = 0;
+  private latency = 0;
+  private sampledAt = 0;
+  private newest: number | undefined;
+  private settled = 0;
   /** Heard audio-clock seconds minus performance seconds from the browser's own pairs, smoothed; undefined without. */
-  let paired: number | undefined,
-    pairedAt = 0,
-    pairedOff: number | undefined;
+  private paired: number | undefined;
+  private pairedAt = 0;
+  private pairedOff: number | undefined;
   /**
    * What is left of the step between the two mappings, in seconds, when the pair comes or goes mid-song: the two
    * differ by whatever output delay the browser's reported latency leaves out, and the position glides over it.
    */
-  let carry = 0;
-  const recent: number[] = [];
+  private carry = 0;
+  private readonly recent: number[] = [];
+  /** Heard audio-clock seconds minus performance seconds. */
+  readonly heardSkew = (clockSkew: number) =>
+    (this.paired ?? clockSkew - this.latency) + this.carry;
+  private extra() {
+    const ms = this.deps.extraLatencyMs?.() ?? 0;
+    return Number.isFinite(ms) ? ms / MS_PER_SECOND : 0;
+  }
+  /** The browser's pair, when it is one to trust right now. */
+  private pairOf(
+    clock: AudioClock,
+    { nowMs, reading }: { nowMs: number; reading: number },
+  ) {
+    const pair = this.deps.pairing?.() === false ? undefined : clock.output?.();
+    if (!pair) return;
+    const age = nowMs - pair.performanceTime;
+    if (!(age >= -PAIR_EARLY_MS && age <= PAIR_STALE_MS)) return;
+    const value = pair.contextTime - pair.performanceTime / MS_PER_SECOND,
+      behind = reading - value;
+    return behind >= -PAIR_AHEAD_S && behind <= PAIR_MAX_LAG_S
+      ? value
+      : undefined;
+  }
+  private updatePair(
+    pair: number | undefined,
+    more: number,
+    { at, elapsed, fresh }: SampleTiming,
+  ) {
+    if (pair === undefined) {
+      this.pairedOff = undefined;
+      if (
+        this.paired !== undefined &&
+        (fresh || at - this.pairedAt > PAIR_HOLD_S)
+      )
+        this.paired = undefined;
+    } else {
+      const target = pair - more;
+      this.pairedOff =
+        this.paired === undefined ? 0 : (target - this.paired) * MS_PER_SECOND;
+      this.paired =
+        this.paired === undefined || Math.abs(target - this.paired) > SNAP_S
+          ? target
+          : this.paired +
+            (target - this.paired) * (1 - Math.exp(-elapsed / PAIR_GLIDE_S));
+      this.pairedAt = at;
+    }
+  }
+
+  sample() {
+    const clock = this.deps.audio();
+    if (!clock?.running) {
+      this.skew = undefined;
+      this.newest = undefined;
+      this.paired = this.pairedOff = undefined;
+      this.carry = 0;
+      this.settled = 0;
+      this.recent.length = 0;
+      return;
+    }
+    const nowMs = this.deps.now(),
+      at = nowMs / MS_PER_SECOND,
+      reading = clock.now() - at,
+      more = this.extra(),
+      lag = clock.latency() + more;
+    this.newest = reading;
+    const before = this.skew ?? reading,
+      fresh = this.skew === undefined || Math.abs(reading - before) > SNAP_S;
+    const elapsed = fresh
+      ? 0
+      : Math.max(0, Math.min(0.25, at - this.sampledAt));
+    const had = this.paired !== undefined,
+      heardBefore = this.heardSkew(before);
+    this.carry = fresh ? 0 : this.carry * Math.exp(-elapsed / PAIR_GLIDE_S);
+    const pair = this.pairOf(clock, { nowMs, reading });
+    this.updatePair(pair, more, { at, elapsed, fresh });
+    if (fresh) {
+      if (this.skew === undefined) this.latency = lag;
+      this.skew = reading;
+      this.settled = 1;
+      this.recent.length = 0;
+      this.recent.push(reading);
+      this.sampledAt = at;
+      return;
+    }
+    this.sampledAt = at;
+    this.settled++;
+    this.recent.push(reading);
+    if (this.recent.length > WINDOW) this.recent.shift();
+    this.skew = smoothReading(
+      { reading, before, elapsed },
+      this.recent,
+      this.settled,
+    );
+    this.latency =
+      Math.abs(lag - this.latency) > SNAP_S
+        ? lag
+        : this.latency +
+          (lag - this.latency) * (1 - Math.exp(-elapsed / LATENCY_GLIDE_S));
+    if (had !== (this.paired !== undefined)) {
+      // The mapping changed hands: start from where the position was. A difference too large to be the two
+      // mappings disagreeing is a different clock, taken at once like any other.
+      const step = heardBefore - (this.heardSkew(this.skew) - this.carry);
+      this.carry = Math.abs(step) > SNAP_S ? 0 : step;
+    }
+  }
+
+  scheduledAt(
+    playback: { at: number; offset: number } | undefined,
+    ms: number,
+  ) {
+    return playback && this.skew !== undefined
+      ? playback.at + ms / MS_PER_SECOND - playback.offset
+      : undefined;
+  }
+  audioTime(at: number) {
+    return this.skew === undefined
+      ? undefined
+      : at / MS_PER_SECOND + this.heardSkew(this.skew);
+  }
+  clockTime(at: number) {
+    return this.skew === undefined ? undefined : at / MS_PER_SECOND + this.skew;
+  }
+  canStart(elapsedMs: number) {
+    return this.settled >= SETTLE_SAMPLES && elapsedMs >= RESTART_MS;
+  }
+  mapping(): ReturnType<SongClock["mapping"]> {
+    return this.skew === undefined || this.newest === undefined
+      ? undefined
+      : {
+          reading: this.newest,
+          smoothed: this.skew,
+          source: this.paired === undefined ? "reported" : "paired",
+          lagMs: (this.skew - this.heardSkew(this.skew)) * MS_PER_SECOND,
+          pairedMs: this.pairedOff,
+        };
+  }
+}
+
+function lostPlayback(
+  song: ClockedSong,
+  { roomMs, skew }: { roomMs: number; skew: number },
+  clock: ClockMapping,
+) {
+  return (
+    !song.playing &&
+    roomMs / MS_PER_SECOND +
+      (skew - clock.heardSkew(skew)) +
+      LEAD_MS / MS_PER_SECOND <
+      song.duration
+  );
+}
+
+export function createSongClock(deps: SongClockDeps): SongClock {
+  const mapping = new ClockMapping(deps);
+  const { heardSkew } = mapping;
   /** The room's position at the last follow. */
   let anchor: { at: number; room: number } | undefined;
   /** How the song was scheduled: position `offset` at audio-clock time `at`. */
@@ -175,112 +361,14 @@ export function createSongClock(deps: SongClockDeps): SongClock {
     startedAt = Number.NEGATIVE_INFINITY;
     drift = 0;
   };
-  /** Heard audio-clock seconds minus performance seconds. */
-  const heardSkew = (clockSkew: number) =>
-    (paired ?? clockSkew - latency) + carry;
   const heard = (
     playing: { at: number; offset: number },
-    clockSkew: number,
-    at: number,
-  ) => (playing.offset + at / 1000 + heardSkew(clockSkew) - playing.at) * 1000;
-  const extra = () => {
-    const ms = deps.extraLatencyMs?.() ?? 0;
-    return Number.isFinite(ms) ? ms / 1000 : 0;
-  };
-  /** The browser's pair, when it is one to trust right now. */
-  const pairOf = (clock: AudioClock, nowMs: number, reading: number) => {
-    const pair = deps.pairing?.() === false ? undefined : clock.output?.();
-    if (!pair) return;
-    const age = nowMs - pair.performanceTime;
-    if (!(age >= -PAIR_EARLY_MS && age <= PAIR_STALE_MS)) return;
-    const value = pair.contextTime - pair.performanceTime / 1000,
-      behind = reading - value;
-    return behind >= -PAIR_AHEAD_S && behind <= PAIR_MAX_LAG_S
-      ? value
-      : undefined;
-  };
-
+    { clockSkew, at }: { clockSkew: number; at: number },
+  ) =>
+    (playing.offset + at / MS_PER_SECOND + heardSkew(clockSkew) - playing.at) *
+    MS_PER_SECOND;
   return {
-    sample() {
-      const clock = deps.audio();
-      if (!clock?.running) {
-        skew = undefined;
-        newest = undefined;
-        paired = pairedOff = undefined;
-        carry = 0;
-        settled = 0;
-        recent.length = 0;
-        return;
-      }
-      const nowMs = deps.now(),
-        at = nowMs / 1000,
-        reading = clock.now() - at,
-        more = extra(),
-        lag = clock.latency() + more;
-      newest = reading;
-      const before = skew ?? reading,
-        fresh = skew === undefined || Math.abs(reading - before) > SNAP_S;
-      const elapsed = fresh ? 0 : Math.max(0, Math.min(0.25, at - sampledAt));
-      const had = paired !== undefined,
-        heardBefore = heardSkew(before);
-      carry = fresh ? 0 : carry * Math.exp(-elapsed / PAIR_GLIDE_S);
-      const pair = pairOf(clock, nowMs, reading);
-      if (pair === undefined) {
-        pairedOff = undefined;
-        if (paired !== undefined && (fresh || at - pairedAt > PAIR_HOLD_S))
-          paired = undefined;
-      } else {
-        const target = pair - more;
-        pairedOff = paired === undefined ? 0 : (target - paired) * 1000;
-        paired =
-          paired === undefined || Math.abs(target - paired) > SNAP_S
-            ? target
-            : paired +
-              (target - paired) * (1 - Math.exp(-elapsed / PAIR_GLIDE_S));
-        pairedAt = at;
-      }
-      if (fresh) {
-        if (skew === undefined) latency = lag;
-        skew = reading;
-        settled = 1;
-        recent.length = 0;
-        recent.push(reading);
-        sampledAt = at;
-        return;
-      }
-      sampledAt = at;
-      settled++;
-      recent.push(reading);
-      if (recent.length > WINDOW) recent.shift();
-      if (reading >= before)
-        skew =
-          settled <= SETTLE_SAMPLES
-            ? reading
-            : Math.min(reading, before + RISE * elapsed);
-      else {
-        let fallen = Math.max(reading, before - FALL * elapsed);
-        if (recent.length === WINDOW) {
-          const newest = Math.max(...recent),
-            step = newest - Math.min(...recent);
-          // Not one of them came near: the audio clock itself lost time. Half a step keeps a coarse clock, whose
-          // readings are all well behind now and then, from counting.
-          if (newest < fallen - Math.max(FELL_BACK_S, step / 2))
-            fallen = newest;
-        }
-        skew = fallen;
-      }
-      latency =
-        Math.abs(lag - latency) > SNAP_S
-          ? lag
-          : latency +
-            (lag - latency) * (1 - Math.exp(-elapsed / LATENCY_GLIDE_S));
-      if (had !== (paired !== undefined)) {
-        // The mapping changed hands: start from where the position was. A difference too large to be the two
-        // mappings disagreeing is a different clock, taken at once like any other.
-        const step = heardBefore - (heardSkew(skew) - carry);
-        carry = Math.abs(step) > SNAP_S ? 0 : step;
-      }
-    },
+    sample: () => mapping.sample(),
     follow(roomMs, song) {
       if (roomMs === undefined) {
         halt();
@@ -293,28 +381,28 @@ export function createSongClock(deps: SongClockDeps): SongClock {
         startedAt = Number.NEGATIVE_INFINITY;
       }
       // Nothing to play, or no running clock to play it on: the frozen song must not sound when the clock returns.
-      if (!song || skew === undefined || !deps.audio()?.running) {
+      if (!song || mapping.skew === undefined || !deps.audio()?.running) {
         drop();
         drift = 0;
         return;
       }
       drift = 0;
       if (playback) {
-        drift = heard(playback, skew, at) - roomMs;
-        const lost =
-          !song.playing &&
-          roomMs / 1000 + (skew - heardSkew(skew)) + LEAD_MS / 1000 <
-            song.duration;
+        drift = heard(playback, { clockSkew: mapping.skew, at }) - roomMs;
+        const lost = lostPlayback(
+          song,
+          { roomMs, skew: mapping.skew },
+          mapping,
+        );
         if (Math.abs(drift) > RESYNC_MS || lost) drop();
       }
-      if (
-        !playback &&
-        settled >= SETTLE_SAMPLES &&
-        at - startedAt >= RESTART_MS
-      ) {
-        const lead = LEAD_MS / 1000,
-          start = at / 1000 + skew + lead,
-          offset = roomMs / 1000 + (skew - heardSkew(skew)) + lead;
+      if (!playback && mapping.canStart(at - startedAt)) {
+        const lead = LEAD_MS / MS_PER_SECOND,
+          start = at / MS_PER_SECOND + mapping.skew + lead,
+          offset =
+            roomMs / MS_PER_SECOND +
+            (mapping.skew - heardSkew(mapping.skew)) +
+            lead;
         song.play(start, offset);
         playback = { song, at: start, offset };
         starts++;
@@ -323,37 +411,21 @@ export function createSongClock(deps: SongClockDeps): SongClock {
       }
     },
     songMs(at = deps.now()) {
-      if (playback && skew !== undefined) return heard(playback, skew, at);
+      const { skew } = mapping;
+      if (playback && skew !== undefined)
+        return heard(playback, { clockSkew: skew, at });
       return anchor ? anchor.room + (at - anchor.at) : 0;
     },
     get audible() {
-      return playback !== undefined && skew !== undefined;
+      return playback !== undefined && mapping.skew !== undefined;
     },
     get drift() {
       return drift;
     },
-    audioTime(at = deps.now()) {
-      return skew === undefined ? undefined : at / 1000 + heardSkew(skew);
-    },
-    mapping() {
-      return skew === undefined || newest === undefined
-        ? undefined
-        : {
-            reading: newest,
-            smoothed: skew,
-            source: paired === undefined ? "reported" : "paired",
-            lagMs: (skew - heardSkew(skew)) * 1000,
-            pairedMs: pairedOff,
-          };
-    },
-    scheduledAt(ms) {
-      return playback && skew !== undefined
-        ? playback.at + ms / 1000 - playback.offset
-        : undefined;
-    },
-    clockTime(at) {
-      return skew === undefined ? undefined : at / 1000 + skew;
-    },
+    audioTime: (at = deps.now()) => mapping.audioTime(at),
+    mapping: () => mapping.mapping(),
+    scheduledAt: (ms) => mapping.scheduledAt(playback, ms),
+    clockTime: (at) => mapping.clockTime(at),
     get starts() {
       return starts;
     },

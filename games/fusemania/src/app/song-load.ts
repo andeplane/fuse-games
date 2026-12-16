@@ -60,117 +60,138 @@ export interface SongLoader {
   progress(id: string): SongLoadProgress | undefined;
 }
 
+interface RequestedSong {
+  id: string;
+  song?: ClockedSong;
+  loading: boolean;
+  retryAt: number;
+  failures: number;
+  /** A fetch came back with nothing while the page had no audio clock. */
+  unheard: boolean;
+  progress?: SongLoadProgress;
+  attempt: number;
+}
+function requestedSong(id: string): RequestedSong {
+  return {
+    id,
+    loading: false,
+    retryAt: 0,
+    failures: 0,
+    unheard: false,
+    attempt: 0,
+  };
+}
+function canLoad(mine: RequestedSong, deps: SongLoaderDeps) {
+  return (
+    !mine.song &&
+    !mine.loading &&
+    deps.now() >= mine.retryAt &&
+    mine.failures < SONG_LOAD_TRIES &&
+    deps.enabled()
+  );
+}
+function loadStatus(
+  current: RequestedSong | undefined,
+  downloaded: Set<string>,
+  id: string,
+): SongAudio {
+  const prior = downloaded.has(id) ? "ready" : "none";
+  if (current?.id !== id) return prior;
+  if (current.song) return "ready";
+  if (current.failures >= SONG_LOAD_TRIES) return "failed";
+  if (prior === "none" && (current.loading || current.failures > 0))
+    return "loading";
+  return prior;
+}
+function requestProgress(
+  current: RequestedSong | undefined,
+  id: string,
+): SongLoadProgress | undefined {
+  if (current?.id !== id || current.song || current.failures >= SONG_LOAD_TRIES)
+    return;
+  return (
+    current.progress ??
+    (current.failures > 0 ? { phase: "retrying", received: 0 } : undefined)
+  );
+}
+function finishLoad(
+  deps: SongLoaderDeps,
+  mine: RequestedSong,
+  song: ClockedSong | undefined,
+  downloaded: Set<string>,
+  id: string,
+) {
+  mine.loading = false;
+  mine.progress = undefined;
+  mine.unheard = false;
+  if (song) {
+    mine.song = song;
+    downloaded.add(id);
+  }
+  // No clock yet (no gesture) is not a failure of the file: ask again without counting it.
+  else if (deps.hasClock()) mine.failures++;
+  else mine.unheard = true;
+  mine.retryAt = deps.now() + (song ? 0 : SONG_RETRY_MS);
+}
+
+function songSettled(current: RequestedSong | undefined, id: string) {
+  if (current?.id !== id) return false;
+  return (
+    current.song !== undefined ||
+    current.failures >= SONG_LOAD_TRIES ||
+    (current.unheard && !current.loading)
+  );
+}
+
 export function createSongLoader(deps: SongLoaderDeps): SongLoader {
   const downloaded = new Set<string>();
-  let current:
-    | {
-        id: string;
-        song?: ClockedSong;
-        loading: boolean;
-        retryAt: number;
-        failures: number;
-        /** A fetch came back with nothing while the page had no audio clock. */
-        unheard: boolean;
-        progress?: SongLoadProgress;
-        attempt: number;
-      }
-    | undefined;
+  let current: RequestedSong | undefined;
   const changed = () => deps.changed?.();
+  function request(mine: RequestedSong, id: string) {
+    const url = deps.url(id);
+    mine.loading = true;
+    const attempt = ++mine.attempt;
+    mine.progress = { phase: "downloading", received: 0 };
+    changed();
+    function report(value: SongTransferProgress) {
+      if (current !== mine || !mine.loading || mine.attempt !== attempt) return;
+      mine.progress = {
+        received: value.received,
+        total: value.total,
+        phase: value.complete ? "decoding" : "downloading",
+      };
+      changed();
+    }
+    const loading = url ? deps.load(url, report) : Promise.resolve(undefined);
+    void loading
+      .catch(() => undefined)
+      .then((song) => {
+        finishLoad(deps, mine, song, downloaded, id);
+        changed();
+      });
+  }
   return {
     song(id) {
       if (current?.id !== id) {
-        current = {
-          id,
-          loading: false,
-          retryAt: 0,
-          failures: 0,
-          unheard: false,
-          attempt: 0,
-        };
+        current = requestedSong(id);
         changed();
       }
       const mine = current;
-      if (
-        !mine.song &&
-        !mine.loading &&
-        deps.now() >= mine.retryAt &&
-        mine.failures < SONG_LOAD_TRIES &&
-        deps.enabled()
-      ) {
-        const url = deps.url(id);
-        mine.loading = true;
-        const attempt = ++mine.attempt;
-        mine.progress = { phase: "downloading", received: 0 };
-        changed();
-        void (
-          url
-            ? deps.load(url, (value) => {
-                if (
-                  current !== mine ||
-                  !mine.loading ||
-                  mine.attempt !== attempt
-                )
-                  return;
-                mine.progress = {
-                  received: value.received,
-                  total: value.total,
-                  phase: value.complete ? "decoding" : "downloading",
-                };
-                changed();
-              })
-            : Promise.resolve(undefined)
-        )
-          .catch(() => undefined)
-          .then((song) => {
-            mine.loading = false;
-            mine.progress = undefined;
-            mine.unheard = false;
-            if (song) {
-              mine.song = song;
-              downloaded.add(id);
-            }
-            // No clock yet (no gesture) is not a failure of the file: ask again without counting it.
-            else if (deps.hasClock()) mine.failures++;
-            else mine.unheard = true;
-            mine.retryAt = deps.now() + (song ? 0 : SONG_RETRY_MS);
-            changed();
-          });
-      }
+      if (canLoad(mine, deps)) request(mine, id);
       return mine.song;
     },
     status(id) {
       if (!deps.enabled() || deps.local?.(id)) return "ready";
-      if (current?.id === id) {
-        if (current.song) return "ready";
-        if (current.failures >= SONG_LOAD_TRIES) return "failed";
-        if (!downloaded.has(id) && (current.loading || current.failures > 0))
-          return "loading";
-      }
-      return downloaded.has(id) ? "ready" : "none";
+      return loadStatus(current, downloaded, id);
     },
     settled(id) {
       if (!deps.enabled()) return true;
-      if (current?.id !== id) return false;
-      return (
-        current.song !== undefined ||
-        current.failures >= SONG_LOAD_TRIES ||
-        (current.unheard && !current.loading)
-      );
+      return songSettled(current, id);
     },
     failures: () => current?.failures ?? 0,
     progress(id) {
-      if (
-        !deps.enabled() ||
-        deps.local?.(id) ||
-        current?.id !== id ||
-        current.song ||
-        current.failures >= SONG_LOAD_TRIES
-      )
-        return undefined;
-      return (
-        current.progress ??
-        (current.failures > 0 ? { phase: "retrying", received: 0 } : undefined)
-      );
+      if (!deps.enabled() || deps.local?.(id)) return;
+      return requestProgress(current, id);
     },
     retry() {
       if (!current) return;
