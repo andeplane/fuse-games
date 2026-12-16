@@ -147,7 +147,8 @@ test("press rate against height over five seconds: 2 a second sinks, about 2.8 h
     4: climb({ period: 15, seconds: 5 }),
     6: climb({ period: 10, seconds: 5 }),
   };
-  assert.ok(table[2] < -400, `2 Hz ${table[2]}`);
+  const sinkThreshold = -400;
+  assert.ok(table[2] < sinkThreshold, `2 Hz ${table[2]}`);
   // The balance point lies between 22 and 21 steps a press; 21.7 is the exact figure.
   assert.ok(Math.abs(table[2.73]) < 20, `2.73 Hz ${table[2.73]}`);
   assert.ok(table[2.86] > 100, `2.86 Hz ${table[2.86]}`);

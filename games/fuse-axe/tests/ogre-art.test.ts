@@ -406,7 +406,9 @@ test("an enraged twin's steam rises from its crown on either facing, and the eff
     }
   }
   // Every frame's crown is on the head, above the shoulders' height of a standing frame and the floor.
-  for (const frame of FRAMES) assert.ok(OGRE_CROWNS[frame][1] < -20, frame);
+  const shoulderY = -20;
+  for (const frame of FRAMES)
+    assert.ok(OGRE_CROWNS[frame][1] < shoulderY, frame);
   const { pen, fills } = recorder();
   const odd = [Number.NaN, Infinity, -Infinity, -5, 1e12, 2.5];
   for (const value of odd) {
