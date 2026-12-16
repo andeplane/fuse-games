@@ -1,7 +1,8 @@
 /** Run against the local Fuse service. Host, guest and TV use separate browser profiles. */
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
-import type { Page } from "playwright";
+import type { Browser, Page } from "playwright";
+import type { WorkshopBlueprint } from "../games/incredible-fuse/src/game/machine.js";
 import {
   FREE_WORKSHOP,
   PART_KINDS,
@@ -13,22 +14,41 @@ import { workbenchScreenPoint } from "./lib/play-recipes.js";
 import { startRoomService } from "./lib/server.js";
 import { smokeTimeout } from "./smoke-timeout.js";
 
-async function tapBoard(page: Page, x: number, y: number) {
+async function tapBoard(page: Page, { x, y }: { x: number; y: number }) {
   const point = await workbenchScreenPoint(page, x, y);
   await page.touchscreen.tap(point.x, point.y);
 }
 
-async function savedWorkshop(page: Page, url: URL) {
-  await page.goto(url.href);
-  await openPlayOptions(page, "single");
-  await page
-    .getByLabel("Puzzle", { exact: true })
-    .selectOption(String(FREE_WORKSHOP));
-  await page
-    .getByRole("button", { name: "Open workshop", exact: true })
-    .click();
-  const board = page.getByRole("group", { name: "Machine workbench" });
-  await board.waitFor();
+function invalidFiles() {
+  return [
+    [Buffer.from("{"), "Choose a Fuse blueprint or a DOS .TIM machine."],
+    [
+      Buffer.from('{"version":2}'),
+      "This blueprint is invalid or uses an unsupported version.",
+    ],
+    [Buffer.alloc(256 * 1024 + 1), "Choose a machine no larger than 256 KiB."],
+  ] as const;
+}
+
+async function invalidBlueprints(page: Page) {
+  const picker = page.locator(".machine-import");
+  const file = picker.locator('input[type="file"]');
+  const open = picker.getByRole("button", {
+    name: "Open workbench",
+    exact: true,
+  });
+  for (const [buffer, message] of invalidFiles()) {
+    await file.setInputFiles({
+      name: "invalid.json",
+      mimeType: "application/json",
+      buffer,
+    });
+    await picker.getByText(message, { exact: true }).waitFor();
+    assert.equal(await open.isVisible(), false);
+  }
+}
+
+async function checkTray(page: Page) {
   const icons = page.locator(".if-bench-part canvas");
   assert.equal(await icons.count(), PART_KINDS.length);
   const missing = await icons.evaluateAll((canvases) =>
@@ -43,6 +63,59 @@ async function savedWorkshop(page: Page, url: URL) {
     }),
   );
   assert.deepEqual(missing, [], "all stocked parts have a visible tray icon");
+}
+
+interface SavedMachine {
+  version: number;
+  blueprint: WorkshopBlueprint;
+}
+
+async function exportMachine(page: Page): Promise<SavedMachine> {
+  const pending = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Save machine", exact: true }).click();
+  const path = await (await pending).path();
+  assert.ok(path);
+  return JSON.parse(await readFile(path, "utf8"));
+}
+
+async function dragAndUndo(page: Page, saved: SavedMachine) {
+  const part = saved.blueprint.parts[0]!;
+  const from = await workbenchScreenPoint(page, part.x, part.y);
+  const dx = part.x < 320 ? 64 : -64;
+  const to = await workbenchScreenPoint(page, part.x + dx, part.y);
+  await page.mouse.move(from.x, from.y);
+  await page.mouse.down();
+  try {
+    await page.mouse.move(to.x, to.y, { steps: 5 });
+  } finally {
+    await page.mouse.up();
+  }
+  const undo = page.getByRole("button", { name: "Undo", exact: true });
+  await undo.and(page.locator(":enabled")).waitFor();
+  const moved = (await exportMachine(page)).blueprint.parts;
+  assert.equal(moved.length, 1);
+  assert.equal(moved[0]!.id, part.id);
+  assert.ok(
+    Math.abs(moved[0]!.x - part.x - dx) <= 2,
+    "the part followed the pointer",
+  );
+  await undo.click();
+  await undo.and(page.locator(":disabled")).waitFor();
+  assert.deepEqual(await exportMachine(page), saved);
+}
+
+async function savedWorkshop(page: Page, url: URL) {
+  await page.goto(url.href);
+  await openPlayOptions(page, "single");
+  await page
+    .getByLabel("Puzzle", { exact: true })
+    .selectOption(String(FREE_WORKSHOP));
+  await page
+    .getByRole("button", { name: "Open workshop", exact: true })
+    .click();
+  const board = page.getByRole("group", { name: "Machine workbench" });
+  await board.waitFor();
+  await checkTray(page);
   await page.getByRole("button", { name: "Incline", exact: true }).click();
   await board.press("Enter");
   const undo = page.getByRole("button", { name: "Undo", exact: true });
@@ -65,6 +138,7 @@ async function savedWorkshop(page: Page, url: URL) {
   await page.goto(url.href);
   await openPlayOptions(page, "single");
   await page.getByText("Open a saved machine", { exact: true }).click();
+  await invalidBlueprints(page);
   await page.locator('.machine-import input[type="file"]').setInputFiles({
     name: download.suggestedFilename(),
     mimeType: "application/json",
@@ -81,37 +155,14 @@ async function savedWorkshop(page: Page, url: URL) {
       .isVisible(),
     true,
   );
+  const saved = JSON.parse(buffer.toString()) as SavedMachine;
+  assert.equal(saved.blueprint.parts.length, 1);
+  // Saving the reopened workbench must preserve the user's actual machine.
+  assert.deepEqual(await exportMachine(page), saved);
+  await dragAndUndo(page, saved);
 }
 
-const service = process.env.ONLINE_URL ? undefined : await startRoomService();
-const url = new URL(
-  "incrediblefuse/?mute",
-  process.env.ONLINE_URL ?? service!.url,
-);
-const browser = await launchSelected("chrome", {
-  headless: true,
-  args: ["--mute-audio"],
-});
-try {
-  const host = await browser.newPage();
-  const guest = await browser.newPage({
-    viewport: { width: 360, height: 800 },
-    hasTouch: true,
-  });
-  const tv = await browser.newPage();
-  const coverage = await Promise.all(
-    [host, guest, tv].map((page) =>
-      startGameCoverage(page, { gameId: "incredible-fuse" }),
-    ),
-  );
-  const errors: string[] = [];
-  for (const page of [host, guest, tv]) {
-    page.setDefaultTimeout(smokeTimeout(12_000));
-    page.on("pageerror", (error) => {
-      errors.push(error.message);
-      console.error(error.message);
-    });
-  }
+async function sharedInvite(host: Page, url: URL) {
   await host.goto(url.href);
   await host.getByRole("button", { name: "Play", exact: true }).click();
   await host.getByRole("button", { name: "Host room", exact: true }).click();
@@ -120,6 +171,11 @@ try {
   await host.getByRole("checkbox", { name: /Shared TV/i }).check();
   const invite = new URL(host.url());
   invite.searchParams.set("mute", "");
+  return invite;
+}
+
+async function openSharedPuzzle(host: Page, guest: Page, tv: Page, url: URL) {
+  const invite = await sharedInvite(host, url);
   await guest.goto(invite.href);
   await takeHostSeat(guest, "Birch");
   invite.searchParams.set("display", "1");
@@ -132,24 +188,27 @@ try {
     await tv.getByRole("button", { name: "Run machine" }).count(),
     0,
   );
+}
+
+async function editFromPhone(host: Page, guest: Page) {
   const incline = guest.getByRole("button", { name: "Incline", exact: true });
   await incline.click();
   const feedback = guest.locator(".if-bench-feedback");
   assert.match(await feedback.innerText(), /Flip to reverse the slope/);
   const board = guest.locator(".if-bench-board");
-  await tapBoard(guest, 2, 60);
+  await tapBoard(guest, { x: 2, y: 60 });
   assert.match(await feedback.innerText(), /whole part inside/);
   assert.equal(await incline.getAttribute("aria-pressed"), "true");
   for (let i = 0; i < 20; i++) await board.press("ArrowRight");
   await board.press("Enter");
   assert.match(await feedback.innerText(), /Another part is centered here/);
   assert.equal(await incline.getAttribute("aria-pressed"), "true");
-  await tapBoard(guest, 160, 140);
+  await tapBoard(guest, { x: 160, y: 140 });
   await host
     .locator(".if-bench-tools button:enabled")
     .filter({ hasText: "Undo" })
     .waitFor();
-  await tapBoard(guest, 160, 140);
+  await tapBoard(guest, { x: 160, y: 140 });
   for (let i = 0; i < 10; i++) await board.press("ArrowUp");
   await board.press("Enter");
   assert.match(await feedback.innerText(), /Another part is centered here/);
@@ -162,6 +221,9 @@ try {
     .locator(".if-bench-tools button:enabled")
     .filter({ hasText: "Undo" })
     .waitFor();
+}
+
+async function solveAndReplay(host: Page, guest: Page, tv: Page) {
   // The basket is centered at (306, 288), with a 49-unit halo. A sprite-sized
   // fill used to cut it off at 38 units above and below the center.
   const basketHalo = () =>
@@ -199,12 +261,59 @@ try {
   await host.locator('.fui-results button[data-action="replay"]').click();
   for (const page of [host, guest, tv])
     await page.locator('main[data-phase="running"]').waitFor();
+}
+
+function watchErrors(pages: Page[]) {
+  const errors: string[] = [];
+  for (const page of pages) {
+    page.setDefaultTimeout(smokeTimeout(12_000));
+    page.on("pageerror", (error) => {
+      errors.push(error.message);
+      console.error(error.message);
+    });
+  }
+  return errors;
+}
+
+async function workshopPages(browser: Browser) {
+  const host = await browser.newPage();
+  const guest = await browser.newPage({
+    viewport: { width: 360, height: 800 },
+    hasTouch: true,
+  });
+  const tv = await browser.newPage();
+  const pages = [host, guest, tv];
+  const coverage = await Promise.all(
+    pages.map((page) => startGameCoverage(page, { gameId: "incredible-fuse" })),
+  );
+  const errors = watchErrors(pages);
+  return { host, guest, tv, errors, coverage };
+}
+
+async function checkWorkshop(browser: Browser, url: URL) {
+  const { host, guest, tv, errors, coverage } = await workshopPages(browser);
+  await openSharedPuzzle(host, guest, tv, url);
+  await editFromPhone(host, guest);
+  await solveAndReplay(host, guest, tv);
   await savedWorkshop(host, url);
   assert.deepEqual(errors, []);
   await Promise.all(coverage.map((finish) => finish()));
   console.log(
     "Host, touch guest and TV shared a solve, recovered the edit after reload and replayed. The solo workshop rendered its parts, edited a machine and reopened its saved blueprint.",
   );
+}
+
+const service = process.env.ONLINE_URL ? undefined : await startRoomService();
+const url = new URL(
+  "incrediblefuse/?mute",
+  process.env.ONLINE_URL ?? service!.url,
+);
+const browser = await launchSelected("chrome", {
+  headless: true,
+  args: ["--mute-audio"],
+});
+try {
+  await checkWorkshop(browser, url);
 } finally {
   await browser.close();
   await service?.stop();
