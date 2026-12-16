@@ -258,349 +258,494 @@ const untilOf = (
             ? effectDeadlines(player, "nitro")
             : effectDeadlines(player, "snail"))[0] ?? 0);
 
+function beforeTick(state: Readonly<RoomState>) {
+  const before = state.game;
+  const pickups = new Map(
+    before.pickups.map((pickup) => [pickup.id, pickup.type]),
+  );
+  const players = new Map(
+    [...before.players].map(([id, player]) => [
+      id,
+      {
+        shielded: player.shielded,
+        cooldown: effectUntil(player, "portalCooldown"),
+        x: player.x,
+        y: player.y,
+        alive: player.alive,
+        connected: player.connected,
+        matchId: before.matchId,
+      },
+    ]),
+  );
+  const obstacles = [...before.obstacles];
+  const matchId = before.matchId;
+  const round = `${matchId}/${before.round}`;
+  const wasOpen = before.phase === "playing" && edgesOpen(before);
+  const wasPlaying = before.phase === "playing";
+  const pulls = before.shots.length;
+  const killsBefore = zeroes(WEAPONS);
+  for (const shot of before.shots)
+    killsBefore[shot.weapon] += shot.kills.length;
+  const bombs = new Map(
+    [...before.bombs].map(([id, bomb]) => [
+      id,
+      {
+        x: bomb.x,
+        y: bomb.y,
+        lobbed: !bomb.shell,
+        shell: bomb.shell !== undefined,
+        bounces: bomb.shell?.bounces ?? 0,
+        explodeAtTick: bomb.explodeAtTick,
+      },
+    ]),
+  );
+  const inset = before.boundaryInset;
+  const bouncesBefore = [...before.matchStats.values()].reduce(
+    (sum, entry) => sum + entry.wallBounces,
+    0,
+  );
+  const humans = state.folds.size;
+  const gameTick = before.tick,
+    fast = stepsPerTick(before, state.bots) > 1;
+  return {
+    pickups,
+    players,
+    obstacles,
+    matchId,
+    round,
+    wasOpen,
+    wasPlaying,
+    pulls,
+    killsBefore,
+    bombs,
+    inset,
+    bouncesBefore,
+    humans,
+    gameTick,
+    fast,
+  };
+}
+
+interface TickObservation {
+  coverage: ReplayCoverage;
+  before: ReturnType<typeof beforeTick>;
+  state: Readonly<RoomState>;
+  game: RoomState["game"];
+  events: readonly GameEvent[];
+  elapsed: number;
+  sameRound: boolean;
+}
+
+function recordRoundEnd(
+  { coverage, game }: TickObservation,
+  event: Extract<GameEvent, { type: "roundEnded" }>,
+) {
+  coverage.roundsEnded++;
+  if (event.winnerId === undefined) coverage.roundsDrawn++;
+  const places = game.roundPlacements.map(({ place }) => place);
+  if (new Set(places).size < places.length) coverage.tiedRounds++;
+  if (
+    event.winnerId === undefined &&
+    [...game.players.values()].filter((player) => player.alive).length > 1
+  )
+    coverage.timedOutRounds++;
+}
+function recordEvents(observation: TickObservation) {
+  const {
+    coverage,
+    game,
+    elapsed,
+    events,
+    before: { pickups },
+  } = observation;
+  for (const event of events) {
+    switch (event.type) {
+      case "pickupCollected": {
+        const type = pickups.get(event.pickupId);
+        if (type && !coverage.collected.includes(type))
+          coverage.collected.push(type);
+        break;
+      }
+      case "moment":
+        coverage.moments[event.moment.kind]++;
+        break;
+      case "roundEnded":
+        recordRoundEnd(observation, event);
+        break;
+      case "matchEnded":
+        coverage.matchesEnded++;
+        if (event.winnerId !== undefined) coverage.matchesWon++;
+        coverage.fewestFinishers = Math.min(
+          coverage.fewestFinishers,
+          game.matchFinishers.length,
+        );
+        break;
+      case "playerEliminated":
+        coverage.eliminations[event.cause]++;
+        if (elapsed > OVERTIME_START_TICK) coverage.overtimeEliminations++;
+        break;
+    }
+  }
+}
+function recordWallCrash(
+  {
+    coverage,
+    game,
+    elapsed,
+    before: { players, obstacles, inset },
+  }: TickObservation,
+  playerId: string,
+) {
+  const crashed = game.players.get(playerId);
+  if (!crashed) return;
+  const from = players.get(playerId);
+  const against = (
+    obstacle: { motion?: unknown } & Parameters<
+      typeof obstacleTouchesCircle
+    >[0],
+  ) => obstacleTouchesCircle(obstacle, crashed.x, crashed.y, RIDER_RADIUS + 1);
+  if (obstacles.some(against)) {
+    coverage.sceneryCrashes++;
+    if (obstacles.some((obstacle) => obstacle.motion && against(obstacle)))
+      coverage.moverCrashes++;
+  } else if (
+    from &&
+    game.gravityFields.some(
+      (field) =>
+        pointSegmentDistanceSquared(field.x, field.y, {
+          x1: from.x,
+          y1: from.y,
+          x2: crashed.x,
+          y2: crashed.y,
+        }) <= square(field.radius),
+    ) &&
+    Math.min(
+      crashed.x - inset,
+      game.width - inset - crashed.x,
+      crashed.y - inset,
+      game.height - inset - crashed.y,
+    ) >
+      2 * RIDER_RADIUS + 1
+  )
+    // Neither scenery nor the boundary is in reach of where it died, inside a hole: the core is what is left.
+    coverage.gravityCoreDeaths++;
+  else if (elapsed > OVERTIME_START_TICK) coverage.overtimeWallDeaths++;
+}
+function recordRubble(
+  { game, coverage, elapsed, before: { obstacles } }: TickObservation,
+  opened: RoomState["game"]["blasts"],
+) {
+  for (const obstacle of obstacles) {
+    if (game.obstacles.some((left) => left.id === obstacle.id)) continue;
+    if (
+      opened.some(({ circle }) =>
+        obstacleTouchesCircle(obstacle, circle.x, circle.y, circle.radius),
+      )
+    )
+      coverage.obstaclesBlasted++;
+    else if (elapsed > OVERTIME_START_TICK) coverage.overtimeRubble++;
+  }
+}
+function recordBlasts(observation: TickObservation) {
+  const {
+    coverage,
+    game,
+    events,
+    before: { bombs },
+  } = observation;
+  const opened = game.blasts.filter(
+    (blast) => blast.expiresAtTick === game.tick + BLAST_VISIBLE_TICKS,
+  );
+  recordRubble(observation, opened);
+  for (const event of events) {
+    if (event.type === "explosion") {
+      coverage.explosions++;
+      if (opened.filter((blast) => blast.bombId === event.bombId).length > 1)
+        coverage.edgeBlasts++;
+      const bomb = bombs.get(event.bombId);
+      if (bomb?.lobbed && bomb.explodeAtTick > game.tick)
+        coverage.chainReactions++;
+      continue;
+    }
+    if (event.type !== "playerEliminated" || event.cause !== "wall") continue;
+    recordWallCrash(observation, event.playerId);
+  }
+}
+function recordShots({
+  coverage,
+  game,
+  before: { pulls, killsBefore },
+}: TickObservation) {
+  for (const shot of game.shots.slice(pulls)) {
+    coverage.pulls[shot.weapon]++;
+    if (shot.power > 0) coverage.upgradedPulls.power++;
+    if (shot.fuseLevel > 0) coverage.upgradedPulls.fuse++;
+    if (shot.extraBombs > 0) coverage.upgradedPulls.extraBomb++;
+    if (shot.grip) coverage.upgradedPulls.grip++;
+  }
+  const killsAfter = zeroes(WEAPONS);
+  for (const shot of game.shots) killsAfter[shot.weapon] += shot.kills.length;
+  for (const weapon of WEAPONS)
+    coverage.kills[weapon] += killsAfter[weapon] - killsBefore[weapon];
+}
+function recordTracers({ coverage, game }: TickObservation) {
+  for (const bomb of game.tracers) {
+    if (bomb.launchedTick !== game.tick) continue;
+    coverage.gunTracers++;
+    const stopped = isObstacleMap(game.map)
+      ? game.obstacles.find(
+          (obstacle) =>
+            obstacleDistanceSquared(obstacle, bomb.x, bomb.y) <=
+            square(GUN_RADIUS + 1e-3),
+        )
+      : undefined;
+    if (!stopped) continue;
+    coverage.gunSceneryStops++;
+    const { vx, vy } = bomb;
+    const reach = game.width + game.height;
+    if (
+      game.obstacles.some(
+        (obstacle) =>
+          obstacle.id > stopped.id &&
+          segmentObstacleDistanceSquared(
+            obstacle,
+            bomb.launchX,
+            bomb.launchY,
+            bomb.launchX + vx * reach,
+            bomb.launchY + vy * reach,
+          ) <= square(GUN_RADIUS),
+      )
+    )
+      coverage.gunScreenedStops++;
+  }
+}
+function bounceSurfaces(
+  {
+    game,
+    inset,
+    wasOpen,
+    obstacles,
+  }: Pick<ReturnType<typeof beforeTick>, "inset" | "wasOpen" | "obstacles"> &
+    Pick<TickObservation, "game">,
+  earlier: { x: number; y: number },
+) {
+  const near: Surface[] = [];
+  if (
+    !wasOpen &&
+    Math.min(
+      earlier.x - inset,
+      game.width - inset - earlier.x,
+      earlier.y - inset,
+      game.height - inset - earlier.y,
+    ) <= SHELL_REACH
+  )
+    near.push("wall");
+  // Read after the tick, and only on a bounce: a shell cuts nothing, so what it met is still standing.
+  if (
+    [...game.players.values()]
+      .flatMap((player) => player.trail)
+      .some(
+        (trail) =>
+          pointSegmentDistanceSquared(earlier.x, earlier.y, trail) <=
+          square(SHELL_REACH),
+      )
+  )
+    near.push("trail");
+  if (
+    obstacles.some(
+      (obstacle) =>
+        obstacleDistanceSquared(obstacle, earlier.x, earlier.y) <=
+        square(SHELL_REACH),
+    )
+  )
+    near.push("scenery");
+  return near;
+}
+function recordBounces({
+  coverage,
+  game,
+  before: { bombs, inset, wasOpen, obstacles, bouncesBefore },
+}: TickObservation) {
+  for (const bomb of game.bombs.values()) {
+    if (!bomb.shell) continue;
+    coverage.shellTicks++;
+    const earlier = bombs.get(bomb.id);
+    const bounced = (bomb.shell.bounces ?? 0) - (earlier?.bounces ?? 0);
+    if (!earlier?.shell || bounced <= 0) continue;
+    coverage.shellBounces += bounced;
+    const near = bounceSurfaces({ game, inset, wasOpen, obstacles }, earlier);
+    if (near.length === 1) coverage.shellBouncesOff[near[0]!] += bounced;
+  }
+  coverage.immuneBounces +=
+    [...game.matchStats.values()].reduce(
+      (sum, entry) => sum + entry.wallBounces,
+      0,
+    ) - bouncesBefore;
+}
+type Rider = Parameters<typeof untilOf>[0];
+function recordGravity(
+  { game, coverage, elapsed, before: { round } }: TickObservation,
+  riding: Rider[],
+  visitedFields: Set<string>,
+) {
+  for (const field of game.gravityFields) {
+    const key = `${round}/${field.expiresAtTick}/${field.radius}`;
+    const inside = riding.filter(
+      (player) =>
+        square(player.x - field.x) + square(player.y - field.y) <
+        square(field.radius),
+    ).length;
+    coverage.gravityBentTicks += inside;
+    if (inside) visitedFields.add(key);
+    // Opened by a pickup GRAVITY_FIELD_TICKS before it closes, and rounds start empty: this one ran its course.
+    if (
+      field.expiresAtTick === game.tick + 1 &&
+      visitedFields.has(key) &&
+      elapsed >= GRAVITY_FIELD_TICKS - 1
+    )
+      coverage.gravityFullTerms++;
+  }
+}
+function recordEffects(observation: TickObservation, player: Rider) {
+  const { coverage, game } = observation;
+  for (const effect of TIMED_EFFECTS) {
+    const until = untilOf(player, effect);
+    if (until > game.tick) coverage.effectTicks[effect]++;
+    if (until === game.tick + 1) coverage.effectFullTerms[effect]++;
+  }
+  if (
+    effectUntil(player, "drunk") > game.tick &&
+    player.drunkHeadingOffset !== 0
+  )
+    coverage.drunkSwayTicks++;
+  recordAim(coverage, player);
+  if (player.grip) coverage.gripTicks++;
+  if (player.shielded) coverage.shieldedTicks++;
+  if (!player.connected) coverage.absentRiderTicks++;
+}
+function recordAim(coverage: ReplayCoverage, player: Rider) {
+  if (player.aimSlowTicks > 0) coverage.aimSlowedTicks++;
+  if (player.aimSlowTicks === AIM_SLOW_RAMP_TICKS) coverage.aimSlowestTicks++;
+  if (player.aimSlowSpentTicks === AIM_SLOW_MAX_TICKS) coverage.aimSpentTicks++;
+}
+function recordPlay(observation: TickObservation, visitedFields: Set<string>) {
+  const { coverage, game, state, elapsed } = observation;
+  if (elapsed > OVERTIME_START_TICK) coverage.overtimeTicks++;
+  if (game.map === "wrap" && !edgesOpen(game)) coverage.wrapWalledTicks++;
+  const riding = [...game.players.values()].filter((player) => player.alive);
+  recordGravity(observation, riding, visitedFields);
+  for (const player of riding) recordEffects(observation, player);
+  if (game.roundParticipants.size === 4) coverage.shortHandedTicks++;
+  if (
+    state.bots.size === 4 &&
+    [...state.bots].every((id) => game.roundParticipants.has(id))
+  )
+    coverage.botFillInTicks++;
+}
+
+type RiderSnapshot =
+  ReturnType<typeof beforeTick>["players"] extends Map<string, infer P>
+    ? P
+    : never;
+function recordCrossing(
+  { game, coverage, before: { wasOpen } }: TickObservation,
+  before: RiderSnapshot,
+  player: Rider,
+) {
+  // A step is a few units; half a board in one tick with no gate used is an open edge carrying the rider through.
+  if (
+    wasOpen &&
+    game.phase === "playing" &&
+    before.alive &&
+    player.alive &&
+    effectUntil(player, "portalCooldown") === before.cooldown &&
+    (Math.abs(player.x - before.x) > game.width / 2 ||
+      Math.abs(player.y - before.y) > game.height / 2)
+  )
+    coverage.edgeCrossings++;
+}
+function recordProtection(
+  { game, coverage }: TickObservation,
+  before: RiderSnapshot,
+  player: Rider,
+) {
+  if (
+    before.shielded &&
+    !player.shielded &&
+    player.alive &&
+    effectUntil(player, "shieldGrace") === game.tick + SHIELD_GRACE_TICKS
+  )
+    coverage.shieldAbsorbs++;
+  if (
+    effectUntil(player, "portalCooldown") > before.cooldown &&
+    effectUntil(player, "portalCooldown") ===
+      game.tick + PORTAL_COOLDOWN_TICKS &&
+    effectUntil(player, "portalGrace") === game.tick + PORTAL_GRACE_TICKS &&
+    Math.abs(player.x - before.x) > 100
+  )
+    coverage.portalTransits++;
+}
+function recordTransitions(observation: TickObservation) {
+  const {
+    coverage,
+    state,
+    game,
+    sameRound,
+    before: { players, humans, matchId, wasPlaying },
+  } = observation;
+  if (humans === 1 && state.folds.size === 2) coverage.rejoins++;
+  // Only a return to the lobby gives a room in play a new match id; a rematch needs the match to be over.
+  if (wasPlaying && game.matchId !== matchId) coverage.abandonedRounds++;
+  for (const [id, player] of state.game.players) {
+    const before = players.get(id);
+    if (!before || before.matchId !== state.game.matchId) continue;
+    if (sameRound && wasPlaying && !before.connected && player.connected)
+      coverage.reconnections++;
+    recordCrossing(observation, before, player);
+    recordProtection(observation, before, player);
+  }
+}
+
+function afterTick(observation: TickObservation, visitedFields: Set<string>) {
+  const {
+    game,
+    events,
+    sameRound,
+    coverage,
+    before: { gameTick, fast, wasPlaying },
+  } = observation;
+  coverage.fastSteps += Math.max(0, game.tick - gameTick - 1);
+  if (fast && events.some((event) => event.type === "roundEnded"))
+    coverage.fastRoundEnds++;
+  const playing = game.phase === "playing";
+  recordEvents(observation);
+  if (playing && !coverage.maps.includes(game.map))
+    coverage.maps.push(game.map);
+  if (!wasPlaying && playing && game.round > 1) coverage.followOnRounds++;
+  // A finished round keeps its state until the next one is prepared, so the tick that decides it is still read.
+  if (sameRound && wasPlaying) {
+    recordBlasts(observation);
+    recordShots(observation);
+    recordTracers(observation);
+    recordBounces(observation);
+  }
+  if (playing) recordPlay(observation, visitedFields);
+  recordTransitions(observation);
+}
+
 export function coverageObserver(coverage: ReplayCoverage) {
   /** Black holes that have had a rider inside them, by the tick they close and their size. */
   const visitedFields = new Set<string>();
   return (state: Readonly<RoomState>) => {
-    const before = state.game;
-    const pickups = new Map(
-      before.pickups.map((pickup) => [pickup.id, pickup.type]),
-    );
-    const players = new Map(
-      [...before.players].map(([id, player]) => [
-        id,
-        {
-          shielded: player.shielded,
-          cooldown: effectUntil(player, "portalCooldown"),
-          x: player.x,
-          y: player.y,
-          alive: player.alive,
-          connected: player.connected,
-          matchId: before.matchId,
-        },
-      ]),
-    );
-    const obstacles = [...before.obstacles];
-    const matchId = before.matchId;
-    const round = `${matchId}/${before.round}`;
-    const wasOpen = before.phase === "playing" && edgesOpen(before);
-    const wasPlaying = before.phase === "playing";
-    const pulls = before.shots.length;
-    const killsBefore = zeroes(WEAPONS);
-    for (const shot of before.shots)
-      killsBefore[shot.weapon] += shot.kills.length;
-    const bombs = new Map(
-      [...before.bombs].map(([id, bomb]) => [
-        id,
-        {
-          x: bomb.x,
-          y: bomb.y,
-          lobbed: !bomb.shell,
-          shell: bomb.shell !== undefined,
-          bounces: bomb.shell?.bounces ?? 0,
-          explodeAtTick: bomb.explodeAtTick,
-        },
-      ]),
-    );
-    const inset = before.boundaryInset;
-    const bouncesBefore = [...before.matchStats.values()].reduce(
-      (sum, entry) => sum + entry.wallBounces,
-      0,
-    );
-    const humans = state.folds.size;
-    const gameTick = before.tick,
-      fast = stepsPerTick(before, state.bots) > 1;
+    const before = beforeTick(state);
     return (events: readonly GameEvent[]) => {
       const game = state.game;
-      coverage.fastSteps += Math.max(0, game.tick - gameTick - 1);
-      if (fast && events.some((event) => event.type === "roundEnded"))
-        coverage.fastRoundEnds++;
-      const sameRound = round === `${game.matchId}/${game.round}`;
-      const playing = game.phase === "playing";
+      const sameRound = before.round === `${game.matchId}/${game.round}`;
       const elapsed = game.tick - (game.roundStartedTick ?? game.tick);
-      for (const event of events) {
-        if (event.type === "pickupCollected") {
-          const type = pickups.get(event.pickupId);
-          if (type && !coverage.collected.includes(type))
-            coverage.collected.push(type);
-        } else if (event.type === "moment")
-          coverage.moments[event.moment.kind]++;
-        else if (event.type === "roundEnded") {
-          coverage.roundsEnded++;
-          if (event.winnerId === undefined) coverage.roundsDrawn++;
-          const places = game.roundPlacements.map(({ place }) => place);
-          if (new Set(places).size < places.length) coverage.tiedRounds++;
-          if (
-            event.winnerId === undefined &&
-            [...game.players.values()].filter((player) => player.alive).length >
-              1
-          )
-            coverage.timedOutRounds++;
-        } else if (event.type === "matchEnded") {
-          coverage.matchesEnded++;
-          if (event.winnerId !== undefined) coverage.matchesWon++;
-          coverage.fewestFinishers = Math.min(
-            coverage.fewestFinishers,
-            game.matchFinishers.length,
-          );
-        } else if (event.type === "playerEliminated") {
-          coverage.eliminations[event.cause]++;
-          if (elapsed > OVERTIME_START_TICK) coverage.overtimeEliminations++;
-        }
-      }
-      if (playing && !coverage.maps.includes(game.map))
-        coverage.maps.push(game.map);
-      if (!wasPlaying && playing && game.round > 1) coverage.followOnRounds++;
-      // A finished round keeps its state until the next one is prepared, so the tick that decides it is still read.
-      if (sameRound && wasPlaying) {
-        const opened = game.blasts.filter(
-          (blast) => blast.expiresAtTick === game.tick + BLAST_VISIBLE_TICKS,
-        );
-        for (const obstacle of obstacles) {
-          if (game.obstacles.some((left) => left.id === obstacle.id)) continue;
-          if (
-            opened.some(({ circle }) =>
-              obstacleTouchesCircle(
-                obstacle,
-                circle.x,
-                circle.y,
-                circle.radius,
-              ),
-            )
-          )
-            coverage.obstaclesBlasted++;
-          else if (elapsed > OVERTIME_START_TICK) coverage.overtimeRubble++;
-        }
-        for (const event of events) {
-          if (event.type === "explosion") {
-            coverage.explosions++;
-            if (
-              opened.filter((blast) => blast.bombId === event.bombId).length > 1
-            )
-              coverage.edgeBlasts++;
-            const bomb = bombs.get(event.bombId);
-            if (bomb?.lobbed && bomb.explodeAtTick > game.tick)
-              coverage.chainReactions++;
-            continue;
-          }
-          if (event.type !== "playerEliminated" || event.cause !== "wall")
-            continue;
-          const crashed = game.players.get(event.playerId);
-          if (!crashed) continue;
-          const from = players.get(event.playerId);
-          const against = (
-            obstacle: { motion?: unknown } & Parameters<
-              typeof obstacleTouchesCircle
-            >[0],
-          ) =>
-            obstacleTouchesCircle(
-              obstacle,
-              crashed.x,
-              crashed.y,
-              RIDER_RADIUS + 1,
-            );
-          if (obstacles.some(against)) {
-            coverage.sceneryCrashes++;
-            if (
-              obstacles.some((obstacle) => obstacle.motion && against(obstacle))
-            )
-              coverage.moverCrashes++;
-          } else if (
-            from &&
-            game.gravityFields.some(
-              (field) =>
-                pointSegmentDistanceSquared(field.x, field.y, {
-                  x1: from.x,
-                  y1: from.y,
-                  x2: crashed.x,
-                  y2: crashed.y,
-                }) <= square(field.radius),
-            ) &&
-            Math.min(
-              crashed.x - inset,
-              game.width - inset - crashed.x,
-              crashed.y - inset,
-              game.height - inset - crashed.y,
-            ) >
-              2 * RIDER_RADIUS + 1
-          )
-            // Neither scenery nor the boundary is in reach of where it died, inside a hole: the core is what is left.
-            coverage.gravityCoreDeaths++;
-          else if (elapsed > OVERTIME_START_TICK) coverage.overtimeWallDeaths++;
-        }
-        for (const shot of game.shots.slice(pulls)) {
-          coverage.pulls[shot.weapon]++;
-          if (shot.power > 0) coverage.upgradedPulls.power++;
-          if (shot.fuseLevel > 0) coverage.upgradedPulls.fuse++;
-          if (shot.extraBombs > 0) coverage.upgradedPulls.extraBomb++;
-          if (shot.grip) coverage.upgradedPulls.grip++;
-        }
-        const killsAfter = zeroes(WEAPONS);
-        for (const shot of game.shots)
-          killsAfter[shot.weapon] += shot.kills.length;
-        for (const weapon of WEAPONS)
-          coverage.kills[weapon] += killsAfter[weapon] - killsBefore[weapon];
-        for (const bomb of game.tracers) {
-          if (bomb.launchedTick !== game.tick) continue;
-          coverage.gunTracers++;
-          const stopped = isObstacleMap(game.map)
-            ? game.obstacles.find(
-                (obstacle) =>
-                  obstacleDistanceSquared(obstacle, bomb.x, bomb.y) <=
-                  square(GUN_RADIUS + 1e-3),
-              )
-            : undefined;
-          if (!stopped) continue;
-          coverage.gunSceneryStops++;
-          const { vx, vy } = bomb;
-          const reach = game.width + game.height;
-          if (
-            game.obstacles.some(
-              (obstacle) =>
-                obstacle.id > stopped.id &&
-                segmentObstacleDistanceSquared(
-                  obstacle,
-                  bomb.launchX,
-                  bomb.launchY,
-                  bomb.launchX + vx * reach,
-                  bomb.launchY + vy * reach,
-                ) <= square(GUN_RADIUS),
-            )
-          )
-            coverage.gunScreenedStops++;
-        }
-        for (const bomb of game.bombs.values()) {
-          if (!bomb.shell) continue;
-          coverage.shellTicks++;
-          const earlier = bombs.get(bomb.id);
-          const bounced = (bomb.shell.bounces ?? 0) - (earlier?.bounces ?? 0);
-          if (!earlier?.shell || bounced <= 0) continue;
-          coverage.shellBounces += bounced;
-          const near: Surface[] = [];
-          if (
-            !wasOpen &&
-            Math.min(
-              earlier.x - inset,
-              game.width - inset - earlier.x,
-              earlier.y - inset,
-              game.height - inset - earlier.y,
-            ) <= SHELL_REACH
-          )
-            near.push("wall");
-          // Read after the tick, and only on a bounce: a shell cuts nothing, so what it met is still standing.
-          if (
-            [...game.players.values()]
-              .flatMap((player) => player.trail)
-              .some(
-                (trail) =>
-                  pointSegmentDistanceSquared(earlier.x, earlier.y, trail) <=
-                  square(SHELL_REACH),
-              )
-          )
-            near.push("trail");
-          if (
-            obstacles.some(
-              (obstacle) =>
-                obstacleDistanceSquared(obstacle, earlier.x, earlier.y) <=
-                square(SHELL_REACH),
-            )
-          )
-            near.push("scenery");
-          if (near.length === 1) coverage.shellBouncesOff[near[0]!] += bounced;
-        }
-        coverage.immuneBounces +=
-          [...game.matchStats.values()].reduce(
-            (sum, entry) => sum + entry.wallBounces,
-            0,
-          ) - bouncesBefore;
-      }
-      if (playing) {
-        if (elapsed > OVERTIME_START_TICK) coverage.overtimeTicks++;
-        if (game.map === "wrap" && !edgesOpen(game)) coverage.wrapWalledTicks++;
-        const riding = [...game.players.values()].filter(
-          (player) => player.alive,
-        );
-        for (const field of game.gravityFields) {
-          const key = `${round}/${field.expiresAtTick}/${field.radius}`;
-          const inside = riding.filter(
-            (player) =>
-              square(player.x - field.x) + square(player.y - field.y) <
-              square(field.radius),
-          ).length;
-          coverage.gravityBentTicks += inside;
-          if (inside) visitedFields.add(key);
-          // Opened by a pickup GRAVITY_FIELD_TICKS before it closes, and rounds start empty: this one ran its course.
-          if (
-            field.expiresAtTick === game.tick + 1 &&
-            visitedFields.has(key) &&
-            elapsed >= GRAVITY_FIELD_TICKS - 1
-          )
-            coverage.gravityFullTerms++;
-        }
-        for (const player of riding) {
-          for (const effect of TIMED_EFFECTS) {
-            const until = untilOf(player, effect);
-            if (until > game.tick) coverage.effectTicks[effect]++;
-            if (until === game.tick + 1) coverage.effectFullTerms[effect]++;
-          }
-          if (
-            effectUntil(player, "drunk") > game.tick &&
-            player.drunkHeadingOffset !== 0
-          )
-            coverage.drunkSwayTicks++;
-          if (player.aimSlowTicks > 0) coverage.aimSlowedTicks++;
-          if (player.aimSlowTicks === AIM_SLOW_RAMP_TICKS)
-            coverage.aimSlowestTicks++;
-          if (player.aimSlowSpentTicks === AIM_SLOW_MAX_TICKS)
-            coverage.aimSpentTicks++;
-          if (player.grip) coverage.gripTicks++;
-          if (player.shielded) coverage.shieldedTicks++;
-          if (!player.connected) coverage.absentRiderTicks++;
-        }
-        if (game.roundParticipants.size === 4) coverage.shortHandedTicks++;
-        if (
-          state.bots.size === 4 &&
-          [...state.bots].every((id) => game.roundParticipants.has(id))
-        )
-          coverage.botFillInTicks++;
-      }
-      if (humans === 1 && state.folds.size === 2) coverage.rejoins++;
-      // Only a return to the lobby gives a room in play a new match id; a rematch needs the match to be over.
-      if (wasPlaying && game.matchId !== matchId) coverage.abandonedRounds++;
-      for (const [id, player] of state.game.players) {
-        const before = players.get(id);
-        if (!before || before.matchId !== state.game.matchId) continue;
-        if (sameRound && wasPlaying && !before.connected && player.connected)
-          coverage.reconnections++;
-        // A step is a few units; half a board in one tick with no gate used is an open edge carrying the rider through.
-        if (
-          wasOpen &&
-          game.phase === "playing" &&
-          before.alive &&
-          player.alive &&
-          effectUntil(player, "portalCooldown") === before.cooldown &&
-          (Math.abs(player.x - before.x) > game.width / 2 ||
-            Math.abs(player.y - before.y) > game.height / 2)
-        )
-          coverage.edgeCrossings++;
-        if (
-          before.shielded &&
-          !player.shielded &&
-          player.alive &&
-          effectUntil(player, "shieldGrace") ===
-            state.game.tick + SHIELD_GRACE_TICKS
-        )
-          coverage.shieldAbsorbs++;
-        if (
-          effectUntil(player, "portalCooldown") > before.cooldown &&
-          effectUntil(player, "portalCooldown") ===
-            state.game.tick + PORTAL_COOLDOWN_TICKS &&
-          effectUntil(player, "portalGrace") ===
-            state.game.tick + PORTAL_GRACE_TICKS &&
-          Math.abs(player.x - before.x) > 100
-        )
-          coverage.portalTransits++;
-      }
+      afterTick(
+        { coverage, before, state, game, events, elapsed, sameRound },
+        visitedFields,
+      );
     };
   };
 }

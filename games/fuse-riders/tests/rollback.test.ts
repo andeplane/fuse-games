@@ -353,8 +353,16 @@ test("retention drops old snapshots, applied entries and event keys while a fres
   assert.equal(w.stream("x", 5).contiguous, 0);
 });
 
-test("six replicas on a deterministic lossy, reordering network agree on every retained tick", () => {
-  const seedRandom = (() => {
+interface Delivery {
+  at: number;
+  to: string;
+  from: string;
+  entries: Entry[];
+  lastSeq: number;
+  through: number;
+}
+class LossyNetwork {
+  readonly seedRandom = (() => {
     let a = 0x9e3779b9;
     return () => {
       a = (a + 0x6d2b79f5) >>> 0;
@@ -364,64 +372,62 @@ test("six replicas on a deterministic lossy, reordering network agree on every r
       return ((t ^ (t >>> 14)) >>> 0) / 0x1_0000_0000;
     };
   })();
-  const replicas = new Map(members.map((id) => [id, world(id, members)]));
-  const gestures = new Map(members.map((id) => [id, 0]));
-  interface Delivery {
-    at: number;
-    to: string;
-    from: string;
-    entries: Entry[];
-    lastSeq: number;
-    through: number;
-  }
-  const queue: Delivery[] = [];
-  const send = (from: string, to: string, entries: Entry[], now: number) => {
-    if (seedRandom() < 0.05) return;
-    queue.push({
-      at: now + 1 + Math.floor(seedRandom() * 3),
+  readonly replicas = new Map(members.map((id) => [id, world(id, members)]));
+  readonly gestures = new Map(members.map((id) => [id, 0]));
+  private readonly queue: Delivery[] = [];
+  unrepairable = 0;
+  invalid = 0;
+  private send(
+    { from, to, entries }: Pick<Delivery, "from" | "to" | "entries">,
+    now: number,
+  ) {
+    if (this.seedRandom() < 0.05) return;
+    this.queue.push({
+      at: now + 1 + Math.floor(this.seedRandom() * 3),
       to,
       from,
       entries,
-      lastSeq: replicas.get(from)!.streams.get(from)!.lastSeq,
+      lastSeq: this.replicas.get(from)!.streams.get(from)!.lastSeq,
       through: now,
     });
-  };
-  let unrepairable = 0,
-    invalid = 0;
-  for (let now = 1; now <= 400; now++) {
-    for (const [id, w] of replicas) {
-      const own = w.streams.get(id)!;
-      if (now > COUNTDOWN_TICKS + 2 && seedRandom() < 0.2)
-        own.append(now + 1, [STEER, Math.floor(seedRandom() * 4)]);
-      if (now > COUNTDOWN_TICKS + 2 && seedRandom() < 0.05) {
-        const gesture = gestures.get(id)! + 1;
-        gestures.set(id, gesture);
-        own.append(now + 1, [PRESS, gesture]);
-        if (seedRandom() < 0.5) own.append(now + 2, [RELEASE, gesture]);
-      }
-      own.through = now;
-      for (const to of members)
-        if (to !== id) send(id, to, own.packetEntries(), now);
-      for (const [from, stream] of w.streams) {
-        const missing = stream.firstMissing();
-        if (missing !== undefined && from !== id && seedRandom() < 0.5) {
-          const owner = replicas.get(from)!.streams.get(from)!;
-          queue.push({
-            at: now + 2,
-            to: id,
-            from,
-            entries: owner.repairEntries(missing),
-            lastSeq: owner.lastSeq,
-            through: owner.through,
-          });
-        }
+  }
+  private inputs(id: string, w: FuseWorld, now: number) {
+    const own = w.streams.get(id)!;
+    if (now > COUNTDOWN_TICKS + 2 && this.seedRandom() < 0.2)
+      own.append(now + 1, [STEER, Math.floor(this.seedRandom() * 4)]);
+    if (now > COUNTDOWN_TICKS + 2 && this.seedRandom() < 0.05) {
+      const gesture = this.gestures.get(id)! + 1;
+      this.gestures.set(id, gesture);
+      own.append(now + 1, [PRESS, gesture]);
+      if (this.seedRandom() < 0.5) own.append(now + 2, [RELEASE, gesture]);
+    }
+    own.through = now;
+    for (const to of members)
+      if (to !== id)
+        this.send({ from: id, to, entries: own.packetEntries() }, now);
+  }
+  private repairs(id: string, w: FuseWorld, now: number) {
+    for (const [from, stream] of w.streams) {
+      const missing = stream.firstMissing();
+      if (missing !== undefined && from !== id && this.seedRandom() < 0.5) {
+        const owner = this.replicas.get(from)!.streams.get(from)!;
+        this.queue.push({
+          at: now + 2,
+          to: id,
+          from,
+          entries: owner.repairEntries(missing),
+          lastSeq: owner.lastSeq,
+          through: owner.through,
+        });
       }
     }
-    for (const delivery of queue
+  }
+  private deliver(now: number) {
+    for (const delivery of this.queue
       .filter((item) => item.at <= now)
-      .sort(() => seedRandom() - 0.5)) {
-      queue.splice(queue.indexOf(delivery), 1);
-      const result = replicas
+      .sort(() => this.seedRandom() - 0.5)) {
+      this.queue.splice(this.queue.indexOf(delivery), 1);
+      const result = this.replicas
         .get(delivery.to)!
         .receive(
           delivery.from,
@@ -430,11 +436,25 @@ test("six replicas on a deterministic lossy, reordering network agree on every r
           delivery.through,
           now,
         );
-      if (result.status === "unrepairable") unrepairable++;
-      if (result.status === "invalid") invalid++;
+      if (result.status === "unrepairable") this.unrepairable++;
+      if (result.status === "invalid") this.invalid++;
       assert.ok(delivery.entries.length <= PACKET_ENTRIES);
     }
-    for (const w of replicas.values()) w.advance(now);
+  }
+  step(now: number) {
+    for (const [id, w] of this.replicas) {
+      this.inputs(id, w, now);
+      this.repairs(id, w, now);
+    }
+    this.deliver(now);
+    for (const w of this.replicas.values()) w.advance(now);
+  }
+}
+test("six replicas on a deterministic lossy, reordering network agree on every retained tick", () => {
+  const network = new LossyNetwork();
+  const { replicas } = network;
+  for (let now = 1; now <= 400; now++) {
+    network.step(now);
     if (now % 40 === 0 && now > 100) {
       const at = Math.floor((now - 44) / SNAPSHOT_INTERVAL) * SNAPSHOT_INTERVAL;
       const hashes = new Set([...replicas.values()].map((w) => w.hashAt(at)));
@@ -446,6 +466,7 @@ test("six replicas on a deterministic lossy, reordering network agree on every r
       assert.ok(!hashes.has(undefined));
     }
   }
+  const { unrepairable, invalid } = network;
   assert.equal(unrepairable, 0);
   assert.equal(invalid, 0);
   for (const w of replicas.values())

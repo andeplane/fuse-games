@@ -302,6 +302,160 @@ const segments = (track: Track) =>
     to: track.points[(index + 1) % track.points.length]!,
   }));
 
+// A line that turns back on itself somewhere: a corner turning the other way to the loop (clockwise on screen).
+const turnsBack = (track: Track) =>
+  track.points.some((here, index) => {
+    const before =
+        track.points[(index + track.points.length - 1) % track.points.length]!,
+      after = track.points[(index + 1) % track.points.length]!;
+    return (
+      (here.x - before.x) * (after.y - here.y) -
+        (here.y - before.y) * (after.x - here.x) <
+      0
+    );
+  });
+type RailTrial = { game: GameState; seed: number; riders: number };
+function checkRailSpacing(
+  track: Track,
+  { index, tracks, seed }: { index: number; tracks: Track[]; seed: number },
+) {
+  // One simple loop: no rail touches another but the two it joins.
+  const own = segments(track);
+  own.forEach((a, i) =>
+    own.forEach((b, j) => {
+      const gap = Math.abs(i - j);
+      if (gap <= 1 || gap === own.length - 1) return;
+      assert.ok(
+        segmentDistanceSquared(
+          a.from.x,
+          a.from.y,
+          a.to.x,
+          a.to.y,
+          b.from.x,
+          b.from.y,
+          b.to.x,
+          b.to.y,
+        ) > 0,
+        `line ${index} of seed ${seed} crosses itself`,
+      );
+    }),
+  );
+  // Lines never come close enough for cars on two of them to touch.
+  for (const other of tracks.slice(index + 1))
+    for (const a of own)
+      for (const b of segments(other))
+        assert.ok(
+          segmentDistanceSquared(
+            a.from.x,
+            a.from.y,
+            a.to.x,
+            a.to.y,
+            b.from.x,
+            b.from.y,
+            b.to.x,
+            b.to.y,
+          ) >=
+            (2 * TRAIN_CAR_HALF_SIZE) ** 2 * 2,
+          `two lines of seed ${seed} close in on each other`,
+        );
+}
+function checkRailLayout({ game, seed, riders }: RailTrial) {
+  const { tracks } = game;
+  // Where riders actually start, read from the round as laid: still in its countdown, each rider stands on its
+  // spawn with the corridor ahead of it that the sampled maps keep clear.
+  const corridors = [...game.players.values()].map((player) => ({
+    x1: player.x,
+    y1: player.y,
+    x2: player.x + Math.cos(player.angle) * SPAWN_CORRIDOR_LENGTH,
+    y2: player.y + Math.sin(player.angle) * SPAWN_CORRIDOR_LENGTH,
+    radius: SPAWN_CORRIDOR_RADIUS,
+  }));
+  tracks.forEach((track, index) => {
+    assert.ok(track.points.length <= MAX_TRACK_POINTS);
+    assert.ok(
+      track.points.every(
+        (point) =>
+          point.x >= RAIL_GRID.x &&
+          point.x <= RAIL_GRID.x + RAIL_GRID.columns * RAIL_GRID.cellWidth &&
+          point.y >= RAIL_GRID.y &&
+          point.y <= RAIL_GRID.y + RAIL_GRID.rows * RAIL_GRID.cellHeight,
+      ),
+      "on the grid, well inside the walls",
+    );
+    assert.ok(
+      trackKeepsClear(track, corridors),
+      `line ${index} of seed ${seed} runs through a start of ${riders}`,
+    );
+    checkRailSpacing(track, { index, tracks, seed });
+  });
+}
+function checkCarClearance({ game, riders }: RailTrial, cars: Obstacle[]) {
+  assert.ok(cars.length <= MAX_OBSTACLES);
+  for (const player of game.players.values())
+    for (const car of cars)
+      assert.ok(
+        !obstacleBlocksPath(
+          car,
+          player.x,
+          player.y,
+          player.x + Math.cos(player.angle) * SPAWN_CORRIDOR_LENGTH,
+          player.y + Math.sin(player.angle) * SPAWN_CORRIDOR_LENGTH,
+          SPAWN_CORRIDOR_RADIUS,
+        ),
+        `car ${car.id} stands across the start of ${player.id} of ${riders}`,
+      );
+}
+function checkTrainCounts(tracks: Track[], cars: Obstacle[]) {
+  const trains = new Map<number, Obstacle[]>();
+  for (const car of cars) {
+    if (car.motion?.kind !== "rail") assert.fail("a car");
+    trains.set(car.motion.train, [
+      ...(trains.get(car.motion.train) ?? []),
+      car,
+    ]);
+    const pose = trackPose(tracks[car.motion.track]!, car.motion.along);
+    assert.ok(close(car.x, pose.x) && close(car.y, pose.y), "on the rails");
+  }
+  // Two lines always carry the minimum: even the shortest line a railway lays holds three of the shortest trains.
+  assert.ok(
+    trains.size >= MIN_TRAINS && trains.size <= MAX_LAID_TRAINS,
+    `${trains.size} trains`,
+  );
+  assert.deepEqual(
+    [...trains.keys()].sort((a, b) => a - b),
+    [...trains.keys()].map((_, index) => index),
+  );
+  for (const own of trains.values())
+    assert.ok(own.length >= MIN_CARS && own.length <= MAX_CARS);
+}
+function checkHeadway(tracks: Track[], cars: Obstacle[]) {
+  const rail = (car: Obstacle) =>
+    car.motion?.kind === "rail" ? car.motion : assert.fail("a car");
+  tracks.forEach((track, index) => {
+    const line = cars.filter((car) => rail(car).track === index);
+    assert.ok(line.length > 0, `line ${index} has a train`);
+    const speeds = new Set(line.map((car) => rail(car).speed));
+    assert.equal(speeds.size, 1, "a line's trains run together");
+    assert.ok(TRAIN_SPEEDS.includes(Math.abs([...speeds][0]!)));
+    // Trains on a line keep their headway, so they never close on one another.
+    const length = trackLength(track);
+    for (const a of line)
+      for (const b of line)
+        if (rail(a).train !== rail(b).train)
+          assert.ok(
+            apart(rail(a).along, rail(b).along, length) >= TRAIN_HEADWAY - 1e-9,
+            `trains ${rail(a).train} and ${rail(b).train} too close`,
+          );
+  });
+}
+function checkRailway(trial: RailTrial) {
+  checkRailLayout(trial);
+  const { game } = trial;
+  const cars = movers(game);
+  checkCarClearance(trial, cars);
+  checkTrainCounts(game.tracks, cars);
+  checkHeadway(game.tracks, cars);
+}
 test("every trains round lays its own railway: winding loops a cell apart, clear of every start, with five to seven fast trains", () => {
   const layouts = new Set<string>();
   let winding = 0,
@@ -316,142 +470,8 @@ test("every trains round lays its own railway: winding loops a cell apart, clear
         tracks.length >= MIN_LINES && tracks.length <= MAX_TRACKS,
         `${tracks.length} lines`,
       );
-      // A line that turns back on itself somewhere: a corner turning the other way to the loop (clockwise on screen).
-      const turnsBack = (track: Track) =>
-        track.points.some((here, index) => {
-          const before =
-              track.points[
-                (index + track.points.length - 1) % track.points.length
-              ]!,
-            after = track.points[(index + 1) % track.points.length]!;
-          return (
-            (here.x - before.x) * (after.y - here.y) -
-              (here.y - before.y) * (after.x - here.x) <
-            0
-          );
-        });
       if (tracks.some(turnsBack)) winding += 1;
-      // Where riders actually start, read from the round as laid: still in its countdown, each rider stands on its
-      // spawn with the corridor ahead of it that the sampled maps keep clear.
-      const corridors = [...game.players.values()].map((player) => ({
-        x1: player.x,
-        y1: player.y,
-        x2: player.x + Math.cos(player.angle) * SPAWN_CORRIDOR_LENGTH,
-        y2: player.y + Math.sin(player.angle) * SPAWN_CORRIDOR_LENGTH,
-        radius: SPAWN_CORRIDOR_RADIUS,
-      }));
-      tracks.forEach((track, index) => {
-        assert.ok(track.points.length <= MAX_TRACK_POINTS);
-        assert.ok(
-          track.points.every(
-            (point) =>
-              point.x >= RAIL_GRID.x &&
-              point.x <=
-                RAIL_GRID.x + RAIL_GRID.columns * RAIL_GRID.cellWidth &&
-              point.y >= RAIL_GRID.y &&
-              point.y <= RAIL_GRID.y + RAIL_GRID.rows * RAIL_GRID.cellHeight,
-          ),
-          "on the grid, well inside the walls",
-        );
-        assert.ok(
-          trackKeepsClear(track, corridors),
-          `line ${index} of seed ${seed} runs through a start of ${riders}`,
-        );
-        // One simple loop: no rail touches another but the two it joins.
-        const own = segments(track);
-        own.forEach((a, i) =>
-          own.forEach((b, j) => {
-            const gap = Math.abs(i - j);
-            if (gap <= 1 || gap === own.length - 1) return;
-            assert.ok(
-              segmentDistanceSquared(
-                a.from.x,
-                a.from.y,
-                a.to.x,
-                a.to.y,
-                b.from.x,
-                b.from.y,
-                b.to.x,
-                b.to.y,
-              ) > 0,
-              `line ${index} of seed ${seed} crosses itself`,
-            );
-          }),
-        );
-        // Lines never come close enough for cars on two of them to touch.
-        for (const other of tracks.slice(index + 1))
-          for (const a of own)
-            for (const b of segments(other))
-              assert.ok(
-                segmentDistanceSquared(
-                  a.from.x,
-                  a.from.y,
-                  a.to.x,
-                  a.to.y,
-                  b.from.x,
-                  b.from.y,
-                  b.to.x,
-                  b.to.y,
-                ) >=
-                  (2 * TRAIN_CAR_HALF_SIZE) ** 2 * 2,
-                `two lines of seed ${seed} close in on each other`,
-              );
-      });
-      const cars = movers(game);
-      assert.ok(cars.length <= MAX_OBSTACLES);
-      for (const player of game.players.values())
-        for (const car of cars)
-          assert.ok(
-            !obstacleBlocksPath(
-              car,
-              player.x,
-              player.y,
-              player.x + Math.cos(player.angle) * SPAWN_CORRIDOR_LENGTH,
-              player.y + Math.sin(player.angle) * SPAWN_CORRIDOR_LENGTH,
-              SPAWN_CORRIDOR_RADIUS,
-            ),
-            `car ${car.id} stands across the start of ${player.id} of ${riders}`,
-          );
-      const trains = new Map<number, Obstacle[]>();
-      for (const car of cars) {
-        if (car.motion?.kind !== "rail") assert.fail("a car");
-        trains.set(car.motion.train, [
-          ...(trains.get(car.motion.train) ?? []),
-          car,
-        ]);
-        const pose = trackPose(tracks[car.motion.track]!, car.motion.along);
-        assert.ok(close(car.x, pose.x) && close(car.y, pose.y), "on the rails");
-      }
-      // Two lines always carry the minimum: even the shortest line a railway lays holds three of the shortest trains.
-      assert.ok(
-        trains.size >= MIN_TRAINS && trains.size <= MAX_LAID_TRAINS,
-        `${trains.size} trains`,
-      );
-      assert.deepEqual(
-        [...trains.keys()].sort((a, b) => a - b),
-        [...trains.keys()].map((_, index) => index),
-      );
-      for (const own of trains.values())
-        assert.ok(own.length >= MIN_CARS && own.length <= MAX_CARS);
-      const rail = (car: Obstacle) =>
-        car.motion?.kind === "rail" ? car.motion : assert.fail("a car");
-      tracks.forEach((track, index) => {
-        const line = cars.filter((car) => rail(car).track === index);
-        assert.ok(line.length > 0, `line ${index} has a train`);
-        const speeds = new Set(line.map((car) => rail(car).speed));
-        assert.equal(speeds.size, 1, "a line's trains run together");
-        assert.ok(TRAIN_SPEEDS.includes(Math.abs([...speeds][0]!)));
-        // Trains on a line keep their headway, so they never close on one another.
-        const length = trackLength(track);
-        for (const a of line)
-          for (const b of line)
-            if (rail(a).train !== rail(b).train)
-              assert.ok(
-                apart(rail(a).along, rail(b).along, length) >=
-                  TRAIN_HEADWAY - 1e-9,
-                `trains ${rail(a).train} and ${rail(b).train} too close`,
-              );
-      });
+      checkRailway({ game, riders, seed });
     }
   assert.ok(
     layouts.size >= rounds - 2,
