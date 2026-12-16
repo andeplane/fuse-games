@@ -977,19 +977,7 @@ function room(solo: boolean): void {
     });
   };
 
-  const render = (next: Model, view: View) => {
-    if (over) return;
-    model = next;
-    if (party && (view.stage !== "running" || view.round !== 1)) {
-      stage.hidden = controller.hidden = true;
-      playScreen.update(false);
-      connecting.hidden = false;
-      setText(
-        connecting,
-        view.stage === "lobby" ? "Joining the Cup…" : "Confirming the round…",
-      );
-      return;
-    }
+  function showRoomScreen(next: Model, view: View) {
     ownSeat = next.lobby.members.find((member) => member.you);
     avatars = new Map(view.seats.map((seat) => [seat.id, seat.avatarId]));
     connecting.hidden = true;
@@ -1006,6 +994,9 @@ function room(solo: boolean): void {
     );
     controller.hidden = next.screen !== "controller";
     nameEntry.form.hidden = !!party || !next.askName;
+  }
+
+  function showLobbySettings(next: Model, view: View) {
     // Lobby.
     roster.update(
       next.lobby.members.map((member) => ({
@@ -1033,6 +1024,9 @@ function room(solo: boolean): void {
     showPowerUps(view.settings.powerUps, next.lobby.editable);
     showWins(view.settings.wins, next.lobby.editable);
     lobbySide.hidden = display;
+  }
+
+  function syncControlsGuide(next: Model, view: View) {
     const touchGuide = coarse() || next.screen === "controller";
     const guide = flightGuide(
       view.stage === "lobby" ? view.settings.lift : view.play.lift,
@@ -1058,6 +1052,9 @@ function room(solo: boolean): void {
     const guideParent = next.screen === "controller" ? controller : screen;
     if (roundControls.element.parentElement !== guideParent)
       guideParent.append(roundControls.element);
+  }
+
+  function showFlightHud(next: Model, view: View) {
     // HUD.
     renderCards(next.cards);
     setText(timeValue, next.time);
@@ -1072,6 +1069,9 @@ function room(solo: boolean): void {
     setText(note, next.note);
     note.hidden = !next.note;
     legend.classList.toggle("fc-legend-quiet", (view.world?.played ?? 0) > 600);
+  }
+
+  function showFlightControls(next: Model, view: View) {
     // Touch pads: on touch screens, while this device flies.
     const thrust = view.play.lift === "thrust";
     touch.hidden = !(coarse() && next.flying && !display);
@@ -1082,6 +1082,9 @@ function room(solo: boolean): void {
         thrust ? "▲ UP" : set === controllerPads ? "HOLD TO CLIMB" : "LIFT",
       );
     }
+  }
+
+  function showPhoneController(next: Model) {
     // The phone controller.
     const mine = next.cards.find((c) => c.you);
     if (mine) {
@@ -1099,6 +1102,9 @@ function room(solo: boolean): void {
                 : `♛ ${mine.crowns}`),
       );
     }
+  }
+
+  function showFlightResults(next: Model) {
     // Result.
     const result = next.result;
     liveResults.render(result, {
@@ -1107,15 +1113,35 @@ function room(solo: boolean): void {
         resultReport(result, { color: seatColor, friend }),
       bar: resultBar,
     });
-  };
+  }
+
+  function render(next: Model, view: View) {
+    if (over) return;
+    model = next;
+    if (party && (view.stage !== "running" || view.round !== 1)) {
+      stage.hidden = controller.hidden = true;
+      playScreen.update(false);
+      connecting.hidden = false;
+      setText(
+        connecting,
+        view.stage === "lobby" ? "Joining the Cup…" : "Confirming the round…",
+      );
+      return;
+    }
+    showRoomScreen(next, view);
+    showLobbySettings(next, view);
+    syncControlsGuide(next, view);
+    showFlightHud(next, view);
+    showFlightControls(next, view);
+    showPhoneController(next);
+    showFlightResults(next);
+  }
 
   // ---- sounds ----
   const heard = new Set<string>();
   let lastBanner = "",
     lastSeed = -1;
-  const listen = (view: View, next: Model) => {
-    const world = view.world;
-    if (!world) return;
+  function playFlightEffects(world: NonNullable<View["world"]>) {
     if (world.seed !== lastSeed) {
       lastSeed = world.seed;
       heard.clear();
@@ -1134,6 +1160,9 @@ function room(solo: boolean): void {
         if (bullet.slot === mySlot) sfx.play("shot");
       }
     if (heard.size > 2000) heard.clear();
+  }
+
+  function playBannerCue(next: Model) {
     const title = next.banner?.title ?? "";
     if (title !== lastBanner) {
       if (["3", "2", "1"].includes(title)) sfx.play("count");
@@ -1141,13 +1170,42 @@ function room(solo: boolean): void {
       else if (title.includes("WINS")) sfx.play("crown");
       lastBanner = title;
     }
-  };
+  }
+
+  function listen(view: View, next: Model) {
+    const world = view.world;
+    if (!world) return;
+    playFlightEffects(world);
+    playBannerCue(next);
+  }
 
   // ---- the runtime ----
   const remembered = seatName(
     social.playerName(store.getItem(names.name)) ?? "",
   );
   let joinSent = false;
+  function joinRememberedSeat(next: Model) {
+    // The host is seated like anyone else who has a name: opening a room is taking its first seat.
+    if (!party && next.askName && remembered && !joinSent) {
+      joinSent = true;
+      runtime.command({
+        type: "join",
+        name: remembered,
+        avatarId: chosenAvatar(),
+      });
+    }
+    if (next.seated) joinSent = false;
+  }
+
+  function driveAutopilot() {
+    // For smokes and demos: `?autopilot` flies this device's chopper with the AI's answer, through the same
+    // held-controls path a player's keys take.
+    const room = autopilot ? runtime.roomState() : undefined,
+      mine = room?.world?.choppers.find((c) => c.id === viewer.me);
+    if (room?.world && mine && room.stage === "running")
+      controls.hold("autopilot", botInput(room.world, mine));
+  }
+
   const callbacks: ChopperCallbacks = {
     state(frame, roomSettings) {
       const confirmed = runtime.confirmedFrame();
@@ -1180,24 +1238,10 @@ function room(solo: boolean): void {
       settings = roomSettings;
       const next = present(frame, viewer);
       main.dataset.round = String(frame.round);
-      // The host is seated like anyone else who has a name: opening a room is taking its first seat.
-      if (!party && next.askName && remembered && !joinSent) {
-        joinSent = true;
-        runtime.command({
-          type: "join",
-          name: remembered,
-          avatarId: chosenAvatar(),
-        });
-      }
-      if (next.seated) joinSent = false;
+      joinRememberedSeat(next);
       render(next, frame);
       listen(frame, next);
-      // For smokes and demos: `?autopilot` flies this device's chopper with the AI's answer, through the same
-      // held-controls path a player's keys take.
-      const room = autopilot ? runtime.roomState() : undefined,
-        mine = room?.world?.choppers.find((c) => c.id === viewer.me);
-      if (room?.world && mine && room.stage === "running")
-        controls.hold("autopilot", botInput(room.world, mine));
+      driveAutopilot();
       runtime.flush();
       main.dataset.flying = String(next.flying);
       main.dataset.phase = frame.world?.phase ?? "";

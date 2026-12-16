@@ -411,7 +411,7 @@ function room(solo: boolean): void {
   table.hidden = true;
   nameEntry.form.hidden = true;
 
-  const render = (model: TableModel, managerId: string) => {
+  function showRoomScreen(model: TableModel) {
     main.dataset.layout = model.layout;
     main.dataset.screen = model.screen;
     lobby.hidden = model.screen !== "lobby";
@@ -423,6 +423,9 @@ function room(solo: boolean): void {
         !display,
     );
     nameEntry.form.hidden = !model.askName;
+  }
+
+  function showLobbyRoster(model: TableModel, managerId: string) {
     // Lobby.
     roster.update(
       model.lobby.members.map((member) => ({
@@ -441,6 +444,9 @@ function room(solo: boolean): void {
       viewer.shared,
       viewer.host && !display && !solo && model.screen === "lobby",
     );
+  }
+
+  function showTablePlayers(model: TableModel) {
     // Table.
     roundLine.textContent = model.round;
     headline.textContent = model.headline;
@@ -482,6 +488,9 @@ function room(solo: boolean): void {
       card.wins!.setAttribute("aria-label", `${player.roundWins} round wins`);
       card.bar!.style.width = `${Math.round(player.progress * 100)}%`;
     });
+  }
+
+  function showRollState(model: TableModel) {
     die.render(model.die);
     totalValue.textContent = String(model.turnTotal);
     timerFill.style.width = `${(model.timer * 100).toFixed(1)}%`;
@@ -490,6 +499,9 @@ function room(solo: boolean): void {
     pad.element.hidden = !model.controls.visible;
     rollButton.disabled = !model.controls.roll;
     holdButton.disabled = !model.controls.hold;
+  }
+
+  function showRoundResults(model: TableModel) {
     // Result.
     const result = model.result;
     liveResults.render(result, {
@@ -501,7 +513,15 @@ function room(solo: boolean): void {
         }),
       bar: resultBar,
     });
-  };
+  }
+
+  function render(model: TableModel, managerId: string) {
+    showRoomScreen(model);
+    showLobbyRoster(model, managerId);
+    showTablePlayers(model);
+    showRollState(model);
+    showRoundResults(model);
+  }
 
   // ---- the runtime ----
   const reportReceipts = createReceiptReporter({

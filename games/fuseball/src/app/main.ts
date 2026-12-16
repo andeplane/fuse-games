@@ -302,18 +302,12 @@ function keyHelp(): HTMLElement {
 }
 
 const SVG = "http://www.w3.org/2000/svg";
-/** A small drawing of an arena from its map data: solids, both goals, the clouds and where the ball starts. */
-function mapThumb(map: MapDef): SVGSVGElement {
-  const svg = document.createElementNS(SVG, "svg");
-  svg.setAttribute("viewBox", `0 0 ${map.w} ${map.h}`);
-  svg.setAttribute("aria-hidden", "true");
-  svg.classList.add("fb-map-thumb");
-  const add = (tag: string, attributes: Record<string, string | number>) => {
-    const node = document.createElementNS(SVG, tag);
-    for (const [name, value] of Object.entries(attributes))
-      node.setAttribute(name, String(value));
-    svg.append(node);
-  };
+type AddShape = (
+  tag: string,
+  attributes: Record<string, string | number>,
+) => void;
+
+function drawTerrain(map: MapDef, add: AddShape) {
   for (const cloud of map.clouds)
     add("circle", { cx: cloud.x, cy: cloud.y, r: cloud.r, class: "cloud" });
   for (const solid of map.solids)
@@ -326,6 +320,9 @@ function mapThumb(map: MapDef): SVGSVGElement {
         height: copy.h,
         class: "solid",
       });
+}
+
+function drawGoals(map: MapDef, add: AddShape) {
   for (const goal of map.goals)
     if (isCircle(goal))
       add("circle", {
@@ -342,6 +339,9 @@ function mapThumb(map: MapDef): SVGSVGElement {
         height: goal.h,
         fill: TEAM[goal.team],
       });
+}
+
+function drawBarriers(map: MapDef, add: AddShape) {
   // The gadgets, as the scene colours them: a field in the colour of the goal it guards, a gate in amber, a bumper
   // as a ring, a portal pair in its own hue.
   for (const barrier of map.barriers)
@@ -355,6 +355,9 @@ function mapThumb(map: MapDef): SVGSVGElement {
         fill: team === -1 ? GADGET : TEAM_LIGHT[team],
       });
     }
+}
+
+function drawPlatforms(map: MapDef, add: AddShape) {
   // A ledge is a thin mint line; a mover is a block in the same mint with the line it rides along.
   for (const ledge of map.ledges)
     add("rect", {
@@ -380,6 +383,9 @@ function mapThumb(map: MapDef): SVGSVGElement {
       class: "mover",
     });
   }
+}
+
+function drawLiquids(map: MapDef, add: AddShape) {
   // Goo and jets in the colour they wear, see-through as the scene draws them.
   for (const liquid of [...map.goo, ...map.streams])
     for (const copy of solidCopies(map, liquid))
@@ -391,6 +397,9 @@ function mapThumb(map: MapDef): SVGSVGElement {
         fill: TEAM[liquid.hue],
         "fill-opacity": 0.6,
       });
+}
+
+function drawBumpersAndPortals(map: MapDef, add: AddShape) {
   for (const bumper of map.bumpers)
     add("circle", {
       cx: bumper.x,
@@ -408,6 +417,26 @@ function mapThumb(map: MapDef): SVGSVGElement {
         stroke: PORTAL[portal.hue],
         "stroke-width": 6,
       });
+}
+
+/** A small drawing of an arena from its map data: solids, both goals, the clouds and where the ball starts. */
+function mapThumb(map: MapDef): SVGSVGElement {
+  const svg = document.createElementNS(SVG, "svg");
+  svg.setAttribute("viewBox", `0 0 ${map.w} ${map.h}`);
+  svg.setAttribute("aria-hidden", "true");
+  svg.classList.add("fb-map-thumb");
+  const add: AddShape = (tag, attributes) => {
+    const node = document.createElementNS(SVG, tag);
+    for (const [name, value] of Object.entries(attributes))
+      node.setAttribute(name, String(value));
+    svg.append(node);
+  };
+  drawTerrain(map, add);
+  drawGoals(map, add);
+  drawBarriers(map, add);
+  drawPlatforms(map, add);
+  drawLiquids(map, add);
+  drawBumpersAndPortals(map, add);
   add("circle", {
     cx: map.ballAnchor.x,
     cy: map.ballAnchor.y,
@@ -1084,9 +1113,7 @@ function room(solo: boolean): void {
   };
   requestAnimationFrame(frame);
 
-  const render = (next: Model, view: View) => {
-    if (over) return;
-    model = next;
+  function showRoomScreen(next: Model, view: View) {
     ownSeat = next.lobby.members.find((member) => member.you);
     connecting.hidden = !party || view.stage !== "lobby";
     if (!connecting.hidden) setText(connecting, "Joining the Cup…");
@@ -1102,6 +1129,9 @@ function room(solo: boolean): void {
     );
     controller.hidden = next.screen !== "controller";
     nameEntry.form.hidden = !!party || !next.askName;
+  }
+
+  function showLobbyRoster(next: Model, view: View) {
     // Lobby.
     roster.update(
       next.lobby.members.map((member) => ({
@@ -1130,6 +1160,9 @@ function room(solo: boolean): void {
     start.disabled = !next.lobby.canStart;
     setText(lobbyNote, next.lobby.note);
     lobbyNote.hidden = !next.lobby.note;
+  }
+
+  function showMatchSettings(next: Model, view: View) {
     tvOption.hidden = !(viewer.host && !display && !solo);
     if (tvToggle.checked !== view.settings.display)
       tvToggle.checked = view.settings.display;
@@ -1137,6 +1170,9 @@ function room(solo: boolean): void {
     picker.update(view.settings.mapId, next.lobby.editable, view.settings.seed);
     seeds.update(view.settings.mapId, view.settings.seed, next.lobby.editable);
     lobbySide.hidden = display;
+  }
+
+  function syncControlsGuide(next: Model, view: View) {
     const touchGuide = coarse() || next.screen === "controller";
     const watching = display || (view.stage !== "lobby" && !next.riding);
     menu.update({
@@ -1156,6 +1192,9 @@ function room(solo: boolean): void {
     const guideParent = next.screen === "controller" ? controller : screen;
     if (roundControls.element.parentElement !== guideParent)
       guideParent.append(roundControls.element);
+  }
+
+  function showArenaScore(next: Model) {
     // The arena.
     sideNodes.forEach((node, slot) => {
       const mates = next.sides.filter((side) => side.slot === slot);
@@ -1176,10 +1215,16 @@ function room(solo: boolean): void {
     setText(arenaName, next.mapName.toUpperCase());
     setText(note, next.note);
     note.hidden = !next.note;
+  }
+
+  function showArenaControls(next: Model) {
     touch.hidden = !(coarse() && next.riding && !display);
     // Pads that leave the screen under a thumb let go of it.
     touchPads.show(!touch.hidden && !stage.hidden);
     controllerPads.set.show(!controller.hidden);
+  }
+
+  function showPhoneController(next: Model) {
     // The phone controller.
     const mine = next.sides.find((side) => side.you);
     if (mine) {
@@ -1193,6 +1238,9 @@ function room(solo: boolean): void {
     controllerResult.hidden = !!party || !(next.result && next.result.host);
     setText(controllerWaiting, next.result?.waiting ?? "");
     controllerWaiting.hidden = !!party || !next.result?.waiting;
+  }
+
+  function showRoundResults(next: Model) {
     // Result.
     const result = party ? undefined : next.result;
     liveResults.render(next.screen === "controller" ? undefined : result, {
@@ -1201,7 +1249,20 @@ function room(solo: boolean): void {
         resultReport(result, { color: teamColor, friend }),
       bar: resultBar,
     });
-  };
+  }
+
+  function render(next: Model, view: View) {
+    if (over) return;
+    model = next;
+    showRoomScreen(next, view);
+    showLobbyRoster(next, view);
+    showMatchSettings(next, view);
+    syncControlsGuide(next, view);
+    showArenaScore(next);
+    showArenaControls(next);
+    showPhoneController(next);
+    showRoundResults(next);
+  }
 
   // ---- the runtime ----
   const reportReceipts = createReceiptReporter({

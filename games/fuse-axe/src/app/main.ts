@@ -830,10 +830,7 @@ function room(solo: boolean): void {
     );
   };
 
-  const render = (next: Model, view: View) => {
-    if (over) return;
-    model = next;
-    tick = view.logTick;
+  function showRoomScreen(next: Model, view: View) {
     connecting.hidden = true;
     lobby.inert = false;
     main.dataset.screen = next.screen;
@@ -846,6 +843,9 @@ function room(solo: boolean): void {
     lobby.hidden = next.screen !== "lobby";
     stage.hidden = next.screen !== "play";
     nameEntry.form.hidden = !next.askName;
+  }
+
+  function syncControlsGuide(next: Model, view: View) {
     menu.update({
       canLobby: next.canReturn,
       display,
@@ -859,6 +859,9 @@ function room(solo: boolean): void {
       touch: display || (next.pads && viewer.touch),
       spectator: !display && !next.seated,
     });
+  }
+
+  function showLobbyRoster(next: Model, view: View) {
     roster.update(
       next.members.map((member) => ({
         id: member.id,
@@ -885,6 +888,9 @@ function room(solo: boolean): void {
       setText(line, next.note);
       line.hidden = !next.note;
     }
+  }
+
+  function showSharedScreen(next: Model) {
     // The shared screen: the host's choice follows the room, and the TV shows its QR code.
     sharedTv.update(next.shared, next.canShare);
     tvInvite.hidden = !next.invite;
@@ -900,6 +906,9 @@ function room(solo: boolean): void {
         shownHero ? HEROES[shownHero].color : "",
       );
     }
+  }
+
+  function showGameControls(next: Model, view: View) {
     // The pads and the card go where this screen shows them: on the phone's controller, or over the game.
     placePads(next.screen === "controller");
     const cardHome = next.screen === "controller" ? controllerCenter : screen;
@@ -915,6 +924,9 @@ function room(solo: boolean): void {
       !next.pads ||
       next.screen !== "play" ||
       !(view.stage === "running" || !!view.world?.camp);
+  }
+
+  function showRunStatus(next: Model, view: View) {
     showCard(next.card);
     // What holds the game: the stage flow's card, or the run's end.
     main.dataset.card = next.card?.kind ?? next.result?.kind ?? "";
@@ -935,7 +947,19 @@ function room(solo: boolean): void {
       results: view.stage === "over",
     };
     layOut(false);
-  };
+  }
+
+  function render(next: Model, view: View) {
+    if (over) return;
+    model = next;
+    tick = view.logTick;
+    showRoomScreen(next, view);
+    syncControlsGuide(next, view);
+    showLobbyRoster(next, view);
+    showSharedScreen(next);
+    showGameControls(next, view);
+    showRunStatus(next, view);
+  }
 
   // ---- the runtime ----
   const remembered = seatName(

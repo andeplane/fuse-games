@@ -972,9 +972,7 @@ function room(solo: boolean): void {
   let model: PageModel | undefined;
   /** The countdown digit last beeped, so a card redrawn every frame still beeps once a second. */
   let countBeat = "";
-  const render = (next: PageModel) => {
-    const first = model?.screen !== next.screen;
-    model = next;
+  function showRoomScreen(next: PageModel) {
     main.dataset.layout = next.layout;
     main.dataset.screen = next.screen;
     lobby.hidden = !!party || next.screen !== "lobby";
@@ -988,6 +986,9 @@ function room(solo: boolean): void {
         (next.screen === "lobby" && (next.seated || next.watching))
       );
     nameEntry.submit.hidden = !next.canJoin;
+  }
+
+  function showSeatActions(next: PageModel) {
     // Lobby: one row per person, in the numbered slot they hold.
     seatRows = roomSeatRows(next);
     roster.update(
@@ -1030,6 +1031,9 @@ function room(solo: boolean): void {
       : "";
     watchers.hidden = next.lobby.watchers.length === 0;
     takeSeat.hidden = !(next.watching && next.canJoin);
+  }
+
+  function showLobbySettings(next: PageModel) {
     const editable = next.lobby.settings.editable;
     settingsBox.hidden = !editable;
     settingsLine.hidden = editable;
@@ -1049,6 +1053,9 @@ function room(solo: boolean): void {
     lobbyNote.textContent = next.lobby.note;
     tvOption.hidden = !(editable && next.host && !solo);
     tvLink.hidden = !settings.display;
+  }
+
+  function showArenaScore(next: PageModel) {
     // Arena.
     scoreLine.textContent = next.arena.line;
     banner.hidden = !next.arena.banner;
@@ -1064,13 +1071,9 @@ function room(solo: boolean): void {
         : next.screen === "arena"
           ? "Watching"
           : "";
-    // The controls card: shown while a game is about to start, for the role and the device this page plays with.
-    const device: Device = deviceFor({
-      last: controls.lastUsed(),
-      pad: padConnected(),
-      coarse,
-      controller: next.layout === "controller",
-    });
+  }
+
+  function showCountdownCard(next: PageModel, device: Device) {
     const countdown = next.arena.countdown,
       mySlot = next.seated ? next.arena.localSlot : -1,
       shown = countdown
@@ -1092,6 +1095,9 @@ function room(solo: boolean): void {
         String(Object.keys(sheets).length),
       );
     } else briefCard.hide();
+  }
+
+  function showLobbyTips(next: PageModel, device: Device) {
     // Lobby tips.
     if (next.screen !== "lobby") lobbySince = performance.now();
     else {
@@ -1113,6 +1119,9 @@ function room(solo: boolean): void {
         tipText.hidden = !tip.text;
       }
     }
+  }
+
+  function showTouchControls(next: PageModel) {
     touchRow.hidden = !(
       next.seated &&
       next.arena.localSlot >= 0 &&
@@ -1125,6 +1134,9 @@ function room(solo: boolean): void {
         !display &&
         !next.result,
     );
+  }
+
+  function showMatchResults(next: PageModel) {
     // Result.
     // A lesson ends on its own bar under the arena (the time, the next lesson): the screen would cover it.
     const result = party || lesson ? undefined : next.result;
@@ -1137,13 +1149,33 @@ function room(solo: boolean): void {
         }),
       bar: resultBar,
     });
+  }
+
+  function render(next: PageModel) {
+    const first = model?.screen !== next.screen;
+    model = next;
+    showRoomScreen(next);
+    showSeatActions(next);
+    showLobbySettings(next);
+    showArenaScore(next);
+    // The controls card: shown while a game is about to start, for the role and the device this page plays with.
+    const device: Device = deviceFor({
+      last: controls.lastUsed(),
+      pad: padConnected(),
+      coarse,
+      controller: next.layout === "controller",
+    });
+    showCountdownCard(next, device);
+    showLobbyTips(next, device);
+    showTouchControls(next);
+    showMatchResults(next);
     // START keeps the focus when the game begins; Space must flap, not press it again.
     if (first && next.screen === "arena") {
       if (document.activeElement instanceof HTMLElement)
         document.activeElement.blur();
       main.focus({ preventScroll: true });
     }
-  };
+  }
 
   // ---- the runtime ----
   const reportReceipts = createReceiptReporter({
@@ -1160,6 +1192,185 @@ function room(solo: boolean): void {
     confirmedTick: () => runtime.confirmedTick(),
   });
   let joinSent = false;
+  function syncArenaMenu(
+    frame: Frame<View>,
+    roomSettings: Settings,
+    next: PageModel,
+  ) {
+    const spectator = display || !next.seated;
+    menu.update({
+      canLeave: !party,
+      canLobby: !party && next.host && frame.stage !== "lobby",
+      display,
+      touch: coarse || roomSettings.display,
+      spectator,
+    });
+    // For the browser smoke and the stylesheet.
+    main.dataset.stage = frame.stage;
+    main.dataset.round = String(frame.round);
+    main.dataset.winner = frame.stage === "over" ? String(frame.winner) : "";
+  }
+
+  function joinRememberedSeat(next: PageModel) {
+    // A page that loads into a room with a name remembered from before (a reload frees a lobby seat) joins under
+    // it once; a name typed on this page joins only through JOIN. The host is seated the same way, in the first
+    // free seat: opening a room is taking a seat, and SIT HERE moves anyone to another.
+    if (!party && next.askName && next.canJoin && remembered && !joinSent) {
+      joinSent = true;
+      runtime.command({ type: "join", name: remembered });
+    }
+    if (next.seated) joinSent = false;
+  }
+
+  function prepareSoloLobby(frame: Frame<View>, next: PageModel) {
+    // Solo: the runtime opens the room already playing in the first slot. Send that match back to the lobby once,
+    // restore the role this device chose last, and then leave the six slots and START to the player.
+    if (solo && !lesson && !soloSteer.done) {
+      const step = soloSetup(
+        { stage: frame.stage, slot: next.arena.localSlot },
+        soloSlot,
+        soloSteer,
+      );
+      soloSteer = step.steer;
+      if (step.action === "lobby")
+        runtime.command({ type: "action", action: "lobby" });
+      else if (step.action === "seat" && soloSlot !== undefined)
+        runtime.seat(soloSlot);
+    }
+  }
+
+  function syncLesson(
+    frame: Frame<View>,
+    roomSettings: Settings,
+    next: PageModel,
+  ) {
+    if (!lesson) return;
+    const action = prepareLesson(frame, roomSettings, lesson);
+    const world = frame.world,
+      facts =
+        world && next.arena.localSlot === lesson.slot && next.playing
+          ? factsOf(world, lesson.slot, {
+              kills: frame.stats[viewer.me]?.kills ?? 0,
+              presses,
+              attacks,
+            })
+          : undefined;
+    if (facts && action === "none") progress = advance(lesson, progress, facts);
+    let line = stepText(lesson, progress, lessonDevice());
+    if (progress.outcome === "won" && world) {
+      // The time is the frame the last step finished on; later frames only show it.
+      if (recorded === undefined) {
+        const seconds = playSeconds(world.step);
+        recorded = { seconds, best: recordTime(store, lesson.id, seconds) };
+      }
+      line = `${line} in ${recorded.seconds} s · best ${recorded.best} s`;
+    }
+    lessonText.textContent = line;
+    showLessonActions(lesson);
+  }
+
+  function showLessonActions(lesson: (typeof LESSONS)[number]) {
+    const done = progress.outcome === "won",
+      following = LESSONS[LESSONS.indexOf(lesson) + 1];
+    if (lessonActions.dataset.done !== String(done)) {
+      lessonActions.dataset.done = String(done);
+      const links: HTMLElement[] = [];
+      if (done && following) {
+        const next = el("a", `NEXT: ${following.title}`, "fui-button");
+        next.href = withFlags(
+          endpoints.appUrl(`?solo=1&tutorial=${following.id}`),
+        );
+        links.push(next);
+      }
+      const back = el("a", "LESSONS", "fui-button");
+      back.href = withFlags(endpoints.appUrl());
+      links.push(back);
+      lessonActions.replaceChildren(...links);
+    }
+    lessonBar.dataset.outcome = progress.outcome;
+  }
+
+  function showLocalUnit(frame: Frame<View>, next: PageModel) {
+    const kind = frame.world?.units[next.arena.localSlot]?.kind;
+    flap.textContent = buttonLabel(kind);
+    // Workers have no sword.
+    strike.hidden = kind === undefined || kind === "worker";
+    const unit = frame.world?.units[next.arena.localSlot],
+      snap: UnitSnap | undefined = unit && {
+        game: `${frame.matchId}:${frame.round}`,
+        live: frame.stage === "running" && frame.logTick >= frame.startAt,
+        dead: unit.dead,
+        kind: unit.kind,
+        speed: unit.speed,
+      };
+    highlightEnd = highlightUntil(
+      lastSnap,
+      snap,
+      performance.now(),
+      highlightEnd,
+    );
+    lastSnap = snap;
+  }
+
+  function syncArenaAudio(frame: Frame<View>, next: PageModel) {
+    // The music follows the room: the lobby track until a game starts, then the map's, then the set's ending.
+    const mine = next.arena.localSlot;
+    music.show({
+      stage: frame.stage,
+      mapId: frame.world?.map.id,
+      outcome:
+        frame.stage === "over" && mine >= 0
+          ? mine % 2 === frame.winner
+            ? "won"
+            : "lost"
+          : undefined,
+    });
+    driver.update({
+      names: next.arena.names,
+      localSlot: next.arena.localSlot,
+      muted: effectsMuted(),
+      highlight: performance.now() < highlightEnd,
+      // A music file takes the synthesised bed's place rather than playing over it.
+      bed: false,
+    });
+    driver.feed(frame, next.layout === "arena");
+  }
+
+  function prepareLesson(
+    frame: Frame<View>,
+    roomSettings: Settings,
+    lesson: (typeof LESSONS)[number],
+  ) {
+    const mine = frame.seats.find((seat) => seat.id === viewer.me),
+      action = setupAction(
+        {
+          stage: frame.stage,
+          slot: mine && !mine.watcher ? mine.slot : -1,
+          settings: roomSettings,
+        },
+        lesson,
+        progress.outcome,
+      );
+    if (frame.matchId !== lessonMatch) {
+      lessonMatch = frame.matchId;
+      progress = FRESH;
+      recorded = undefined;
+    }
+    const key = `${action}:${frame.stage}:${frame.matchId}`,
+      now = performance.now();
+    if (action !== "none" && (asked.key !== key || now - asked.at > 1500)) {
+      asked = { key, at: now };
+      if (action === "seat") runtime.seat(lesson.slot);
+      else if (action === "settings")
+        runtime.command({
+          type: "settings",
+          settings: tutorialSettings(roomSettings, lesson),
+        });
+      else runtime.command({ type: "action", action });
+    }
+    return action;
+  }
+
   const callbacks: KillerFuseCallbacks = {
     state(frame, roomSettings) {
       lastFrame = frame;
@@ -1202,149 +1413,13 @@ function room(solo: boolean): void {
           },
         );
       if (!opening) reportGame(frame, viewer.me, runtime.confirmedTick(), mode);
-      const spectator = display || !next.seated;
-      menu.update({
-        canLeave: !party,
-        canLobby: !party && next.host && frame.stage !== "lobby",
-        display,
-        touch: coarse || roomSettings.display,
-        spectator,
-      });
-      // For the browser smoke and the stylesheet.
-      main.dataset.stage = frame.stage;
-      main.dataset.round = String(frame.round);
-      main.dataset.winner = frame.stage === "over" ? String(frame.winner) : "";
-      // A page that loads into a room with a name remembered from before (a reload frees a lobby seat) joins under
-      // it once; a name typed on this page joins only through JOIN. The host is seated the same way, in the first
-      // free seat: opening a room is taking a seat, and SIT HERE moves anyone to another.
-      if (!party && next.askName && next.canJoin && remembered && !joinSent) {
-        joinSent = true;
-        runtime.command({ type: "join", name: remembered });
-      }
-      if (next.seated) joinSent = false;
-      // Solo: the runtime opens the room already playing in the first slot. Send that match back to the lobby once,
-      // restore the role this device chose last, and then leave the six slots and START to the player.
-      if (solo && !lesson && !soloSteer.done) {
-        const step = soloSetup(
-          { stage: frame.stage, slot: next.arena.localSlot },
-          soloSlot,
-          soloSteer,
-        );
-        soloSteer = step.steer;
-        if (step.action === "lobby")
-          runtime.command({ type: "action", action: "lobby" });
-        else if (step.action === "seat" && soloSlot !== undefined)
-          runtime.seat(soloSlot);
-      }
+      syncArenaMenu(frame, roomSettings, next);
+      joinRememberedSeat(next);
+      prepareSoloLobby(frame, next);
       if (!opening) render(next);
-      if (lesson) {
-        const mine = frame.seats.find((seat) => seat.id === viewer.me),
-          action = setupAction(
-            {
-              stage: frame.stage,
-              slot: mine && !mine.watcher ? mine.slot : -1,
-              settings: roomSettings,
-            },
-            lesson,
-            progress.outcome,
-          );
-        if (frame.matchId !== lessonMatch) {
-          lessonMatch = frame.matchId;
-          progress = FRESH;
-          recorded = undefined;
-        }
-        const key = `${action}:${frame.stage}:${frame.matchId}`,
-          now = performance.now();
-        if (action !== "none" && (asked.key !== key || now - asked.at > 1500)) {
-          asked = { key, at: now };
-          if (action === "seat") runtime.seat(lesson.slot);
-          else if (action === "settings")
-            runtime.command({
-              type: "settings",
-              settings: tutorialSettings(roomSettings, lesson),
-            });
-          else runtime.command({ type: "action", action });
-        }
-        const world = frame.world,
-          facts =
-            world && next.arena.localSlot === lesson.slot && next.playing
-              ? factsOf(world, lesson.slot, {
-                  kills: frame.stats[viewer.me]?.kills ?? 0,
-                  presses,
-                  attacks,
-                })
-              : undefined;
-        if (facts && action === "none")
-          progress = advance(lesson, progress, facts);
-        let line = stepText(lesson, progress, lessonDevice());
-        if (progress.outcome === "won" && world) {
-          // The time is the frame the last step finished on; later frames only show it.
-          if (recorded === undefined) {
-            const seconds = playSeconds(world.step);
-            recorded = { seconds, best: recordTime(store, lesson.id, seconds) };
-          }
-          line = `${line} in ${recorded.seconds} s · best ${recorded.best} s`;
-        }
-        lessonText.textContent = line;
-        const done = progress.outcome === "won",
-          following = LESSONS[LESSONS.indexOf(lesson) + 1];
-        if (lessonActions.dataset.done !== String(done)) {
-          lessonActions.dataset.done = String(done);
-          const links: HTMLElement[] = [];
-          if (done && following) {
-            const next = el("a", `NEXT: ${following.title}`, "fui-button");
-            next.href = withFlags(
-              endpoints.appUrl(`?solo=1&tutorial=${following.id}`),
-            );
-            links.push(next);
-          }
-          const back = el("a", "LESSONS", "fui-button");
-          back.href = withFlags(endpoints.appUrl());
-          links.push(back);
-          lessonActions.replaceChildren(...links);
-        }
-        lessonBar.dataset.outcome = progress.outcome;
-      }
-      const kind = frame.world?.units[next.arena.localSlot]?.kind;
-      flap.textContent = buttonLabel(kind);
-      // Workers have no sword.
-      strike.hidden = kind === undefined || kind === "worker";
-      const unit = frame.world?.units[next.arena.localSlot],
-        snap: UnitSnap | undefined = unit && {
-          game: `${frame.matchId}:${frame.round}`,
-          live: frame.stage === "running" && frame.logTick >= frame.startAt,
-          dead: unit.dead,
-          kind: unit.kind,
-          speed: unit.speed,
-        };
-      highlightEnd = highlightUntil(
-        lastSnap,
-        snap,
-        performance.now(),
-        highlightEnd,
-      );
-      lastSnap = snap;
-      // The music follows the room: the lobby track until a game starts, then the map's, then the set's ending.
-      const mine = next.arena.localSlot;
-      music.show({
-        stage: frame.stage,
-        mapId: frame.world?.map.id,
-        outcome:
-          frame.stage === "over" && mine >= 0
-            ? mine % 2 === frame.winner
-              ? "won"
-              : "lost"
-            : undefined,
-      });
-      driver.update({
-        names: next.arena.names,
-        localSlot: next.arena.localSlot,
-        muted: effectsMuted(),
-        highlight: performance.now() < highlightEnd,
-        // A music file takes the synthesised bed's place rather than playing over it.
-        bed: false,
-      });
-      driver.feed(frame, next.layout === "arena");
+      syncLesson(frame, roomSettings, next);
+      showLocalUnit(frame, next);
+      syncArenaAudio(frame, next);
       const state = runtime.roomState();
       if (party) party.tick(runtime, partyResult(runtime.confirmedFrame()));
       else reportReceipts(state);
