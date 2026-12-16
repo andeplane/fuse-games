@@ -61,9 +61,9 @@ export function adviseRun(
       spreadMs: result.spreadMs,
       used: result.used,
     },
-    how = run.kind === "ear" ? "by ear" : "by eye",
     count = `±${result.spreadMs.toFixed(0)} ms over ${result.used} taps`;
-  if (!result.ok)
+  if (!result.ok) {
+    const how = run.kind === "ear" ? "by ear" : "by eye";
     return result.used < CALIBRATION_MIN_TAPS
       ? {
           ...stats,
@@ -80,46 +80,61 @@ export function adviseRun(
               ? "Too scattered to act on. Run it again and go by the sound, not the arrows."
               : "Too scattered to act on. Run it again and hit the arrow as it fills the target.",
         };
-  if (run.kind === "ear") {
-    const left = Math.round(result.offsetMs - offsets.inputMs);
-    if (Math.abs(left) < ADVICE_LEAST_MS)
-      return {
-        ...stats,
-        verdict: "good",
-        measured: `You tap on the tick: ${signed(left)} ms ${count}.`,
-        advice:
-          "Nothing to change: the input and audio offsets are right for this device.",
-      };
-    const placed = placeLag(result.offsetMs, offsets.audioMs, {
-      input: MAX_OFFSET_MS,
-      audio: MAX_AUDIO_MS,
-    });
-    if (
-      placed.offsetMs === offsets.inputMs &&
-      placed.audioMs === offsets.audioMs
-    )
-      return {
-        ...stats,
-        verdict: "good",
-        measured: `Your taps land ${Math.abs(left)} ms ${left > 0 ? "late" : "early"} (${count}).`,
-        advice: "The offsets are as far as they go: nothing more to set here.",
-      };
+  }
+  return run.kind === "ear"
+    ? earAdvice(stats, count, offsets, run.beatMs)
+    : eyeAdvice(stats, count, offsets, earLagMs);
+}
+
+type RunStats = Pick<TimingAdvice, "lagMs" | "spreadMs" | "used">;
+function earAdvice(
+  stats: RunStats,
+  count: string,
+  offsets: TimingOffsets,
+  beatMs: number,
+): TimingAdvice {
+  const left = Math.round(stats.lagMs - offsets.inputMs);
+  if (Math.abs(left) < ADVICE_LEAST_MS)
     return {
       ...stats,
-      verdict: "apply",
-      measured: `Your taps land ${Math.abs(left)} ms ${left > 0 ? "late" : "early"} (${count}).`,
+      verdict: "good",
+      measured: `You tap on the tick: ${signed(left)} ms ${count}.`,
       advice:
-        (placed.moved === "audio"
-          ? `That is too much for a keyboard: the sound arrives late here. APPLY sets the audio offset to ${signed(placed.audioMs)} ms and the input offset to ${signed(placed.offsetMs)} ms.`
-          : `APPLY sets the input offset to ${signed(placed.offsetMs)} ms.`) +
-        // A tap is counted for its nearest tick: a lag near half a beat may belong to the tick before.
-        (Math.abs(result.offsetMs) > AMBIGUOUS_BEATS * run.beatMs
-          ? " A lag this near half a tick can be read the wrong way round: check it at 2 ticks a second."
-          : ""),
-      apply: { inputMs: placed.offsetMs, audioMs: placed.audioMs },
+        "Nothing to change: the input and audio offsets are right for this device.",
     };
-  }
-  const late = Math.round(result.offsetMs - (earLagMs ?? offsets.inputMs)),
+  const placed = placeLag(stats.lagMs, offsets.audioMs, {
+    input: MAX_OFFSET_MS,
+    audio: MAX_AUDIO_MS,
+  });
+  if (placed.offsetMs === offsets.inputMs && placed.audioMs === offsets.audioMs)
+    return {
+      ...stats,
+      verdict: "good",
+      measured: `Your taps land ${Math.abs(left)} ms ${left > 0 ? "late" : "early"} (${count}).`,
+      advice: "The offsets are as far as they go: nothing more to set here.",
+    };
+  return {
+    ...stats,
+    verdict: "apply",
+    measured: `Your taps land ${Math.abs(left)} ms ${left > 0 ? "late" : "early"} (${count}).`,
+    advice:
+      (placed.moved === "audio"
+        ? `That is too much for a keyboard: the sound arrives late here. APPLY sets the audio offset to ${signed(placed.audioMs)} ms and the input offset to ${signed(placed.offsetMs)} ms.`
+        : `APPLY sets the input offset to ${signed(placed.offsetMs)} ms.`) +
+      // A tap is counted for its nearest tick: a lag near half a beat may belong to the tick before.
+      (Math.abs(stats.lagMs) > AMBIGUOUS_BEATS * beatMs
+        ? " A lag this near half a tick can be read the wrong way round: check it at 2 ticks a second."
+        : ""),
+    apply: { inputMs: placed.offsetMs, audioMs: placed.audioMs },
+  };
+}
+function eyeAdvice(
+  stats: RunStats,
+  count: string,
+  offsets: TimingOffsets,
+  earLagMs?: number,
+): TimingAdvice {
+  const late = Math.round(stats.lagMs - (earLagMs ?? offsets.inputMs)),
     visualMs = clamp(offsets.visualMs + late, MAX_VISUAL_MS);
   if (Math.abs(late) < ADVICE_LEAST_MS || visualMs === offsets.visualMs)
     return {

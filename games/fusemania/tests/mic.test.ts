@@ -283,6 +283,21 @@ test("the envelope is kept by the audio clock's frames, and a gap in them is sil
   assert.equal(analyser.level(), 0, "the level is since the last look");
 });
 
+test("rewinding the audio clock clears the old bins and both filters", () => {
+  const analyser = createMicAnalyser({ sampleRate: RATE, clickHz: CLICK_HZ });
+  const impulse = Float32Array.of(1);
+  analyser.push(impulse, 0);
+  analyser.push(impulse, RATE);
+  for (const band of ["click", "key"] as const)
+    assert.ok(analyser.envelope(band, 0, 0)[0]! > 0);
+
+  analyser.push(new Float32Array(12), 0);
+  assert.equal(analyser.from, 0);
+  assert.equal(analyser.until, analyser.binS);
+  for (const band of ["click", "key"] as const)
+    assert.deepEqual(analyser.envelope(band, 0, 1), Float32Array.of(0));
+});
+
 test("centre is the median and a standard deviation's worth of spread", () => {
   assert.deepEqual(centre([]), { median: 0, spread: 0, n: 0 });
   const found = centre([1, 2, 3, 4, 100]);
