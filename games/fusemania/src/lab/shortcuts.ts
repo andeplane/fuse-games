@@ -28,6 +28,32 @@ const PAGE_SHORTCUTS = new Map<string, LabShortcut>([
   ["Escape", { type: "clear-selection" }],
 ]);
 
+function commandKey(event: TransportKey, key: string): LabShortcut | undefined {
+  return key === "z" && !event.shiftKey && !event.altKey
+    ? { type: "undo" }
+    : undefined;
+}
+
+function editingKey(
+  event: TransportKey,
+  state: ShortcutState,
+): LabShortcut | undefined {
+  const key = event.key.toLowerCase();
+  if (event.metaKey || event.ctrlKey) return commandKey(event, key);
+  if (event.altKey) return;
+  if (key === "r") return { type: event.shiftKey ? "record-from" : "record" };
+  if (key === "x") return { type: "mark" };
+  if (state.canNudge && (key === "w" || key === "s"))
+    return {
+      type: "nudge",
+      direction: key === "s" ? 1 : -1,
+      fine: event.shiftKey,
+    };
+  if (!state.recording) return;
+  const column = tapColumn(key);
+  if (typeof column === "number") return { type: "tap", column };
+}
+
 /** Resolve a shortcut after the page has given text inputs first use of the key. */
 export function labShortcut(
   event: TransportKey,
@@ -42,21 +68,5 @@ export function labShortcut(
       : { type: "return-to-marker", time: state.marker };
   const pageShortcut = PAGE_SHORTCUTS.get(event.key);
   if (pageShortcut) return pageShortcut;
-  const key = event.key.toLowerCase();
-  if (event.metaKey || event.ctrlKey)
-    return key === "z" && !event.shiftKey && !event.altKey
-      ? { type: "undo" }
-      : undefined;
-  if (event.altKey) return;
-  if (key === "r") return { type: event.shiftKey ? "record-from" : "record" };
-  if (key === "x") return { type: "mark" };
-  if (state.canNudge && (key === "w" || key === "s"))
-    return {
-      type: "nudge",
-      direction: key === "s" ? 1 : -1,
-      fine: event.shiftKey,
-    };
-  if (!state.recording) return;
-  const column = tapColumn(key);
-  if (typeof column === "number") return { type: "tap", column };
+  return editingKey(event, state);
 }

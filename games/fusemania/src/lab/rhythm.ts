@@ -8,6 +8,7 @@ import {
 } from "./spectrum.js";
 import { createTiming } from "../engine/timing.js";
 import type { TimingData } from "../engine/simfile.js";
+import { median, tracePitch, trackChanges } from "./pitch.js";
 
 export interface RhythmRegion {
   start: number;
@@ -49,33 +50,33 @@ export interface RhythmResult {
   }[];
 }
 
-interface Peak {
-  bin: number;
-  score: number;
-  cost: number;
-  previous: number;
-}
-const median = (values: number[]): number => {
-  values.sort((a, b) => a - b);
-  return values[Math.floor(values.length / 2)] ?? 0;
-};
+type Spectrum = Pick<Spectra, "frames" | "detail" | "detailBins">;
 
-/**
- * Tracks a small set of competing fundamental-pitch salience ridges with continuity, then finds fresh attacks
- * and persistent semitone changes. A narrow user-selected band supplies the musical line to follow; this is not
- * instrument separation. In attacks mode the same vibrato-tolerant flux is measured over the entire chosen band.
- * Work is bounded by the selected frames × frequency bins; no audio, chart labels or model weights are modified.
- */
-export function detectRhythm(
-  spectra: Pick<Spectra, "frames" | "detail" | "detailBins">,
-  options: RhythmOptions,
-): RhythmResult {
-  if (
+function invalidSpectrum(spectra: Spectrum) {
+  return (
     !Number.isInteger(spectra.frames) ||
     spectra.frames < 1 ||
     !Number.isInteger(spectra.detailBins) ||
     spectra.detailBins < 1 ||
-    spectra.detail.length !== spectra.frames * spectra.detailBins ||
+    spectra.detail.length !== spectra.frames * spectra.detailBins
+  );
+}
+
+function invalidTiming({ timing }: RhythmOptions) {
+  return (
+    !timing ||
+    !Number.isFinite(timing.offset) ||
+    !Array.isArray(timing.bpms) ||
+    !timing.bpms.length ||
+    timing.bpms.some(
+      ([beat, bpm]) =>
+        !Number.isFinite(beat) || !Number.isFinite(bpm) || bpm <= 0,
+    )
+  );
+}
+
+function invalidBand(options: RhythmOptions) {
+  return (
     ![
       options.start,
       options.end,
@@ -88,19 +89,19 @@ export function detectRhythm(
     options.start < 0 ||
     options.end <= options.start ||
     options.lowHz <= 0 ||
-    options.highHz <= options.lowHz ||
+    options.highHz <= options.lowHz
+  );
+}
+
+function analysisWindow(spectra: Spectrum, options: RhythmOptions) {
+  if (
+    invalidSpectrum(spectra) ||
+    invalidBand(options) ||
     options.sensitivity < 0 ||
     options.sensitivity > 1 ||
     options.minGapBeats < 1 / 32 ||
     options.minGapBeats > 2 ||
-    !options.timing ||
-    !Number.isFinite(options.timing.offset) ||
-    !Array.isArray(options.timing.bpms) ||
-    !options.timing.bpms.length ||
-    options.timing.bpms.some(
-      ([beat, bpm]) =>
-        !Number.isFinite(beat) || !Number.isFinite(bpm) || bpm <= 0,
-    )
+    invalidTiming(options)
   )
     throw new Error(
       "Choose a valid time span, frequency band and detection settings.",
@@ -123,15 +124,12 @@ export function detectRhythm(
     spectra.detailBins - 1,
     Math.floor(detailBinAt(options.highHz)),
   );
-  const result: RhythmResult = {
-    options: { ...options },
-    fromFrame: from,
-    pitch: new Float32Array(count),
-    novelty: new Float32Array(count),
-    pitchChanges: [],
-    events: [],
-  };
-  if (!count || high < low) return result;
+  return { spectra, options, timing, gapAt, from, count, low, high };
+}
+type AnalysisWindow = ReturnType<typeof analysisWindow>;
+
+function observe(window: AnalysisWindow) {
+  const { spectra, from, count, low, high } = window;
   const db = (frame: number, bin: number): number => {
     const value =
       spectra.detail[
@@ -148,103 +146,24 @@ export function detectRhythm(
   });
   const sorted = [...maxima].sort((a, b) => a - b);
   const floor = Math.max(-85, sorted[Math.floor(count * 0.95)]! - 40);
-  const paths: Peak[][] = [];
-  // Harmonic summation (a simplified melody-salience front end, not full MELODIA). Harmonics can support a weak or
-  // missing fundamental. Their decaying weights make octave subharmonics less attractive than the actual note.
-  const salience = new Float32Array(spectra.detailBins);
-  const trace = (end: number): void => {
-    if (end < 0 || !paths[end]!.length) return;
-    let at = paths[end]!.reduce(
-      (best, peak, i, peaks) => (peak.cost > peaks[best]!.cost ? i : best),
-      0,
-    );
-    for (let i = end; i >= 0 && at >= 0; i--) {
-      const peak = paths[i]![at]!;
-      result.pitch[i] = detailHz(peak.bin);
-      at = peak.previous;
-    }
-  };
-  for (let i = 0; i < count; i++) {
-    const frame = from + i;
-    const peaks: Peak[] = [];
-    salience.fill(-100);
-    let strongest = -100;
-    for (
-      let bin = Math.max(0, low - 3);
-      bin <= Math.min(spectra.detailBins - 1, high + 3);
-      bin++
-    ) {
-      let sum = 0;
-      for (let harmonic = 1; harmonic <= 6; harmonic++) {
-        const at = bin + BINS_PER_OCTAVE * Math.log2(harmonic);
-        if (at >= spectra.detailBins - 1) break;
-        const k = Math.floor(at),
-          part = at - k;
-        const value = db(frame, k) * (1 - part) + db(frame, k + 1) * part;
-        if (value > floor)
-          sum += 0.8 ** (harmonic - 1) * 10 ** ((value - maxima[i]!) / 20);
-      }
-      salience[bin] = sum > 0 ? 20 * Math.log10(sum) + maxima[i]! : -100;
-      if (bin >= low && bin <= high)
-        strongest = Math.max(strongest, salience[bin]!);
-    }
-    const at = (bin: number) =>
-      salience[Math.max(0, Math.min(salience.length - 1, bin))]!;
-    for (let bin = low; bin <= high; bin++) {
-      const value = at(bin);
-      if (
-        value <= floor ||
-        value < strongest - 18 ||
-        value < at(bin - 1) ||
-        value <= at(bin + 1)
-      )
-        continue;
-      // Broad noise/transients do not become a pitch just because they have a loudest bin.
-      const prominence = value - (at(bin - 3) + at(bin + 3)) / 2;
-      if (prominence < 1.5) continue;
-      const left = at(bin - 1),
-        right = at(bin + 1);
-      const curvature = left - 2 * value + right;
-      const shift =
-        curvature < -1e-6
-          ? Math.max(-0.5, Math.min(0.5, (left - right) / (2 * curvature)))
-          : 0;
-      peaks.push({
-        bin: bin + shift,
-        score: (value - strongest) / 12,
-        cost: 0,
-        previous: -1,
-      });
-    }
-    peaks.sort((a, b) => b.score - a.score);
-    peaks.length = Math.min(8, peaks.length);
-    const previous = paths[i - 1] ?? [];
-    for (const peak of peaks) {
-      peak.cost = peak.score;
-      if (!previous.length) continue;
-      let best = -Infinity;
-      for (const [j, old] of previous.entries()) {
-        const distance = Math.abs(peak.bin - old.bin);
-        const cost = old.cost - 0.08 * Math.min(36, distance);
-        if (cost > best) {
-          best = cost;
-          peak.previous = j;
-        }
-      }
-      peak.cost += best;
-    }
-    if (peaks.length) {
-      const best = Math.max(...peaks.map((p) => p.cost));
-      for (const peak of peaks) peak.cost -= best;
-    } else if (previous.length) trace(i - 1);
-    paths.push(peaks);
-  }
-  trace(count - 1);
-  // Five-frame median removes isolated ridge/octave jumps without smoothing away note attacks.
-  const rawPitch = result.pitch.slice();
-  for (let i = 2; i < count - 2; i++)
-    result.pitch[i] = median(Array.from(rawPitch.slice(i - 2, i + 3)));
+  return { ...window, db, maxima, floor };
+}
+export type Observation = ReturnType<typeof observe>;
 
+function nearHarmonic(bin: number, pitchBin: number) {
+  if (pitchBin < 0) return false;
+  const harmonic = Math.round(detailHz(bin) / detailHz(pitchBin));
+  return (
+    harmonic >= 1 &&
+    harmonic <= 4 &&
+    Math.abs(bin - pitchBin - BINS_PER_OCTAVE * Math.log2(harmonic)) <= 1.5
+  );
+}
+
+function measureNovelty(
+  { count, from, options, spectra, high, low, db, floor, maxima }: Observation,
+  result: RhythmResult,
+) {
   const bandEnergy = new Float64Array(count);
   for (let i = 0; i < count; i++) {
     const frame = from + i;
@@ -261,16 +180,7 @@ export function detectRhythm(
       bandEnergy[i]! += 10 ** (value / 10) * detailHz(bin);
       if (i < 2) continue;
       if (value <= floor || value < maxima[i]! - 24) continue;
-      if (options.mode === "melody") {
-        if (pitchBin < 0) continue;
-        const harmonic = Math.round(detailHz(bin) / detailHz(pitchBin));
-        if (
-          harmonic < 1 ||
-          harmonic > 4 ||
-          Math.abs(bin - pitchBin - BINS_PER_OCTAVE * Math.log2(harmonic)) > 1.5
-        )
-          continue;
-      }
+      if (options.mode === "melody" && !nearHarmonic(bin, pitchBin)) continue;
       // SuperFlux-style reference: small frequency movement (vibrato) is not a fresh attack.
       const reference = Math.max(
         db(frame - 2, bin - 1),
@@ -283,7 +193,10 @@ export function detectRhythm(
     }
     result.novelty[i] = weight ? sum / weight : 0;
   }
-  const candidates: RhythmEvent[] = [];
+  return bandEnergy;
+}
+
+function attackLocator({ from, count, options, spectra, db }: Observation) {
   const attackTime = (index: number, hz: number): number => {
     if (!hz || (options.mode !== "melody" && options.highHz > 500))
       return (from + index) / FPS;
@@ -317,6 +230,13 @@ export function detectRhythm(
     }
     return (from + index) / FPS;
   };
+  return attackTime;
+}
+
+function thresholds(
+  { from, count, options, timing }: Observation,
+  result: RhythmResult,
+) {
   const scaleByBeat = new Map<number, number>();
   const thresholdAt = (index: number): number => {
     const beat = timing.beatAt((from + index) / FPS),
@@ -336,6 +256,18 @@ export function detectRhythm(
     }
     return Math.max(0.75, scale * (0.1 + (1 - options.sensitivity) * 0.6));
   };
+  return thresholdAt;
+}
+
+function detectAttacks(
+  view: Observation,
+  result: RhythmResult,
+  bandEnergy: Float64Array,
+) {
+  const { from, count, timing } = view;
+  const candidates: RhythmEvent[] = [];
+  const attackTime = attackLocator(view);
+  const thresholdAt = thresholds(view, result);
   for (let i = 2; i < count - 2; i++) {
     const strength = result.novelty[i]!;
     const threshold = thresholdAt(i);
@@ -366,40 +298,13 @@ export function detectRhythm(
       strength,
     });
   }
-  {
-    let acceptedBin: number | undefined;
-    for (let i = 0; i < count - 4; i++) {
-      if (!result.pitch[i]) {
-        acceptedBin = undefined;
-        continue;
-      }
-      const next = detailBinAt(result.pitch[i]!);
-      // Relative hysteresis, rather than absolute semitone rounding: detuned vibrato can cross a semitone's
-      // rounding boundary repeatedly without playing a new note. Require about 75 cents from the accepted pitch.
-      if (
-        acceptedBin !== undefined &&
-        Math.abs(next - acceptedBin) < BINS_PER_OCTAVE / 16
-      )
-        continue;
-      const stableFrames = Math.max(
-        2,
-        Math.min(8, Math.round(gapAt((from + i) / FPS) * FPS * 0.6)),
-      );
-      const future = Array.from(result.pitch.slice(i, i + stableFrames));
-      const stable = future.every(
-        (hz) => hz > 0 && Math.abs(detailBinAt(hz) - next) < 1,
-      );
-      if (!stable) continue;
-      // A ridge can switch between existing harmonics, or bend continuously, without a new note.
-      // Pitch changes need independent spectral-change evidence; they do not create timestamps by themselves.
-      if (acceptedBin !== undefined)
-        result.pitchChanges.push({
-          time: (from + i) / FPS,
-          hz: result.pitch[i]!,
-        });
-      acceptedBin = median(future.map(detailBinAt));
-    }
-  }
+  return candidates;
+}
+
+function selectAttacks(
+  { options, timing }: Observation,
+  candidates: RhythmEvent[],
+) {
   // Attacks explain pitch changes when they coincide. Keep the strongest event in each minimum-gap neighbourhood.
   candidates.sort(
     (a, b) =>
@@ -421,6 +326,35 @@ export function detectRhythm(
       continue;
     kept.push(event);
   }
-  result.events = kept.sort((a, b) => a.time - b.time);
+  return kept.sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Tracks a small set of competing fundamental-pitch salience ridges with continuity, then finds fresh attacks
+ * and persistent semitone changes. A narrow user-selected band supplies the musical line to follow; this is not
+ * instrument separation. In attacks mode the same vibrato-tolerant flux is measured over the entire chosen band.
+ * Work is bounded by the selected frames × frequency bins; no audio, chart labels or model weights are modified.
+ */
+export function detectRhythm(
+  spectra: Pick<Spectra, "frames" | "detail" | "detailBins">,
+  options: RhythmOptions,
+): RhythmResult {
+  const window = analysisWindow(spectra, options);
+  const { from, count, low, high } = window;
+  const result: RhythmResult = {
+    options: { ...options },
+    fromFrame: from,
+    pitch: new Float32Array(count),
+    novelty: new Float32Array(count),
+    pitchChanges: [],
+    events: [],
+  };
+  if (!count || high < low) return result;
+  const view = observe(window);
+  tracePitch(view, result);
+  const bandEnergy = measureNovelty(view, result);
+  const candidates = detectAttacks(view, result, bandEnergy);
+  trackChanges(view, result);
+  result.events = selectAttacks(view, candidates);
   return result;
 }
