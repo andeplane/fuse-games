@@ -103,3 +103,16 @@ test("checkpoint refuses an impossible winner or a missing running fighter", () 
   missing.seats.delete("host");
   assert.equal(decodeRoom(encodeRoom(missing), missing.tick), undefined);
 });
+
+test("only a disconnected human seat can be marked away in a checkpoint", () => {
+  const room = start();
+  const host = room.seats.get("host")!;
+  host.away = true;
+  assert.equal(decodeRoom(encodeRoom(room), room.tick), undefined);
+  host.connected = false;
+  assert.ok(decodeRoom(encodeRoom(room), room.tick));
+  const bot = room.seats.get("bot:1")!;
+  bot.connected = false;
+  bot.away = true;
+  assert.equal(decodeRoom(encodeRoom(room), room.tick), undefined);
+});

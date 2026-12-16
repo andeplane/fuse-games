@@ -52,87 +52,100 @@ export function encodeRoom(room: FuseheadsRoom): unknown[] {
   ];
 }
 const slot = (v: unknown): v is number => uint32(v) && v < CAPACITY;
+function validPosition(watcher: boolean, index: unknown, avatarId: unknown) {
+  return watcher
+    ? index === -1 && avatarId === ""
+    : slot(index) && isAvatar(avatarId);
+}
+function readSeat(item: unknown): SeatRecord | undefined {
+  if (!Array.isArray(item) || item.length !== 8) return;
+  const [id, name, index, avatarId, connected, watcher, generation, away] =
+    item;
+  if (
+    !playerKey(id) ||
+    !validName(name) ||
+    typeof connected !== "boolean" ||
+    typeof watcher !== "boolean" ||
+    !uint32(generation) ||
+    typeof away !== "boolean" ||
+    (away && connected)
+  )
+    return;
+  if (!validPosition(watcher, index, avatarId)) return;
+  return {
+    id,
+    name,
+    slot: index,
+    avatarId,
+    connected,
+    bot: false,
+    generation,
+    ...(watcher ? { watcher: true } : {}),
+    ...(away ? { away: true } : {}),
+  };
+}
 function readSeats(raw: unknown): Map<string, SeatRecord> | undefined {
   if (!Array.isArray(raw) || raw.length > CAPACITY + MAX_WATCHERS) return;
   const seats = new Map<string, SeatRecord>(),
     slots = new Set<number>();
   let watchers = 0;
   for (const item of raw) {
-    if (!Array.isArray(item) || item.length !== 8) return;
-    const [id, name, index, avatarId, connected, watcher, generation, away] =
-      item;
-    if (
-      !playerKey(id) ||
-      seats.has(id) ||
-      !validName(name) ||
-      typeof connected !== "boolean" ||
-      typeof watcher !== "boolean" ||
-      !uint32(generation) ||
-      typeof away !== "boolean" ||
-      (away && connected)
-    )
-      return;
+    const seat = readSeat(item);
+    if (!seat || seats.has(seat.id)) return;
+    const { slot: index, watcher } = seat;
     if (watcher) {
-      if (index !== -1 || avatarId !== "" || ++watchers > MAX_WATCHERS) return;
+      if (++watchers > MAX_WATCHERS) return;
     } else {
-      if (!slot(index) || slots.has(index) || !isAvatar(avatarId)) return;
+      if (slots.has(index)) return;
       slots.add(index);
     }
-    seats.set(id, {
-      id,
-      name,
-      slot: index,
-      avatarId,
-      connected,
-      bot: false,
-      generation,
-      ...(watcher ? { watcher: true } : {}),
-      ...(away ? { away: true } : {}),
-    });
+    seats.set(seat.id, seat);
   }
   return seats;
+}
+function validQueue(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length <= 2 && value.every(validMask);
+}
+function readParticipant(item: unknown): Participant | undefined {
+  if (!Array.isArray(item) || item.length !== 7) return;
+  const [id, name, index, generation, mask, pending, initialScore] = item;
+  if (
+    !playerKey(id) ||
+    !validName(name) ||
+    !slot(index) ||
+    !uint32(generation) ||
+    !validMask(mask) ||
+    !validQueue(pending) ||
+    !uint32(initialScore)
+  )
+    return;
+  return {
+    id,
+    name,
+    slot: index,
+    generation,
+    mask,
+    pending: [...pending],
+    initialScore,
+  };
 }
 function readParticipants(raw: unknown): Participant[] | undefined {
   if (!Array.isArray(raw) || raw.length > CAPACITY) return;
   const out: Participant[] = [];
   for (const item of raw) {
-    if (!Array.isArray(item) || item.length !== 7) return;
-    const [id, name, index, generation, mask, pending, initialScore] = item;
+    const participant = readParticipant(item);
     if (
-      !playerKey(id) ||
-      out.some((p) => p.id === id) ||
-      !validName(name) ||
-      !slot(index) ||
-      index <= (out.at(-1)?.slot ?? -1) ||
-      !uint32(generation) ||
-      !validMask(mask) ||
-      !Array.isArray(pending) ||
-      pending.length > 2 ||
-      !pending.every(validMask) ||
-      !uint32(initialScore)
+      !participant ||
+      out.some((p) => p.id === participant.id) ||
+      participant.slot <= (out.at(-1)?.slot ?? -1)
     )
       return;
-    out.push({
-      id,
-      name,
-      slot: index,
-      generation,
-      mask,
-      pending: [...pending],
-      initialScore,
-    });
+    out.push(participant);
   }
   return out;
 }
 const stages: readonly Stage[] = ["lobby", "running", "between", "over"];
-export function decodeRoom(
-  fields: readonly unknown[],
-  tick: number,
-  localContinuation = false,
-): FuseheadsRoom | undefined {
-  if (!uint32(tick) || fields.length !== 6) return;
-  const [header, rawSettings, rawSeats, rawParticipants, world, rawReceipts] =
-    fields;
+function readHeader(header: unknown, localContinuation: boolean) {
   if (!Array.isArray(header) || header.length !== 5) return;
   const [matchId, round, stage, resumeAt, rawSave] = header;
   const pendingSave = rawSave === null ? null : parseSave(rawSave);
@@ -149,10 +162,10 @@ export function decodeRoom(
     !uint32(resumeAt)
   )
     return;
-  const settings = parseSettings(rawSettings),
-    seats = readSeats(rawSeats),
-    participants = readParticipants(rawParticipants);
-  if (!settings || !seats || !participants) return;
+  return { matchId, round, stage: stage as Stage, resumeAt, pendingSave };
+}
+
+function readReceipts(rawReceipts: unknown, tick: number) {
   const receipts = parseHistoryReceipts(
     rawReceipts,
     clockAt(tick),
@@ -172,45 +185,78 @@ export function decodeRoom(
     )
   )
     return;
+  return receipts;
+}
+
+function seatsMatch({ seats, participants }: FuseheadsRoom) {
+  return participants.every((p) => {
+    const seat = seats.get(p.id);
+    return seat && !seat.watcher && seat.slot === p.slot;
+  });
+}
+
+function matchesLevel(
+  { round, participants }: FuseheadsRoom,
+  world: NonNullable<FuseheadsRoom["world"]>,
+) {
+  return (
+    world.levelIndex === round - 1 &&
+    round <= levelCount(world.pack) &&
+    participants.length > 0 &&
+    world.players.length === participants.length &&
+    participants.every((p) => world.players.some((s) => s.slot === p.slot))
+  );
+}
+function consistentRoom(room: FuseheadsRoom) {
+  const { stage, round, world, participants, resumeAt } = room;
+  if (stage === "lobby")
+    return !world && !participants.length && round === 1 && resumeAt === 0;
+  if (!world || !matchesLevel(room, world)) return false;
+  if ((stage === "running") !== (world.outcome === "playing")) return false;
+  if (stage === "running" && !seatsMatch(room)) return false;
+  return validTransition(room, world);
+}
+
+function validTransition(
+  { stage, round, tick, resumeAt }: FuseheadsRoom,
+  world: NonNullable<FuseheadsRoom["world"]>,
+) {
+  if (stage === "between")
+    return (
+      world.outcome === "cleared" &&
+      round < levelCount(world.pack) &&
+      resumeAt !== 0 &&
+      resumeAt <= tick + BETWEEN_TICKS
+    );
+  return (
+    resumeAt === 0 &&
+    !(
+      stage === "over" &&
+      world.outcome === "cleared" &&
+      round < levelCount(world.pack)
+    )
+  );
+}
+
+export function decodeRoom(
+  fields: readonly unknown[],
+  tick: number,
+  localContinuation = false,
+): FuseheadsRoom | undefined {
+  if (!uint32(tick) || fields.length !== 6) return;
+  const [header, rawSettings, rawSeats, rawParticipants, world, rawReceipts] =
+    fields;
+  const metadata = readHeader(header, localContinuation);
+  if (!metadata) return;
+  const { matchId, round, stage, resumeAt, pendingSave } = metadata;
+  const settings = parseSettings(rawSettings),
+    seats = readSeats(rawSeats),
+    participants = readParticipants(rawParticipants);
+  if (!settings || !seats || !participants) return;
+  const receipts = readReceipts(rawReceipts, tick);
+  if (!receipts) return;
   if (world !== null && !validWorld(world)) return;
-  if (stage === "lobby") {
-    if (world || participants.length || round !== 1 || resumeAt !== 0) return;
-  } else {
-    if (
-      !world ||
-      world.levelIndex !== round - 1 ||
-      round > levelCount(world.pack) ||
-      !participants.length ||
-      world.players.length !== participants.length ||
-      !participants.every((p) => world.players.some((s) => s.slot === p.slot))
-    )
-      return;
-    if ((stage === "running") !== (world.outcome === "playing")) return;
-    if (
-      stage === "running" &&
-      !participants.every((p) => {
-        const s = seats.get(p.id);
-        return s && !s.watcher && s.slot === p.slot;
-      })
-    )
-      return;
-    if (stage === "between") {
-      if (
-        world.outcome !== "cleared" ||
-        round >= levelCount(world.pack) ||
-        resumeAt === 0 ||
-        resumeAt > tick + BETWEEN_TICKS
-      )
-        return;
-    } else if (
-      resumeAt !== 0 ||
-      (stage === "over" &&
-        world.outcome === "cleared" &&
-        round < levelCount(world.pack))
-    )
-      return;
-  }
-  return {
+  const room: FuseheadsRoom = {
     pendingSave,
     tick,
     matchId,
@@ -220,9 +266,12 @@ export function decodeRoom(
     settings,
     seats,
     participants,
-    world: world && structuredClone(world),
+    world,
     receipts,
   };
+  if (!consistentRoom(room)) return;
+  room.world = world && structuredClone(world);
+  return room;
 }
 export function hashRoom(room: FuseheadsRoom): string {
   const text = JSON.stringify(

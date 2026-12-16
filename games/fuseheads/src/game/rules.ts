@@ -55,6 +55,39 @@ export interface FuseheadsSave {
   players: { slot: number; lives: number; score: number }[];
 }
 
+function followsRuler(nextLevel: unknown, pack: Pack): nextLevel is number {
+  return (
+    uint32(nextLevel) &&
+    nextLevel >= 2 &&
+    nextLevel <= levelCount(pack) &&
+    (nextLevel - 1) % 6 === 0 &&
+    !!getLevel(nextLevel - 1, pack).boss
+  );
+}
+
+function livingTeam(
+  players: FuseheadsSave["players"] | undefined,
+): players is FuseheadsSave["players"] {
+  if (!Array.isArray(players) || players.length < 1 || players.length > 2)
+    return false;
+  if (
+    !players.every(
+      (p, i) =>
+        p &&
+        typeof p === "object" &&
+        Object.keys(p).length === 3 &&
+        p.slot === i &&
+        uint32(p.lives) &&
+        p.lives <= 99 &&
+        uint32(p.score) &&
+        p.score <= 99_999_999,
+    ) ||
+    !players.some((p) => p.lives > 0)
+  )
+    return false;
+  return true;
+}
+
 /** Only a living team at a ruler checkpoint can continue an expedition. */
 export function parseSave(raw: unknown): FuseheadsSave | undefined {
   if (
@@ -69,32 +102,11 @@ export function parseSave(raw: unknown): FuseheadsSave | undefined {
   if (
     version !== 1 ||
     (pack !== "original" && pack !== "bonus") ||
-    !uint32(nextLevel) ||
-    nextLevel < 2 ||
-    nextLevel > levelCount(pack) ||
-    (nextLevel - 1) % 6 !== 0 ||
-    !getLevel(nextLevel - 1, pack).boss ||
+    !followsRuler(nextLevel, pack) ||
     !uint32(rng) ||
     !uint32(tnt) ||
     tnt > 3 ||
-    !Array.isArray(players) ||
-    players.length < 1 ||
-    players.length > 2
-  )
-    return;
-  if (
-    !players.every(
-      (p, i) =>
-        p &&
-        typeof p === "object" &&
-        Object.keys(p).length === 3 &&
-        p.slot === i &&
-        uint32(p.lives) &&
-        p.lives <= 99 &&
-        uint32(p.score) &&
-        p.score <= 99_999_999,
-    ) ||
-    !players.some((p) => p.lives > 0)
+    !livingTeam(players)
   )
     return;
   return {
@@ -339,6 +351,42 @@ function queueInputs(
     p.pending.push(entry[5]);
   }
 }
+function advanceWorld(
+  room: FuseheadsRoom,
+  world: World,
+  streams: ReadonlyMap<string, StreamEntries<FuseheadsEntry>>,
+  tick: number,
+) {
+  for (const p of room.participants) queueInputs(room, p, streams, tick);
+  const count = clockAt(tick) - clockAt(tick - 1);
+  for (let step = 0; step < count && world.outcome === "playing"; step++) {
+    const inputs = [0, 0];
+    for (const p of room.participants) {
+      const mask = p.pending.shift();
+      if (mask !== undefined) p.mask = mask;
+      inputs[p.slot] = p.mask;
+    }
+    stepWorld(world, inputs);
+  }
+}
+
+function closeLevel(
+  room: FuseheadsRoom,
+  world: World,
+  tick: number,
+): FuseheadsEvent {
+  room.receipts.push({
+    tick: clockAt(tick),
+    result: levelResult(room, world),
+  });
+  if (room.receipts.length > MAX_RECEIPTS) room.receipts.shift();
+  const cleared = world.outcome === "cleared";
+  room.stage =
+    cleared && room.round < levelCount(world.pack) ? "between" : "over";
+  room.resumeAt = room.stage === "between" ? tick + BETWEEN_TICKS : 0;
+  return { type: "level-ended", round: room.round, cleared };
+}
+
 export function foldTick(
   room: FuseheadsRoom,
   creator: string,
@@ -355,28 +403,9 @@ export function foldTick(
   }
   const world = room.world;
   if (room.stage === "running" && world) {
-    for (const p of room.participants) queueInputs(room, p, streams, tick);
-    const count = clockAt(tick) - clockAt(tick - 1);
-    for (let step = 0; step < count && world.outcome === "playing"; step++) {
-      const inputs = [0, 0];
-      for (const p of room.participants) {
-        const mask = p.pending.shift();
-        if (mask !== undefined) p.mask = mask;
-        inputs[p.slot] = p.mask;
-      }
-      stepWorld(world, inputs);
-    }
+    advanceWorld(room, world, streams, tick);
     if (world.outcome !== "playing") {
-      room.receipts.push({
-        tick: clockAt(tick),
-        result: levelResult(room, world),
-      });
-      if (room.receipts.length > MAX_RECEIPTS) room.receipts.shift();
-      const cleared = world.outcome === "cleared";
-      room.stage =
-        cleared && room.round < levelCount(world.pack) ? "between" : "over";
-      room.resumeAt = room.stage === "between" ? tick + BETWEEN_TICKS : 0;
-      events.push({ type: "level-ended", round: room.round, cleared });
+      events.push(closeLevel(room, world, tick));
     }
   }
   room.tick = tick;

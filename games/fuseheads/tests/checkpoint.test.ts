@@ -36,3 +36,34 @@ test("inconsistent snapshots fail atomically, including a wrong campaign, duplic
     assert.equal(decodeRoom(fields, room.tick), undefined);
   assert.equal(hashRoom(room), original);
 });
+
+test("unique seat ids cannot share a slot and queued inputs cannot exceed a tap", () => {
+  const room = started();
+  const [header, settings, seats, players, world, receipts] = encodeRoom(room);
+  assert.ok(Array.isArray(seats) && Array.isArray(players));
+  const sameSlot = [...seats[1]];
+  sameSlot[2] = seats[0][2];
+  assert.equal(
+    decodeRoom(
+      [header, settings, [seats[0], sameSlot], players, world, receipts],
+      room.tick,
+    ),
+    undefined,
+  );
+
+  const first = [...players[0]];
+  first[5] = [1, 0];
+  const fields = [
+    header,
+    settings,
+    seats,
+    [first, players[1]],
+    world,
+    receipts,
+  ];
+  const decoded = decodeRoom(fields, room.tick);
+  assert.ok(decoded);
+  first[5].push(2);
+  assert.deepEqual(decoded.participants[0]!.pending, [1, 0]);
+  assert.equal(decodeRoom(fields, room.tick), undefined);
+});
