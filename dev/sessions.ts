@@ -5,8 +5,9 @@ import type {
   SegmentView,
 } from "fuse-telemetry/contracts";
 import type { Dom } from "./dom.js";
-import type { createWorkspaceApi } from "./api.js";
+import { screenshot, type PrivateMedia } from "./private-media.js";
 import { timestamp } from "./model.js";
+import { recordingPlayer } from "./recording-player.js";
 
 export const utcDate = (value: number): string =>
   new Date(value).toLocaleString("en-GB", {
@@ -15,18 +16,7 @@ export const utcDate = (value: number): string =>
     timeStyle: "short",
   }) + " UTC";
 
-export interface PrivateMedia {
-  blob(path: string): Promise<string>;
-  error(
-    error: unknown,
-    target: HTMLElement,
-    retry: () => void,
-    current?: () => boolean,
-  ): void;
-  active(): boolean;
-  release(url: string): void;
-  onDispose(callback: () => void): void;
-}
+export { createPrivateMedia, type PrivateMedia } from "./private-media.js";
 
 export type PlaytestReview = (
   kind: "reports" | "recordings",
@@ -81,40 +71,6 @@ function reviewControl(
   return row;
 }
 
-export function createPrivateMedia(
-  api: ReturnType<typeof createWorkspaceApi>,
-  signal: AbortSignal,
-  error: PrivateMedia["error"],
-): PrivateMedia {
-  const urls = new Set<string>();
-  signal.addEventListener(
-    "abort",
-    () => {
-      for (const url of urls) URL.revokeObjectURL(url);
-      urls.clear();
-    },
-    { once: true },
-  );
-  return {
-    async blob(path) {
-      const blob = await api.blob(path, signal);
-      if (signal.aborted) throw new DOMException("Aborted", "AbortError");
-      const url = URL.createObjectURL(blob);
-      urls.add(url);
-      return url;
-    },
-    error,
-    active: () => !signal.aborted,
-    release(url) {
-      URL.revokeObjectURL(url);
-      urls.delete(url);
-    },
-    onDispose(callback) {
-      signal.addEventListener("abort", callback, { once: true });
-    },
-  };
-}
-
 export function recordingList(
   dom: Dom,
   recordings: readonly RecordingSummary[],
@@ -152,6 +108,29 @@ export function recordingList(
   return list;
 }
 
+function attachState(
+  article: HTMLElement,
+  node: Dom["node"],
+  gameState: ReportView["gameState"],
+) {
+  if (!gameState) return;
+  const state = node("details", "report-state");
+  const data = node("pre", "private-copy");
+  state.append(node("summary", "", "Game state"), data);
+  state.addEventListener(
+    "toggle",
+    () => {
+      try {
+        data.textContent = JSON.stringify(JSON.parse(gameState), null, 2);
+      } catch {
+        data.textContent = gameState;
+      }
+    },
+    { once: true },
+  );
+  article.append(state);
+}
+
 export function reportArticle(
   dom: Dom,
   report: ReportView,
@@ -172,24 +151,7 @@ export function reportArticle(
     heading,
     node("p", "private-copy", report.text || "Screenshot report"),
   );
-  const gameState = report.gameState;
-  if (gameState) {
-    const state = node("details", "report-state");
-    const data = node("pre", "private-copy");
-    state.append(node("summary", "", "Game state"), data);
-    state.addEventListener(
-      "toggle",
-      () => {
-        try {
-          data.textContent = JSON.stringify(JSON.parse(gameState), null, 2);
-        } catch {
-          data.textContent = gameState;
-        }
-      },
-      { once: true },
-    );
-    article.append(state);
-  }
+  attachState(article, node, report.gameState);
   const controls = node("div", "inline-controls");
   article.append(reviewControl(dom, "reports", report, review));
   if (report.offsetMs !== undefined && seek)
@@ -211,50 +173,54 @@ export function reportArticle(
   if (!report.recordingId)
     controls.append(node("span", "muted", "Standalone report"));
   if (report.screenshotUrl) {
-    const preview = node("div", "screenshot-preview");
-    const load = async () => {
-      show.disabled = true;
-      preview.replaceChildren(
-        node("p", "muted", "Loading private screenshot…"),
-      );
-      try {
-        const url = await media.blob(report.screenshotUrl!);
-        if (!media.active()) return;
-        const image = node("img");
-        image.src = url;
-        image.alt = `Screenshot attached to ${report.category} report for ${report.gameId}`;
-        image.loading = "lazy";
-        image.onerror = () => {
-          if (!media.active()) return;
-          show.disabled = false;
-          preview.replaceChildren(
-            node(
-              "p",
-              "error",
-              "This screenshot could not be displayed. Try loading it again.",
-            ),
-          );
-          media.release(url);
-        };
-        preview.replaceChildren(image);
-        show.disabled = true;
-        show.textContent = "Screenshot loaded";
-      } catch (error) {
-        if (media.active()) {
-          show.disabled = false;
-          media.error(error, preview, () => {
-            void load();
-          });
-        }
-      }
-    };
-    const show = button("View screenshot", () => {
-      void load();
-    });
+    const { show, preview } = screenshot(dom, report, media);
     controls.append(show);
     article.append(controls, preview);
   } else article.append(controls);
   return article;
+}
+
+function showTranscript(
+  dom: Dom,
+  li: HTMLElement,
+  segment: SegmentView,
+  seek: (offset: number) => void,
+) {
+  const { node, button } = dom;
+  const heading = node("div", "transcript-heading");
+  const play = button(
+    `${timestamp(segment.startMs)}–${timestamp(segment.endMs)}`,
+    () => seek(segment.startMs),
+    "text-button timestamp",
+  );
+  play.disabled = !segment.audioUrl;
+  heading.append(
+    play,
+    node(
+      "span",
+      `status status-${segment.status}`,
+      segment.status === "complete"
+        ? "Transcribed"
+        : segment.status === "failed"
+          ? "Transcription failed"
+          : segment.status === "processing"
+            ? "Transcribing"
+            : "Queued",
+    ),
+  );
+  li.append(
+    heading,
+    node(
+      "p",
+      "private-copy",
+      segment.transcript ||
+        (segment.status === "complete"
+          ? "No speech detected."
+          : segment.status === "failed"
+            ? "Transcription is unavailable for this chunk. The saved audio can still be played."
+            : "Transcript will appear after processing."),
+    ),
+  );
 }
 
 export function recordingDetail(
@@ -265,7 +231,7 @@ export function recordingDetail(
   initialOffset?: number,
   review?: PlaytestReview,
 ): HTMLElement {
-  const { node, button } = dom;
+  const { node } = dom;
   const section = node("section", "recording-detail");
   const recording = detail.recording;
   section.append(node("h2", "", recording.gameId));
@@ -283,80 +249,7 @@ export function recordingDetail(
       "Timestamps follow the recording timeline. Transcript timing is accurate to each audio chunk, not to individual words. Refresh to see newly processed chunks.",
     ),
   );
-  const playerArea = node("div", "player-area");
-  const audio = node("audio");
-  audio.controls = true;
-  audio.preload = "metadata";
-  audio.setAttribute("aria-label", "Private playtest audio");
-  const playerStatus = node(
-    "p",
-    "muted",
-    "Choose a transcript timestamp or report to load its audio chunk.",
-  );
-  playerStatus.setAttribute("role", "status");
-  playerArea.append(audio, playerStatus);
-  section.append(playerArea);
-  media.onDispose(() => {
-    audio.pause();
-    audio.removeAttribute("src");
-    audio.load();
-  });
-  let playRequest = 0;
-  let activeAudio: string | undefined;
-  const seek = (offset: number) => {
-    const current = ++playRequest;
-    const chunk = detail.segments.find(
-      (item) => offset >= item.startMs && offset < item.endMs,
-    );
-    if (!chunk?.audioUrl) {
-      playerStatus.textContent =
-        "Audio is unavailable at this timestamp. It may not have uploaded or may have expired.";
-      return;
-    }
-    const audioUrl = chunk.audioUrl;
-    const selected = () => media.active() && current === playRequest;
-    playerStatus.textContent = `Loading audio at ${timestamp(offset)}…`;
-    const load = async () => {
-      if (!selected()) return;
-      try {
-        const url = await media.blob(audioUrl);
-        if (!selected()) {
-          media.release(url);
-          return;
-        }
-        audio.pause();
-        if (activeAudio) media.release(activeAudio);
-        activeAudio = url;
-        audio.src = url;
-        audio.onloadedmetadata = () => {
-          if (!selected()) return;
-          audio.currentTime = Math.max(0, (offset - chunk.startMs) / 1000);
-          void audio.play().catch(() => {
-            if (selected())
-              playerStatus.textContent =
-                "Audio is ready. Press play to listen.";
-          });
-        };
-        audio.onerror = () => {
-          if (selected())
-            playerStatus.textContent =
-              "This audio chunk could not be played. Choose another timestamp or refresh.";
-        };
-        playerStatus.textContent = `Audio chunk ${timestamp(chunk.startMs)}–${timestamp(chunk.endMs)}. Player time is relative to this chunk.`;
-      } catch (error) {
-        if (selected())
-          media.error(
-            error,
-            playerStatus,
-            () => {
-              void load();
-            },
-            selected,
-          );
-      }
-    };
-    void load();
-  };
+  const seek = recordingPlayer(node, section, detail, media);
   const timeline = node("ol", "timeline");
   const entries = [
     ...detail.segments.map((segment) => ({ offset: segment.startMs, segment })),
@@ -368,41 +261,7 @@ export function recordingDetail(
   for (const entry of entries) {
     const li = node("li", "timeline-entry");
     if ("segment" in entry) {
-      const segment: SegmentView = entry.segment;
-      const heading = node("div", "transcript-heading");
-      const play = button(
-        `${timestamp(segment.startMs)}–${timestamp(segment.endMs)}`,
-        () => seek(segment.startMs),
-        "text-button timestamp",
-      );
-      play.disabled = !segment.audioUrl;
-      heading.append(
-        play,
-        node(
-          "span",
-          `status status-${segment.status}`,
-          segment.status === "complete"
-            ? "Transcribed"
-            : segment.status === "failed"
-              ? "Transcription failed"
-              : segment.status === "processing"
-                ? "Transcribing"
-                : "Queued",
-        ),
-      );
-      li.append(
-        heading,
-        node(
-          "p",
-          "private-copy",
-          segment.transcript ||
-            (segment.status === "complete"
-              ? "No speech detected."
-              : segment.status === "failed"
-                ? "Transcription is unavailable for this chunk. The saved audio can still be played."
-                : "Transcript will appear after processing."),
-        ),
-      );
+      showTranscript(dom, li, entry.segment, seek);
     } else
       li.append(reportArticle(dom, entry.report, media, open, seek, review));
     timeline.append(li);

@@ -22,10 +22,11 @@ import {
   type ActionExtractionInput,
   type ActionExtractor,
 } from "../src/action-extractor.js";
-import type {
-  ActionClaimResponse,
-  TranscriptActionInput,
-  TranscriptActionSegment,
+import {
+  ACTION_LIMITS,
+  type ActionClaimResponse,
+  type TranscriptActionInput,
+  type TranscriptActionSegment,
 } from "../src/action-contracts.js";
 import { validateActionState } from "../src/action-store.js";
 
@@ -399,6 +400,26 @@ test("out-of-order transcripts wait for a predecessor and recover cross-chunk No
   const action = await one(f.service);
   assert.equal(action.evidence.length, 2);
   assert.equal(f.calls(), 2);
+});
+
+test("overlapping extraction windows retain a negation outside the second window", async () => {
+  const quote = "Fix the menu";
+  const lead = "Do not ";
+  const stride = ACTION_LIMITS.transcriptChars - 1000;
+  const text =
+    ".".repeat(stride - lead.length) + lead + quote + ".".repeat(1000);
+  const windows: string[] = [];
+  const f = fixture(async ({ segments }) => {
+    windows.push(segments.at(-1)!.text);
+    return [candidate(quote)];
+  });
+  await f.process(segment(0, text));
+  await f.process(segment(0, text));
+  assert.deepEqual(windows, [
+    text.slice(0, ACTION_LIMITS.transcriptChars),
+    text.slice(stride),
+  ]);
+  assert.deepEqual((await f.service.list({}, admin)).actions, []);
 });
 
 test("missing preceding negation cannot produce a prematurely actionable task", async () => {

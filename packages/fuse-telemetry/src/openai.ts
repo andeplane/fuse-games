@@ -8,6 +8,30 @@ export interface OpenAITranscriberOptions {
   model?: string;
   fetch: typeof fetch;
 }
+
+function transcriptText(chunks: Uint8Array[]): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+  } catch {
+    throw new TranscriptionFailure("Invalid transcription response", true);
+  }
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    !("text" in parsed) ||
+    typeof parsed.text !== "string"
+  )
+    throw new TranscriptionFailure("Invalid transcription response", true);
+  const text = parsed.text;
+  if (text.length > 32_000)
+    throw new TranscriptionFailure(
+      "Transcription response exceeds limit",
+      true,
+    );
+  return text;
+}
+
 /** Secrets exist only at the composition root; errors never include provider bodies or audio. */
 export class OpenAITranscriber implements AudioTranscriber {
   constructor(private options: OpenAITranscriberOptions) {}
@@ -66,25 +90,6 @@ export class OpenAITranscriber implements AudioTranscriber {
       }
       chunks.push(part.value);
     }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-    } catch {
-      throw new TranscriptionFailure("Invalid transcription response", true);
-    }
-    if (
-      !parsed ||
-      typeof parsed !== "object" ||
-      !("text" in parsed) ||
-      typeof parsed.text !== "string"
-    )
-      throw new TranscriptionFailure("Invalid transcription response", true);
-    const text = parsed.text;
-    if (text.length > 32_000)
-      throw new TranscriptionFailure(
-        "Transcription response exceeds limit",
-        true,
-      );
-    return text;
+    return transcriptText(chunks);
   }
 }

@@ -1,8 +1,15 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { StoredObject } from "./storage.js";
 import { OAuth2Client } from "google-auth-library";
 import { RoomError } from "fuse-network-be";
 import { debugAssert, DebugService, checksum } from "./debug-service.js";
-import { recordingKey, segmentKey, type SegmentRecord } from "./debug-store.js";
+import {
+  recordingKey,
+  segmentKey,
+  type DebugRecord,
+  type RecordingRecord,
+  type SegmentRecord,
+} from "./debug-store.js";
 import {
   TranscriptionFailure,
   type AudioTranscriber,
@@ -20,6 +27,148 @@ export interface TranscriptionWorkerOptions {
   /** How long a saved transcript may wait on action extraction before it is given up visibly. */
   actionWindowMs?: number;
 }
+
+function validAudio(
+  object: StoredObject | undefined,
+  segment: SegmentRecord,
+): asserts object is StoredObject {
+  if (!object)
+    throw new TranscriptionFailure("Audio object unavailable", false);
+  if (
+    checksum(object.bytes) !== segment.checksum ||
+    object.mime !== "audio/wav"
+  )
+    throw new TranscriptionFailure("Audio checksum mismatch", true);
+}
+
+function validTranscript(text: unknown): asserts text is string {
+  if (typeof text !== "string" || text.length > 32_000)
+    throw new TranscriptionFailure("Invalid transcription response", true);
+}
+
+function segmentUpdate(service: DebugService, key: string, lease: number) {
+  return async (operation: (current: SegmentRecord) => SegmentRecord) =>
+    service.database.transact([key], (records) => {
+      const current = records.get(key);
+      debugAssert(
+        current?.kind === "segment" && current.lease === lease,
+        503,
+        "Transcription lease replaced",
+      );
+      const next = operation(current);
+      return { writes: new Map([[key, next]]), result: next };
+    });
+}
+
+type Delivery = {
+  event: FinalizedAudio;
+  key: string;
+  rkey: string;
+  now: number;
+};
+function claimSegment(
+  segment: SegmentRecord,
+  recording: RecordingRecord,
+  context: Delivery,
+  options: TranscriptionWorkerOptions,
+) {
+  const { event, key, now } = context;
+  debugAssert(segment.leaseUntil <= now, 503, "Transcription lease busy");
+  // The transcription phase has an attempt limit; this bounds the action
+  // phase too. Without it a segment whose extraction can never succeed
+  // (an earlier chunk that was never uploaded, a corrupt neighbour) is
+  // redelivered for as long as Pub/Sub retains it.
+  if (
+    segment.transcript !== undefined &&
+    segment.actionsSince !== undefined &&
+    now - segment.actionsSince > (options.actionWindowMs ?? 2 * 60 * 60_000)
+  )
+    return {
+      writes: new Map([
+        [
+          key,
+          {
+            ...segment,
+            actionsComplete: true,
+            leaseUntil: 0,
+            status: "complete" as const,
+            error:
+              "Tasks were not extracted from this segment; read its transcript.",
+          },
+        ],
+      ]),
+      result: undefined,
+    };
+  const next: SegmentRecord = {
+    ...segment,
+    ...(segment.transcript !== undefined && segment.actionsSince === undefined
+      ? { actionsSince: now }
+      : {}),
+    generation: event.generation,
+    lease: segment.lease + 1,
+    leaseUntil: now + (options.leaseMs ?? 600_000),
+    status: segment.transcript === undefined ? "processing" : "complete",
+    attempts: segment.attempts + (segment.transcript === undefined ? 1 : 0),
+  };
+  return {
+    writes: new Map([[key, next]]),
+    result: { segment: next, gameId: next.gameId ?? recording.gameId },
+  };
+}
+
+function staleDelivery(
+  segment: SegmentRecord,
+  recording: RecordingRecord,
+  event: FinalizedAudio,
+  now: number,
+) {
+  return (
+    segment.expiresAt <= now ||
+    segment.mediaExpiresAt <= now ||
+    recording.expiresAt <= now ||
+    (segment.generation && segment.generation !== event.generation) ||
+    segment.status === "failed" ||
+    segment.actionsComplete
+  );
+}
+
+function failedSegment(
+  current: SegmentRecord,
+  failure: TranscriptionFailure | undefined,
+): SegmentRecord {
+  return {
+    ...current,
+    leaseUntil: 0,
+    status:
+      current.transcript !== undefined
+        ? "complete"
+        : failure
+          ? "failed"
+          : "pending",
+    error: failure ? failure.message : "Processing will retry",
+  };
+}
+
+function deliveryLease(
+  records: ReadonlyMap<string, DebugRecord>,
+  context: Delivery,
+  options: TranscriptionWorkerOptions,
+) {
+  const { event, key, rkey, now } = context;
+  const segment = records.get(key),
+    recording = records.get(rkey);
+  // Unknown events and replaced generations have no authority to create metadata.
+  if (
+    segment?.kind !== "segment" ||
+    recording?.kind !== "recording" ||
+    segment.objectKey !== event.name ||
+    segment.owner !== recording.owner ||
+    staleDelivery(segment, recording, event, now)
+  )
+    return { result: undefined };
+  return claimSegment(segment, recording, context, options);
+}
+
 export class TranscriptionWorker {
   constructor(private options: TranscriptionWorkerOptions) {}
   async process(event: FinalizedAudio): Promise<void> {
@@ -34,83 +183,14 @@ export class TranscriptionWorker {
       rkey = recordingKey(id),
       { service } = this.options,
       now = service.now();
-    const acquired = await service.database.transact([key, rkey], (records) => {
-      const segment = records.get(key),
-        recording = records.get(rkey);
-      // Unknown events and replaced generations have no authority to create metadata.
-      if (
-        segment?.kind !== "segment" ||
-        recording?.kind !== "recording" ||
-        segment.objectKey !== event.name ||
-        segment.owner !== recording.owner ||
-        segment.expiresAt <= now ||
-        segment.mediaExpiresAt <= now ||
-        recording.expiresAt <= now ||
-        (segment.generation && segment.generation !== event.generation) ||
-        segment.status === "failed" ||
-        segment.actionsComplete
-      )
-        return { result: undefined };
-      debugAssert(segment.leaseUntil <= now, 503, "Transcription lease busy");
-      // The transcription phase has an attempt limit; this bounds the action
-      // phase too. Without it a segment whose extraction can never succeed
-      // (an earlier chunk that was never uploaded, a corrupt neighbour) is
-      // redelivered for as long as Pub/Sub retains it.
-      if (
-        segment.transcript !== undefined &&
-        segment.actionsSince !== undefined &&
-        now - segment.actionsSince >
-          (this.options.actionWindowMs ?? 2 * 60 * 60_000)
-      )
-        return {
-          writes: new Map([
-            [
-              key,
-              {
-                ...segment,
-                actionsComplete: true,
-                leaseUntil: 0,
-                status: "complete" as const,
-                error:
-                  "Tasks were not extracted from this segment; read its transcript.",
-              },
-            ],
-          ]),
-          result: undefined,
-        };
-      const next: SegmentRecord = {
-        ...segment,
-        ...(segment.transcript !== undefined &&
-        segment.actionsSince === undefined
-          ? { actionsSince: now }
-          : {}),
-        generation: event.generation,
-        lease: segment.lease + 1,
-        leaseUntil: now + (this.options.leaseMs ?? 600_000),
-        status: segment.transcript === undefined ? "processing" : "complete",
-        attempts: segment.attempts + (segment.transcript === undefined ? 1 : 0),
-      };
-      return {
-        writes: new Map([[key, next]]),
-        result: { segment: next, gameId: next.gameId ?? recording.gameId },
-      };
-    });
+    const context = { key, rkey, event, now };
+    const acquired = await service.database.transact([key, rkey], (records) =>
+      deliveryLease(records, context, this.options),
+    );
     if (!acquired) return;
     const { segment, gameId } = acquired,
       lease = segment.lease;
-    const update = async (
-      operation: (current: SegmentRecord) => SegmentRecord,
-    ) =>
-      service.database.transact([key], (records) => {
-        const current = records.get(key);
-        debugAssert(
-          current?.kind === "segment" && current.lease === lease,
-          503,
-          "Transcription lease replaced",
-        );
-        const next = operation(current);
-        return { writes: new Map([[key, next]]), result: next };
-      });
+    const update = segmentUpdate(service, key, lease);
     let savedTranscript = segment.transcript !== undefined;
     try {
       let text = segment.transcript;
@@ -121,19 +201,9 @@ export class TranscriptionWorker {
             true,
           );
         const object = await service.objects.get(event.name, event.generation);
-        if (!object)
-          throw new TranscriptionFailure("Audio object unavailable", false);
-        if (
-          checksum(object.bytes) !== segment.checksum ||
-          object.mime !== "audio/wav"
-        )
-          throw new TranscriptionFailure("Audio checksum mismatch", true);
+        validAudio(object, segment);
         text = await this.options.transcriber.transcribe(object.bytes);
-        if (typeof text !== "string" || text.length > 32_000)
-          throw new TranscriptionFailure(
-            "Invalid transcription response",
-            true,
-          );
+        validTranscript(text);
         await update((current) => ({
           ...current,
           transcript: text,
@@ -163,17 +233,9 @@ export class TranscriptionWorker {
     } catch (error) {
       const permanent =
         error instanceof TranscriptionFailure && error.permanent;
-      await update((current) => ({
-        ...current,
-        leaseUntil: 0,
-        status:
-          current.transcript !== undefined
-            ? "complete"
-            : permanent
-              ? "failed"
-              : "pending",
-        error: permanent ? error.message : "Processing will retry",
-      }));
+      await update((current) =>
+        failedSegment(current, permanent ? error : undefined),
+      );
       if (!permanent || savedTranscript)
         throw new RoomError(503, "Transcription delivery must retry");
     }
@@ -237,6 +299,47 @@ export async function readDebugBody(
   }
   return Buffer.concat(chunks);
 }
+
+function validateMessage(
+  value: unknown,
+): asserts value is { message: { data: string } } {
+  debugAssert(
+    !!value &&
+      typeof value === "object" &&
+      "message" in value &&
+      !!value.message &&
+      typeof value.message === "object" &&
+      "data" in value.message &&
+      typeof value.message.data === "string",
+  );
+}
+
+function objectEvent(value: unknown): FinalizedAudio {
+  validateMessage(value);
+
+  let event: unknown;
+  try {
+    event = JSON.parse(Buffer.from(value.message.data, "base64").toString());
+  } catch {
+    throw new RoomError(400, "Invalid object event");
+  }
+  debugAssert(
+    !!event &&
+      typeof event === "object" &&
+      "bucket" in event &&
+      typeof event.bucket === "string" &&
+      "name" in event &&
+      typeof event.name === "string" &&
+      "generation" in event &&
+      typeof event.generation === "string",
+  );
+  return {
+    bucket: event.bucket,
+    name: event.name,
+    generation: event.generation,
+  };
+}
+
 export function transcriptionWorkerHttp(
   worker: TranscriptionWorker,
   verify: (req: IncomingMessage) => Promise<boolean>,
@@ -259,36 +362,7 @@ export function transcriptionWorkerHttp(
       if (error instanceof RoomError) throw error;
       throw new RoomError(400, "Invalid queue payload");
     }
-    debugAssert(
-      !!value &&
-        typeof value === "object" &&
-        "message" in value &&
-        !!value.message &&
-        typeof value.message === "object" &&
-        "data" in value.message &&
-        typeof value.message.data === "string",
-    );
-    let event: unknown;
-    try {
-      event = JSON.parse(Buffer.from(value.message.data, "base64").toString());
-    } catch {
-      throw new RoomError(400, "Invalid object event");
-    }
-    debugAssert(
-      !!event &&
-        typeof event === "object" &&
-        "bucket" in event &&
-        typeof event.bucket === "string" &&
-        "name" in event &&
-        typeof event.name === "string" &&
-        "generation" in event &&
-        typeof event.generation === "string",
-    );
-    await worker.process({
-      bucket: event.bucket,
-      name: event.name,
-      generation: event.generation,
-    });
+    await worker.process(objectEvent(value));
     res.writeHead(204);
     res.end();
     return true;
