@@ -26,8 +26,22 @@ interface Bolt<I> {
   readonly fork: readonly Art<I>[];
   readonly burst: Art<I>;
 }
+interface Lightning {
+  core: number;
+  rim: number;
+}
+function burstArt<I>(make: MakeSurface<I>, { core, rim }: Lightning) {
+  return bakeArt(make, 23, 9, (dot) => {
+    for (let y = 0; y < 9; y++)
+      for (let x = 0; x < 23; x++) {
+        const d = ((x - 11) / 11) ** 2 + ((y - 4) / 4) ** 2;
+        if (d < 0.12) dot(x, y, S.WHITE);
+        else if (d < 1 && hash(x, y) > d) dot(x, y, d < 0.5 ? core : rim, 0.85);
+      }
+  });
+}
 /** A bolt's segments (one per sideways step), its forks and the burst where it lands, in a core and a rim colour. */
-const boltArt = <I>(make: MakeSurface<I>, core: number, rim: number) => ({
+const boltArt = <I>(make: MakeSurface<I>, { core, rim }: Lightning) => ({
   seg: Array.from({ length: 2 * REACH + 1 }, (_, k) =>
     bakeArt(make, 2 * REACH + 4, SEG, (dot) => {
       for (let r = 0; r < SEG; r++) {
@@ -44,16 +58,22 @@ const boltArt = <I>(make: MakeSurface<I>, core: number, rim: number) => ({
       }
     }),
   ),
-  burst: bakeArt(make, 23, 9, (dot) => {
-    for (let y = 0; y < 9; y++)
-      for (let x = 0; x < 23; x++) {
-        const d = ((x - 11) / 11) ** 2 + ((y - 4) / 4) ** 2;
-        if (d < 0.12) dot(x, y, S.WHITE);
-        else if (d < 1 && hash(x, y) > d) dot(x, y, d < 0.5 ? core : rim, 0.85);
-      }
-  }),
+  burst: burstArt(make, { core, rim }),
 });
 
+function cloudShade({
+  depth,
+  puff,
+  y,
+}: {
+  depth: number;
+  puff: number;
+  y: number;
+}) {
+  if (depth < 1.5) return 3;
+  if (depth < 4 + puff * 3) return 2;
+  return y > 14 + puff * 8 ? 1 : 0;
+}
 /** The thunderhead: a band of storm cloud with a billowing underside, dark or lit from within. */
 const cloudArt = <I>(make: MakeSurface<I>, lit: boolean) =>
   bakeArt(make, VIEW_W, CLOUD_H, (dot) => {
@@ -66,19 +86,7 @@ const cloudArt = <I>(make: MakeSurface<I>, lit: boolean) =>
         const puff =
           Math.sin(x * 0.3 + y * 0.4) * 0.5 + hash(x >> 1, y >> 1) * 0.6;
         const depth = under + 2 * Math.sin(x * 0.61) - y;
-        dot(
-          x,
-          y,
-          shades[
-            depth < 1.5
-              ? 3
-              : depth < 4 + puff * 3
-                ? 2
-                : y > 14 + puff * 8
-                  ? 1
-                  : 0
-          ]!,
-        );
+        dot(x, y, shades[cloudShade({ depth, puff, y })]!);
       }
     }
   });
@@ -87,11 +95,13 @@ const cloudArt = <I>(make: MakeSurface<I>, lit: boolean) =>
 function bolt<I>(
   pen: Pen<I>,
   art: Bolt<I>,
-  x: number,
-  top: number,
-  feet: number,
-  seed: number,
-  lands = true,
+  {
+    x,
+    top,
+    feet,
+    seed,
+    lands = true,
+  }: { x: number; top: number; feet: number; seed: number; lands?: boolean },
 ) {
   let bottom = Math.floor(x);
   for (let k = 0, y = Math.floor(feet); y > top; k++, y -= SEG) {
@@ -106,10 +116,65 @@ function bolt<I>(
   if (lands) put(pen, art.burst, Math.floor(x) - 11, Math.floor(feet) - 4);
 }
 
+function crackle<I>(
+  dim: Bolt<I>,
+  pen: Pen<I>,
+  {
+    age,
+    level,
+    top,
+    seed,
+  }: { age: number; level: number; top: number; seed: number },
+) {
+  // As the storm gathers, short bolts crackle in the sky, a few more at every level.
+  const tick = Math.floor(age / 3);
+  for (let j = 0; j <= level; j++)
+    if (hash(tick * 5 + j, seed) < 0.45) {
+      const x = 10 + hash(j, tick + seed) * 300;
+      bolt(pen, dim, {
+        x,
+        top: top - 6,
+        feet: top + 8 + hash(tick, j) * 16,
+        seed: seed + tick * 31 + j,
+        lands: false,
+      });
+    }
+}
+function thunderhead<I>(
+  pen: Pen<I>,
+  clouds: readonly [Art<I>, Art<I>],
+  {
+    age,
+    level,
+    seed,
+    steps,
+    hit,
+    frame,
+  }: {
+    age: number;
+    level: number;
+    seed: number;
+    steps: number;
+    hit: number;
+    frame: number;
+  },
+) {
+  let top = S.SKY;
+  if (level >= THUNDERHEAD_LEVEL) {
+    // It rolls down over half a second and back up over the last third of one, flickering through the strikes.
+    const drop = Math.min(1, (age + 1) / 30, (steps - age) / 20);
+    const striking = age >= hit - 2 && age < hit + 12;
+    const lit = hash(frame >> 2, seed) > (striking ? 0.4 : 0.9);
+    top = S.SKY - Math.round((1 - drop) * CLOUD_H);
+    put(pen, clouds[lit ? 1 : 0], 0, top);
+    top += 30;
+  }
+  return top;
+}
 export function createStorm<I>(make: MakeSurface<I>): S.KindArt<I> {
   const [hot, dim] = [
-    boltArt(make, S.WHITE, S.CYAN),
-    boltArt(make, S.CYAN, S.VIOLET),
+    boltArt(make, { core: S.WHITE, rim: S.CYAN }),
+    boltArt(make, { core: S.CYAN, rim: S.VIOLET }),
   ];
   const clouds = [cloudArt(make, false), cloudArt(make, true)] as const;
   const over: S.Play<I> = (
@@ -122,32 +187,15 @@ export function createStorm<I>(make: MakeSurface<I>): S.KindArt<I> {
     marks,
   ) => {
     const seed = spell.hero * 97 + 13;
-    let top = S.SKY;
-    if (level >= THUNDERHEAD_LEVEL) {
-      // It rolls down over half a second and back up over the last third of one, flickering through the strikes.
-      const drop = Math.min(1, (age + 1) / 30, (steps - age) / 20);
-      const striking = age >= hit - 2 && age < hit + 12;
-      const lit = hash(frame >> 2, seed) > (striking ? 0.4 : 0.9);
-      top = S.SKY - Math.round((1 - drop) * CLOUD_H);
-      put(pen, clouds[lit ? 1 : 0], 0, top);
-      top += 30;
-    }
-    // As the storm gathers, short bolts crackle in the sky, a few more at every level.
-    const tick = Math.floor(age / 3);
-    if (age >= 8 && age < hit - 1)
-      for (let j = 0; j <= level; j++)
-        if (hash(tick * 5 + j, seed) < 0.45) {
-          const x = 10 + hash(j, tick + seed) * 300;
-          bolt(
-            pen,
-            dim,
-            x,
-            top - 6,
-            top + 8 + hash(tick, j) * 16,
-            seed + tick * 31 + j,
-            false,
-          );
-        }
+    const top = thunderhead(pen, clouds, {
+      age,
+      level,
+      seed,
+      steps,
+      hit,
+      frame,
+    });
+    if (age >= 8 && age < hit - 1) crackle(dim, pen, { age, level, top, seed });
     // Every enemy on screen is struck at the blow, and the floor around them through the strikes.
     const strikes = marks.map((m) => [m.x - view.camX, m.y, hit - 1] as const);
     for (let i = 0; i < STRIKES[level - 1]!; i++)
@@ -159,9 +207,9 @@ export function createStorm<I>(make: MakeSurface<I>): S.KindArt<I> {
       const since = age - at;
       if (!(since >= 0 && since < BOLT_STEPS)) return;
       const shape = seed + i * 131 + (since < HOT ? frame >> 2 : 0);
-      bolt(pen, since < HOT ? hot : dim, x, top, feet, shape);
+      bolt(pen, since < HOT ? hot : dim, { x, top, feet, seed: shape });
       if (since < HOT && level >= THUNDERHEAD_LEVEL)
-        bolt(pen, dim, x + 3, top, feet, shape + 7, false);
+        bolt(pen, dim, { x: x + 3, top, feet, seed: shape + 7, lands: false });
     });
   };
   return { over };

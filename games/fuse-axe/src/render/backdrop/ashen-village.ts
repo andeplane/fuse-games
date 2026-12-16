@@ -215,7 +215,7 @@ function hills(r: Raster) {
   }
 }
 
-function pine(r: Raster, cx: number, th: number) {
+function pine(r: Raster, [cx, th]: readonly [number, number]) {
   r.rect(cx - 1, FLOOR - 3, 2, 3, LOG_DARK);
   for (let j = 0; j < th; j++) {
     const w = Math.floor((j % 7) * 0.7 + j * 0.24);
@@ -224,7 +224,7 @@ function pine(r: Raster, cx: number, th: number) {
   }
 }
 
-function fence(r: Raster, a: number, b: number) {
+function fence(r: Raster, [a, b]: readonly [number, number]) {
   r.rect(a, FLOOR - 7, b - a, 1, RAIL);
   r.rect(a, FLOOR - 4, b - a, 1, 0x4a2a26);
   for (let x = a + 2; x < b; x += 7) {
@@ -236,9 +236,7 @@ function fence(r: Raster, a: number, b: number) {
 /** Upright planks or logs from `top` down to the floor: `cycle` repeats across, the outer columns inked. */
 function planks(
   r: Raster,
-  x0: number,
-  w: number,
-  top: number,
+  { x0, w, top }: { x0: number; w: number; top: number },
   cycle: readonly number[],
 ) {
   for (let x = x0; x < x0 + w; x++) {
@@ -255,7 +253,13 @@ function planks(
 
 function hut(r: Raster, h: Hut) {
   const top = FLOOR - h.wall;
-  planks(r, h.x, h.w, top, [LOG_DARK, 0x54303a, 0x54303a, 0x4a2a34, 0x43262f]);
+  planks(r, { x0: h.x, w: h.w, top }, [
+    LOG_DARK,
+    0x54303a,
+    0x54303a,
+    0x4a2a34,
+    0x43262f,
+  ]);
   // The fire inside shows through the door and a window.
   const dx = h.x + h.door;
   r.rect(dx, FLOOR - 11, 7, 11, 0xa82434);
@@ -302,9 +306,7 @@ function gate(r: Raster) {
   const top = FLOOR - 44;
   planks(
     r,
-    left,
-    right - left,
-    top,
+    { x0: left, w: right - left, top },
     [0x1f1222, 0x54303a, 0x43262f, 0x43262f, 0x43262f],
   );
   r.rect(GATE_X - 1, top, 2, FLOOR - top, INK);
@@ -330,7 +332,7 @@ function gate(r: Raster) {
 
 function tower(r: Raster, cx: number) {
   const top = FLOOR - 54;
-  planks(r, cx - 8, 17, top, [LOG_DARK, LOG_LIT, LOG, LOG]);
+  planks(r, { x0: cx - 8, w: 17, top }, [LOG_DARK, LOG_LIT, LOG, LOG]);
   for (const y of [top + 6, FLOOR - 20]) r.rect(cx - 8, y, 17, 2, HILLS[2]);
   r.rect(cx - 7, top - 12, 15, 9, HILLS[2]);
   r.rect(cx - 2, top - 10, 5, 4, GLOW);
@@ -349,7 +351,10 @@ function tower(r: Raster, cx: number) {
 }
 
 /** A mound of straw `w` wide either side of `cx`, its base on row `base`. */
-function hay(r: Raster, cx: number, base: number, w: number, h: number) {
+function hay(
+  r: Raster,
+  { cx, base, w, h }: { cx: number; base: number; w: number; h: number },
+) {
   for (let j = 0; j < h; j++) {
     const half = Math.round(Math.sqrt(1 - (j / (h + 0.5)) ** 2) * w);
     for (let i = -half; i <= half; i++) {
@@ -362,20 +367,26 @@ function hay(r: Raster, cx: number, base: number, w: number, h: number) {
 }
 
 /** Clutter along the back of the road: barrels, a haystack or a hay cart. */
-function prop(r: Raster, x: number, kind: number) {
+function prop(r: Raster, [x, kind]: readonly [number, number]) {
   if (kind === 0) {
     for (const [bx, bh] of [
       [0, 9],
       [7, 8],
     ] as const) {
-      planks(r, x + bx, 6, FLOOR - bh, [INK, CAP, RAIL, RAIL, RAIL]);
+      planks(r, { x0: x + bx, w: 6, top: FLOOR - bh }, [
+        INK,
+        CAP,
+        RAIL,
+        RAIL,
+        RAIL,
+      ]);
       r.rect(x + bx, FLOOR - bh, 6, 1, INK);
       r.rect(x + bx + 1, FLOOR - bh + 2, 4, 1, LOG_DARK);
       r.rect(x + bx + 1, FLOOR - 3, 4, 1, LOG_DARK);
     }
-  } else if (kind === 1) hay(r, x + 9, FLOOR - 1, 9, 9);
+  } else if (kind === 1) hay(r, { cx: x + 9, base: FLOOR - 1, w: 9, h: 9 });
   else {
-    hay(r, x + 8, FLOOR - 10, 8, 5);
+    hay(r, { cx: x + 8, base: FLOOR - 10, w: 8, h: 5 });
     for (let k = 0; k < 7; k++) r.px(x - k, FLOOR - 9 + k, RAIL);
     r.rect(x, FLOOR - 10, 17, 3, RAIL);
     r.rect(x, FLOOR - 7, 17, 1, INK);
@@ -389,27 +400,36 @@ function prop(r: Raster, x: number, kind: number) {
 }
 
 const PUDDLE_RADIUS_X = 13;
-
-function road(r: Raster) {
-  for (let x = 0; x < r.width; x++) {
-    let near = Infinity;
-    for (const light of LIGHTS)
-      near = Math.min(near, Math.abs(x - light.x) / light.reach);
-    for (let y = FLOOR; y < VIEW_H; y++) {
-      const lit = Math.max(0, 1 - Math.hypot(near, (y - FLOOR) / 30)) * 0.42;
-      const depth = floorDepth(y);
-      r.px(x, y, dither(ROAD, depth * 0.75 + lit, x, y));
-    }
-    r.px(x, FLOOR, 0x241626);
-    r.px(x, FLOOR + 1, (x * 7) % 5 === 0 ? 0x3d2a3a : 0x2e1c2c);
-    if (hash(x, 60) > 0.7) r.px(x, FLOOR - 1, 0x2e1c2c);
-    for (const ry of [139, 163]) {
-      const y = ry + Math.round(2 * Math.sin(x * 0.035 + ry));
-      r.px(x, y, ROAD[0]);
-      if (x % 3 !== 0) r.px(x, y + 1, ROAD[3]);
-    }
+const PUDDLE_RADIUS_Y = 2.6;
+const WHEEL_TRACKS = [139, 163] as const;
+const PEBBLES_PER_SCREEN = 70;
+const ROAD_LIGHT = { depth: 30, strength: 0.42 };
+function roadColumn(r: Raster, x: number) {
+  let near = Infinity;
+  for (const light of LIGHTS)
+    near = Math.min(near, Math.abs(x - light.x) / light.reach);
+  for (let y = FLOOR; y < VIEW_H; y++) {
+    const lit =
+      Math.max(0, 1 - Math.hypot(near, (y - FLOOR) / ROAD_LIGHT.depth)) *
+      ROAD_LIGHT.strength;
+    const depth = floorDepth(y);
+    r.px(x, y, dither(ROAD, depth * 0.75 + lit, x, y));
   }
-  for (let i = 0; i < Math.floor((70 * r.width) / VIEW_W); i++) {
+  r.px(x, FLOOR, 0x241626);
+  r.px(x, FLOOR + 1, (x * 7) % 5 === 0 ? 0x3d2a3a : 0x2e1c2c);
+  if (hash(x, 60) > 0.7) r.px(x, FLOOR - 1, 0x2e1c2c);
+  for (const ry of WHEEL_TRACKS) {
+    const y = ry + Math.round(2 * Math.sin(x * 0.035 + ry));
+    r.px(x, y, ROAD[0]);
+    if (x % 3 !== 0) r.px(x, y + 1, ROAD[3]);
+  }
+}
+function pebbles(r: Raster) {
+  for (
+    let i = 0;
+    i < Math.floor((PEBBLES_PER_SCREEN * r.width) / VIEW_W);
+    i++
+  ) {
     const x = Math.floor(hash(i, 61) * r.width);
     const y = FLOOR + 4 + Math.floor(hash(i, 62) * 62);
     r.px(x, y, ROAD[4]);
@@ -418,31 +438,37 @@ function road(r: Raster) {
       r.rect(x, y + 1, 2, 1, ROAD[1]);
     }
   }
+}
+function puddle(r: Raster, k: number) {
+  const cx = 34 + k * 300 + Math.floor(hash(k, 64) * 120);
+  const cy = 122 + Math.floor(hash(k, 65) * 40);
+  for (let y = -2; y <= 2; y++)
+    for (let x = -PUDDLE_RADIUS_X; x <= PUDDLE_RADIUS_X; x++) {
+      if (ellipseDistanceSquared(x, y, PUDDLE_RADIUS_X, PUDDLE_RADIUS_Y) > 1)
+        continue;
+      const shine = (x + k) & 1 ? 0xf69a46 : 0xd8623c;
+      r.px(
+        cx + x,
+        cy + y,
+        y === 0 && Math.abs(x) < 8 ? shine : y < 0 ? 0x47265a : 0x2c1846,
+      );
+    }
+}
+function road(r: Raster) {
+  for (let x = 0; x < r.width; x++) roadColumn(r, x);
+  pebbles(r);
   // Puddles catching the firelight.
-  for (let k = 0; k < 4; k++) {
-    const cx = 34 + k * 300 + Math.floor(hash(k, 64) * 120);
-    const cy = 122 + Math.floor(hash(k, 65) * 40);
-    for (let y = -2; y <= 2; y++)
-      for (let x = -PUDDLE_RADIUS_X; x <= PUDDLE_RADIUS_X; x++) {
-        if (ellipseDistanceSquared(x, y, PUDDLE_RADIUS_X, 2.6) > 1) continue;
-        const shine = (x + k) & 1 ? 0xf69a46 : 0xd8623c;
-        r.px(
-          cx + x,
-          cy + y,
-          y === 0 && Math.abs(x) < 8 ? shine : y < 0 ? 0x47265a : 0x2c1846,
-        );
-      }
-  }
+  for (let k = 0; k < 4; k++) puddle(r, k);
 }
 
 function village(r: Raster) {
-  for (const [x, th] of PINES) pine(r, x, th);
-  for (const [a, b] of FENCES) fence(r, a, b);
+  for (const shape of PINES) pine(r, shape);
+  for (const span of FENCES) fence(r, span);
   for (const h of HUTS) hut(r, h);
   palisade(r);
   gate(r);
   for (const x of TOWERS) tower(r, x);
-  for (const [x, kind] of PROPS) prop(r, x, kind);
+  for (const shape of PROPS) prop(r, shape);
   road(r);
 }
 

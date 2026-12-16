@@ -79,15 +79,8 @@ export function shakeOf(view: WorldView): readonly [number, number] {
   return [Math.max(-4, Math.min(4, dx)), Math.max(-4, Math.min(4, dy))];
 }
 
-export function createSpells<I>(make: MakeSurface<I>): Spells<I> {
-  const makers = { storm: createStorm, fire: createFire, earth: createEarth };
-  const kinds = new Map<SpellKind, S.KindArt<I>>();
+function createVeils<I>(make: MakeSurface<I>) {
   const pictures = new Map<string, Art<I>>();
-  const auras = new Map<HeroKind, readonly Art<I>[]>();
-  const kindArt = (kind: SpellKind) => {
-    if (!kinds.has(kind)) kinds.set(kind, makers[kind](make));
-    return kinds.get(kind)!;
-  };
   const cached = (key: string, paint: () => Art<I>) => {
     if (!pictures.has(key)) pictures.set(key, paint());
     return pictures.get(key)!;
@@ -109,19 +102,67 @@ export function createSpells<I>(make: MakeSurface<I>): Spells<I> {
         y < S.SKY ? 0 : dense ? 0.25 : 0.125,
       ),
     );
-  /** Three glows, small to large: a dithered halo thinning outward, white at its heart. */
-  const auraArt = (kind: HeroKind) =>
-    AURA_RX.map((rx) => {
-      const ry = Math.round(rx * 1.6);
-      return S.bakeArt(make, 2 * rx + 1, 2 * ry + 1, (dot) => {
-        for (let y = 0; y <= 2 * ry; y++)
-          for (let x = 0; x <= 2 * rx; x++) {
-            const d = ((x - rx) / rx) ** 2 + ((y - ry) / ry) ** 2;
-            if (d < 1 && bayer(x, y) < (1 - d) * 0.8)
-              dot(x, y, d < 0.3 ? S.WHITE : AURA[kind], 0.75);
-          }
-      });
+  return { dusk, flash };
+}
+/** Three glows, small to large: a dithered halo thinning outward, white at its heart. */
+const auraArt = <I>(make: MakeSurface<I>, kind: HeroKind) =>
+  AURA_RX.map((rx) => {
+    const ry = Math.round(rx * 1.6);
+    return S.bakeArt(make, 2 * rx + 1, 2 * ry + 1, (dot) => {
+      for (let y = 0; y <= 2 * ry; y++)
+        for (let x = 0; x <= 2 * rx; x++) {
+          const d = ((x - rx) / rx) ** 2 + ((y - ry) / ry) ** 2;
+          if (d < 1 && bayer(x, y) < (1 - d) * 0.8)
+            dot(x, y, d < 0.3 ? S.WHITE : AURA[kind], 0.75);
+        }
     });
+  });
+function createAura<I>(make: MakeSurface<I>): Spells<I>["aura"] {
+  const auras = new Map<HeroKind, readonly Art<I>[]>();
+  return (pen, hero, sx, feet, crown, frame) => {
+    if (hero.anim !== "charge" && hero.anim !== "cast") return;
+    if (!Object.hasOwn(AURA, hero.kind)) return;
+    const f = whole(frame);
+    const charge = Math.min(6, whole(hero.charge));
+    if (!auras.has(hero.kind)) auras.set(hero.kind, auraArt(make, hero.kind));
+    const size =
+      hero.anim === "cast" ? 2 : Math.min(2, Math.max(0, charge - 1));
+    const art = auras.get(hero.kind)![Math.max(0, size - ((f >> 3) & 1))]!;
+    put(
+      pen,
+      art,
+      Math.floor(sx) - (art.w >> 1),
+      Math.floor(feet - crown / 2) - (art.h >> 1),
+    );
+    // Motes of the spell rise about the hero, more as the charge builds.
+    pen.fillStyle = S.css(AURA[hero.kind]);
+    for (let m = 0; m < (hero.anim === "cast" ? 8 : 2 + 2 * charge); m++) {
+      const life = ((f + m * 13) % 30) / 30;
+      const x = Math.floor(sx + (hash(m, hero.id) - 0.5) * 26);
+      fill(
+        pen,
+        x,
+        Math.floor(feet - life * (crown + 10)),
+        1,
+        life < 0.7 ? 2 : 1,
+      );
+    }
+  };
+}
+const playing = (view: WorldView) =>
+  view.spells.flatMap((spell) => {
+    const now = S.playing(spell);
+    return now ? [{ spell, ...now }] : [];
+  });
+
+export function createSpells<I>(make: MakeSurface<I>): Spells<I> {
+  const makers = { storm: createStorm, fire: createFire, earth: createEarth };
+  const kinds = new Map<SpellKind, S.KindArt<I>>();
+  const { dusk, flash } = createVeils(make);
+  const kindArt = (kind: SpellKind) => {
+    if (!kinds.has(kind)) kinds.set(kind, makers[kind](make));
+    return kinds.get(kind)!;
+  };
   /**
    * Where each playing spell's blow lands, by its caster and the step it was born: refreshed while the enemies stand
    * frozen before the blow, then kept, so a boulder or a bolt stays where it fell whatever the blow does to the enemy
@@ -138,12 +179,6 @@ export function createSpells<I>(make: MakeSurface<I>): Spells<I> {
     if (age < t.hit || !marked.has(key)) marked.set(key, S.marksOf(view));
     return { key, marks: marked.get(key)! };
   };
-  const playing = (view: WorldView) =>
-    view.spells.flatMap((spell) => {
-      const now = S.playing(spell);
-      return now ? [{ spell, ...now }] : [];
-    });
-
   return {
     ground(pen, view, frame) {
       for (const { spell, t, age } of playing(view)) {
@@ -169,34 +204,6 @@ export function createSpells<I>(make: MakeSurface<I>): Spells<I> {
       }
       for (const key of marked.keys()) if (!live.has(key)) marked.delete(key);
     },
-    aura(pen, hero, sx, feet, crown, frame) {
-      if (hero.anim !== "charge" && hero.anim !== "cast") return;
-      if (!Object.hasOwn(AURA, hero.kind)) return;
-      const f = whole(frame);
-      const charge = Math.min(6, whole(hero.charge));
-      if (!auras.has(hero.kind)) auras.set(hero.kind, auraArt(hero.kind));
-      const size =
-        hero.anim === "cast" ? 2 : Math.min(2, Math.max(0, charge - 1));
-      const art = auras.get(hero.kind)![Math.max(0, size - ((f >> 3) & 1))]!;
-      put(
-        pen,
-        art,
-        Math.floor(sx) - (art.w >> 1),
-        Math.floor(feet - crown / 2) - (art.h >> 1),
-      );
-      // Motes of the spell rise about the hero, more as the charge builds.
-      pen.fillStyle = S.css(AURA[hero.kind]);
-      for (let m = 0; m < (hero.anim === "cast" ? 8 : 2 + 2 * charge); m++) {
-        const life = ((f + m * 13) % 30) / 30;
-        const x = Math.floor(sx + (hash(m, hero.id) - 0.5) * 26);
-        fill(
-          pen,
-          x,
-          Math.floor(feet - life * (crown + 10)),
-          1,
-          life < 0.7 ? 2 : 1,
-        );
-      }
-    },
+    aura: createAura(make),
   };
 }

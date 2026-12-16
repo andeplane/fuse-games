@@ -75,8 +75,12 @@ export function drawCracks<Image>(
 /** A shard is drawn twice, in ink and then, inset, in light and rock. */
 const INSETS = [0, 1] as const;
 
+interface ShardOrigin {
+  x: number;
+  y: number;
+}
 /** A pointed rock shard `h` high standing on (x, y), lit on its left, outlined in ink. */
-function shard<Image>(pen: Pen<Image>, x: number, y: number, h: number) {
+function shard<Image>(pen: Pen<Image>, { x, y }: ShardOrigin, h: number) {
   const half = Math.ceil(h / 3);
   for (const inset of INSETS)
     for (let i = -half - 1 + inset; i <= half + 1 - inset; i++) {
@@ -90,8 +94,7 @@ function shard<Image>(pen: Pen<Image>, x: number, y: number, h: number) {
 /** A pixel disc of radius `r` round (cx, cy) on screen, solid or (`thin`) every other pixel of it. */
 function disc<Image>(
   pen: Pen<Image>,
-  cx: number,
-  cy: number,
+  { x: cx, y: cy }: ShardOrigin,
   r: number,
   thin: boolean,
 ) {
@@ -107,6 +110,30 @@ function disc<Image>(
 /** The two sides of a figure, the same pair for every call. */
 const SIDES = [-1, 1] as const;
 
+function scatterDebris<Image>(
+  pen: Pen<Image>,
+  { x: sx, y }: ShardOrigin,
+  age: number,
+) {
+  // Dust rolling out from the shards' feet and thinning away, and two pebbles thrown up and over.
+  pen.fillStyle = age < 3 ? PUFF : DUST;
+  for (const side of SIDES)
+    disc(
+      pen,
+      { x: sx + side * (3 + age), y: y - 1 - (age >> 1) },
+      1 + (age >> 1),
+      age >= 4,
+    );
+  const rise = Math.floor(age * 3.6 - age * age * 0.45);
+  if (rise > 0)
+    for (const side of SIDES) {
+      const stone = sx + side * (5 + 2 * age);
+      pen.fillStyle = INK;
+      fill(pen, stone - 1, y - 4 - rise, 3, 3);
+      pen.fillStyle = ROCK;
+      fill(pen, stone, y - 3 - rise, 1, 1);
+    }
+}
 /**
  * The shockwave's front breaking the floor: every `BURST` steps a pair of shards bursts up where the front is, peaks
  * and crumbles over `SHARD`'s steps, throwing pebbles and dust either side: drawn over the figures. The front stops
@@ -130,28 +157,15 @@ export function drawShards<Image>(
       const age = Math.floor(((n - born) * (SHARD.length - 1)) / (left - 1));
       const x = enemy.x + enemy.facing * (QUAKE.reach + QUAKE.speed * born);
       const sx = Math.floor(x - camX);
-      // Dust rolling out from the shards' feet and thinning away, and two pebbles thrown up and over.
-      pen.fillStyle = age < 3 ? PUFF : DUST;
-      for (const side of SIDES)
-        disc(
-          pen,
-          sx + side * (3 + age),
-          y - 1 - (age >> 1),
-          1 + (age >> 1),
-          age >= 4,
-        );
-      const rise = Math.floor(age * 3.6 - age * age * 0.45);
-      if (rise > 0)
-        for (const side of SIDES) {
-          const stone = sx + side * (5 + 2 * age);
-          pen.fillStyle = INK;
-          fill(pen, stone - 1, y - 4 - rise, 3, 3);
-          pen.fillStyle = ROCK;
-          fill(pen, stone, y - 3 - rise, 1, 1);
-        }
+      const origin = { x: sx, y };
+      scatterDebris(pen, origin, age);
       const tall = SHARD[age]!;
-      shard(pen, sx, y, tall);
-      shard(pen, sx + 4 * enemy.facing, y + 1, Math.floor(tall * 0.6));
+      shard(pen, origin, tall);
+      shard(
+        pen,
+        { x: sx + 4 * enemy.facing, y: y + 1 },
+        Math.floor(tall * 0.6),
+      );
     }
   }
 }
@@ -180,6 +194,6 @@ export function drawSteam<Image>(
     const x = sx - enemy.facing * Math.floor(age / 5) + side * 3;
     const y = sy - 1 - Math.floor(age / 2.5);
     pen.fillStyle = age < STEAM / 2 ? PUFF : DUST;
-    disc(pen, x, y, age < STEAM / 2 ? 2 : 1, age >= (2 * STEAM) / 3);
+    disc(pen, { x, y }, age < STEAM / 2 ? 2 : 1, age >= (2 * STEAM) / 3);
   }
 }
