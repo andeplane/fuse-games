@@ -8,7 +8,7 @@ const browser = await launchSelected("chromium", { headless: true });
 import { ridersPageUrl } from "./lib/riders-url.js";
 const base = ridersPageUrl(process.env.ONLINE_URL ?? "http://localhost:8791/");
 const errors: string[] = [];
-try {
+async function openScreens() {
   const tv = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   const a = await browser.newPage({
     viewport: { width: 390, height: 844 },
@@ -41,6 +41,11 @@ try {
   await openPlayOptions(tv);
   await tv.getByRole("button", { name: "Host room", exact: true }).click();
   await tv.waitForURL(/room=/);
+  return { tv, a, b };
+}
+
+type Screens = Awaited<ReturnType<typeof openScreens>>;
+async function seatPhones({ tv, a, b }: Screens) {
   const invite = new URL(tv.url());
   invite.searchParams.set("mute", "1");
   invite.searchParams.set("benchmark", "1");
@@ -70,6 +75,9 @@ try {
         .locator(".fui-slot-occupied")
         .filter({ hasText: name })
         .waitFor();
+}
+
+async function startMatch({ tv, a, b }: Screens) {
   // #250: skip the intermittent first-vote label wait. Both phones still press
   // their own READY and independently observe the automatic countdown below.
   await b.getByRole("button", { name: "READY", exact: true }).click();
@@ -97,6 +105,10 @@ try {
       {},
       { timeout: 120000 },
     );
+  return old;
+}
+
+async function checkRematchControls({ a, b }: Screens) {
   // Results replace the pads with one cyan button, without opening the menu. The lobby's own READY wears the shared
   // room layout's plain button since #616, so the two no longer match and the colour is named here.
   for (const page of [a, b]) {
@@ -138,6 +150,14 @@ try {
   await a.screenshot({ path: "artifacts/ready-check-results-landscape.png" });
   await resizeSmokeViewport(a, { width: 390, height: 844 });
   await a.screenshot({ path: "artifacts/ready-check-results-portrait.png" });
+  return ready;
+}
+
+async function startRematch(
+  { a, b }: Screens,
+  ready: Awaited<ReturnType<typeof checkRematchControls>>,
+  old: unknown,
+) {
   await ready.click();
   await a.getByRole("button", { name: "NOT READY", exact: true }).click();
   await ready.waitFor();
@@ -154,6 +174,14 @@ try {
   assert.equal(await a.locator(".controller-rematch").isVisible(), false);
   assert.equal(await a.locator(".online-controls").isVisible(), true);
   await a.screenshot({ path: "artifacts/ready-check-rematch.png" });
+}
+
+try {
+  const screens = await openScreens();
+  await seatPhones(screens);
+  const old = await startMatch(screens);
+  const ready = await checkRematchControls(screens);
+  await startRematch(screens, ready, old);
   assert.deepEqual(errors, []);
   console.log(
     "Ready check passed: unseated TV, two phone voters, automatic start and rematch, no TV interaction.",

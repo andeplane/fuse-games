@@ -1,3 +1,4 @@
+import type { Page } from "playwright";
 import { launchSelected } from "./lib/browser.js";
 import assert from "node:assert/strict";
 import { smokeTimeout } from "./smoke-timeout.js";
@@ -6,14 +7,7 @@ import { openTopMenu } from "./lib/top-menu.js";
 
 // Isolated offline solo game: never joins or disturbs an occupied online room.
 const browser = await launchSelected("chrome", { headless: true });
-try {
-  const page = await browser.newPage({
-    viewport: { width: 1723, height: 997 },
-  });
-  page.setDefaultTimeout(smokeTimeout(30000));
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  const base = process.env.ONLINE_URL ?? "http://127.0.0.1:5179/";
+async function useClassicBoard(page: Page) {
   // The rider rides unattended while the bar is measured: keep it on the classic board.
   await page.addInitScript(() => {
     if (!localStorage.getItem("fuse-riders-room-settings-v2"))
@@ -29,6 +23,21 @@ try {
         }),
       );
   });
+}
+
+async function openDesktop() {
+  const page = await browser.newPage({
+    viewport: { width: 1723, height: 997 },
+  });
+  page.setDefaultTimeout(smokeTimeout(30000));
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const base = process.env.ONLINE_URL ?? "http://127.0.0.1:5179/";
+  return { page, base, errors };
+}
+
+async function checkHeldKeys({ page, base }: Desktop) {
+  await useClassicBoard(page);
   await page.goto(`${base}?solo=1`);
   const left = page.locator('[aria-keyshortcuts~="ArrowLeft"]');
   const right = page.locator('[aria-keyshortcuts~="ArrowRight"]');
@@ -71,6 +80,11 @@ try {
   await page.keyboard.down("Space"); // OS repeat after cancellation must stay cancelled.
   assert.doesNotMatch((await fire.getAttribute("class")) ?? "", /active/);
   await page.keyboard.up("Space");
+  return fire;
+}
+
+type Desktop = Awaited<ReturnType<typeof openDesktop>>;
+async function checkKeyboardHelp(page: Page) {
   const arena = await page.locator(".online-arena").boundingBox();
   const pads = await page.locator(".online-controls").boundingBox();
   assert.ok(
@@ -104,6 +118,13 @@ try {
       () => document.documentElement.scrollHeight <= innerHeight,
     ),
   );
+  return { arena, pads };
+}
+
+async function checkSteering(
+  { page, base }: Desktop,
+  fire: Awaited<ReturnType<typeof checkHeldKeys>>,
+) {
   // Check the real playing path too: steering must change the rendered rider
   // heading, and Space must be accepted by the ordinary weapon input path.
   await page.goto(`${base}?solo=1&benchmark=1`);
@@ -141,6 +162,9 @@ try {
       "RELEASE!",
   );
   assert.equal(await page.locator(".online-shot-error").isVisible(), false);
+}
+
+async function checkLayout(page: Page) {
   // Check actual fitted pixels, rather than the canvas's letterboxed element alone.
   const layouts = [];
   for (const viewport of [
@@ -243,6 +267,10 @@ try {
   await page.setViewportSize({ width: 1723, height: 997 });
   await page.locator(".desktop-game").waitFor();
   assert.equal(await page.locator(".online-controls").isVisible(), false);
+  return layouts;
+}
+
+async function checkPhone({ errors, base }: Desktop) {
   const phone = await browser.newPage({
     viewport: { width: 844, height: 390 },
     isMobile: true,
@@ -250,21 +278,7 @@ try {
   });
   phone.setDefaultTimeout(smokeTimeout(30000));
   phone.on("pageerror", (error) => errors.push(error.message));
-  // The rider rides unattended while the bar is measured: keep it on the classic board.
-  await phone.addInitScript(() => {
-    if (!localStorage.getItem("fuse-riders-room-settings-v2"))
-      localStorage.setItem(
-        "fuse-riders-room-settings-v2",
-        JSON.stringify({
-          version: 1,
-          mode: "devices",
-          match: "rounds",
-          length: 5,
-          map: "classic",
-          weights: { power: 1 },
-        }),
-      );
-  });
+  await useClassicBoard(phone);
   await phone.goto(`${base}?solo=1`);
   await phone.locator(".online-controls").waitFor({ state: "visible" });
   const phonePads = await phone.locator(".online-controls").boundingBox();
@@ -276,6 +290,17 @@ try {
     () => document.querySelector(".online-notice")?.textContent === "",
   );
   await phone.screenshot({ path: "artifacts/desktop-controls-phone.png" });
+  return phonePads;
+}
+
+try {
+  const desktop = await openDesktop();
+  const fire = await checkHeldKeys(desktop);
+  const { arena, pads } = await checkKeyboardHelp(desktop.page);
+  await checkSteering(desktop, fire);
+  const layouts = await checkLayout(desktop.page);
+  const phonePads = await checkPhone(desktop);
+  const { errors } = desktop;
   assert.deepEqual(errors, []);
   console.log(
     JSON.stringify({
