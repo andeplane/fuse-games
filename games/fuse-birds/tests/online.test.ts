@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   ACTION,
+  BOT,
   JOIN,
   PRESENCE,
   World,
@@ -63,6 +64,37 @@ function roomReady(): BirdsRoom {
   assert.equal(room.match?.phase, "aiming");
   return room;
 }
+test("returning to the lobby retires the match but keeps the seated players", () => {
+  const room = roomReady();
+  const seats = birdsGame.view(room).seats;
+  tick(room, [[4, room.tick + 1, ACTION, "lobby", "next-lobby"]]);
+  assert.equal(room.stage, "lobby");
+  assert.equal(room.matchId, "next-lobby");
+  assert.equal(room.startedAt, 0);
+  assert.equal(room.match, null);
+  assert.deepEqual(birdsGame.view(room).seats, seats);
+  const restored = decodeRoom(encodeRoom(room), room.tick);
+  assert.ok(restored);
+  assert.deepEqual(birdsGame.scope(restored), {
+    matchId: "next-lobby",
+    round: 1,
+  });
+  assert.equal(birdsGame.view(restored).world, null);
+  assert.deepEqual(birdsGame.view(restored).seats, seats);
+});
+
+test("solo settings drop shared display without admitting bot commands online", () => {
+  const shared = Object.freeze({ display: true });
+  const { seating } = birdsGame;
+  const solo = seating.soloSettings(shared);
+  assert.equal(seating.sharedScreen(solo), false);
+  assert.equal(seating.sharedScreen(shared), true);
+  const room = birdsGame.createRoom("public-lobby", shared);
+  const id = seating.botId(room, new Set());
+  const name = seating.botName(0);
+  assert.equal(isBirdsEntry([1, 1, BOT, "add", id, name, 0]), false);
+});
+
 test("terrain checkpoints survive the real MessagePack snapshot transport", () => {
   const room = roomReady();
   tick(room, [launch(room)]);
