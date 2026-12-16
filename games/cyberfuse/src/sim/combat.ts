@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // C-Dogs actor and damage rules adapted from Ronny Wester's ACTORS.C and OBJS.C.
+import { SUBPIXELS, wholeSubpixels } from "../fixed.js";
+import { GOOD_GUY, VICTIM } from "../ai/hostile.js";
 import { PROP_DEFS } from "../campaign/index.js";
 import {
   advanceShots,
@@ -67,9 +69,46 @@ export function updateActor(s: MissionState, a: Actor) {
   a.flamed = Math.max(0, a.flamed - 1);
   a.confused = Math.max(0, a.confused - 1);
 }
+const IMMUNE_TO_FIRE = 1 << 9;
+const IMMUNE_TO_GAS = 1 << 10;
+const INVULNERABLE = 1 << 19;
+const PENALTY = 1 << 21;
+const STATUS_TICKS = {
+  flame: 10,
+  poisonLimit: 140,
+  poisonStep: 8,
+  petrify: 95,
+  confuse: 700,
+} as const;
+
 function friendly(a: Actor) {
-  return a.seat !== null || !!(a.skill.flags & (1 << 17));
+  return a.seat !== null || !!(a.skill.flags & GOOD_GUY);
 }
+function applyStatus(actor: Actor, special: Shot["special"]) {
+  switch (special) {
+    case "flame":
+      actor.flamed = STATUS_TICKS.flame;
+      break;
+    case "poison":
+      if (actor.poisoned < STATUS_TICKS.poisonLimit)
+        actor.poisoned += STATUS_TICKS.poisonStep;
+      break;
+    case "petrify":
+      if (!actor.petrified) actor.petrified = STATUS_TICKS.petrify;
+      break;
+    case "confuse":
+      actor.confused = STATUS_TICKS.confuse;
+      break;
+  }
+}
+
+function immune(flags: number, special: Shot["special"]) {
+  if (special === "flame" && flags & IMMUNE_TO_FIRE) return true;
+  if ((special === "poison" || special === "confuse") && flags & IMMUNE_TO_GAS)
+    return true;
+  return false;
+}
+
 function hitActor(
   s: MissionState,
   actor: Actor,
@@ -78,45 +117,31 @@ function hitActor(
 ) {
   if (owner === actor && !shot.always) return false;
   const flags = actor.skill.flags;
-  if (shot.special === "flame" && flags & (1 << 9)) return true;
-  if (
-    (shot.special === "poison" || shot.special === "confuse") &&
-    flags & (1 << 10)
-  )
-    return true;
-  switch (shot.special) {
-    case "flame":
-      actor.flamed = 10;
-      break;
-    case "poison":
-      if (actor.poisoned < 140) actor.poisoned += 8;
-      break;
-    case "petrify":
-      if (!actor.petrified) actor.petrified = 95;
-      break;
-    case "confuse":
-      actor.confused = 700;
-      break;
-  }
-  actor.slideX += Math.trunc((256 * shot.power * shot.dx) / 25) / 256;
-  actor.slideY += Math.trunc((256 * shot.power * shot.dy) / 25) / 256;
-  if (flags & (1 << 19)) return true;
+  if (immune(flags, shot.special)) return true;
+  applyStatus(actor, shot.special);
+  actor.slideX += wholeSubpixels((SUBPIXELS * shot.power * shot.dx) / 25);
+  actor.slideY += wholeSubpixels((SUBPIXELS * shot.power * shot.dy) / 25);
+  if (flags & INVULNERABLE) return true;
   if (
     !shot.always &&
-    !(flags & (1 << 22)) &&
+    !(flags & VICTIM) &&
     friendly(actor) === friendly(owner) &&
     (!friendly(actor) || (s.mode !== "dogfight" && !s.gameplay.friendlyFire))
   )
     return true;
   injure(s, actor, shot.power);
+  creditHit(owner, actor, shot.power, flags);
+  return true;
+}
+function creditHit(owner: Actor, actor: Actor, power: number, flags: number) {
   if (actor.hp === 0 && owner.seat) {
-    if (friendly(actor) || flags & (1 << 21)) owner.friendlies++;
+    if (friendly(actor) || flags & PENALTY) owner.friendlies++;
     else owner.kills++;
   }
   if (owner.seat && !friendly(actor))
-    owner.score += (flags & (1 << 21) ? -3 : 1) * shot.power;
-  return true;
+    owner.score += (flags & PENALTY ? -3 : 1) * power;
 }
+
 function hitObject(
   s: MissionState,
   object: Item | Prop,
@@ -284,27 +309,24 @@ const DIRS = [
   [6, 0, 2],
   [5, 4, 3],
 ];
-export function command(s: MissionState, a: Actor, input: Control) {
-  if (!a.hp) return;
-  let dx = Math.sign(input.dx),
-    dy = Math.sign(input.dy);
-  if (a.confused) {
-    dx = -dx;
-    dy = -dy;
-  }
+function specialAction(a: Actor, special: boolean, dx: number, dy: number) {
   const direction = !!(dx || dy);
-  const released = a.specialHeld && !input.special;
-  if (!a.specialHeld && !input.special) a.usedSpecial = false;
-  a.specialHeld = input.special;
+  const released = a.specialHeld && !special;
+  if (!a.specialHeld && !special) a.usedSpecial = false;
+  a.specialHeld = special;
   a.walking = false;
-  if (a.seat && input.special && direction && !a.slideX && !a.slideY) {
+  if (a.seat && special && direction && !a.slideX && !a.slideY) {
     if (!a.petrified) {
       a.slideX = 5 * dx;
       a.slideY = 4 * dy;
     }
     a.usedSpecial = true;
-    return;
+    return true;
   }
+  return cycleInventory(a, released, direction);
+}
+
+function cycleInventory(a: Actor, released: boolean, direction: boolean) {
   if (
     a.seat &&
     released &&
@@ -314,26 +336,42 @@ export function command(s: MissionState, a: Actor, input: Control) {
   ) {
     a.weapon =
       a.inventory[(a.inventory.indexOf(a.weapon) + 1) % a.inventory.length]!;
-    return;
+    return true;
   }
+
+  return false;
+}
+
+function fire(s: MissionState, a: Actor) {
+  if (!a.lock && a.weapon !== 0) {
+    const fired = fireWeapon(a.weapon, a.id, a.x, a.y, a.dir, () => random(s));
+    a.lock = fired.lock;
+    a.lastShot = s.tick;
+    if (a.seat) a.score -= fired.cost;
+    s.shots = fired.shots.concat(s.shots).slice(0, MAX_SHOTS);
+  }
+}
+
+export function command(s: MissionState, a: Actor, input: Control) {
+  if (!a.hp) return;
+  let dx = Math.sign(input.dx),
+    dy = Math.sign(input.dy);
+  if (a.confused) {
+    dx = -dx;
+    dy = -dy;
+  }
+  const direction = !!(dx || dy);
+  if (specialAction(a, input.special, dx, dy)) return;
   const p = { x: a.x + a.slideX, y: a.y + a.slideY };
   a.slideX = decay(a.slideX);
   a.slideY = decay(a.slideY);
   if (!a.petrified) {
     if (direction) a.dir = DIRS[dy + 1]![dx + 1]!;
     if (input.fire) {
-      if (!a.lock && a.weapon !== 0) {
-        const fired = fireWeapon(a.weapon, a.id, a.x, a.y, a.dir, () =>
-          random(s),
-        );
-        a.lock = fired.lock;
-        a.lastShot = s.tick;
-        if (a.seat) a.score -= fired.cost;
-        s.shots = fired.shots.concat(s.shots).slice(0, MAX_SHOTS);
-      }
+      fire(s, a);
     } else if (direction) {
-      p.x += (dx * a.speed) / 256;
-      p.y += (dy * a.speed) / 256;
+      p.x += (dx * a.speed) / SUBPIXELS;
+      p.y += (dy * a.speed) / SUBPIXELS;
       a.walking = true;
     }
   }
