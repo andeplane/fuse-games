@@ -1,15 +1,10 @@
 import {
-  BODY_Y,
-  GRAVITY,
-  HEIGHT,
-  MAX_AMMO,
   RULES,
   PRACTICE_RULES,
   SHOT_STEPS,
   START_AMMO,
   TURN_TICKS,
   UNIT,
-  WIDTH,
   WINDS,
   integer,
   legalVector,
@@ -17,21 +12,11 @@ import {
   type Action,
   type Fact,
   type Match,
-  type Player,
   type PlayerSpec,
-  type Projectile,
 } from "./types.js";
-import {
-  advanceProjectile,
-  blastProfile,
-  damageAt,
-  collectsCrate,
-  projectileOrigin,
-  outside,
-  sweep,
-  type Contact,
-} from "./physics.js";
-import { carve, generateTerrain } from "./terrain.js";
+import { projectileOrigin } from "./physics.js";
+import { environmentStep, projectilesStep } from "./flight.js";
+import { generateTerrain } from "./terrain.js";
 import { prepareLevel } from "./level.js";
 import { scheduleCrate, searchCrate } from "./crate-search.js";
 
@@ -161,151 +146,7 @@ function applyAction(state: Match, action: Action, facts: Fact[]): void {
   state.phase = "flight";
   facts.push({ type: "shot", actor: p.id, x: p.x / UNIT, y: p.y / UNIT });
 }
-function hurt(p: Player, amount: number, facts: Fact[]): void {
-  if (p.hp <= 0 || amount <= 0) return;
-  const damage = Math.min(p.hp, amount);
-  p.hp -= damage;
-  facts.push({
-    type: "damage",
-    actor: p.id,
-    amount: damage,
-    x: p.x / UNIT,
-    y: p.y / UNIT,
-  });
-  if (p.hp === 0) {
-    facts.push({
-      type: "eliminated",
-      actor: p.id,
-      x: p.x / UNIT,
-      y: p.y / UNIT,
-    });
-  }
-}
-function projectilesStep(state: Match, facts: Fact[]): void {
-  const impacts: { projectile: Projectile; hit: Contact }[] = [],
-    next: Projectile[] = [];
-  for (const p of state.projectiles) {
-    const immediateSplit = p.kind === "scatter" && p.vy >= 0;
-    const hit = immediateSplit
-      ? sweep(
-          state.terrain,
-          p.x,
-          p.y,
-          0,
-          0,
-          UNIT,
-          state.players,
-          state.crates,
-          p.owner,
-        )
-      : advanceProjectile(
-          p,
-          state.wind,
-          state.terrain,
-          state.players,
-          state.crates,
-        );
-    if (hit) {
-      impacts.push({ projectile: p, hit });
-      continue;
-    }
-    if (outside(p) || state.step >= p.expires || p.y / UNIT >= state.water)
-      continue;
-    if (p.kind === "scatter" && p.vy >= 0) {
-      for (const offset of [-320, 0, 320])
-        next.push({
-          ...p,
-          id: state.nextEntity++,
-          kind: "fragment",
-          vx: p.vx + offset,
-          vy: Math.max(70, p.vy),
-          cleared: true,
-        });
-      facts.push({
-        type: "split",
-        x: p.x / UNIT,
-        y: p.y / UNIT,
-        actor: p.owner,
-      });
-    } else {
-      next.push(p);
-    }
-  }
-  impacts.sort(
-    (a, b) =>
-      a.hit.time.n * b.hit.time.d - b.hit.time.n * a.hit.time.d ||
-      a.projectile.id - b.projectile.id,
-  );
-  const damages = new Map<string, number>(),
-    collected = new Map<number, string>();
-  for (const { projectile: p, hit } of impacts) {
-    const { radius } = blastProfile(p.kind);
-    for (const bird of state.players)
-      if (bird.hp > 0) {
-        const damage = damageAt(state.terrain, hit, bird, p.kind);
-        damages.set(bird.id, (damages.get(bird.id) ?? 0) + damage);
-      }
-    for (const c of state.crates) {
-      if (collectsCrate(state.terrain, hit, c, radius))
-        if (!collected.has(c.id)) collected.set(c.id, p.owner);
-    }
-  }
-  if (state.rules !== PRACTICE_RULES)
-    for (const bird of state.players)
-      hurt(bird, damages.get(bird.id) ?? 0, facts);
-  for (const c of [...state.crates].sort((a, b) => a.id - b.id)) {
-    const id = collected.get(c.id),
-      owner = state.players.find((b) => b.id === id && b.hp > 0);
-    if (owner) {
-      const amount = owner.ammo < MAX_AMMO ? 1 : 0;
-      owner.ammo = Math.min(MAX_AMMO, owner.ammo + 1);
-      facts.push({
-        type: "pickup",
-        actor: owner.id,
-        amount,
-        x: c.x / UNIT,
-        y: c.y / UNIT,
-      });
-    }
-  }
-  state.crates = state.crates.filter((c) => !collected.has(c.id));
-  for (const { projectile: p, hit } of impacts) {
-    const { radius } = blastProfile(p.kind);
-    carve(
-      state.terrain,
-      Math.round(hit.x / UNIT),
-      Math.round(hit.y / UNIT),
-      radius,
-    );
-    facts.push({
-      type: "blast",
-      actor: p.owner,
-      x: hit.x / UNIT,
-      y: hit.y / UNIT,
-      radius,
-    });
-  }
-  state.projectiles = next;
-}
-function environmentStep(state: Match, facts: Fact[]): void {
-  // Launch positions are fixed for the round, including after terrain destruction.
-  if (state.rules !== PRACTICE_RULES)
-    for (const bird of state.players)
-      if (bird.y + BODY_Y >= state.water * UNIT) hurt(bird, 100, facts);
-  for (const c of state.crates) {
-    c.vy = Math.min(110, c.vy + GRAVITY);
-    const ground = sweep(state.terrain, c.x, c.y, 0, c.vy, 5 * UNIT);
-    if (ground) {
-      c.y = ground.y - 1;
-      c.vy = 0;
-      c.grounded = true;
-    } else {
-      c.y += c.vy;
-      c.grounded = false;
-    }
-  }
-  state.crates = state.crates.filter((c) => c.y / UNIT + 5 < state.water);
-}
+
 function resolveTurn(state: Match, facts: Fact[]): void {
   const alive = state.players.filter((p) => p.hp > 0);
   if (alive.length <= 1 && state.rules !== PRACTICE_RULES) {
@@ -339,6 +180,17 @@ function resolveTurn(state: Match, facts: Fact[]): void {
   state.phase = "aiming";
   facts.push({ type: "turn", actor: state.players[state.active]!.id });
 }
+function simulationStep(state: Match, facts: Fact[]) {
+  state.step++;
+  if (state.phase === "flight") projectilesStep(state, facts);
+  environmentStep(state, facts);
+  if (state.phase === "flight" && !state.projectiles.length)
+    beginSettling(state);
+  if (state.phase === "aiming" && state.players[state.active]!.hp === 0)
+    beginSettling(state);
+  if (state.phase === "settling") resolveTurn(state, facts);
+}
+
 /** Caller-driven, synchronous, UI-free. One call is one 50 ms logical tick. */
 export function advance(state: Match, actions: readonly Action[] = []): Fact[] {
   const facts: Fact[] = [];
@@ -361,16 +213,7 @@ export function advance(state: Match, actions: readonly Action[] = []): Fact[] {
   for (const action of actions.slice(0, 32)) {
     if (isAction(action)) applyAction(state, action, facts);
   }
-  for (let i = 0; i < 3; i++) {
-    state.step++;
-    if (state.phase === "flight") projectilesStep(state, facts);
-    environmentStep(state, facts);
-    if (state.phase === "flight" && !state.projectiles.length)
-      beginSettling(state);
-    if (state.phase === "aiming" && state.players[state.active]!.hp === 0)
-      beginSettling(state);
-    if (state.phase === "settling") resolveTurn(state, facts);
-  }
+  for (let i = 0; i < 3; i++) simulationStep(state, facts);
   searchCrate(state);
   return facts;
 }

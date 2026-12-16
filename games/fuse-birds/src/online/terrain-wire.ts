@@ -42,6 +42,20 @@ export function encodeMatch(state: Match): unknown {
     terrain: { ...copy.terrain, bits: "r1:" + base64(Uint8Array.from(runs)) },
   };
 }
+function unpackRuns(packed: Uint8Array) {
+  if (packed.length % 3) return;
+  const bytes = new Uint8Array(BYTES);
+  let offset = 0;
+  for (let i = 0; i < packed.length; i += 3) {
+    const count = packed[i]! * 256 + packed[i + 1]!;
+    if (!count || offset + count > BYTES) return;
+    bytes.fill(packed[i + 2]!, offset, offset + count);
+    offset += count;
+  }
+  if (offset !== BYTES) return;
+  return bytes;
+}
+
 export function decodeMatch(raw: unknown): Match | undefined {
   if (!record(raw) || !record(raw.terrain)) return;
   const encoded = raw.terrain.bits;
@@ -58,21 +72,7 @@ export function decodeMatch(raw: unknown): Match | undefined {
   )
     return;
   const packed = Uint8Array.from(atob(payload), (char) => char.charCodeAt(0));
-  let bytes: Uint8Array;
-  if (mode === "b1:") {
-    if (packed.length !== BYTES) return;
-    bytes = packed;
-  } else {
-    if (packed.length % 3) return;
-    bytes = new Uint8Array(BYTES);
-    let offset = 0;
-    for (let i = 0; i < packed.length; i += 3) {
-      const count = packed[i]! * 256 + packed[i + 1]!;
-      if (!count || offset + count > BYTES) return;
-      bytes.fill(packed[i + 2]!, offset, offset + count);
-      offset += count;
-    }
-    if (offset !== BYTES) return;
-  }
+  const bytes = mode === "b1:" ? packed : unpackRuns(packed);
+  if (bytes?.length !== BYTES) return;
   return decodeState({ ...raw, terrain: { ...raw.terrain, bits: bytes } });
 }

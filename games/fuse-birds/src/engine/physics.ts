@@ -78,17 +78,27 @@ function slab(
   if (leave.n === 0 && (dx !== 0 || dy !== 0)) return;
   return enter;
 }
+interface SweepOptions {
+  radius?: number;
+  radiusY?: number;
+  players?: readonly Player[];
+  crates?: readonly Crate[];
+  ignore?: string | undefined;
+}
+
 export function sweep(
   t: Terrain,
   x: number,
   y: number,
   dx: number,
   dy: number,
-  radius = UNIT,
-  players: readonly Player[] = [],
-  crates: readonly Crate[] = [],
-  ignore?: string,
-  radiusY = radius,
+  {
+    radius = UNIT,
+    radiusY = radius,
+    players = [],
+    crates = [],
+    ignore,
+  }: SweepOptions = {},
 ): Contact | undefined {
   let hit: Contact | undefined;
   const check = (
@@ -168,7 +178,7 @@ export function exposed(
   tx: number,
   ty: number,
 ): boolean {
-  return !sweep(t, x, y, tx - x, ty - y, 0);
+  return !sweep(t, x, y, tx - x, ty - y, { radius: 0 });
 }
 export function launchPosition(
   player: Player,
@@ -192,17 +202,11 @@ export function projectileOrigin(
   const origin = launchPosition(player, vector.vx, vector.vy);
   const dx = origin.x - player.x,
     dy = origin.y - player.y;
-  const hit = sweep(
-    terrain,
-    player.x,
-    player.y,
-    dx,
-    dy,
-    UNIT,
+  const hit = sweep(terrain, player.x, player.y, dx, dy, {
     players,
     crates,
-    player.id,
-  );
+    ignore: player.id,
+  });
   // Put a blocked muzzle just inside its contacted surface, so the first physics step
   // resolves the collision even if gravity changes a grazing trajectory away from it.
   return hit
@@ -225,17 +229,11 @@ export function advanceProjectile(
     Math.abs(p.y - owner.y) > BODY_Y + UNIT
   )
     p.cleared = true;
-  const hit = sweep(
-    terrain,
-    p.x,
-    p.y,
-    p.vx,
-    p.vy,
-    UNIT,
+  const hit = sweep(terrain, p.x, p.y, p.vx, p.vy, {
     players,
     crates,
-    p.cleared ? undefined : p.owner,
-  );
+    ignore: p.cleared ? undefined : p.owner,
+  });
   if (hit) {
     p.x = hit.x;
     p.y = hit.y;

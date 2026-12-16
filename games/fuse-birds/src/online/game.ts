@@ -4,7 +4,6 @@ import {
   applyManagementTick,
   defaultText,
   isManagementEntry,
-  memberId,
   uint32,
   type LifecycleHooks,
   type ManagedRoom,
@@ -18,8 +17,6 @@ import {
 import {
   advance,
   createMatch,
-  decodeState,
-  encodeState,
   getView,
   hashState,
   isAction,
@@ -31,11 +28,16 @@ import {
 import type { WorldView } from "../engine/view.js";
 import { encodeMatch, decodeMatch } from "./terrain-wire.js";
 import { birdsResults } from "./result.js";
+import type { HistoryReceipt } from "fuse-platform/history-api";
 import {
-  parseHistoryReceipts,
-  parseHistoryPlayer,
-  type HistoryReceipt,
-} from "fuse-platform/history-api";
+  validId,
+  validName,
+  readSeats,
+  readDecision,
+  readHistory,
+  validHead,
+  type RoomHead,
+} from "./room-wire.js";
 
 export interface BirdsSettings {
   display: boolean;
@@ -67,14 +69,6 @@ export interface BirdsView {
   decided: BirdsRoom["decided"];
   history: readonly HistoryReceipt[];
 }
-const validId = (x: unknown): x is string =>
-  typeof x === "string" && /^[\w:-]{1,64}$/.test(x);
-const validName = (x: unknown): x is string =>
-  typeof x === "string" &&
-  x.length > 0 &&
-  x.length <= 48 &&
-  x.trim() === x &&
-  !/[\u0000-\u001f\u007f]/.test(x);
 export function seatName(raw: string): string | undefined {
   const value = Array.from(raw.trim()).slice(0, 24).join("");
   return validName(value) ? value : undefined;
@@ -149,13 +143,11 @@ const lifecycle: LifecycleHooks<BirdsRoom, BirdsSettings> = {
     room.stage = "lobby";
   },
 };
-export function foldTick(
+function activeActions(
   room: BirdsRoom,
-  creator: string,
   streams: ReadonlyMap<string, StreamEntries<BirdsEntry>>,
-): Fact[] {
-  const tick = room.tick + 1;
-  applyManagementTick(room, tick, creator, streams, lifecycle);
+  tick: number,
+) {
   const actions: Action[] = [];
   if (room.match && room.stage === "running") {
     const player = room.match.players[room.match.active]!,
@@ -174,6 +166,17 @@ export function foldTick(
           actions.push(entry[4]);
       }
   }
+  return actions;
+}
+
+export function foldTick(
+  room: BirdsRoom,
+  creator: string,
+  streams: ReadonlyMap<string, StreamEntries<BirdsEntry>>,
+): Fact[] {
+  const tick = room.tick + 1;
+  applyManagementTick(room, tick, creator, streams, lifecycle);
+  const actions = activeActions(room, streams, tick);
   const facts = room.match ? advance(room.match, actions) : [];
   if (room.match?.phase === "over" && !room.decided) {
     room.decided = {
@@ -228,130 +231,57 @@ function roomFields(room: BirdsRoom): unknown[] {
 export function encodeRoom(room: BirdsRoom): unknown[] {
   return [...roomFields(room), room.match ? encodeMatch(room.match) : null];
 }
+function consistentRoom(
+  head: RoomHead,
+  match: Match | null,
+  tick: number,
+  seats: BirdsRoom["seats"],
+) {
+  if (head[1] === "lobby") return match === null && head[2] === 0;
+  if (
+    !match ||
+    match.rules !== RULES ||
+    match.id !== head[0] ||
+    match.tick !== tick - head[2]
+  )
+    return false;
+  if (
+    head[1] === "running" &&
+    match.players.some(
+      (p) =>
+        !seats.has(p.id) ||
+        seats.get(p.id)!.watcher ||
+        seats.get(p.id)!.slot !== p.slot,
+    )
+  )
+    return false;
+  if (
+    (head[1] === "over") !==
+    (match.phase === "over" || match.phase === "fault")
+  )
+    return false;
+  return true;
+}
+
 export function decodeRoom(
   fields: readonly unknown[],
   tick: number,
 ): BirdsRoom | undefined {
   if (!uint32(tick) || fields.length !== 4) return;
   const [head, rawSeats, rawSettings, rawMatch] = fields;
-  if (
-    !Array.isArray(head) ||
-    head.length !== 5 ||
-    !validId(head[0]) ||
-    !["lobby", "running", "over"].includes(head[1]) ||
-    !uint32(head[2]) ||
-    head[2] > tick
-  )
-    return;
+  if (!validHead(head, tick)) return;
   const settings = parseSettings(rawSettings);
   if (!settings || !Array.isArray(rawSeats) || rawSeats.length > 13) return;
-  const seats = new Map<string, SeatRecord>(),
-    slots = new Set<number>();
-  let watchers = 0;
-  for (const raw of rawSeats) {
-    if (!Array.isArray(raw) || raw.length !== 8) return;
-    const [id, name, slot, avatarId, connected, watcher, generation, away] =
-      raw;
-    if (
-      !memberId(id) ||
-      !validName(name) ||
-      typeof connected !== "boolean" ||
-      typeof watcher !== "boolean" ||
-      typeof away !== "boolean" ||
-      !uint32(generation) ||
-      seats.has(id) ||
-      (away && connected)
-    )
-      return;
-    if (
-      watcher
-        ? slot !== -1 || avatarId !== "" || ++watchers > 8
-        : !uint32(slot) || slot >= 5 || slots.has(slot) || avatarId !== "owl"
-    )
-      return;
-    if (!watcher) slots.add(slot);
-    seats.set(id, {
-      id,
-      name,
-      slot,
-      avatarId,
-      connected,
-      bot: false,
-      ...(watcher ? { watcher: true } : {}),
-      generation,
-      ...(away ? { away: true } : {}),
-    });
-  }
+  const seats = readSeats(rawSeats);
+  if (!seats) return;
   const match = rawMatch === null ? null : decodeMatch(rawMatch);
   if (match === undefined) return;
-  const rawDecided: unknown = head[3];
-  let decided: BirdsRoom["decided"] = null;
-  if (rawDecided !== null) {
-    if (
-      !Array.isArray(rawDecided) ||
-      rawDecided.length !== 2 ||
-      !uint32(rawDecided[0]) ||
-      rawDecided[0] < 1 ||
-      rawDecided[0] > tick ||
-      !Array.isArray(rawDecided[1]) ||
-      rawDecided[1].length > 5 ||
-      !rawDecided[1].every(
-        (id: unknown) =>
-          typeof id === "string" &&
-          match?.players.some((player) => player.id === id),
-      ) ||
-      rawDecided[1].some(
-        (id: string, index: number) =>
-          index > 0 && id <= rawDecided[1][index - 1],
-      )
-    )
-      return;
-    decided = { tick: rawDecided[0], finishers: [...rawDecided[1]] };
-  }
+  const decided = readDecision(head[3], match, tick);
+  if (decided === undefined) return;
   if ((match?.phase === "over") !== (decided !== null)) return;
-  const history = parseHistoryReceipts(
-    head[4],
-    tick,
-    (raw, rounds) => {
-      const player = parseHistoryPlayer(raw, rounds);
-      return player &&
-        rounds === 1 &&
-        player.roundsPlayed === 1 &&
-        player.slot < 5 &&
-        player.matchScoreUnits <= 100
-        ? player
-        : undefined;
-    },
-    validId,
-    () => false,
-  );
+  const history = readHistory(head[4], tick);
   if (!history) return;
-  if (head[1] === "lobby") {
-    if (match !== null || head[2] !== 0) return;
-  } else {
-    if (
-      !match ||
-      match.rules !== RULES ||
-      match.id !== head[0] ||
-      match.tick !== tick - head[2]
-    )
-      return;
-    if (
-      head[1] === "running" &&
-      match.players.some(
-        (p) =>
-          !seats.has(p.id) ||
-          seats.get(p.id)!.watcher ||
-          seats.get(p.id)!.slot !== p.slot,
-      )
-    )
-      return;
-    if (
-      (head[1] === "over") !==
-      (match.phase === "over" || match.phase === "fault")
-    )
-      return;
-  }
+  if (!consistentRoom(head, match, tick, seats)) return;
   return {
     tick,
     matchId: head[0],

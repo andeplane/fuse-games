@@ -116,30 +116,80 @@ export function traceCrateShot(
   }
   return { hit: false, steps: SHOT_STEPS };
 }
+function nextTerrain(state: Match, attempt: number) {
+  const job = state.preparation,
+    count = state.players.length;
+  job.attempt = attempt;
+  job.pair = 0;
+  job.wind = 0;
+  job.candidate = 0;
+  job.witnesses = [];
+  const level = generateTerrain(
+    (state.seed + attempt * 2654435761) >>> 0,
+    count,
+    attempt === 4,
+  );
+  state.terrain = level.terrain;
+  for (let i = 0; i < count; i++)
+    Object.assign(state.players[i]!, level.spawns[i]);
+}
+
+function failPreparation(state: Match) {
+  state.phase = "fault";
+  state.fault =
+    "The level could not establish safe opening shots. Start a new round.";
+}
+
+function recordWitness(
+  job: Match["preparation"],
+  from: Player,
+  to: Player,
+  wind: number,
+  v: Vector,
+) {
+  job.witnesses.push({ from: from.id, to: to.id, wind, ...v });
+  job.candidate = 0;
+  if (++job.wind === WINDS.length) {
+    job.wind = 0;
+    job.pair++;
+  }
+}
+
+function testOpening(state: Match, budget: number): number | undefined {
+  const job = state.preparation,
+    count = state.players.length;
+  const fromIndex = Math.floor(job.pair / (count - 1)),
+    targetIndex = job.pair % (count - 1);
+  const from = state.players[fromIndex]!,
+    to =
+      state.players[targetIndex >= fromIndex ? targetIndex + 1 : targetIndex]!;
+  const wind = WINDS[job.wind]!,
+    v = candidateVector(from, to, wind, job.candidate);
+  // A candidate trace is atomic; leave it for the next tick if its worst case would exceed this tick's quota.
+  if (v && budget < SHOT_STEPS + 1) return;
+  job.candidate++;
+  budget--;
+  job.work++;
+  if (v) {
+    const result = traceShot(
+      state.terrain,
+      state.players,
+      from,
+      v,
+      wind,
+      to.id,
+    );
+    budget -= result.steps;
+    job.work += result.steps;
+    if (result.hit) recordWitness(job, from, to, wind, v);
+  }
+  return budget;
+}
+
 export function prepareLevel(state: Match): void {
   const job = state.preparation,
     count = state.players.length;
   let budget = 2200;
-  const nextTerrain = (attempt: number) => {
-    job.attempt = attempt;
-    job.pair = 0;
-    job.wind = 0;
-    job.candidate = 0;
-    job.witnesses = [];
-    const level = generateTerrain(
-      (state.seed + attempt * 2654435761) >>> 0,
-      count,
-      attempt === 4,
-    );
-    state.terrain = level.terrain;
-    for (let i = 0; i < count; i++)
-      Object.assign(state.players[i]!, level.spawns[i]);
-  };
-  const fail = () => {
-    state.phase = "fault";
-    state.fault =
-      "The level could not establish safe opening shots. Start a new round.";
-  };
   while (budget > 0 && state.phase === "preparing") {
     if (job.pair >= count * (count - 1)) {
       state.phase = "aiming";
@@ -147,51 +197,20 @@ export function prepareLevel(state: Match): void {
       return;
     }
     // The quota is aggregate across attempts. Reserve the final fifth for the flat fallback.
-    if (job.attempt < 4 && job.work >= 800_000) nextTerrain(4);
+    if (job.attempt < 4 && job.work >= 800_000) nextTerrain(state, 4);
     if (job.work + SHOT_STEPS + 1 > 1_000_000) {
-      fail();
+      failPreparation(state);
       return;
     }
-    const fromIndex = Math.floor(job.pair / (count - 1)),
-      targetIndex = job.pair % (count - 1);
-    const from = state.players[fromIndex]!,
-      to =
-        state.players[
-          targetIndex >= fromIndex ? targetIndex + 1 : targetIndex
-        ]!;
-    const wind = WINDS[job.wind]!,
-      v = candidateVector(from, to, wind, job.candidate);
-    // A candidate trace is atomic; leave it for the next tick if its worst case would exceed this tick's quota.
-    if (v && budget < SHOT_STEPS + 1) return;
-    job.candidate++;
-    budget--;
-    job.work++;
-    if (v) {
-      const result = traceShot(
-        state.terrain,
-        state.players,
-        from,
-        v,
-        wind,
-        to.id,
-      );
-      budget -= result.steps;
-      job.work += result.steps;
-      if (result.hit) {
-        job.witnesses.push({ from: from.id, to: to.id, wind, ...v });
-        job.candidate = 0;
-        if (++job.wind === WINDS.length) {
-          job.wind = 0;
-          job.pair++;
-        }
-      }
-    }
+    const remaining = testOpening(state, budget);
+    if (remaining === undefined) return;
+    budget = remaining;
     if (job.candidate >= 201) {
       if (job.attempt >= 4) {
-        fail();
+        failPreparation(state);
         return;
       }
-      nextTerrain(job.attempt + 1);
+      nextTerrain(state, job.attempt + 1);
     }
   }
 }
