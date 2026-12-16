@@ -1,246 +1,55 @@
-import { social } from "./social.js";
-import { createResultsHistory } from "fuse-ui/results-history";
 import {
-  createPartyGame,
-  partyGameSession,
-  partyRoomSession,
-} from "fuse-ui/party-game";
-import {
-  keeperName,
-  missingKeeper,
-  partyResult,
-  partySettings,
-} from "./party.js";
-import { createModalInputGate } from "fuse-ui/modal-input";
-import {
-  playtestInputBlocked,
-  registerPlaytestInput,
-} from "fuse-ui/playtest-input";
-import "fuse-ui/portal.css";
-import "fuse-ui/tokens.css";
-import "fuse-ui/components.css";
-import { reportPlay } from "./analytics.js";
-import { observeConfirmedPlay } from "fuse-ui/play-metrics";
-import "fuse-ui/results.css";
-import "./style.css";
-import "./presentation.css";
-import { createAppPortal } from "fuse-ui/portal";
-import { createTopBar } from "fuse-ui";
-import {
-  createGameMenu,
-  createPlayScreen,
-  createRoundControls,
-  localPoint,
-} from "fuse-ui";
-import { createRadio } from "fuse-ui/radio";
-import { EffectsAudio, browserToneSink } from "./audio.js";
-import {
-  PeerTransport,
-  createRoom,
-  createEndpoints,
-  memberToken,
-  validRoomCode,
-} from "fuse-network-fe";
-import {
-  MAX_PACKET_BYTES,
-  roomManager,
-  type TransportEvents,
-} from "fuse-netcode";
+  initializeSession,
+  roomConnection,
+  showInvitation,
+  type SessionFrame,
+  type SessionSettings,
+  type SessionRuntime,
+  type SessionReports,
+} from "./playground-connection.js";
+import { mountPlayground, el, setText } from "./playground-layout.js";
+import { createTopPanel, mountMenu } from "./playground-menu.js";
+import { bindPlayerInput } from "./playground-input.js";
+import { validRoomCode } from "fuse-network-fe";
+import { roomManager } from "fuse-netcode";
+import { DEFAULT_TUNING, createWorld } from "../engine/world.js";
+import { toView, type WorldView } from "../engine/view.js";
+import type { ZoneKey } from "../engine/zones.js";
+import { showHookRoundControls } from "./control-guide.js";
 import { createPicture } from "./forward.js";
-import { HookRuntime } from "../online/runtime.js";
-import {
-  DEFAULT_TUNING,
-  NEUTRAL,
-  createWorld,
-  type Input,
-} from "../engine/world.js";
 import { TUNING_BOUNDS, parseTuning } from "../engine/codec.js";
-import { toView, POWER_KINDS, type WorldView } from "../engine/view.js";
-import { ALL_POWERS } from "../engine/power-rules.js";
-import { POWER_STYLE } from "../render/power-ups.js";
-import { ZONE_KEYS, type ZoneKey } from "../engine/zones.js";
 import type { ShowcaseHandle } from "../render/scene.js";
 import { interpolate } from "../render/interpolation.js";
-import { createTouchControls, type TouchControls } from "./touch-controls.js";
-import { bombDirection, touchAim, type TouchState } from "./touch-input.js";
-import { ButtonMerge, mouseAims, touchInput } from "./input-merge.js";
-import { createRoster } from "./roster.js";
-import { createEntrance } from "./entrance.js";
-import { KeyboardInput } from "./keyboard-input.js";
-import { assistAim } from "./aim-assist.js";
-import { createMatchShell } from "./match-shell.js";
-import { createKnockoutFeed } from "./knockout-feed.js";
 import { botsToRemove, chooseBots, removalInterrupts } from "./bot-count.js";
-import {
-  HOOK_CONTROLS,
-  HOOK_TOUCH_CONTROLS,
-  HOOK_GOAL,
-  showHookRoundControls,
-} from "./control-guide.js";
-import {
-  sessionStore,
-  sessionToken,
-  saveCreator,
-  inviteUrl,
-} from "./session.js";
 
-document.querySelector("main")!.innerHTML =
-  `<header><a id="home">← BACK TO THE PARTY</a><p class="eyebrow">HOOK HAVOK / SHARED SANDBOX</p><h1>Find your next foothold.</h1><p class="intro">A quiet belfry. Eight ledges. Up to five keepers.</p></header>
-<section class="controls room-entry"><label>Your name <input id="keeper-name" maxlength="24" value="Lantern keeper"></label><label>Room code <input id="room-code" maxlength="6" placeholder="Invite code"></label><button id="join-room" disabled>Join room</button><button id="new-room" disabled>New room</button></section>
-<section id="invitation" class="controls" hidden><label>Invite <input id="invite-url" readonly aria-label="Room invite link"></label><button id="copy-invite">Copy link</button><a id="display-link" target="_blank" rel="noopener">Open shared display</a><button id="restart-room" disabled>Restart shared trial</button><button id="leave-room">Leave room</button></section><p id="roster" aria-live="polite"></p>
-<section class="controls experiment-controls"><label>Experiment <select id="experiment" name="experiment" form="tuning" disabled><option value="movement">Movement course</option><option value="target">Knockback target</option><option value="ball">Splitting ball</option></select></label><label><input id="touch-toggle" type="checkbox"> Touch controls</label><label id="aim-label" hidden>Aim <select id="aim-mode"><option value="eight">8 directions</option><option value="free">Free aim</option></select></label><span id="experiment-help">Explore the eight ledges with jump and grapple.</span></section>
-<div class="play-surface"><section class="stage"><div id="scene" tabindex="0" aria-label="Hook Havok playground"></div><div class="stage-caption"><span id="phase">Preparing the belfry…</span><span id="counter">SOLO EXPERIMENT</span></div></section>
-<section id="touch-deck" aria-label="Touch controls" hidden><div class="thumb-control move-control"><div class="thumb-pad" data-pad="move" aria-label="Move pad: slide left or right, slide up to jump"><span class="pad-cross">↔</span><span class="thumb-knob"></span></div><span>MOVE · UP TO JUMP</span></div><div class="thumb-control bomb-control"><div class="bomb-button" data-pad="bomb" role="button" aria-label="Bomb: hold to charge, release to throw along your last aim"><span class="thumb-knob"></span></div><span>BOMB · HOLD</span></div><div class="thumb-control aim-control"><div class="thumb-pad" data-pad="aim" aria-label="Hook pad: drag from center to aim and fire, release to let go"><span class="pad-cross">✧</span><span class="thumb-knob"></span></div><span>AIM · HOLD TO HOOK</span></div></section></div>
-<p id="touch-help" class="intro" hidden>Left thumb: slide sideways to move, up to jump; hold up for height. Right thumb: start near the center and drag toward your target to fire, keep holding to pull, release to let go. Release and drag again for another shot.</p>
-<section class="controls"><button id="start" disabled>Enter the belfry</button><button id="reset" disabled>Restart experiment</button><label><input id="debug" type="checkbox"> Show collision shapes</label><label><input id="atmosphere" type="checkbox" checked> Atmosphere</label><a id="study">Art showcase</a><button id="retry" hidden>Retry graphics</button></section>
-<p id="status" role="status" data-state="loading">Loading the belfry…</p>
-<p class="intro desktop-help">A / D or ← / → to move · Space to jump (hold for height) · Mouse to aim · Hold left mouse to hook and pull · Release to let go · R to reset. Click the scene to focus.</p>
-<details><summary>Movement workshop</summary><form id="tuning" class="controls"></form><p>Apply restarts the exercise. Settings travel with the room checkpoint. Solid platforms: aim around their edges to climb higher.</p></details>`;
-function el<T extends HTMLElement>(id: string): T {
-  return document.getElementById(id) as T;
-}
-function setText(node: HTMLElement, value: string): void {
-  if (node.textContent !== value) node.textContent = value;
-}
-const rulesPanel = document.createElement("section");
-document.body.classList.add("playground");
-document.querySelector("h1")!.textContent = "Hook Havok";
-const roster = document.createElement("div");
-roster.id = "roster";
-roster.setAttribute("aria-live", "polite");
-roster.setAttribute("role", "list");
-el("roster").replaceWith(roster);
-const paintRoster = createRoster(roster);
-document
-  .querySelector('[data-pad="move"]')!
-  .setAttribute(
-    "aria-label",
-    "Move pad: sideways to move, up to jump, down to drop through",
-  );
-document.querySelector(".move-control > span")!.textContent =
-  "MOVE · UP JUMP · DOWN DROP";
-el("touch-help").textContent =
-  "Left thumb: sideways to move, up to jump, down to drop through a ledge. Release down before dropping again. Right thumb: drag from center to aim and fire, hold to pull, release to let go. Bomb button: hold to charge, release to throw along your last aim (forward and up before you have aimed).";
-const mouseHelp =
-  "A / D or ← / → to move · Space to jump through ledges · S / ↓ to drop through (one press per ledge) · Mouse to aim · Hold left mouse to hook and pull · Hold right mouse to charge a bomb, release to throw · R to reset. Click the scene to focus.";
-const KEYS_SHORT =
-  "WASD aims · Space jumps · J or left click hooks · K or right click bombs · ↓ + Space drops.";
-const KEYS_HELP =
-  "A / D or ← / → to move · WASD / arrows aim in eight directions · Space to jump, twice for an air jump · Hold J to hook and reel in, or left click to hook where the mouse points · Steer to swing · Jump while hooked to leap off · Release to let go · Hold K (or right click) to charge a bomb, release to throw · ↓ + Space (or Shift+↓) to drop · R to reset. Click the scene to focus.";
-document.querySelector(".desktop-help")!.textContent = KEYS_HELP;
-document.querySelector("details > p")!.textContent =
-  "Apply restarts the exercise. Platforms catch players from above; hooks still attach to every surface. Dropping releases your hook.";
-rulesPanel.className = "controls rules-controls";
-rulesPanel.innerHTML = `<label>Round rules <select id="rules" name="rules" form="tuning" disabled><option value="free">Free play</option><option value="elimination">Last keeper standing</option><option value="score">Hook score</option></select></label><span id="rules-help">Respawn freely and explore.</span><p id="round-status" role="status"></p>`;
-el("experiment").closest("section")!.after(rulesPanel);
-const mapLabel = document.createElement("label");
-mapLabel.innerHTML = `Arena <select id="map" name="map" form="tuning" disabled><option value="belfry">Lantern Belfry</option><option value="crossroads">Crossroads</option><option value="spire">Neon Spire</option></select>`;
-const mapHelp = document.createElement("span");
-mapHelp.id = "map-help";
-mapHelp.textContent = "Changing arena restarts the shared trial.";
-rulesPanel.prepend(mapLabel, mapHelp);
-const trials = document.createElement("section");
-trials.className = "controls experiment-controls";
-trials.innerHTML = `<label>Jump <select id="jump-mode" name="jumpMode" form="tuning" disabled><option value="single">Single jump</option><option value="double">Double jump</option></select></label><label>Tether <select id="wire-mode" name="wire" form="tuning" disabled><option value="tip">Hook tip only</option><option value="spiked">Spiked wire</option></select></label><label>Bombs <select id="bomb-mode" name="bomb" form="tuning" disabled><option value="off">Off</option><option value="fuse">Fuse · 1.5 s</option><option value="impact">Impact on a rival</option></select></label><label>Your controls <select id="keyboard-mode"><option value="keyboard">Keyboard · J hook / K bomb</option><option value="mouse">Mouse aim</option></select></label><span id="control-help">${KEYS_SHORT}</span>`;
-rulesPanel.after(trials);
-const trialHelp = document.createElement("span");
-trialHelp.textContent =
-  "Jump / Tether / Bombs changes restart the shared trial. Double jump: one extra leap before landing. Spiked wire (default): the whole visible rope pops balls, retract included, and a pop ends the shot; rivals and the brass target still need the tip. Bombs: hold to charge (full at 0.6 s), release to throw; the blast knocks out every keeper in reach, you included. Impact goes off on touching a rival, or at the fuse.";
-trials.append(trialHelp);
-const jumpMode = el<HTMLSelectElement>("jump-mode"),
-  wireMode = el<HTMLSelectElement>("wire-mode"),
-  bombMode = el<HTMLSelectElement>("bomb-mode"),
-  keyboardMode = el<HTMLSelectElement>("keyboard-mode");
-// 12B: each zone is a shared setting; only Neon Spire has zones.
-const ZONE_LABELS: Record<ZoneKey, string> = {
-  jumpPads: "Jump pads",
-  lifts: "Lift beams",
-  lowGravity: "Low-gravity wing",
-  electricFloor: "Electrified floor",
-  lasers: "Laser gates",
-  bonusZone: "Crown 3× zone",
-};
-const zonePanel = document.createElement("section");
-zonePanel.id = "zone-controls";
-zonePanel.className = "controls experiment-controls";
-zonePanel.setAttribute("aria-label", "Neon Spire zones");
-zonePanel.innerHTML = `<strong>Neon Spire zones</strong>${ZONE_KEYS.map(
-  (key) =>
-    `<label><input type="checkbox" id="zone-${key}" data-zone="${key}" checked disabled> ${ZONE_LABELS[key]}</label>`,
-).join(
-  "",
-)}<span id="zone-help">Neon Spire only; a change restarts the shared trial. Pads launch 2.5× a jump · lift beams rise at 300 units/s · the right wing keeps 40% gravity · the floor and lasers knock you out, credited to a rival whose hook hit you in the last 2 s · in timed rounds the floor rises over the last 20 s · Hook score gains inside the crown count 3×.</span>`;
-trials.after(zonePanel);
-const zoneBoxes = ZONE_KEYS.map((key) => el<HTMLInputElement>(`zone-${key}`));
-const followLabel = document.createElement("label");
-followLabel.innerHTML = `<input id="follow-cam" type="checkbox"> Follow keepers`;
-followLabel.title =
-  "Zoom to frame the living keepers on a large arena. Local display only.";
-trials.append(followLabel);
-const followCam = el<HTMLInputElement>("follow-cam");
-// 11D power-up pool: off, all five, or any mix. One hidden field carries the
-// validated bit mask to the settings form; the select and boxes only edit it.
-const powerLabel = document.createElement("label");
-powerLabel.innerHTML = `Power-ups <select id="power-ups" disabled><option value="${ALL_POWERS}">All five</option><option value="0">Off</option><option value="custom" disabled hidden>Some</option></select><input type="hidden" id="power-mask" name="powerUps" form="tuning" value="${DEFAULT_TUNING.powerUps}">`;
-const powerBoxes = document.createElement("span");
-powerBoxes.className = "power-pool";
-powerBoxes.setAttribute("role", "group");
-powerBoxes.setAttribute("aria-label", "Power-ups in the pool");
-for (const [i, kind] of POWER_KINDS.entries()) {
-  const box = document.createElement("label");
-  box.style.setProperty("--power-color", POWER_STYLE[kind].css);
-  const input = document.createElement("input");
-  input.type = "checkbox";
-  input.id = `power-${kind}`;
-  input.dataset.bit = String(1 << i);
-  input.disabled = true;
-  box.append(input, ` ${POWER_STYLE[kind].name}`);
-  powerBoxes.append(box);
-}
-const powerHelp = document.createElement("span");
-powerHelp.id = "power-help";
-powerHelp.textContent =
-  "Pads show a random power-up from the pool and return 10 s after pickup with a new one. One at a time; a new pickup replaces yours. Triple jump: two air jumps for 8 s. Shield: survives one bomb blast, your own included (8 s, bombs only). Cluster bomb: your next 3 bombs split into 3 small bomblets when they land. Harpoon: for 8 s your hook pulls a hit rival in. Dash bump: for 8 s your air jump dashes along your aim and knocks rivals away. Shield and Cluster need bombs on. Changing the pool restarts everyone.";
-trials.append(powerLabel, powerBoxes, powerHelp);
-const powerMode = el<HTMLSelectElement>("power-ups"),
-  powerMask = el<HTMLInputElement>("power-mask"),
-  powerInputs = [...powerBoxes.querySelectorAll("input")];
-const somePowers = powerMode.querySelector<HTMLOptionElement>(
-  'option[value="custom"]',
-)!;
-/** The room's pool last shown; boxes a manager clicks stay until it changes. */
-let shownPowers = -1;
-/** Show a pool without submitting it. */
-function showPowers(mask: number) {
-  if (mask === shownPowers) return;
-  shownPowers = mask;
-  powerMask.value = String(mask);
-  const mixed = mask !== 0 && mask !== ALL_POWERS;
-  // "Some" only names a mixed pool; it is not a choice of its own.
-  somePowers.hidden = !mixed;
-  powerMode.value = mixed ? "custom" : String(mask);
-  for (const input of powerInputs)
-    input.checked = (mask & Number(input.dataset.bit)) !== 0;
-}
-function enablePowers(enabled: boolean) {
-  powerMode.disabled = !enabled;
-  for (const input of powerInputs) input.disabled = !enabled;
-}
-showPowers(DEFAULT_TUNING.powerUps);
-// 11C: AI keepers. The count is seats (BOT entries); the level is a shared setting.
-const botLabel = document.createElement("label");
-botLabel.innerHTML = `Bots <select id="bot-count" disabled>${[0, 1, 2, 3, 4]
-  .map((n) => `<option value="${n}">${n || "None"}</option>`)
-  .join("")}</select>`;
-const levelLabel = document.createElement("label");
-levelLabel.innerHTML = `Bot level <select id="bot-level" name="botLevel" form="tuning" disabled><option value="easy">Easy</option><option value="normal">Normal</option><option value="hard">Hard</option></select>`;
-const botHelp = document.createElement("span");
-botHelp.id = "bot-help";
-botHelp.textContent =
-  "Bots fill free seats and play on every device from the shared state. Adding one is instant; removing one or changing the level restarts the shared trial. Easy bots are slow to aim, notice bombs late and hesitate; hard ones rarely miss.";
-rulesPanel.append(botLabel, levelLabel, botHelp);
-const botCount = el<HTMLSelectElement>("bot-count"),
-  botLevel = el<HTMLSelectElement>("bot-level");
+const layout = mountPlayground();
+const {
+  paintRoster,
+  mouseHelp,
+  KEYS_SHORT,
+  KEYS_HELP,
+  mapHelp,
+  jumpMode,
+  wireMode,
+  bombMode,
+  keyboardMode,
+  zoneBoxes,
+  followCam,
+  powerMode,
+  powerMask,
+  powerInputs,
+  showPowers,
+  enablePowers,
+  resetPowers,
+  botCount,
+  botLevel,
+  botConfirm,
+  host,
+  status,
+  start,
+  reset,
+  retry,
+} = layout;
 /** Bot seats the manager wants once the room is back in the lobby (removal waits for it). */
 let botTarget: number | undefined;
 let seatsNow: { id: string; slot: number; bot: boolean }[] = [];
@@ -248,40 +57,11 @@ let seatsNow: { id: string; slot: number; bot: boolean }[] = [];
 let roundLive = false;
 /** The lower count waiting on the confirm dialog. */
 let pendingBots: number | undefined;
-const botConfirm = document.createElement("dialog");
-botConfirm.id = "bot-confirm";
-botConfirm.setAttribute("aria-labelledby", "bot-confirm-title");
-botConfirm.innerHTML = `<p class="dialog-kicker">ROOM &amp; MATCH</p><h2 id="bot-confirm-title">End this round?</h2><p id="bot-confirm-text"></p><div class="dialog-choices"><button id="bot-confirm-cancel" type="button">Keep playing</button><button id="bot-confirm-yes" type="button">Remove and restart</button></div>`;
-document.body.append(botConfirm);
-const host = el<HTMLDivElement>("scene"),
-  status = el<HTMLParagraphElement>("status"),
-  start = el<HTMLButtonElement>("start"),
-  reset = el<HTMLButtonElement>("reset"),
-  retry = el<HTMLButtonElement>("retry");
 const query = new URLSearchParams(location.search),
   muted = query.has("mute");
-const assignment = partyGameSession("hook-havok");
-if (!assignment && query.get("party") === "1") {
-  throw new Error("Open this round from your party.");
-}
-const party = createPartyGame(
-  assignment && {
-    ...assignment,
-    seats: assignment.seats.map((seat) => ({
-      ...seat,
-      name: keeperName(seat.name),
-    })),
-  },
-);
-const store = sessionStore(() => sessionStorage);
-const preferences = sessionStore(() => localStorage);
-const readVolume = (key: string, fallback: number) => {
-  const saved = preferences.getItem(key);
-  const value = Number(saved);
-  return saved !== null && Number.isFinite(value) && value >= 0 && value <= 100
-    ? value
-    : fallback;
-};
+
+const session = initializeSession(query);
+const { assignment, party, preferences } = session;
 let roomCode = assignment?.code ?? query.get("room")?.trim().toUpperCase(),
   display = assignment?.display ?? query.has("display"),
   selfId = "",
@@ -295,74 +75,9 @@ if (!roomCode || !validRoomCode(roomCode)) {
 let autoConnect = !!roomCode;
 let connecting = false;
 document.body.classList.toggle("display-only", display);
-const effects = new EffectsAudio(muted, browserToneSink);
-const radio = createRadio(
-  document,
-  import.meta.env.BASE_URL,
-  new Audio(),
-  muted,
-);
-let soundEnabled = !muted && preferences.getItem("hook-havok.sound") !== "off";
-if (!soundEnabled) {
-  effects.setMuted(true);
-  radio.setMuted(true);
-}
-const sound = {
-  forcedMute: muted,
-  enabled: () => soundEnabled,
-  setEnabled(on: boolean) {
-    if (muted) return;
-    soundEnabled = on;
-    preferences.setItem("hook-havok.sound", on ? "on" : "off");
-    effects.setMuted(!on);
-    radio.setMuted(!on);
-  },
-};
-const effectLabel = document.createElement("label"),
-  effectVolume = document.createElement("input");
-effectLabel.textContent = "Effects volume ";
-effectVolume.type = "range";
-effectVolume.min = "0";
-effectVolume.max = "100";
-effectVolume.value = String(readVolume("hook-havok.effects-volume", 30));
-effects.setVolume(Number(effectVolume.value) / 100);
-effectVolume.disabled = muted;
-effectVolume.setAttribute("aria-label", "Effects volume");
-effectVolume.oninput = () => {
-  preferences.setItem("hook-havok.effects-volume", effectVolume.value);
-  effects.setVolume(Number(effectVolume.value) / 100);
-};
-effectLabel.append(effectVolume);
-const musicVolume = radio.volumeControl.querySelector("input")!;
-musicVolume.value = String(readVolume("hook-havok.music-volume", 18));
-radio.player.setVolume(Number(musicVolume.value) / 100);
-musicVolume.addEventListener("input", () =>
-  preferences.setItem("hook-havok.music-volume", musicVolume.value),
-);
-document.addEventListener("pointerdown", () => effects.unlock());
-document.addEventListener("keydown", () => effects.unlock());
-if (!party)
-  el<HTMLAnchorElement>("home").href =
-    import.meta.env.BASE_URL + (muted ? "?mute" : "");
-const homeBar = document.createElement("div");
-homeBar.className = "home-bar";
-el("home").before(homeBar);
-if (party) homeBar.append(el("home"));
-else
-  homeBar.append(
-    createAppPortal({
-      document,
-      current: "hook-havok",
-      base: import.meta.env.BASE_URL,
-      search: location.search,
-    }).element,
-    el("home"),
-    social.element(),
-  );
-el<HTMLAnchorElement>("study").href = `?showcase=1${muted ? "&mute" : ""}`;
-el("home").textContent = "HOOK HAVOK";
-const gameHeader = homeBar.closest<HTMLElement>("header")!;
-gameHeader.replaceChildren(homeBar);
+
+const panel = createTopPanel(preferences, muted, !!party);
+const { effects, radio } = panel;
 const tuning = el<HTMLFormElement>("tuning");
 const experiment = el<HTMLSelectElement>("experiment");
 experiment.add(new Option("Arena ricochets · gentle", "ricochet"));
@@ -399,201 +114,72 @@ const apply = document.createElement("button");
 apply.textContent = "Apply and restart";
 apply.disabled = true;
 tuning.append(apply);
-const endpoints = createEndpoints(
-  {
-    basePath: `${import.meta.env.BASE_URL}hookhavok/`,
-    apiOrigin: import.meta.env.VITE_API_ORIGIN,
+
+const connection = roomConnection(session, {
+  get runtime() {
+    return runtime;
   },
-  location.origin,
-);
-let runtime: HookRuntime | undefined,
+  get resultsHistory() {
+    return resultsHistory;
+  },
+  get selfId() {
+    return selfId;
+  },
+  get display() {
+    return display;
+  },
+  restScene: () => restScene(),
+  onCreator(id) {
+    creatorId = id;
+  },
+});
+let runtime: SessionRuntime | undefined,
   scene: ShowcaseHandle | undefined,
   latest = toView(createWorld()),
   graphicsReady = false,
   attempt = 0,
   disposed = false,
   roomAttempt = 0;
-let resultsHistory: ReturnType<typeof createResultsHistory> | undefined;
-let input: Input = { ...NEUTRAL };
-let touch: TouchControls | undefined;
-let mousePointer: number | undefined;
-const buttons = new ButtonMerge();
-let touchState: TouchState | undefined;
-const keyboard = new KeyboardInput();
-keyboardMode.value =
-  preferences.getItem("hook-havok.controls") === "mouse" ? "mouse" : "keyboard";
-keyboard.mode = keyboardMode.value === "mouse" ? "mouse" : "keyboard";
-host.dataset.controls = keyboard.mode;
-const chest = () => latest.feet - latest.body.height * 0.6;
-const sampleKeyboard = () =>
-  keyboard.sample(
-    latest.x,
-    chest(),
-    (dx, dy) =>
-      assistAim(latest.platforms, latest.x, chest(), dx, dy, latest.range),
-    performance.now(),
-  );
-/** Merges keyboard intent; J or a left click holds the hook, K or a right click the bomb. */
-function sampleKeys() {
-  const sampled = sampleKeyboard();
-  Object.assign(input, sampled);
-  Object.assign(
-    input,
-    buttons.keys(sampled.fire ?? false, sampled.bomb ?? false),
-  );
-}
-/** Where a bomb released now would be aimed; drives the local arc preview only. */
-function bombAim(): { x: number; y: number } | undefined {
-  if (display) return;
-  if (touchDeck.dataset.active === "true" && touchState) {
-    const aim = touchAim(
-      latest.x,
-      chest(),
-      bombDirection(touchState, latest.facing),
-      latest.size,
-    );
-    return { x: aim.aimX, y: aim.aimY };
-  }
-  if (keyboard.mode === "keyboard" && keyboard.aimSource === "keys") {
-    const sampled = sampleKeyboard();
-    if (sampled.aimX !== undefined && sampled.aimY !== undefined)
-      return { x: sampled.aimX, y: sampled.aimY };
-  }
-  return { x: input.aimX, y: input.aimY };
-}
+let resultsHistory: SessionReports | undefined;
+
 let roomDeadline: ReturnType<typeof setTimeout> | undefined;
-/**
- * Cancels everything held through the logged lifecycle edge. Preserve the
- * current aim (keys, touch or the mouse's last position) without throwing
- * the discarded charge; ordinary button releases still throw.
- */
-function clear() {
-  const aim = bombAim() ?? { x: input.aimX, y: input.aimY };
-  const captured = mousePointer;
-  mousePointer = undefined;
-  buttons.clear();
-  if (captured !== undefined && host.hasPointerCapture(captured))
-    host.releasePointerCapture(captured);
-  touch?.clear();
-  keyboard.clear();
-  input = { ...NEUTRAL, aimX: aim.x, aimY: aim.y };
-  const tick = runtime?.clear(input);
-  if (tick !== undefined) {
-    host.dataset.inputTick = String(tick);
-    host.dataset.inputBomb = "false";
-    host.dataset.inputCancelled = "true";
-  }
-}
-function send() {
-  if (modalInput.blocked()) return;
-  const tick = runtime?.input(input);
-  if (tick !== undefined) {
-    host.dataset.inputTick = String(tick);
-    host.dataset.inputBomb = String(input.bomb);
-    host.dataset.inputCancelled = String(input.cancelBomb);
-  }
-}
-const touchToggle = el<HTMLInputElement>("touch-toggle"),
-  touchDeck = el("touch-deck"),
-  bombButton = touchDeck.querySelector<HTMLElement>('[data-pad="bomb"]')!;
-/** The bomb button dims while recharging and hides when bombs are off. */
-function paintBombButton(view: WorldView) {
-  const local = view.keepers.find((k) => k.id === selfId),
-    off = view.bombMode === "off",
-    ready = String(!!local && !local.cooldown);
-  const control = bombButton.closest<HTMLElement>(".bomb-control")!;
-  if (control.hidden !== off) control.hidden = off;
-  if (bombButton.dataset.ready !== ready) bombButton.dataset.ready = ready;
-}
-touch = createTouchControls(
-  touchDeck,
-  (state, cancelled) => {
-    if (cancelled) {
-      clear();
-      return;
-    }
-    touchState = state;
-    input = touchInput(input, state, {
-      x: latest.x,
-      y: chest(),
-      facing: latest.facing,
-      size: latest.size,
-    });
-    send();
-  },
+
+const {
   clear,
-);
-// A phone's live round is the whole screen: the 16:9 belfry is drawn turned when the phone is upright, with the pads
-// over its lower corners and the scoreboard over its sky.
-const playSurface = document.querySelector<HTMLElement>(".play-surface")!;
-const playScreen = createPlayScreen({
-  stage: playSurface,
-  wide: true,
-  onChange(mode) {
-    clear();
-    scene?.resizeViewport();
-    const hud = document.getElementById("match-hud");
-    if (!hud) return;
-    if (mode === "off") playSurface.before(hud);
-    else playSurface.prepend(hud);
+  bombAim,
+  touch,
+  keyboard,
+  touchToggle,
+  aimMode,
+  paintBombButton,
+  playScreen,
+  modalInput,
+  stopPlaytestInput,
+  bindDesktop,
+  resetExercise,
+} = bindPlayerInput(layout, preferences, query, {
+  get runtime() {
+    return runtime;
   },
-});
-const modalInput = createModalInputGate({
-  isOpen: () =>
-    playtestInputBlocked(document) || !!document.querySelector("dialog[open]"),
-  observe: (change) => {
-    const observer = new MutationObserver(change);
-    observer.observe(document.body, {
-      attributes: true,
-      subtree: true,
-      attributeFilter: ["open"],
-    });
-    return () => observer.disconnect();
+  get latest() {
+    return latest;
   },
-  cancel: clear,
+  get scene() {
+    return scene;
+  },
+  get display() {
+    return display;
+  },
+  get selfId() {
+    return selfId;
+  },
+  get graphicsReady() {
+    return graphicsReady;
+  },
+  shared: !!assignment?.shared,
+  menuOpen: () => menu.isOpen(),
+  refreshGuides,
 });
-const stopPlaytestInput = registerPlaytestInput(document, { cancel: clear });
-const aimLabel = el("aim-label");
-function touchLayout() {
-  clear();
-  const enabled = touchToggle.checked;
-  document.body.classList.toggle("touch-trial", enabled);
-  touchDeck.hidden = !enabled;
-  aimLabel.hidden = !enabled;
-  el("touch-help").hidden = !enabled;
-  touch?.enable(
-    enabled &&
-      !modalInput.blocked() &&
-      status.dataset.state === "playing" &&
-      (!graphicsReady || !menu.isOpen()),
-  );
-  refreshGuides();
-}
-const savedTouch = preferences.getItem("hook-havok.touch");
-touchToggle.checked =
-  (!!assignment?.shared && !display) ||
-  query.has("touch") ||
-  (savedTouch === null
-    ? matchMedia("(any-pointer: coarse)").matches
-    : savedTouch === "on");
-touchToggle.onchange = () => {
-  preferences.setItem("hook-havok.touch", touchToggle.checked ? "on" : "off");
-  touchLayout();
-};
-const aimMode = el<HTMLSelectElement>("aim-mode");
-aimMode.value =
-  preferences.getItem("hook-havok.aim") === "free" ? "free" : "eight";
-touch?.mode(aimMode.value === "free" ? "free" : "eight");
-aimMode.onchange = (event) => {
-  preferences.setItem("hook-havok.aim", aimMode.value);
-  clear();
-  touch?.mode(
-    (event.target as HTMLSelectElement).value === "free" ? "free" : "eight",
-  );
-};
-touchLayout();
-// Not on resize: a phone's URL bar and rotation resize mid-charge, and a
-// clear would throw the bomb.
 /** `?lead=off` draws the old way, a tick behind the clock and blended, to compare the feel against. */
 const drawAhead = query.get("lead") !== "off",
   /** For latency measurements: `?probe` publishes where this device's keeper was last drawn. */
@@ -617,13 +203,16 @@ function sample(): WorldView {
         localView(timing.newer),
         timing.tick,
       );
+  reportDrawnView(drawn);
+  return drawn;
+}
+function reportDrawnView(drawn: WorldView) {
   if (probe)
     Reflect.set(window, "__hookHavokProbe", {
       at: performance.now(),
       x: drawn.x,
       feet: drawn.feet,
     });
-  return drawn;
 }
 function localView(view: WorldView): WorldView {
   const local = view.keepers.find((k) => k.id === selfId);
@@ -644,11 +233,7 @@ function localView(view: WorldView): WorldView {
     localId: local?.id,
   };
 }
-function stopRoom() {
-  const previous = runtime,
-    reports = resultsHistory;
-  runtime = undefined;
-  resultsHistory = undefined;
+function hideRoom() {
   matchShell.reset();
   knockoutFeed.reset();
   menu.close();
@@ -659,11 +244,8 @@ function stopRoom() {
   playScreen.update(false);
   effects.pause();
   scene?.resetFeedback();
-  roomAttempt++;
-  clearTimeout(roomDeadline);
-  clear();
-  previous?.stop();
-  reports?.dispose();
+}
+function resetRoomControls() {
   // A removal asked of this room must not land in the next one.
   botTarget = undefined;
   botConfirm.close();
@@ -681,6 +263,38 @@ function stopRoom() {
   el<HTMLButtonElement>("restart-room").disabled = true;
   el("invitation").hidden = true;
 }
+function closingReports(previous: SessionRuntime) {
+  return {
+    receipts: previous
+      .historyReceipts()
+      .flatMap((receipt) => [
+        { tick: receipt.tick, result: { ...receipt.result, round: 1 } },
+        receipt,
+      ]),
+    confirmedTick: previous.confirmedFrame()?.logTick ?? -1,
+  };
+}
+function finishClose(previous: SessionRuntime, next: () => void) {
+  if (runtime !== previous) {
+    previous.stop();
+    return;
+  }
+  stopRoom();
+  next();
+}
+function stopRoom() {
+  const previous = runtime,
+    reports = resultsHistory;
+  runtime = undefined;
+  resultsHistory = undefined;
+  hideRoom();
+  roomAttempt++;
+  clearTimeout(roomDeadline);
+  clear();
+  previous?.stop();
+  reports?.dispose();
+  resetRoomControls();
+}
 function closeRoom(next: () => void) {
   clear();
   const previous = runtime,
@@ -691,23 +305,8 @@ function closeRoom(next: () => void) {
     return;
   }
   reports.close(
-    () => ({
-      receipts: previous
-        .historyReceipts()
-        .flatMap((receipt) => [
-          { tick: receipt.tick, result: { ...receipt.result, round: 1 } },
-          receipt,
-        ]),
-      confirmedTick: previous.confirmedFrame()?.logTick ?? -1,
-    }),
-    () => {
-      if (runtime !== previous) {
-        previous.stop();
-        return;
-      }
-      stopRoom();
-      next();
-    },
+    () => closingReports(previous),
+    () => finishClose(previous, next),
   );
 }
 function fail(message: string) {
@@ -808,8 +407,35 @@ async function graphics() {
     }
   }
 }
-const enterRoom = async () => {
-  if (connecting || !graphicsReady || disposed) return;
+
+function writeTuning(settings: SessionSettings) {
+  for (const key of Object.keys(TUNING_BOUNDS)) {
+    const field = tuning.elements.namedItem(key) as HTMLInputElement;
+    field.value = String(settings[key as keyof typeof settings]);
+  }
+}
+function syncContest(c: SessionFrame["contest"]) {
+  if (contestPhase !== c.phase) {
+    contestPhase = c.phase;
+    clear();
+    // Preserve the final hit/exit transition when results arrive.
+    if (c.phase !== "over") scene?.resetFeedback();
+  }
+}
+function resetSettings() {
+  experiment.value = DEFAULT_TUNING.experiment;
+  rulesSelect.value = DEFAULT_TUNING.rules;
+  mapSelect.value = DEFAULT_TUNING.map;
+  jumpMode.value = DEFAULT_TUNING.jumpMode;
+  wireMode.value = DEFAULT_TUNING.wire;
+  bombMode.value = DEFAULT_TUNING.bomb;
+
+  resetPowers();
+  for (const box of zoneBoxes) box.checked = true;
+
+  writeTuning(DEFAULT_TUNING);
+}
+function beginConnection() {
   stopRoom();
   connecting = true;
   entrance?.show();
@@ -819,383 +445,311 @@ const enterRoom = async () => {
   contestPhase = "";
   selfId = "";
   creatorId = "";
-  experiment.value = DEFAULT_TUNING.experiment;
-  rulesSelect.value = DEFAULT_TUNING.rules;
-  mapSelect.value = DEFAULT_TUNING.map;
-  jumpMode.value = DEFAULT_TUNING.jumpMode;
-  wireMode.value = DEFAULT_TUNING.wire;
-  bombMode.value = DEFAULT_TUNING.bomb;
-  shownPowers = -1;
-  showPowers(DEFAULT_TUNING.powerUps);
-  for (const box of zoneBoxes) box.checked = true;
-  for (const key of Object.keys(TUNING_BOUNDS)) {
-    const field = tuning.elements.namedItem(key) as HTMLInputElement;
-    field.value = String(DEFAULT_TUNING[key as keyof typeof DEFAULT_TUNING]);
-  }
+  resetSettings();
   effects.unlock();
   start.disabled = true;
   status.textContent = roomCode ? "Joining the belfry…" : "Opening your room…";
   status.dataset.state = "loading";
+}
+function syncRound(frame: SessionFrame, settings: SessionSettings) {
+  if (round !== frame.round) {
+    round = frame.round;
+
+    writeTuning(settings);
+    clear();
+    scene?.resetFeedback();
+  }
+}
+function syncFrame(frame: SessionFrame, settings: SessionSettings) {
+  connection.observe(frame);
+  latest = localView(frame);
+  host.dataset.logTick = String(frame.logTick);
+  const c = frame.contest;
+  const localKeeper = frame.keepers.find((k) => k.id === selfId);
+  const controllable =
+    c.rules === "free" || (c.phase === "active" && !!localKeeper?.playing);
+  syncContest(c);
+  const local = frame.seats.find((s) => s.id === selfId),
+    manager =
+      !party &&
+      !display &&
+      (runtime?.creator || roomManager(frame.seats, creatorId) === selfId);
+  syncRound(frame, settings);
+  return { frame, settings, manager, local, localKeeper, controllable };
+}
+type FrameState = ReturnType<typeof syncFrame>;
+function syncControls({ frame, controllable, local }: FrameState) {
+  touch?.enable(
+    !display &&
+      touchToggle.checked &&
+      frame.stage === "running" &&
+      controllable &&
+      !!local?.connected &&
+      !modalInput.blocked() &&
+      !menu.isOpen(),
+  );
+  // The whole screen while this keeper is in a running round at the arena (not its room, not its result).
+  playScreen.update(
+    !display &&
+      frame.stage === "running" &&
+      !!local?.connected &&
+      !local.watcher &&
+      matchShell.arenaVisible(),
+  );
+  paintBombButton(frame);
+}
+function syncBots({ frame, manager }: FrameState) {
+  const c = frame.contest;
+  seatsNow = frame.seats;
+  roundLive = removalInterrupts(frame.stage, c);
+  const botSeats = frame.seats.filter((s) => s.bot);
+  if (botTarget !== undefined && manager && frame.stage === "lobby") {
+    // Between rounds: remove bots from the last seat down, then start below.
+    for (const id of botsToRemove(frame.seats, botTarget))
+      runtime?.command({ type: "bot", action: "remove", id });
+    botTarget = undefined;
+  }
+  if (botTarget === undefined)
+    botCount.value = String(Math.min(4, botSeats.length));
+  const free = 5 - frame.seats.filter((s) => !s.watcher).length;
+  for (const option of botCount.options)
+    option.disabled =
+      Number(option.value) > botSeats.length + Math.max(0, free);
+  botCount.disabled = botLevel.disabled = !manager;
+}
+function syncConnection(frame: SessionFrame, local: FrameState["local"]) {
+  const c = frame.contest;
+  connecting = false;
+  el<HTMLButtonElement>("new-room").disabled = false;
+  el<HTMLButtonElement>("join-room").disabled = false;
+  clearTimeout(roomDeadline);
+  status.dataset.state = display || local?.connected ? "playing" : "joining";
+  setText(
+    status,
+    ["ball", "ricochet", "surge"].includes(frame.experiment) &&
+      !frame.combat.balls.length
+      ? "Field cleared. Restart the experiment to try again."
+      : descriptions[frame.experiment],
+  );
+  reset.disabled = display || !local?.connected || c.rules !== "free";
+  setText(
+    reset,
+    c.rules === "free" ? "Restart experiment" : "Reset disabled in rounds",
+  );
+}
+function lockSettings(manager: boolean) {
+  apply.disabled = !manager;
+  experiment.disabled = !manager;
+  rulesSelect.disabled = !manager;
+  mapSelect.disabled = !manager;
+  jumpMode.disabled = wireMode.disabled = bombMode.disabled = !manager;
+  enablePowers(!!manager);
+  for (const box of zoneBoxes) box.disabled = !manager;
+  el<HTMLButtonElement>("restart-room").disabled = !manager;
+}
+function syncRunning({ frame, manager, local }: FrameState) {
+  syncConnection(frame, local);
+  lockSettings(manager);
+  setText(start, display ? "Shared display connected" : "Room running");
+  if (!display && !local)
+    setText(
+      status,
+      frame.seats.length >= 5
+        ? "This room has five keepers. Open the shared display to watch, or join another room."
+        : "Joining the keepers…",
+    );
+}
+function explainRules(c: SessionFrame["contest"], settings: SessionSettings) {
+  setText(
+    mapHelp,
+    settings.map === "crossroads"
+      ? "Crossroads · separated starts, outer climbs and a central grapple route. Changing arena restarts everyone."
+      : settings.map === "spire"
+        ? "Neon Spire · a 1.4× tower: solid walls and ceilings, pads, lifts, a low-gravity wing, lasers, an electrified floor and a 3× crown. Zone switches are in the Development workshop. Changing arena restarts everyone."
+        : "Lantern Belfry · the original climbing course. Changing arena restarts everyone.",
+  );
+  setText(
+    el("rules-help"),
+    c.rules === "free"
+      ? "Respawn freely and explore."
+      : c.rules === "elimination"
+        ? "A fall, a bomb or a hazard puts you out. Last keeper wins · 60-second limit."
+        : "Hook hit +1 · bomb knockout +1 · pushing a rival into a hazard +1 · own bomb −1 more · fall or knockout −2 · respawn · highest score after 60 seconds · gains inside Neon Spire's crown count 3×. Props give no points. Last remaining entrant wins if others forfeit.",
+  );
+}
+function syncTuning({ frame, settings }: FrameState) {
+  const c = frame.contest;
+  experiment.value = settings.experiment;
+  rulesSelect.value = settings.rules;
+  mapSelect.value = settings.map;
+  jumpMode.value = settings.jumpMode;
+  wireMode.value = settings.wire;
+  bombMode.value = settings.bomb;
+  showPowers(settings.powerUps);
+  botLevel.value = settings.botLevel;
+  for (const box of zoneBoxes)
+    box.checked = settings[box.dataset.zone as ZoneKey] === "on";
+  explainRules(c, settings);
+}
+function roundStatus({ frame, manager, localKeeper }: FrameState) {
+  const c = frame.contest;
+  const names = (ids: string[]) =>
+    ids
+      .map(
+        (id) =>
+          `P${(c.entries.find((e) => e.id === id)?.slot ?? 0) + 1} ${frame.keepers.find((k) => k.id === id)?.name ?? "Keeper"}`,
+      )
+      .join(" & ");
+
+  if (c.rules === "free") return "";
+  if (c.phase === "waiting")
+    return "Waiting for a second keeper… invite a friend or add a bot.";
+  if (c.phase === "countdown") return `Get ready · ${c.seconds}`;
+  if (c.phase === "over")
+    return `${c.winners.length ? `${names(c.winners)} ${c.winners.length > 1 ? "share the win" : "wins"}` : "Draw — no keepers remain"}. ${manager ? "Choose Play again in Results for another round." : "Waiting for the room manager to start another round."}`;
+  return `${c.seconds}s remaining${!display && !localKeeper?.playing ? " · Watching until the next round" : ""}`;
+}
+function syncGuides(frame: SessionFrame, local: FrameState["local"]) {
+  menu.update({
+    canLobby: !display && !party,
+    canLeave: !party,
+    display,
+    touch: touchToggle.checked,
+    spectator: display || !local?.connected,
+  });
+  roundControls.update({
+    round: frame.round,
+    // The card belongs to the arena: over the room it would cover the seats.
+    visible:
+      frame.stage === "running" &&
+      !matchShell.isOpen() &&
+      showHookRoundControls(frame),
+    display,
+    touch: display || touchToggle.checked,
+    spectator: !display && !local?.connected,
+  });
+}
+function syncExperiment(frame: SessionFrame) {
+  host.dataset.playerId = selfId;
+  setText(el("experiment-help"), descriptions[frame.experiment]);
+  setText(
+    el("counter"),
+    frame.experiment === "movement"
+      ? `RETURNS ${latest.deaths}`
+      : frame.experiment === "target"
+        ? `HITS ${frame.combat.hits} · FALLS ${frame.combat.falls}`
+        : `HITS ${frame.combat.hits}/7 · ORBS ${frame.combat.balls.length}`,
+  );
+}
+function syncStatus({ frame, manager, local }: FrameState, code: string) {
+  const c = frame.contest;
+  host.dataset.contest = JSON.stringify(c);
+  host.dataset.round = String(frame.round);
+  paintRoster(frame, selfId);
+  knockoutFeed.update(frame, frame.round);
+  matchShell.update(
+    frame,
+    selfId,
+    !!manager,
+    display,
+    frame.round,
+    code,
+    runtime?.creator ? selfId : roomManager(frame.seats, creatorId),
+  );
+  syncGuides(frame, local);
+  syncExperiment(frame);
+}
+function roomFrames(code: string) {
+  let started = false,
+    roomShown = false,
+    wasRunning = false,
+    restarting = false;
+
+  function enterArena() {
+    // A room is entered through its room page; the shared display goes straight to the arena.
+    if (!roomShown) {
+      roomShown = true;
+      document.body.classList.add("arena-focused");
+      if (entrance) entrance.play(() => matchShell.open(!display));
+      else matchShell.open(false);
+    }
+  }
+  function syncLobby(state: FrameState) {
+    const { frame, manager, local } = state;
+    // The manager's START takes the room through its lobby and back: a seated keeper still on the room page
+    // is taken into the arena with it. A changed setting restarts the round too, and leaves the room alone.
+    if (frame.stage === "lobby" && wasRunning) restarting = true;
+    if (frame.stage === "running") {
+      if (restarting && !manager && local && !local.watcher)
+        matchShell.open(false);
+      restarting = false;
+      wasRunning = true;
+    }
+    enterArena();
+    if (restartRequested && frame.stage === "lobby") {
+      started = false;
+      restartRequested = false;
+    }
+
+    syncBots(state);
+    if (manager && frame.stage === "lobby" && frame.seated && !started) {
+      started = !!runtime?.command({ type: "action", action: "start" });
+    }
+  }
+  return (frame: SessionFrame, settings: SessionSettings) => {
+    const state = syncFrame(frame, settings);
+    syncControls(state);
+    syncLobby(state);
+    if (frame.stage === "running") syncRunning(state);
+    syncTuning(state);
+    setText(el("round-status"), roundStatus(state));
+    syncStatus(state, code);
+  };
+}
+function watchConnection(token: number) {
+  // The Cup waits for every player and the TV, and offers its own recovery
+  // after 15 seconds. A slow device must not disconnect everyone else.
+  if (!party)
+    roomDeadline = setTimeout(() => {
+      if (token === roomAttempt)
+        fail("The room could not connect. Try entering again.");
+    }, 15000);
+}
+function startRuntime(room: { code: string; token: string }, token: number) {
+  if (!party) resultsHistory = connection.reports(room);
+  runtime = connection.connect(room, {
+    ready(id) {
+      selfId = id;
+    },
+    event() {},
+    status: (text) => {
+      status.textContent = text;
+      matchShell.say(text);
+    },
+
+    state: roomFrames(room.code),
+    ended: () => fail("The room ended. You can start again."),
+    kicked: () => fail("The room closed. You can start again."),
+  });
+  watchConnection(token);
+  runtime.start();
+  host.focus();
+}
+const enterRoom = async () => {
+  if (connecting || !graphicsReady || disposed) return;
+
+  beginConnection();
   const token = ++roomAttempt;
   try {
-    const room = assignment
-      ? partyRoomSession(assignment)
-      : roomCode
-        ? {
-            code: roomCode,
-            token: sessionToken(store, roomCode, display, memberToken),
-          }
-        : await createRoom(
-            endpoints.apiUrl,
-            (url, init) =>
-              fetch(url, { ...init, signal: AbortSignal.timeout(10000) }),
-            "hook-havok",
-          );
+    const room =
+      connection.previousRoom(roomCode, display) ?? (await connection.create());
     if (disposed || token !== roomAttempt || !graphicsReady) return;
     if (!party) {
-      if (!roomCode) saveCreator(store, room.code, room.token);
+      if (!roomCode) connection.save(room);
       roomCode = room.code;
-      history.replaceState(
-        null,
-        "",
-        inviteUrl(location.href, room.code, display),
-      );
-      el<HTMLInputElement>("room-code").value = room.code;
-      el<HTMLInputElement>("invite-url").value = inviteUrl(
-        location.href,
-        room.code,
-      );
-      el<HTMLAnchorElement>("display-link").href = inviteUrl(
-        location.href,
-        room.code,
-        true,
-      );
-      el("invitation").hidden = false;
+      showInvitation(room, display);
     }
-    let started = false,
-      roomShown = false,
-      wasRunning = false,
-      restarting = false;
-    if (!party)
-      resultsHistory = createResultsHistory({
-        fetch: social.reportFetch,
-        apiUrl: endpoints.apiUrl,
-        gameId: "hook-havok",
-        room: { code: room.code, token: room.token },
-        signedIn: social.isSignedIn,
-        playerId: () => (display ? "" : selfId),
-        now: () => performance.now(),
-      });
-    runtime = new HookRuntime(
-      room.code,
-      assignment ? partySettings(assignment.pick.preset) : DEFAULT_TUNING,
-      {
-        ready(id) {
-          selfId = id;
-        },
-        event() {},
-        status: (text) => {
-          status.textContent = text;
-          matchShell.say(text);
-        },
-        state(frame, settings) {
-          const confirmed = runtime?.confirmedFrame();
-          if (party && assignment && runtime) {
-            restScene();
-            if (missingKeeper(confirmed, assignment.seats))
-              party.error(
-                "A keeper missed the start. The host can replay this round.",
-              );
-            else party.tick(runtime, partyResult(confirmed));
-          }
-          resultsHistory?.observe(
-            (runtime?.historyReceipts() ?? []).flatMap((receipt) => [
-              { tick: receipt.tick, result: { ...receipt.result, round: 1 } },
-              receipt,
-            ]),
-            confirmed?.logTick ?? -1,
-          );
-          observeConfirmedPlay(
-            reportPlay,
-            frame,
-            () => runtime?.confirmedFrame(),
-            (frame) => ({
-              matchId: frame.matchId,
-              roundActive:
-                frame.stage === "running" && frame.contest.phase === "active",
-              roundEnded:
-                frame.contest.rules !== "free" &&
-                frame.contest.phase === "over",
-              active:
-                frame.stage === "running" &&
-                (frame.contest.phase === "countdown" ||
-                  frame.contest.phase === "active"),
-              ended:
-                frame.contest.rules !== "free" &&
-                frame.contest.phase === "over",
-              round: frame.round,
-              playerCount: frame.seats.filter((seat) => !seat.watcher).length,
-              botCount: frame.seats.filter((seat) => seat.bot).length,
-              seated: frame.seats.some(
-                (seat) => seat.id === selfId && !seat.watcher,
-              ),
-              mode: frame.contest.rules,
-            }),
-          );
-          latest = localView(frame);
-          host.dataset.logTick = String(frame.logTick);
-          const c = frame.contest;
-          const localKeeper = frame.keepers.find((k) => k.id === selfId);
-          const controllable =
-            c.rules === "free" ||
-            (c.phase === "active" && !!localKeeper?.playing);
-          if (contestPhase !== c.phase) {
-            contestPhase = c.phase;
-            clear();
-            // Preserve the final hit/exit transition when results arrive.
-            if (c.phase !== "over") scene?.resetFeedback();
-          }
-          const local = frame.seats.find((s) => s.id === selfId),
-            manager =
-              !party &&
-              !display &&
-              (runtime?.creator ||
-                roomManager(frame.seats, creatorId) === selfId);
-          if (round !== frame.round) {
-            round = frame.round;
-            for (const key of Object.keys(TUNING_BOUNDS)) {
-              const field = tuning.elements.namedItem(key) as HTMLInputElement;
-              field.value = String(settings[key as keyof typeof settings]);
-            }
-            clear();
-            scene?.resetFeedback();
-          }
-          touch?.enable(
-            !display &&
-              touchToggle.checked &&
-              frame.stage === "running" &&
-              controllable &&
-              !!local?.connected &&
-              !modalInput.blocked() &&
-              !menu.isOpen(),
-          );
-          // The whole screen while this keeper is in a running round at the arena (not its room, not its result).
-          playScreen.update(
-            !display &&
-              frame.stage === "running" &&
-              !!local?.connected &&
-              !local.watcher &&
-              matchShell.arenaVisible(),
-          );
-          paintBombButton(frame);
-          // The manager's START takes the room through its lobby and back: a seated keeper still on the room page
-          // is taken into the arena with it. A changed setting restarts the round too, and leaves the room alone.
-          if (frame.stage === "lobby" && wasRunning) restarting = true;
-          if (frame.stage === "running") {
-            if (restarting && !manager && local && !local.watcher)
-              matchShell.open(false);
-            restarting = false;
-            wasRunning = true;
-          }
-          // A room is entered through its room page; the shared display goes straight to the arena.
-          if (!roomShown) {
-            roomShown = true;
-            document.body.classList.add("arena-focused");
-            if (entrance) entrance.play(() => matchShell.open(!display));
-            else matchShell.open(false);
-          }
-          if (restartRequested && frame.stage === "lobby") {
-            started = false;
-            restartRequested = false;
-          }
-          seatsNow = frame.seats;
-          roundLive = removalInterrupts(frame.stage, c);
-          const botSeats = frame.seats.filter((s) => s.bot);
-          if (botTarget !== undefined && manager && frame.stage === "lobby") {
-            // Between rounds: remove bots from the last seat down, then start below.
-            for (const id of botsToRemove(frame.seats, botTarget))
-              runtime?.command({ type: "bot", action: "remove", id });
-            botTarget = undefined;
-          }
-          if (botTarget === undefined)
-            botCount.value = String(Math.min(4, botSeats.length));
-          const free = 5 - frame.seats.filter((s) => !s.watcher).length;
-          for (const option of botCount.options)
-            option.disabled =
-              Number(option.value) > botSeats.length + Math.max(0, free);
-          botCount.disabled = botLevel.disabled = !manager;
-          if (manager && frame.stage === "lobby" && frame.seated && !started) {
-            started = !!runtime?.command({ type: "action", action: "start" });
-          }
-          if (frame.stage === "running") {
-            connecting = false;
-            el<HTMLButtonElement>("new-room").disabled = false;
-            el<HTMLButtonElement>("join-room").disabled = false;
-            clearTimeout(roomDeadline);
-            status.dataset.state =
-              display || local?.connected ? "playing" : "joining";
-            setText(
-              status,
-              ["ball", "ricochet", "surge"].includes(frame.experiment) &&
-                !frame.combat.balls.length
-                ? "Field cleared. Restart the experiment to try again."
-                : descriptions[frame.experiment],
-            );
-            reset.disabled = display || !local?.connected || c.rules !== "free";
-            setText(
-              reset,
-              c.rules === "free"
-                ? "Restart experiment"
-                : "Reset disabled in rounds",
-            );
-            apply.disabled = !manager;
-            experiment.disabled = !manager;
-            rulesSelect.disabled = !manager;
-            mapSelect.disabled = !manager;
-            jumpMode.disabled =
-              wireMode.disabled =
-              bombMode.disabled =
-                !manager;
-            enablePowers(!!manager);
-            for (const box of zoneBoxes) box.disabled = !manager;
-            el<HTMLButtonElement>("restart-room").disabled = !manager;
-            setText(
-              start,
-              display ? "Shared display connected" : "Room running",
-            );
-            if (!display && !local)
-              setText(
-                status,
-                frame.seats.length >= 5
-                  ? "This room has five keepers. Open the shared display to watch, or join another room."
-                  : "Joining the keepers…",
-              );
-          }
-          experiment.value = settings.experiment;
-          rulesSelect.value = settings.rules;
-          mapSelect.value = settings.map;
-          jumpMode.value = settings.jumpMode;
-          wireMode.value = settings.wire;
-          bombMode.value = settings.bomb;
-          showPowers(settings.powerUps);
-          botLevel.value = settings.botLevel;
-          for (const box of zoneBoxes)
-            box.checked = settings[box.dataset.zone as ZoneKey] === "on";
-          setText(
-            mapHelp,
-            settings.map === "crossroads"
-              ? "Crossroads · separated starts, outer climbs and a central grapple route. Changing arena restarts everyone."
-              : settings.map === "spire"
-                ? "Neon Spire · a 1.4× tower: solid walls and ceilings, pads, lifts, a low-gravity wing, lasers, an electrified floor and a 3× crown. Zone switches are in the Development workshop. Changing arena restarts everyone."
-                : "Lantern Belfry · the original climbing course. Changing arena restarts everyone.",
-          );
-          setText(
-            el("rules-help"),
-            c.rules === "free"
-              ? "Respawn freely and explore."
-              : c.rules === "elimination"
-                ? "A fall, a bomb or a hazard puts you out. Last keeper wins · 60-second limit."
-                : "Hook hit +1 · bomb knockout +1 · pushing a rival into a hazard +1 · own bomb −1 more · fall or knockout −2 · respawn · highest score after 60 seconds · gains inside Neon Spire's crown count 3×. Props give no points. Last remaining entrant wins if others forfeit.",
-          );
-          const names = (ids: string[]) =>
-            ids
-              .map(
-                (id) =>
-                  `P${(c.entries.find((e) => e.id === id)?.slot ?? 0) + 1} ${frame.keepers.find((k) => k.id === id)?.name ?? "Keeper"}`,
-              )
-              .join(" & ");
-          setText(
-            el("round-status"),
-            c.rules === "free"
-              ? ""
-              : c.phase === "waiting"
-                ? "Waiting for a second keeper… invite a friend or add a bot."
-                : c.phase === "countdown"
-                  ? `Get ready · ${c.seconds}`
-                  : c.phase === "over"
-                    ? `${c.winners.length ? `${names(c.winners)} ${c.winners.length > 1 ? "share the win" : "wins"}` : "Draw — no keepers remain"}. ${manager ? "Choose Play again in Results for another round." : "Waiting for the room manager to start another round."}`
-                    : `${c.seconds}s remaining${!display && !localKeeper?.playing ? " · Watching until the next round" : ""}`,
-          );
-          host.dataset.contest = JSON.stringify(c);
-          host.dataset.round = String(frame.round);
-          paintRoster(frame, selfId);
-          knockoutFeed.update(frame, frame.round);
-          matchShell.update(
-            frame,
-            selfId,
-            !!manager,
-            display,
-            frame.round,
-            room.code,
-            runtime?.creator ? selfId : roomManager(frame.seats, creatorId),
-          );
-          menu.update({
-            canLobby: !display && !party,
-            canLeave: !party,
-            display,
-            touch: touchToggle.checked,
-            spectator: display || !local?.connected,
-          });
-          roundControls.update({
-            round: frame.round,
-            // The card belongs to the arena: over the room it would cover the seats.
-            visible:
-              frame.stage === "running" &&
-              !matchShell.isOpen() &&
-              showHookRoundControls(frame),
-            display,
-            touch: display || touchToggle.checked,
-            spectator: !display && !local?.connected,
-          });
-          host.dataset.playerId = selfId;
-          setText(el("experiment-help"), descriptions[frame.experiment]);
-          setText(
-            el("counter"),
-            frame.experiment === "movement"
-              ? `RETURNS ${latest.deaths}`
-              : frame.experiment === "target"
-                ? `HITS ${frame.combat.hits} · FALLS ${frame.combat.falls}`
-                : `HITS ${frame.combat.hits}/7 · ORBS ${frame.combat.balls.length}`,
-          );
-        },
-        ended: () => fail("The room ended. You can start again."),
-        kicked: () => fail("The room closed. You can start again."),
-      },
-      {
-        displayOnly: display,
-        transport: (events) => {
-          const connect = (events: TransportEvents) =>
-            new PeerTransport(
-              room.code,
-              room.token,
-              {
-                ...events,
-                welcome(id, creator) {
-                  creatorId = creator;
-                  events.welcome(id, creator);
-                },
-              },
-              {
-                apiUrl: endpoints.apiUrl,
-                gameId: "hook-havok",
-                maxFastBytes: MAX_PACKET_BYTES,
-              },
-            );
-          return party
-            ? connect(events)
-            : social.transport(room.code, room.token, events, connect);
-        },
-      },
-    );
-    // The Cup waits for every player and the TV, and offers its own recovery
-    // after 15 seconds. A slow device must not disconnect everyone else.
-    if (!party)
-      roomDeadline = setTimeout(() => {
-        if (token === roomAttempt)
-          fail("The room could not connect. Try entering again.");
-      }, 15000);
-    runtime.start();
-    host.focus();
+    startRuntime(room, token);
   } catch (error) {
     if (!disposed && token === roomAttempt)
       fail(
@@ -1205,6 +759,7 @@ const enterRoom = async () => {
       );
   }
 };
+
 start.onclick = enterRoom;
 el("new-room").onclick = () => {
   roomCode = undefined;
@@ -1257,15 +812,7 @@ el("copy-invite").onclick = async () => {
     status.textContent = "Select and copy this invite link.";
   }
 };
-function resetExercise() {
-  scene?.resetFeedback();
-  clear();
-  input.reset = true;
-  send();
-  input.reset = false;
-  send();
-  host.focus();
-}
+
 reset.onclick = resetExercise;
 tuning.onsubmit = (e) => {
   e.preventDefault();
@@ -1407,88 +954,8 @@ atmosphere.onchange = () => {
   );
   scene?.setAtmosphere(atmosphere.checked);
 };
-host.addEventListener("keydown", (e) => {
-  if (menu.isOpen() || modalInput.blocked()) return;
-  if (!keyboard.accepts(e.code)) return;
-  e.preventDefault();
-  if (e.repeat) return;
-  if (touchDeck.dataset.active === "true") clear();
-  keyboard.key(e.code, true, performance.now());
-  sampleKeys();
-  send();
-});
-host.addEventListener("keyup", (e) => {
-  if (!keyboard.accepts(e.code)) return;
-  keyboard.key(e.code, false, performance.now());
-  if (touchDeck.dataset.active === "true") return;
-  sampleKeys();
-  send();
-});
-function aim(e: PointerEvent) {
-  const canvas = host.querySelector("canvas");
-  if (!canvas) return;
-  // Along the arena's own axes: a phone's play screen draws it turned when the phone is upright.
-  const box = localPoint(canvas, e.clientX, e.clientY);
-  // Through the camera: a larger arena is fitted, or followed (12A).
-  const u = box.x / box.width,
-    v = box.y / box.height,
-    point = scene?.toWorld(u, v) ?? {
-      x: u * latest.size.width,
-      y: v * latest.size.height,
-    };
-  input.aimX = Math.round(Math.max(0, Math.min(latest.size.width, point.x)));
-  input.aimY = Math.round(Math.max(0, Math.min(latest.size.height, point.y)));
-}
-host.addEventListener("pointermove", (e) => {
-  if (e.pointerType === "mouse" && mouseAims(keyboard)) aim(e);
-});
-/**
- * Left holds the hook, right charges a bomb (`ButtonMerge`). Aim travels
- * with each change while the mouse owns it: the hook reads it on the press,
- * the bomb on the release.
- */
-function mouseButtons(mask: number): void {
-  const held = buttons.pointer(mask);
-  if (held) Object.assign(input, held);
-}
-host.addEventListener("contextmenu", (e) => e.preventDefault());
-host.addEventListener("pointerdown", (e) => {
-  if (menu.isOpen() || modalInput.blocked()) return;
-  if ((e.button !== 0 && e.button !== 2) || e.pointerType !== "mouse") return;
-  if (touchDeck.dataset.active === "true") clear();
-  e.preventDefault();
-  host.focus();
-  keyboard.aimSource = "mouse";
-  mousePointer = e.pointerId;
-  host.setPointerCapture(e.pointerId);
-  aim(e);
-  mouseButtons(ButtonMerge.pressed(e.button, e.buttons));
-  send();
-});
-// A chord: the second button pressed or released while the first is held.
-host.addEventListener("pointermove", (e) => {
-  if (e.pointerId !== mousePointer || (e.buttons & 3) === buttons.buttons)
-    return;
-  if (mouseAims(keyboard)) aim(e);
-  mouseButtons(e.buttons);
-  send();
-});
-function releaseMouse(e: PointerEvent) {
-  if (e.pointerId !== mousePointer) return;
-  if (e.type !== "pointerup") {
-    clear();
-    return;
-  }
-  mousePointer = undefined;
-  if (e.type === "pointerup" && mouseAims(keyboard)) aim(e);
-  mouseButtons(0);
-  send();
-}
-host.addEventListener("pointerup", releaseMouse);
-host.addEventListener("pointercancel", releaseMouse);
-host.addEventListener("lostpointercapture", releaseMouse);
-host.addEventListener("blur", clear);
-window.addEventListener("blur", clear);
+
+bindDesktop();
 window.addEventListener("blur", () => {
   effects.pause();
   radio.pause();
@@ -1518,45 +985,7 @@ window.addEventListener("pagehide", () => {
 window.addEventListener("pageshow", (e) => {
   if (e.persisted) location.reload();
 });
-const optionsPanel = document.createElement("section");
-optionsPanel.className = "personal-controls";
-optionsPanel.append(radio.volumeControl, effectLabel);
-for (const field of [keyboardMode, touchToggle, aimMode, atmosphere, followCam])
-  optionsPanel.append(field.closest("label")!);
-optionsPanel.append(controlHelp);
-const playerOptions = () => optionsPanel;
-const matchShell = createMatchShell({
-  party: !!party,
-  playerName: () => social.playerName(undefined) ?? undefined,
-  leave: () => el<HTMLButtonElement>("leave-room").click(),
-  start() {
-    const restart = el<HTMLButtonElement>("restart-room");
-    if (restart.disabled) return false;
-    restart.click();
-    return true;
-  },
-  onOpenChange(open) {
-    clear();
-    refreshGuides();
-    if (open || !runtime) return;
-    // The arena was laid out behind the room: it measures itself again, and takes the keys.
-    window.dispatchEvent(new Event("resize"));
-    if (!display) host.focus({ preventScroll: true });
-  },
-  friends: social.friends,
-  join(name, slot) {
-    el<HTMLInputElement>("keeper-name").value = name;
-    runtime?.command({
-      type: "join",
-      name: social.playerName(name) || name,
-      slot,
-    });
-  },
-  addAI(slot) {
-    runtime?.command({ type: "bot", action: "add", slot });
-  },
-});
-const knockoutFeed = createKnockoutFeed(document.querySelector(".stage")!);
+
 function menuInputChanged(open: boolean) {
   // Back to Game restores focus before the top bar's queued dialog close.
   // A second close must keep fresh input the focused arena has already taken.
@@ -1577,21 +1006,7 @@ function menuInputChanged(open: boolean) {
         (latest.contest.phase === "active" && !!local?.playing)),
   );
 }
-const menu = createGameMenu({
-  controls: HOOK_CONTROLS,
-  touchControls: HOOK_TOUCH_CONTROLS,
-  goal: HOOK_GOAL,
-  onLobby() {
-    matchShell.open(true);
-  },
-  onLeave: () => el<HTMLButtonElement>("leave-room").click(),
-  onOpenChange: menuInputChanged,
-});
-const roundControls = createRoundControls({
-  controls: HOOK_CONTROLS,
-  touchControls: HOOK_TOUCH_CONTROLS,
-  goal: HOOK_GOAL,
-});
+
 function refreshGuides() {
   // Touch preferences can change between replicated frames.
   if (!graphicsReady) return;
@@ -1608,39 +1023,29 @@ function refreshGuides() {
     touch: display || touchToggle.checked,
   });
 }
-document.querySelector("header")!.append(menu.element);
-document.querySelector("main")!.append(roundControls.element);
-menu.update({ canLobby: false, canLeave: false, touch: touchToggle.checked });
-createTopBar({
-  element: gameHeader,
-  onOpenChange: menuInputChanged,
-  brand: el("home"),
-  music: false,
-  gameId: "hook-havok",
-  sound,
-  playerOptions,
-  radioControls: radio.element,
-});
-const entrance = party
-  ? undefined
-  : createEntrance({
-      sound,
-      main: document.querySelector("main")!,
-      start,
-      status,
-      retry,
-      name: el<HTMLInputElement>("keeper-name"),
-      code: el<HTMLInputElement>("room-code"),
-      join: el<HTMLButtonElement>("join-room"),
-      radio: radio.element,
-      atmosphere,
-      playerOptions,
-      fresh() {
-        roomCode = undefined;
-        display = false;
-        document.body.classList.remove("display-only");
-        void enterRoom();
-      },
-    });
+
+const { matchShell, knockoutFeed, menu, roundControls, entrance } = mountMenu(
+  layout,
+  panel,
+  { touchToggle, aimMode, atmosphere, controlHelp },
+  {
+    get runtime() {
+      return runtime;
+    },
+    get display() {
+      return display;
+    },
+    party: !!party,
+    clear,
+    refreshGuides,
+    menuInputChanged,
+    fresh() {
+      roomCode = undefined;
+      display = false;
+      document.body.classList.remove("display-only");
+      void enterRoom();
+    },
+  },
+);
 start.textContent = "Create room";
 void graphics();

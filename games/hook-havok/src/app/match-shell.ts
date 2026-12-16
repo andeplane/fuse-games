@@ -15,8 +15,225 @@ import {
 } from "fuse-ui";
 import QRCode from "qrcode";
 
-/** Presentation of replicated facts. All actions reuse the room's existing controls. */
-export function createMatchShell(actions: {
+const get = <T extends HTMLElement>(id: string) =>
+  document.getElementById(id) as T;
+
+function createScoreboard() {
+  const hud = document.createElement("section");
+  hud.id = "match-hud";
+  hud.setAttribute("aria-label", "Match scoreboard");
+  hud.innerHTML = `<div class="match-heading"><div><span id="match-map"></span><strong id="match-mode"></strong></div><p id="spectator-state" role="status"></p><button id="show-results" hidden>Results</button><div class="match-clock"><small id="clock-label">FREE PLAY</small><strong id="match-clock">∞</strong></div></div>`;
+  hud.append(get("round-status"), get("roster"));
+  document.querySelector(".play-surface")!.before(hud);
+  const overlay = document.createElement("section");
+  overlay.id = "match-overlay";
+  overlay.hidden = true;
+  overlay.innerHTML = `<div id="countdown-card" role="status" hidden><span>GET READY</span><strong id="countdown-number"></strong></div>`;
+  document.querySelector(".stage")!.append(overlay);
+
+  return overlay;
+}
+interface RoomRole {
+  manager: boolean;
+  seated: boolean;
+}
+interface Viewer {
+  local: WorldView["keepers"][number] | undefined;
+  display: boolean;
+  party?: boolean;
+}
+interface ResultContext {
+  selfId: string;
+  manager: boolean;
+  display: boolean;
+  round: number;
+}
+function startLabel({ manager, seated }: RoomRole) {
+  if (manager) return "START";
+  return seated ? "ENTER ARENA" : "WATCH ARENA";
+}
+function roomNote(
+  { manager, seated }: RoomRole,
+  rules: WorldView["contest"]["rules"],
+) {
+  if (manager)
+    return rules === "free"
+      ? "Free play. Pick a round mode in Settings to compete."
+      : "START begins the round for everyone.";
+  return seated
+    ? "The host picks the arena and starts the round. Enter the arena to explore meanwhile."
+    : "Take a seat to play, or watch the arena.";
+}
+function invitationUpdater(inviteCard: HTMLElement) {
+  let inviteCode = "";
+  return (code: string) => {
+    if (inviteCode !== code) {
+      inviteCode = code;
+      inviteCard.replaceChildren(
+        createInviteCard({
+          code,
+          link: get<HTMLInputElement>("invite-url").value,
+          qr: (link) => QRCode.toDataURL(link, { margin: 1, width: 300 }),
+        }).element,
+      );
+    }
+  };
+}
+function roomPlayers(view: WorldView, selfId: string, managerId: string) {
+  return view.keepers.map((keeper) => ({
+    id: keeper.id,
+    slot: keeper.slot,
+    name: keeper.name,
+    status: keeper.bot ? "AI" : keeper.id === selfId ? "You" : "Ready",
+    color: keeperColor(keeper.slot),
+    host: keeper.id === managerId,
+  }));
+}
+function seatLabel(view: WorldView, { local, display, party }: Viewer) {
+  const c = view.contest;
+  if (display) return "SHARED DISPLAY";
+  if (!local?.connected) return "Joining keepers…";
+  if (c.phase === "waiting")
+    return party
+      ? "Waiting for the party"
+      : "Invite a second keeper, or add a bot, to begin";
+  if (c.rules !== "free" && c.phase === "active" && !local.playing)
+    return "WATCHING · back next round";
+  return `P${local.slot + 1} · ${local.name}`;
+}
+function clockLabel(c: WorldView["contest"]) {
+  if (c.rules === "free") return "EXPLORE";
+  switch (c.phase) {
+    case "over":
+      return "FINISHED";
+    case "waiting":
+      return "WAITING";
+    case "countdown":
+      return "STARTS IN";
+    default:
+      return "TIME LEFT";
+  }
+}
+function updateScoreboard(
+  overlay: HTMLElement,
+  view: WorldView,
+  viewer: Viewer,
+) {
+  const c = view.contest;
+  get("match-map").textContent =
+    view.map === "crossroads"
+      ? "THE CROSSROADS"
+      : view.map === "spire"
+        ? "NEON SPIRE"
+        : "LANTERN BELFRY";
+  get("match-mode").textContent =
+    c.rules === "free"
+      ? "Free play"
+      : c.rules === "score"
+        ? "Hook score"
+        : "Last keeper standing";
+
+  get("clock-label").textContent = clockLabel(c);
+  get("match-clock").textContent =
+    c.rules === "free"
+      ? "∞"
+      : c.phase === "waiting"
+        ? "—"
+        : `${Math.floor(c.seconds / 60)}:${String(c.seconds % 60).padStart(2, "0")}`;
+
+  get("spectator-state").textContent = seatLabel(view, viewer);
+  const countdown = c.rules !== "free" && c.phase === "countdown";
+  const over = c.rules !== "free" && c.phase === "over";
+  overlay.hidden = !countdown;
+  overlay.dataset.phase = c.phase;
+  get("countdown-card").hidden = !countdown;
+  get("countdown-number").textContent = String(c.seconds);
+  get("show-results").hidden = !!viewer.party || !over;
+}
+
+function showLounge(lounge: HTMLElement, value: boolean) {
+  // A dialog left open inside a hidden room would keep the page inert.
+  if (!value)
+    for (const dialog of lounge.querySelectorAll("dialog[open]"))
+      (dialog as HTMLDialogElement).close();
+  lounge.hidden = !value;
+  document.body.classList.toggle("in-room", value);
+  // The arena behind the room takes no keys, focus or taps: the round runs on without this keeper's hands.
+  for (const covered of document.querySelectorAll<HTMLElement>(
+    ".play-surface, #match-hud",
+  ))
+    covered.inert = value;
+}
+function mountResults(actions: MatchActions, open: (value: boolean) => void) {
+  let dismissed = false;
+  let lastRound = -1;
+
+  // The result: the shared results screen over the page, on the shared display too.
+  const results = createResultsScreen({
+    document,
+    onBack: actions.leave,
+    backText: "Leave",
+    onAction(id) {
+      // Every answer to a result leads to the arena, also for a keeper who was in the room when the round ended.
+      open(false);
+      if (id === "rematch") {
+        get<HTMLButtonElement>("restart-room").click();
+        // Movement keys are handled on the arena.
+        get("scene").focus({ preventScroll: true });
+      } else if (id === "free") {
+        get<HTMLSelectElement>("rules").value = "free";
+        get<HTMLFormElement>("tuning").requestSubmit();
+      } else {
+        dismissed = true;
+        results.hide();
+        get("show-results").focus();
+      }
+    },
+  });
+  document.querySelector("main")!.append(results.element);
+  const liveResults = createLiveResults(results);
+  get("show-results").onclick = () => {
+    dismissed = false;
+    results.element.hidden = false;
+    results.actions
+      .querySelector<HTMLButtonElement>("button.is-primary, button")
+      ?.focus();
+  };
+
+  return {
+    get open() {
+      return results.open;
+    },
+    clear() {
+      liveResults.clear();
+      get("show-results").hidden = true;
+      lastRound = -1;
+      dismissed = false;
+    },
+    render(
+      view: WorldView,
+      { selfId, manager, display, round }: ResultContext,
+    ) {
+      const c = view.contest;
+      if (round !== lastRound || c.phase !== "over") dismissed = false;
+      lastRound = round;
+      const result = actions.party
+        ? null
+        : matchResult(view, selfId, manager && !display);
+      liveResults.render(result, {
+        friends: actions.friends,
+        report: (result, friend) =>
+          resultReport(result, { color: keeperColor, friend }),
+        bar: resultBar,
+        afterShow() {
+          // A keeper looking at the arena keeps looking at it.
+          if (dismissed) results.hide();
+        },
+      });
+    },
+  };
+}
+interface MatchActions {
   /** Cup play uses its own seats, invitation and results. */
   party?: boolean;
   join(name: string, slot?: number): void;
@@ -30,9 +247,9 @@ export function createMatchShell(actions: {
   onOpenChange(open: boolean): void;
   /** INVITE FRIENDS beside the invitation, ADD FRIEND on a seat and on a result row. */
   friends: RoomFriends;
-}) {
-  const get = <T extends HTMLElement>(id: string) =>
-    document.getElementById(id) as T;
+}
+/** Presentation of replicated facts. All actions reuse the room's existing controls. */
+export function createMatchShell(actions: MatchActions) {
   // The room is a page of its own over the arena: the round keeps running underneath, as free play does.
   const lounge = document.createElement("section");
   lounge.id = "room-lounge";
@@ -92,17 +309,7 @@ export function createMatchShell(actions: {
   let manages = false,
     entered = false;
   const show = (value: boolean) => {
-    // A dialog left open inside a hidden room would keep the page inert.
-    if (!value)
-      for (const dialog of lounge.querySelectorAll("dialog[open]"))
-        (dialog as HTMLDialogElement).close();
-    lounge.hidden = !value;
-    document.body.classList.toggle("in-room", value);
-    // The arena behind the room takes no keys, focus or taps: the round runs on without this keeper's hands.
-    for (const covered of document.querySelectorAll<HTMLElement>(
-      ".play-surface, #match-hud",
-    ))
-      covered.inert = value;
+    showLounge(lounge, value);
     syncBackground();
   };
   const open = (value: boolean) => {
@@ -139,7 +346,7 @@ export function createMatchShell(actions: {
     extras: [tv],
     friends: actions.friends,
   });
-  let inviteCode = "";
+  const updateInvitation = invitationUpdater(inviteCard);
   // The room's background is a whole WebGL scene. Under the entrance menu nobody sees it, and it would draw beside
   // the menu's own and the playground behind both: three scenes at once starve the page where WebGL has no GPU.
   function syncBackground() {
@@ -152,56 +359,14 @@ export function createMatchShell(actions: {
     attributeFilter: ["class"],
   });
   syncBackground();
-  const hud = document.createElement("section");
-  hud.id = "match-hud";
-  hud.setAttribute("aria-label", "Match scoreboard");
-  hud.innerHTML = `<div class="match-heading"><div><span id="match-map"></span><strong id="match-mode"></strong></div><p id="spectator-state" role="status"></p><button id="show-results" hidden>Results</button><div class="match-clock"><small id="clock-label">FREE PLAY</small><strong id="match-clock">∞</strong></div></div>`;
-  hud.append(get("round-status"), get("roster"));
-  document.querySelector(".play-surface")!.before(hud);
-  const overlay = document.createElement("section");
-  overlay.id = "match-overlay";
-  overlay.hidden = true;
-  overlay.innerHTML = `<div id="countdown-card" role="status" hidden><span>GET READY</span><strong id="countdown-number"></strong></div>`;
-  document.querySelector(".stage")!.append(overlay);
-  let dismissed = false;
-  // The result: the shared results screen over the page, on the shared display too.
-  const results = createResultsScreen({
-    document,
-    onBack: actions.leave,
-    backText: "Leave",
-    onAction(id) {
-      // Every answer to a result leads to the arena, also for a keeper who was in the room when the round ended.
-      open(false);
-      if (id === "rematch") {
-        get<HTMLButtonElement>("restart-room").click();
-        // Movement keys are handled on the arena.
-        get("scene").focus({ preventScroll: true });
-      } else if (id === "free") {
-        get<HTMLSelectElement>("rules").value = "free";
-        get<HTMLFormElement>("tuning").requestSubmit();
-      } else {
-        dismissed = true;
-        results.hide();
-        get("show-results").focus();
-      }
-    },
-  });
-  document.querySelector("main")!.append(results.element);
-  const liveResults = createLiveResults(results);
-  get("show-results").onclick = () => {
-    dismissed = false;
-    results.element.hidden = false;
-    results.actions
-      .querySelector<HTMLButtonElement>("button.is-primary, button")
-      ?.focus();
-  };
-  let previous = "",
-    lastRound = -1;
+  const overlay = createScoreboard();
+  const resultsPanel = mountResults(actions, open);
+  let previous = "";
   return {
     /** Shows the room over the arena, or the arena. */
     open,
     isOpen: () => !lounge.hidden,
-    arenaVisible: () => lounge.hidden && !results.open,
+    arenaVisible: () => lounge.hidden && !resultsPanel.open,
     /** The room's line: the connection, as the room reports it. */
     say(text: string) {
       status.textContent = text;
@@ -212,11 +377,8 @@ export function createMatchShell(actions: {
       entered = false;
       back.hidden = true;
       overlay.hidden = true;
-      liveResults.clear();
-      get("show-results").hidden = true;
+      resultsPanel.clear();
       previous = "";
-      lastRound = -1;
-      dismissed = false;
     },
     update(
       view: WorldView,
@@ -228,21 +390,7 @@ export function createMatchShell(actions: {
       managerId: string,
     ) {
       const c = view.contest;
-      if (round !== lastRound || c.phase !== "over") dismissed = false;
-      lastRound = round;
-      const result = actions.party
-        ? null
-        : matchResult(view, selfId, manager && !display);
-      liveResults.render(result, {
-        friends: actions.friends,
-        report: (result, friend) =>
-          resultReport(result, { color: keeperColor, friend }),
-        bar: resultBar,
-        afterShow() {
-          // A keeper looking at the arena keeps looking at it.
-          if (dismissed) results.hide();
-        },
-      });
+      resultsPanel.render(view, { selfId, manager, display, round });
       const facts = JSON.stringify([
         c.phase,
         c.rules,
@@ -270,93 +418,21 @@ export function createMatchShell(actions: {
       ]);
       if (facts === previous) return;
       previous = facts;
-      if (!actions.party && inviteCode !== code) {
-        inviteCode = code;
-        inviteCard.replaceChildren(
-          createInviteCard({
-            code,
-            link: get<HTMLInputElement>("invite-url").value,
-            qr: (link) => QRCode.toDataURL(link, { margin: 1, width: 300 }),
-          }).element,
-        );
-      }
-      players.update(
-        view.keepers.map((keeper) => ({
-          id: keeper.id,
-          slot: keeper.slot,
-          name: keeper.name,
-          status: keeper.bot ? "AI" : keeper.id === selfId ? "You" : "Ready",
-          color: keeperColor(keeper.slot),
-          host: keeper.id === managerId,
-        })),
-      );
+      if (!actions.party) updateInvitation(code);
+      players.update(roomPlayers(view, selfId, managerId));
       const seated = view.keepers.some((keeper) => keeper.id === selfId);
       join.form.hidden = display || seated;
       addAI.hidden = !manager || view.keepers.length >= 5;
       const local = view.keepers.find((k) => k.id === selfId);
       manages = manager;
-      go.textContent = manager
-        ? "START"
-        : seated
-          ? "ENTER ARENA"
-          : "WATCH ARENA";
+      const role = { manager, seated };
+      go.textContent = startLabel(role);
       // The manager starts from a seat; anybody else may walk in, or look on without one.
       go.disabled = manager && !seated;
       back.hidden = !manager || !entered;
       tv.hidden = !manager;
-      note.textContent = manager
-        ? c.rules === "free"
-          ? "Free play. Pick a round mode in Settings to compete."
-          : "START begins the round for everyone."
-        : seated
-          ? "The host picks the arena and starts the round. Enter the arena to explore meanwhile."
-          : "Take a seat to play, or watch the arena.";
-      get("match-map").textContent =
-        view.map === "crossroads"
-          ? "THE CROSSROADS"
-          : view.map === "spire"
-            ? "NEON SPIRE"
-            : "LANTERN BELFRY";
-      get("match-mode").textContent =
-        c.rules === "free"
-          ? "Free play"
-          : c.rules === "score"
-            ? "Hook score"
-            : "Last keeper standing";
-      get("clock-label").textContent =
-        c.rules === "free"
-          ? "EXPLORE"
-          : c.phase === "over"
-            ? "FINISHED"
-            : c.phase === "waiting"
-              ? "WAITING"
-              : c.phase === "countdown"
-                ? "STARTS IN"
-                : "TIME LEFT";
-      get("match-clock").textContent =
-        c.rules === "free"
-          ? "∞"
-          : c.phase === "waiting"
-            ? "—"
-            : `${Math.floor(c.seconds / 60)}:${String(c.seconds % 60).padStart(2, "0")}`;
-      get("spectator-state").textContent = display
-        ? "SHARED DISPLAY"
-        : !local?.connected
-          ? "Joining keepers…"
-          : c.phase === "waiting"
-            ? actions.party
-              ? "Waiting for the party"
-              : "Invite a second keeper, or add a bot, to begin"
-            : c.rules !== "free" && c.phase === "active" && !local.playing
-              ? "WATCHING · back next round"
-              : `P${local.slot + 1} · ${local.name}`;
-      const countdown = c.rules !== "free" && c.phase === "countdown";
-      const over = c.rules !== "free" && c.phase === "over";
-      overlay.hidden = !countdown;
-      overlay.dataset.phase = c.phase;
-      get("countdown-card").hidden = !countdown;
-      get("countdown-number").textContent = String(c.seconds);
-      get("show-results").hidden = !!actions.party || !over;
+      note.textContent = roomNote(role, c.rules);
+      updateScoreboard(overlay, view, { local, display, party: actions.party });
     },
   };
 }
