@@ -143,6 +143,20 @@ function clampStage(stage: number): number {
   return Math.max(0, Math.min(FOLD_STAGES.length, Math.trunc(stage)));
 }
 
+function advanceStage(state: System32State): System32State {
+  switch (state.phase) {
+    case "folding":
+      return state.stage >= FOLD_STAGES.length
+        ? { phase: "crashed" }
+        : { phase: "folding", stage: state.stage + 1 };
+    case "crashed":
+      return { phase: "restarting" };
+    case "restarting":
+      return IDLE;
+    default:
+      return state;
+  }
+}
 export function reduceSystem32(
   state: System32State,
   event: System32Event,
@@ -158,18 +172,7 @@ export function reduceSystem32(
     case "cancel":
       return state.phase === "confirming" ? IDLE : state;
     case "elapsed":
-      switch (state.phase) {
-        case "folding":
-          return state.stage >= FOLD_STAGES.length
-            ? { phase: "crashed" }
-            : { phase: "folding", stage: state.stage + 1 };
-        case "crashed":
-          return { phase: "restarting" };
-        case "restarting":
-          return IDLE;
-        default:
-          return state;
-      }
+      return advanceStage(state);
     case "jumpTo":
       return { phase: "folding", stage: clampStage(event.stage) };
     case "crash":
