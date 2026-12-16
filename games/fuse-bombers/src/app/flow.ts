@@ -70,6 +70,19 @@ const GO = 0.7;
 const AFTERMATH = 2.5;
 const RESULTS = 7;
 
+function lobbyAction(key: string, primary: boolean): string | undefined {
+  if (primary) return "start";
+  if (/^Digit[2-6]$/.test(key)) return `players:${key.slice(5)}`;
+  if (key === "KeyR") return "wins";
+  if (key === "KeyB") return "bots";
+}
+
+function pauseAction(key: string, resume: boolean): string | undefined {
+  if (resume) return "resume";
+  if (key === "Backspace") return "quit";
+  return;
+}
+
 /**
  * The action a menu key (a `KeyboardEvent.code`) or a pad's `start`/`back` command takes in `state`, if any. Enter
  * and Start confirm, Esc and Back go back; mid-round Start also pauses. None of these is a player's key or button
@@ -78,19 +91,19 @@ const RESULTS = 7;
 export function menuAction(state: MenuState, key: string): string | undefined {
   const primary = key === "Enter" || key === "start";
   const back = key === "Escape" || key === "back";
-  if (state === "lobby") {
-    if (primary) return "start";
-    if (/^Digit[2-6]$/.test(key)) return `players:${key.slice(5)}`;
-    if (key === "KeyR") return "wins";
-    if (key === "KeyB") return "bots";
-  } else if (state === "paused") {
-    if (primary || back) return "resume";
-    if (key === "Backspace") return "quit";
-  } else if (state === "winner") {
-    if (primary) return "again";
-    if (back || key === "Backspace") return "lobby";
-  } else if (state === "results" && primary) return "next";
-  else if (back || key === "start") return "pause";
+  switch (state) {
+    case "lobby":
+      return lobbyAction(key, primary);
+    case "paused":
+      return pauseAction(key, primary || back);
+    case "winner":
+      if (primary) return "again";
+      if (back || key === "Backspace") return "lobby";
+      return;
+    default:
+      if (state === "results" && primary) return "next";
+      if (back || key === "start") return "pause";
+  }
   return undefined;
 }
 
@@ -165,26 +178,7 @@ export class Flow implements RoundSource {
     if (this.sharedMenuOpen) hub.clearPresses();
     const events: TickEvent[] = [];
     if (!this.paused) {
-      const dt = ((Number.isFinite(deltaMs) ? deltaMs : 0) / 1000) * this.speed;
-      const screen = this.screen;
-      let run = true;
-      if (screen.kind === "countdown") {
-        screen.left -= dt;
-        run = screen.left <= 0;
-        if (screen.left + dt > 0 && run) hub.clearPresses(); // GO: countdown taps do not fire.
-        if (screen.left <= -GO) this.screen = { kind: "playing", overFor: 0 };
-      } else if (screen.kind === "playing" && this.view.result) {
-        screen.overFor += dt;
-        if (screen.overFor >= AFTERMATH)
-          this.screen =
-            this.runner.match.winner === null
-              ? { kind: "results", left: RESULTS }
-              : { kind: "winner" };
-        if (this.screen.kind === "winner") this.options.music?.("victory");
-      } else if (screen.kind === "results") {
-        screen.left -= dt;
-        if (screen.left <= 0) this.nextRound();
-      }
+      const run = this.advanceClock(deltaMs, hub);
       if (run)
         for (let i = 0; i < this.speed; i++)
           events.push(...this.runner.advance(deltaMs));
@@ -193,8 +187,46 @@ export class Flow implements RoundSource {
     return events;
   }
 
-  private render(): void {
-    const { runner, seats, screen } = this;
+  /** Returns whether the simulation should run on this frame. */
+  private advanceClock(deltaMs: number, hub: BrowserInput["hub"]): boolean {
+    const dt = ((Number.isFinite(deltaMs) ? deltaMs : 0) / 1000) * this.speed;
+    const screen = this.screen;
+    if (screen.kind === "countdown")
+      return this.advanceCountdown(screen, dt, hub);
+    if (screen.kind === "playing" && this.view.result) {
+      screen.overFor += dt;
+      if (screen.overFor >= AFTERMATH) this.showOutcome();
+    }
+    if (screen.kind === "results") {
+      screen.left -= dt;
+      if (screen.left <= 0) this.nextRound();
+    }
+
+    return true;
+  }
+
+  private advanceCountdown(
+    screen: Extract<Screen, { kind: "countdown" }>,
+    dt: number,
+    hub: BrowserInput["hub"],
+  ): boolean {
+    screen.left -= dt;
+    const run = screen.left <= 0;
+    if (screen.left + dt > 0 && run) hub.clearPresses(); // GO: countdown taps do not fire.
+    if (screen.left <= -GO) this.screen = { kind: "playing", overFor: 0 };
+    return run;
+  }
+
+  private showOutcome(): void {
+    if (this.runner.match.winner === null) {
+      this.screen = { kind: "results", left: RESULTS };
+      return;
+    }
+    this.screen = { kind: "winner" };
+    this.options.music?.("victory");
+  }
+
+  private reportPlay(runner: RoundRunner, seats: Seat[], screen: Screen) {
     if (screen.kind !== "lobby")
       this.options.playMetrics?.({
         matchId: `local:${this.options.seed}:${this.playMatch}`,
@@ -208,8 +240,8 @@ export class Flow implements RoundSource {
         seated: seats.some((seat) => !!seat.device),
         mode: "local",
       });
-    if (this.menuOpen !== this.padsYielded) this.updateTouchPads(); // A menu opened or closed on its own.
-    const info = { seats, match: runner.match, view: runner.view };
+  }
+  private reportScreen(runner: RoundRunner, seats: Seat[], screen: Screen) {
     this.options.uiState?.({
       lobby: screen.kind === "lobby",
       countdown: screen.kind === "countdown" && screen.left > 0 && !this.paused,
@@ -225,6 +257,12 @@ export class Flow implements RoundSource {
         (seat) => seat.device,
       ),
     });
+  }
+  private overlay(
+    screen: Screen,
+    info: screens.MatchInfo,
+    runner: RoundRunner,
+  ): string {
     let html = "";
     if (screen.kind === "lobby")
       html = screens.lobbyHtml(this.lobby, this.options.input.touchEnabled);
@@ -242,6 +280,10 @@ export class Flow implements RoundSource {
       else if (screen.kind === "results")
         html += screens.resultsHtml(info, screen.left);
     }
+
+    return html;
+  }
+  private reportResult(runner: RoundRunner, seats: Seat[], screen: Screen) {
     const won = screen.kind === "winner" && !this.paused;
     this.options.result?.(
       won
@@ -265,6 +307,15 @@ export class Flow implements RoundSource {
           )
         : null,
     );
+  }
+  private render(): void {
+    const { runner, seats, screen } = this;
+    this.reportPlay(runner, seats, screen);
+    if (this.menuOpen !== this.padsYielded) this.updateTouchPads(); // A menu opened or closed on its own.
+    const info = { seats, match: runner.match, view: runner.view };
+    this.reportScreen(runner, seats, screen);
+    const html = this.overlay(screen, info, runner);
+    this.reportResult(runner, seats, screen);
     if (html === this.html) return;
     this.html = html;
     this.options.root.innerHTML = html;
