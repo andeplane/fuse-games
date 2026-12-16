@@ -211,9 +211,25 @@ export class RaceScene extends Phaser.Scene {
   }
 
   paint(frame: ArenaFrame, theme: StadiumTheme): void {
-    const { race, track, poses, newTick } = frame;
+    const { race, track } = frame;
     if (this.artTrack !== track.name || this.theme !== theme)
       this.buildTrack(track, theme);
+    this.paintApron(track);
+    const privateClassic = theme === "classic" && !!this.reference;
+    const count = privateClassic ? 0 : race.trucks.length;
+    if (this.trucks.length !== count || this.theme !== theme)
+      this.buildTrucks(count, theme);
+    this.theme = theme;
+    this.paintPickup(frame, theme);
+    if (privateClassic) this.reference?.paint(frame);
+    if (this.props) paintTrackPickups(this.props, frame, theme === "fuse");
+    if (this.battleArt) paintBattleArt(this.battleArt, frame);
+    this.startingMarker(frame);
+    if (privateClassic) return;
+    this.positionTrucks(frame, theme);
+  }
+
+  private paintApron(track: Track): void {
     const surface = this.game.canvas;
     if (this.apronTrack !== track.name && surface.closest(".fui-play-stage")) {
       this.apronTrack = track.name;
@@ -232,11 +248,8 @@ export class RaceScene extends Phaser.Scene {
         );
       }
     }
-    const privateClassic = theme === "classic" && !!this.reference;
-    const count = privateClassic ? 0 : race.trucks.length;
-    if (this.trucks.length !== count || this.theme !== theme)
-      this.buildTrucks(count, theme);
-    this.theme = theme;
+  }
+  private paintPickup({ race, track }: ArenaFrame, theme: StadiumTheme): void {
     const active = race.pickups.active;
     this.pickup?.setVisible(theme !== "fuse" && !!active);
     if (active && this.pickup) {
@@ -255,9 +268,9 @@ export class RaceScene extends Phaser.Scene {
         .setDisplaySize(active.kind === "cash" ? 27 : 21, 21)
         .setPosition(p.x, p.y);
     }
-    if (privateClassic) this.reference?.paint(frame);
-    if (this.props) paintTrackPickups(this.props, frame, theme === "fuse");
-    if (this.battleArt) paintBattleArt(this.battleArt, frame);
+  }
+  private startingMarker(frame: ArenaFrame): void {
+    const { poses } = frame;
     const self =
       frame.startingTruck === undefined
         ? undefined
@@ -273,7 +286,11 @@ export class RaceScene extends Phaser.Scene {
         .fillTriangle(self.x, tip, self.x - 7, base, self.x + 7, base);
       this.identity.setOrigin(0.5, below ? 0 : 1).setPosition(self.x, base);
     }
-    if (privateClassic) return;
+  }
+  private positionTrucks(
+    { race, track, poses, newTick }: ArenaFrame,
+    theme: StadiumTheme,
+  ): void {
     race.trucks.forEach((truck, slot) => {
       const p = poses[slot];
       const sprite = this.trucks[slot];
@@ -311,7 +328,6 @@ export class RaceScene extends Phaser.Scene {
         );
     });
   }
-
   reset(): void {
     this.pickup?.setVisible(false);
     this.dust?.killAll();

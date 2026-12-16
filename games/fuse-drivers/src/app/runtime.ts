@@ -17,6 +17,33 @@ import {
   type OffroadPurchase,
 } from "../game/offroad/campaign.js";
 
+type GarageQuote = Pick<
+  FuseDriversView,
+  "matchId" | "round" | "finishTick" | "garage"
+>;
+/** Keep purchases bound to the exact wallet, item level and round the player saw. */
+function quotedUpgrade(
+  room: FuseDriversRoom,
+  quote: GarageQuote,
+  purchase: { id: string; item: OffroadPurchase },
+) {
+  const { id, item } = purchase;
+  const driver = quote.garage[id];
+  const current = room.garage[id];
+  if (
+    !driver ||
+    !current ||
+    driver.cash !== current.cash ||
+    driver.credits !== current.credits ||
+    driver[item] !== current[item] ||
+    !buyOffroadUpgrade(driver, item) ||
+    quote.matchId !== room.matchId ||
+    quote.round !== room.round ||
+    quote.finishTick !== room.finishTick
+  )
+    return undefined;
+  return driver;
+}
 export type FuseDriversCallbacks = Callbacks<
   FuseDriversView,
   FuseDriversEvent,
@@ -97,13 +124,7 @@ export class FuseDriversRuntime extends RoomRuntime<
   }
 
   /** Quote the rendered wallet and item. Every replica checks that quote when the purchase reaches its log tick. */
-  buyUpgrade(
-    item: OffroadPurchase,
-    displayed?: Pick<
-      FuseDriversView,
-      "matchId" | "round" | "finishTick" | "garage"
-    >,
-  ): boolean {
+  buyUpgrade(item: OffroadPurchase, displayed?: GarageQuote): boolean {
     const room = this.world?.state;
     const seat = this.player();
     if (
@@ -117,20 +138,8 @@ export class FuseDriversRuntime extends RoomRuntime<
     )
       return false;
     const quote = displayed ?? room;
-    const driver = quote.garage[seat.id];
-    const current = room.garage[seat.id];
-    if (
-      !driver ||
-      !current ||
-      driver.cash !== current.cash ||
-      driver.credits !== current.credits ||
-      driver[item] !== current[item] ||
-      !buyOffroadUpgrade(driver, item) ||
-      quote.matchId !== room.matchId ||
-      quote.round !== room.round ||
-      quote.finishTick !== room.finishTick
-    )
-      return false;
+    const driver = quotedUpgrade(room, quote, { id: seat.id, item });
+    if (!driver) return false;
     this.append(
       PURCHASE,
       quote.matchId,

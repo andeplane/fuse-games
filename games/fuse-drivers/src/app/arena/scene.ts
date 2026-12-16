@@ -39,6 +39,26 @@ export interface ArenaEngine {
   destroy(): void;
 }
 
+function frameHistory() {
+  /** The two newest races the page has handed over, newest last. */
+  let previous: RaceState | undefined;
+  let current: RaceState | undefined;
+  return (next: RaceState, lead: ArenaLead | undefined) => {
+    let newTick = true;
+    if (lead) {
+      // A forward run hands over its own step before; a run that steps back a step shows no new tick.
+      newTick =
+        !current || next.tick > current.tick || next.tick < current.tick - 4;
+      previous = lead.previous;
+    } else if (!current || next.tick < current.tick) {
+      // A first view, or a clock that moved back: there is nothing to interpolate from.
+      previous = undefined;
+    } else if (next.tick > current.tick) previous = current;
+    else newTick = false;
+    current = next;
+    return { previous, newTick };
+  };
+}
 /**
  * One Phaser game with two scenes and no loop of its own: the caller calls `render` once per animation
  * frame, and `game.step` draws exactly that frame. Phaser's input, audio and physics are all off, so the
@@ -101,9 +121,7 @@ export function createArena(
   });
 
   const stopCapture = registerPhaserPlaytestCapture(canvas.ownerDocument, game);
-  /** The two newest races the page has handed over, newest last. */
-  let previous: RaceState | undefined;
-  let current: RaceState | undefined;
+  const advance = frameHistory();
   let lastNow = 0;
 
   return {
@@ -113,18 +131,7 @@ export function createArena(
       const next = lead?.current ?? view.race;
       if (!next) return;
       const track = trackFor(next.trackName);
-      let newTick = true;
-      if (lead) {
-        // A forward run hands over its own step before; a run that steps back a step shows no new tick.
-        newTick =
-          !current || next.tick > current.tick || next.tick < current.tick - 4;
-        previous = lead.previous;
-      } else if (!current || next.tick < current.tick) {
-        // A first view, or a clock that moved back: there is nothing to interpolate from.
-        previous = undefined;
-      } else if (next.tick > current.tick) previous = current;
-      else newTick = false;
-      current = next;
+      const { previous, newTick } = advance(next, lead);
       const between = previous ? Math.max(0, Math.min(1, alpha)) : 1;
       const frame: ArenaFrame = {
         view,

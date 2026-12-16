@@ -188,41 +188,43 @@ export function markFuseTrack(
   ctx.restore();
 }
 
-/** Seat banks and trackside equipment occupy *whole* infield plots. Testing their footprint
- * against the projected race mask keeps fixtures off the dirt on every course and direction. */
-export function furnishStadium(
-  ctx: CanvasRenderingContext2D,
-  footprint: Path2D,
-  palette: CoursePalette,
-): void {
+const GROUND_WIDTH = 320,
+  GROUND_HEIGHT = 200;
+type Rect = readonly [x: number, y: number, width: number, height: number];
+function seatingPlan(ctx: CanvasRenderingContext2D, footprint: Path2D) {
   const mask = ctx.canvas.ownerDocument.createElement("canvas");
-  mask.width = 320;
-  mask.height = 200;
+  mask.width = GROUND_WIDTH;
+  mask.height = GROUND_HEIGHT;
   const ink = mask.getContext("2d");
-  if (!ink) return;
+  if (!ink) return undefined;
   ink.fill(footprint);
   ink.lineWidth = 3;
   ink.stroke(footprint);
-  const data = ink.getImageData(0, 0, 320, 200).data;
-  const occupied = new Uint8Array(320 * 200);
+  const data = ink.getImageData(0, 0, GROUND_WIDTH, GROUND_HEIGHT).data;
+  const occupied = new Uint8Array(GROUND_WIDTH * GROUND_HEIGHT);
   for (let i = 0; i < occupied.length; i++) occupied[i] = data[i * 4 + 3]!;
-  function plot(x: number, y: number, w: number, h: number): boolean {
-    if (x < 0 || y < 0 || x + w > 320 || y + h > 200) return false;
-    for (let r = y; r < y + h; r++)
-      for (let c = x; c < x + w; c++) if (occupied[r * 320 + c]) return false;
-    for (let r = y; r < y + h; r++)
-      occupied.fill(1, r * 320 + x, r * 320 + x + w);
-    return true;
-  }
-  const rect = (x: number, y: number, w: number, h: number, color: string) => {
+  return (pixel: Rect) => reserve(occupied, pixel);
+}
+function reserve(occupied: Uint8Array, [x, y, w, h]: Rect): boolean {
+  if (x < 0 || y < 0 || x + w > GROUND_WIDTH || y + h > GROUND_HEIGHT)
+    return false;
+  for (let r = y; r < y + h; r++)
+    for (let c = x; c < x + w; c++)
+      if (occupied[r * GROUND_WIDTH + c]) return false;
+  for (let r = y; r < y + h; r++)
+    occupied.fill(1, r * GROUND_WIDTH + x, r * GROUND_WIDTH + x + w);
+  return true;
+}
+function stadiumPainter(ctx: CanvasRenderingContext2D, palette: CoursePalette) {
+  const rect = ([x, y, w, h]: Rect, color: string) => {
     ctx.fillStyle = color;
     ctx.fillRect(x, y, w, h);
   };
-  function grandstand(x: number, y: number) {
-    rect(x + 1, y + 1, 21, 7, palette.seam);
+  function grandstand([x, y]: readonly [number, number]) {
+    rect([x + 1, y + 1, 21, 7], palette.seam);
     for (let row = 0; row < 3; row++) {
-      rect(x, y + row * 2.1, 21, 1.75, palette.trim);
-      rect(x, y + row * 2.1 + 1.4, 21, 0.5, "#111b2a");
+      rect([x, y + row * 2.1, 21, 1.75], palette.trim);
+      rect([x, y + row * 2.1 + 1.4, 21, 0.5], "#111b2a");
       for (let seat = 0; seat < 12; seat++) {
         const colors = [
           palette.accent,
@@ -234,41 +236,54 @@ export function furnishStadium(
         const hash = (seat * 7 + row * 23 + x + y + seat * row) % 17;
         if (hash % 6 === 0) continue;
         rect(
-          x + 0.7 + seat * 1.65,
-          y + 0.2 + row * 2.1,
-          0.95,
-          1.3,
+          [x + 0.7 + seat * 1.65, y + 0.2 + row * 2.1, 0.95, 1.3],
           colors[hash % colors.length]!,
         );
         rect(
-          x + 0.85 + seat * 1.65,
-          y + row * 2.1 - 0.1,
-          0.63,
-          0.52,
+          [x + 0.85 + seat * 1.65, y + row * 2.1 - 0.1, 0.63, 0.52],
           hash % 3 ? "#ffcb9d" : "#be815c",
         );
       }
     }
-    rect(x, y + 6.3, 21, 0.75, "#0b1828");
-    rect(x + 0.5, y + 6.3, 20, 0.35, palette.accent);
+    rect([x, y + 6.3, 21, 0.75], "#0b1828");
+    rect([x + 0.5, y + 6.3, 20, 0.35], palette.accent);
   }
+  return { rect, grandstand };
+}
+/** Seat banks and trackside equipment occupy *whole* infield plots. Testing their footprint
+ * against the projected race mask keeps fixtures off the dirt on every course and direction. */
+export function furnishStadium(
+  ctx: CanvasRenderingContext2D,
+  footprint: Path2D,
+  palette: CoursePalette,
+): void {
+  const plot = seatingPlan(ctx, footprint);
+  if (!plot) return;
+  const { rect, grandstand } = stadiumPainter(ctx, palette);
+  layoutGalleries(plot, grandstand);
+  for (let y = 11; y < 188; y += 13)
+    for (let x = 9; x < 312; x += 18) {
+      if (!plot([x, y, 12, 8])) continue;
+      rect([x + 1, y + 3, 10, 4], "#0e1826");
+      rect([x + 1, y + 2, 9, 3.8], palette.trim);
+      rect([x + 2, y + 1, 7, 1.8], palette.kerb);
+      for (let vent = 0; vent < 4; vent++)
+        rect([x + 2 + vent * 1.7, y + 2.5, 0.7, 2], "#172437");
+      rect([x + 1.5, y + 5.5, 2.5, 0.5], "#efaa63");
+      rect([x + 6, y + 5.5, 2.5, 0.5], "#54c8bc");
+    }
+}
+
+function layoutGalleries(
+  plot: (box: Rect) => boolean,
+  grandstand: ReturnType<typeof stadiumPainter>["grandstand"],
+): void {
   // Stadium galleries form continuous rows around the outside, with access corridors
   // through the ends. Blocks inside hairpins face the cars from a lower terrace.
   for (let y = 2; y < 196; y += 10)
     for (let x = 2; x < 310; x += 24) {
       const outer = y < 22 || y > 174;
-      if ((outer || (y + 2 * x) % 5 === 0) && plot(x, y, 23, 9))
-        grandstand(x + 1, y + 1);
-    }
-  for (let y = 11; y < 188; y += 13)
-    for (let x = 9; x < 312; x += 18) {
-      if (!plot(x, y, 12, 8)) continue;
-      rect(x + 1, y + 3, 10, 4, "#0e1826");
-      rect(x + 1, y + 2, 9, 3.8, palette.trim);
-      rect(x + 2, y + 1, 7, 1.8, palette.kerb);
-      for (let vent = 0; vent < 4; vent++)
-        rect(x + 2 + vent * 1.7, y + 2.5, 0.7, 2, "#172437");
-      rect(x + 1.5, y + 5.5, 2.5, 0.5, "#efaa63");
-      rect(x + 6, y + 5.5, 2.5, 0.5, "#54c8bc");
+      if ((outer || (y + 2 * x) % 5 === 0) && plot([x, y, 23, 9]))
+        grandstand([x + 1, y + 1]);
     }
 }
