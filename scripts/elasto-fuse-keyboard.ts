@@ -1,6 +1,7 @@
 import type { Page } from "playwright";
 import assert from "node:assert/strict";
 import { launchSelected } from "./lib/browser.js";
+import { startGameCoverage } from "./lib/game-browser-coverage.js";
 import { startViteServer } from "./lib/server.js";
 
 const exits = ["Back", "Escape", "BACK TO GAME", "keyboard"] as const;
@@ -50,14 +51,19 @@ async function drive(page: Page) {
 }
 
 /** The actual menu/keyboard boundary: closing navigation must hand the arrows back to the bike. */
-const server = process.env.HOME_URL ? undefined : await startViteServer();
-const base = process.env.HOME_URL ?? server!.url;
-const browser = await launchSelected("chrome", { headless: true });
+const source = process.env.HOME_URL ?? process.env.ONLINE_URL;
+const server = source ? undefined : await startViteServer();
+const base = source ?? server!.url;
+const browser = await launchSelected("chrome", {
+  headless: true,
+  args: ["--mute-audio"],
+});
 try {
   const page = await browser.newPage();
   page.setDefaultTimeout(15000);
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
+  const finish = await startGameCoverage(page, { gameId: "elasto-fuse" });
   for (const exit of exits) {
     await page.goto(
       new URL("elasto-fuse/?solo=1&level=0&mute&probe", base).href,
@@ -76,6 +82,7 @@ try {
     console.log(`${exit}: focus returned to play and ArrowUp drove the bike`);
   }
   assert.deepEqual(errors, []);
+  await finish();
 } finally {
   await browser.close();
   await server?.stop();

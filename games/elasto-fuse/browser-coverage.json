@@ -1,3 +1,7 @@
 {
-  "scripts": ["progression-smoke.ts"]
+  "scripts": [
+    "progression-smoke.ts",
+    "tests/coverage-keyboard.ts",
+    "tests/coverage-board.ts"
+  ]
 }

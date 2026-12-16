@@ -1,3 +1,9 @@
 {
-  "scripts": ["chart-lab-smoke.ts", "party-smoke.ts"]
+  "scripts": [
+    "chart-lab-smoke.ts",
+    "party-smoke.ts",
+    "tests/coverage-scores.ts",
+    "tests/coverage-picker.ts",
+    "tests/coverage-room.ts"
+  ]
 }
