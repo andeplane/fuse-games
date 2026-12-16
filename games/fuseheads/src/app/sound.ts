@@ -9,6 +9,65 @@ type Voice = Pick<
   HTMLAudioElement,
   "src" | "volume" | "pause" | "play" | "currentTime"
 >;
+function snapshot(world: World) {
+  return {
+    batClock: world.hazards.batClock,
+    tireClock: world.hazards.tireClock,
+    tnt: world.tnt,
+    bump: world.bumps.reduce((latest, bump) => Math.max(latest, bump.until), 0),
+    players: world.players.map(({ slot, score, lives, grounded }) => ({
+      slot,
+      score,
+      lives,
+      grounded,
+    })),
+    gems: world.pickups.length,
+  };
+}
+
+type Snapshot = ReturnType<typeof snapshot>;
+type Play = (cue: Cue) => void;
+
+function playerCues(
+  world: World,
+  previous: Snapshot,
+  next: Snapshot,
+  play: Play,
+) {
+  for (const player of next.players) {
+    const old = previous.players.find((other) => player.slot === other.slot);
+    if (!old) continue;
+    if (player.lives < old.lives) play("hurt");
+    else if (player.score > old.score && next.gems >= previous.gems)
+      play("kick");
+    else if (
+      old.grounded &&
+      !player.grounded &&
+      world.players.find((p) => p.slot === player.slot)!.vy < 0
+    )
+      play("jump");
+  }
+}
+
+function playChanges(
+  world: World,
+  previous: Snapshot,
+  next: Snapshot,
+  play: Play,
+) {
+  const level = getLevel(world.levelIndex + 1, world.pack);
+  const tireWarning = hazardDelay(level.tireFrequency) - 80;
+  const batWarning = hazardDelay(level.batFrequency) - 9;
+  if (previous.tireClock < tireWarning && next.tireClock >= tireWarning)
+    play("tire");
+  if (previous.batClock < batWarning && next.batClock >= batWarning)
+    play("flap");
+  if (next.tnt < previous.tnt) play("tnt");
+  else if (next.bump > previous.bump) play("bonk");
+  if (next.gems < previous.gems) play("gem");
+  playerCues(world, previous, next, play);
+}
+
 export function createSounds(
   store: SafeStorage,
   forcedMute: boolean,
@@ -18,21 +77,7 @@ export function createSounds(
   const samples = new Map<Cue, Voice>();
   let scope = "";
   let lastTick = -1;
-  let previous:
-    | {
-        batClock: number;
-        tireClock: number;
-        tnt: number;
-        bump: number;
-        players: {
-          slot: number;
-          score: number;
-          lives: number;
-          grounded: boolean;
-        }[];
-        gems: number;
-      }
-    | undefined;
+  let previous: Snapshot | undefined;
   const stop = () => samples.forEach((sample) => sample.pause());
   const play = (cue: Cue) => {
     if (forcedMute || prefs.muted || !prefs.effects) return;
@@ -67,49 +112,8 @@ export function createSounds(
         scope = key;
       }
       if (world.tick <= lastTick) return;
-      const next = {
-        batClock: world.hazards.batClock,
-        tireClock: world.hazards.tireClock,
-        tnt: world.tnt,
-        bump: world.bumps.reduce(
-          (latest, bump) => Math.max(latest, bump.until),
-          0,
-        ),
-        players: world.players.map(({ slot, score, lives, grounded }) => ({
-          slot,
-          score,
-          lives,
-          grounded,
-        })),
-        gems: world.pickups.length,
-      };
-      if (previous) {
-        const level = getLevel(world.levelIndex + 1, world.pack);
-        const tireWarning = hazardDelay(level.tireFrequency) - 80;
-        const batWarning = hazardDelay(level.batFrequency) - 9;
-        if (previous.tireClock < tireWarning && next.tireClock >= tireWarning)
-          play("tire");
-        if (previous.batClock < batWarning && next.batClock >= batWarning)
-          play("flap");
-        if (next.tnt < previous.tnt) play("tnt");
-        else if (next.bump > previous.bump) play("bonk");
-        if (next.gems < previous.gems) play("gem");
-        for (const player of next.players) {
-          const old = previous.players.find(
-            (other) => player.slot === other.slot,
-          );
-          if (!old) continue;
-          if (player.lives < old.lives) play("hurt");
-          else if (player.score > old.score && next.gems >= previous.gems)
-            play("kick");
-          else if (
-            old.grounded &&
-            !player.grounded &&
-            world.players.find((p) => p.slot === player.slot)!.vy < 0
-          )
-            play("jump");
-        }
-      }
+      const next = snapshot(world);
+      if (previous) playChanges(world, previous, next, play);
       lastTick = world.tick;
       previous = next;
     },

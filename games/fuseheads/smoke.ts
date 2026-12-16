@@ -131,7 +131,7 @@ async function downArrowConsumed(page: Page) {
   await page.keyboard.press("ArrowDown");
   return page.locator("body").getAttribute("data-down-arrow-consumed");
 }
-try {
+async function portraitSolo() {
   const solo = await pageFor(portrait);
   await enter(solo);
   await solo.getByRole("button", { name: /^how to play$/i }).click();
@@ -152,6 +152,9 @@ try {
     (await solo.locator("body").boundingBox())!.width <= portrait.width,
   );
   await closePage(solo);
+}
+
+async function landscapeSolo() {
   // Start at the target viewport because Chromium cannot resize a fullscreen window.
   const wideSolo = await pageFor(landscape);
   await enter(wideSolo);
@@ -161,6 +164,9 @@ try {
   await openTopMenu(wideSolo);
   await wideSolo.keyboard.press("Escape");
   await closePage(wideSolo);
+}
+
+async function sharedRoom() {
   const host = await pageFor();
   await enter(host);
   await openPlayOptions(host);
@@ -195,6 +201,12 @@ try {
     .waitFor();
   assert.equal(await tv.locator(".fuseheads-pad").isVisible(), false);
   assert.equal(await guest.locator("html").getAttribute("data-fui-play"), null);
+}
+
+try {
+  await portraitSolo();
+  await landscapeSolo();
+  await sharedRoom();
   assert.deepEqual(problems, []);
   await Promise.all([...coverage.values()].map((finish) => finish()));
   console.log(
