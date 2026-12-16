@@ -1,29 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as tuning from "../src/engine/tuning.js";
+import { arenaOf } from "../src/engine/maps.js";
 import {
-  GATE_OFFER,
-  HATCH_LIFT,
-  HEAD_OVERLAP,
-  QUEEN_EGGS,
-  QUEEN_LETHAL,
-  RESPAWN_INVULN,
-  RESPAWN_STEPS,
-  S,
-  STUN_SPEED,
-  STUN_STEPS,
-  UNIT,
-  WARRIOR_LETHAL,
-  WORKER_HEIGHT,
-  arenaOf,
   isQueenSlot,
-  lethal,
-  stepRound,
   teamOf,
-  viewOf,
-  type Unit,
-} from "../src/engine/index.js";
+  firstTeam,
+  turnOrder,
+} from "../src/engine/units.js";
+import { lethal } from "../src/engine/shapes.js";
+import { stepRound } from "../src/engine/step.js";
+import { viewOf } from "../src/engine/view.js";
+import { type Unit } from "../src/engine/types.js";
 import { exposed, resolveCombat, walled } from "../src/engine/combat.js";
-import { firstTeam, turnOrder } from "../src/engine/units.js";
 import {
   bare,
   controls,
@@ -94,7 +83,7 @@ test("a Warrior kills only with its sword: the attack button dashes it into the 
   assert.deepEqual(events, [{ type: "kill", victim: 3, killer: 2 }]);
   assert.equal(worker.dead, true);
   assert.equal(warrior.dashing, true);
-  assert.equal(RESPAWN_STEPS, 192);
+  assert.equal(tuning.RESPAWN_STEPS, 192);
   const quiet = run(state, worker.respawn - 1);
   assert.deepEqual(quiet, []);
   stepRound(state, []);
@@ -103,8 +92,8 @@ test("a Warrior kills only with its sword: the attack button dashes it into the 
   assert.ok(spawn);
   assert.equal(worker.dead, false);
   assert.deepEqual([worker.x, worker.y], [spawn.x, spawn.y]);
-  assert.equal(worker.invuln, RESPAWN_INVULN);
-  assert.equal(RESPAWN_INVULN, 132);
+  assert.equal(worker.invuln, tuning.RESPAWN_INVULN);
+  assert.equal(tuning.RESPAWN_INVULN, 132);
   assert.equal(worker.facing, -1);
 });
 
@@ -124,8 +113,8 @@ test("the sword kills what is in front of it, not what is behind, and not throug
   assert.equal(walled(arenaOf(2), attacker, hidden), true);
   resolveCombat(split);
   assert.equal(hidden.dead, false);
-  attacker.y = 70 * S;
-  hidden.y = 70 * S;
+  attacker.y = 70 * tuning.S;
+  hidden.y = 70 * tuning.S;
   assert.equal(walled(arenaOf(2), attacker, hidden), false);
   resolveCombat(split);
   assert.equal(hidden.dead, true);
@@ -141,12 +130,12 @@ test("the sword is lethal through step 19 of the attack and not on step 20; a Qu
     return victim.dead;
   };
   assert.equal(strike("warrior", 1), true);
-  assert.equal(strike("warrior", WARRIOR_LETHAL), true);
-  assert.equal(strike("warrior", WARRIOR_LETHAL + 1), false);
+  assert.equal(strike("warrior", tuning.WARRIOR_LETHAL), true);
+  assert.equal(strike("warrior", tuning.WARRIOR_LETHAL + 1), false);
   assert.equal(strike("warrior", 0), false);
   assert.equal(strike("queen", 1), true);
-  assert.equal(strike("queen", QUEEN_LETHAL), true);
-  assert.equal(strike("queen", QUEEN_LETHAL + 1), false);
+  assert.equal(strike("queen", tuning.QUEEN_LETHAL), true);
+  assert.equal(strike("queen", tuning.QUEEN_LETHAL + 1), false);
 });
 
 test("sword on sword, face to face, is a glance: nobody dies, both attacks end, both are stunned and thrown apart", () => {
@@ -165,23 +154,23 @@ test("sword on sword, face to face, is a glance: nobody dies, both attacks end, 
   assert.equal(glance.x, 315);
   assert.equal(glance.y, FLOOR - 9);
   assert.equal(a.dead || b.dead, false);
-  assert.deepEqual([a.stun, b.stun], [STUN_STEPS, STUN_STEPS]);
-  assert.equal(STUN_STEPS, 21);
+  assert.deepEqual([a.stun, b.stun], [tuning.STUN_STEPS, tuning.STUN_STEPS]);
+  assert.equal(tuning.STUN_STEPS, 21);
   assert.deepEqual([a.regular, b.regular], [true, true]);
-  assert.deepEqual([a.vx, b.vx], [-STUN_SPEED, STUN_SPEED]);
+  assert.deepEqual([a.vx, b.vx], [-tuning.STUN_SPEED, tuning.STUN_SPEED]);
   assert.deepEqual([a.dashing, b.dashing], [false, false]);
   assert.deepEqual([lethal(a), lethal(b)], [false, false]);
   assert.deepEqual([a.attack, b.attack], [20, 20]);
   const view = viewOf(state).units[2];
   assert.deepEqual(
     [view?.stunned, view?.stun, view?.attacking, view?.dashing],
-    [true, STUN_STEPS, false, false],
+    [true, tuning.STUN_STEPS, false, false],
   );
   // Neither can attack while the glance stun lasts, however often they press.
-  const events = run(state, STUN_STEPS - 1, () => both);
+  const events = run(state, tuning.STUN_STEPS - 1, () => both);
   assert.deepEqual(ofType(events, "attack"), []);
   assert.equal(a.facing, 1);
-  assert.ok(a.x < 300 * S && b.x > 330 * S);
+  assert.ok(a.x < 300 * tuning.S && b.x > 330 * tuning.S);
 });
 
 test("a glance throws both along the line between them, capped at 10 u/s on each axis", () => {
@@ -190,11 +179,11 @@ test("a glance throws both along the line between them, capped at 10 u/s on each
   const high = put(state, 3, 312, 196, { ...SWING, facing: -1 });
   resolveCombat(state);
   assert.equal(ofType(state.events, "glance").length, 1);
-  assert.equal(low.vx, -STUN_SPEED);
-  assert.equal(high.vx, STUN_SPEED);
+  assert.equal(low.vx, -tuning.STUN_SPEED);
+  assert.equal(high.vx, tuning.STUN_SPEED);
   // Four pixels of height in twelve of distance: a third of the 30 u/s throw is still the cap.
-  assert.equal(high.vy, -STUN_SPEED);
-  assert.equal(low.vy, STUN_SPEED);
+  assert.equal(high.vy, -tuning.STUN_SPEED);
+  assert.equal(low.vy, tuning.STUN_SPEED);
   // Stacked on the same x they part by slot.
   const stacked = bare();
   const a = put(stacked, 2, 300, 200, { ...SWING, facing: 1 });
@@ -233,7 +222,7 @@ test("a swing at a Warrior that is not attacking kills it, and it comes back as 
   const late = bare();
   const cooling = put(late, 2, 300, 200, {
     kind: "warrior",
-    attack: WARRIOR_LETHAL + 1,
+    attack: tuning.WARRIOR_LETHAL + 1,
     facing: 1,
   });
   put(late, 3, 310, 200, { ...SWING, facing: -1 });
@@ -284,7 +273,7 @@ test("two swords that pass each other's guard kill each other on the same step",
   assert.deepEqual(ofType(state.events, "glance"), []);
   assert.equal(ofType(state.events, "kill").length, 2);
   assert.equal(queen.dead && warrior.dead, true);
-  assert.equal(state.eggs[0], QUEEN_EGGS - 1);
+  assert.equal(state.eggs[0], tuning.QUEEN_EGGS - 1);
 });
 
 test("bodies that meet side by side bump: both are stunned and thrown apart, nobody dies", () => {
@@ -295,8 +284,8 @@ test("bodies that meet side by side bump: both are stunned and thrown apart, nob
   assert.deepEqual(state.events, [
     { type: "bounce", a: 2, b: 3, x: 302, y: 192 },
   ]);
-  assert.deepEqual([a.vx, b.vx], [-STUN_SPEED, STUN_SPEED]);
-  assert.deepEqual([a.stun, b.stun], [STUN_STEPS, STUN_STEPS]);
+  assert.deepEqual([a.vx, b.vx], [-tuning.STUN_SPEED, tuning.STUN_SPEED]);
+  assert.deepEqual([a.stun, b.stun], [tuning.STUN_STEPS, tuning.STUN_STEPS]);
   assert.deepEqual([a.regular, b.regular], [false, false]);
   // Already parting, they are left alone: one bump per contact.
   resolveCombat(state);
@@ -311,15 +300,15 @@ test("bodies that meet side by side bump: both are stunned and thrown apart, nob
     mixed.events.map((event) => event.type),
     ["bounce"],
   );
-  assert.equal(worker.vx, -STUN_SPEED);
-  assert.equal(queen.vx, STUN_SPEED);
+  assert.equal(worker.vx, -tuning.STUN_SPEED);
+  assert.equal(queen.vx, tuning.STUN_SPEED);
   assert.equal(unitOf(mixed, 4).stun, 0);
   // On the same x they part by slot.
   const stacked = bare();
   const low = put(stacked, 2, 300, 200, { kind: "warrior" });
   const high = put(stacked, 3, 300, 200, { kind: "warrior", vx: -1 });
   resolveCombat(stacked);
-  assert.deepEqual([low.vx, high.vx], [-STUN_SPEED, STUN_SPEED]);
+  assert.deepEqual([low.vx, high.vx], [-tuning.STUN_SPEED, tuning.STUN_SPEED]);
 });
 
 test("a bump stun lets a Warrior dash at once, which clears the stun; it ends a dash but not a dive", () => {
@@ -327,7 +316,7 @@ test("a bump stun lets a Warrior dash at once, which clears the stun; it ends a 
   const a = put(state, 2, 300, 200, { kind: "warrior", vx: 500, facing: 1 });
   put(state, 3, 304, 200, { kind: "warrior", vx: -500, facing: -1 });
   resolveCombat(state);
-  assert.equal(a.stun, STUN_STEPS);
+  assert.equal(a.stun, tuning.STUN_STEPS);
   stepRound(state, controls({ 2: { attack: true } }));
   assert.equal(ofType(state.events, "attack").length, 1);
   assert.equal(a.stun, 0);
@@ -340,7 +329,7 @@ test("a bump stun lets a Warrior dash at once, which clears the stun; it ends a 
   const dash = bare();
   const dasher = put(dash, 2, 300, 200, {
     kind: "warrior",
-    attack: WARRIOR_LETHAL + 1,
+    attack: tuning.WARRIOR_LETHAL + 1,
     dashing: true,
     vx: 500,
   });
@@ -357,18 +346,24 @@ test("a bump stun lets a Warrior dash at once, which clears the stun; it ends a 
   assert.equal(ofType(dive.events, "bounce").length, 1);
   assert.equal(beside.dead, false);
   assert.equal(queen.diving, true);
-  assert.equal(queen.stun, STUN_STEPS);
+  assert.equal(queen.stun, tuning.STUN_STEPS);
 });
 
 test("landing on an enemy's head is a bounce, not a kill: both spring apart, nobody is stunned", () => {
-  assert.equal(HEAD_OVERLAP, Math.round(0.2 * UNIT));
+  assert.equal(tuning.HEAD_OVERLAP, Math.round(0.2 * tuning.UNIT));
   const state = bare();
   const lower = stand(state, 3, 300, FLOOR);
   const upper = put(state, 2, 301, 0, { vy: 1000 });
-  upper.y = FLOOR * S - WORKER_HEIGHT + S;
+  upper.y = FLOOR * tuning.S - tuning.WORKER_HEIGHT + tuning.S;
   resolveCombat(state);
   assert.deepEqual(state.events, [
-    { type: "stomped", slot: 3, by: 2, x: 300, y: Math.trunc(upper.y / S) },
+    {
+      type: "stomped",
+      slot: 3,
+      by: 2,
+      x: 300,
+      y: Math.trunc(upper.y / tuning.S),
+    },
   ]);
   // Restitution 4, equal masses: the closing speed turned round fourfold, shared.
   assert.equal(upper.vy, 1000 - 2500);
@@ -382,7 +377,7 @@ test("landing on an enemy's head is a bounce, not a kill: both spring apart, nob
   const mirror = bare();
   const below = put(mirror, 2, 300, 200, { kind: "warrior", vy: -200 });
   const queen = put(mirror, 1, 300, 0, { vy: 300 });
-  queen.y = below.y - arenaHeight(below) + S;
+  queen.y = below.y - arenaHeight(below) + tuning.S;
   resolveCombat(mirror);
   assert.deepEqual(
     mirror.events.map((event) => event.type),
@@ -394,7 +389,7 @@ test("landing on an enemy's head is a bounce, not a kill: both spring apart, nob
   const deep = bare();
   put(deep, 2, 300, 200, { kind: "warrior", vx: 100 });
   const sunk = put(deep, 3, 301, 0, { kind: "warrior" });
-  sunk.y = 200 * S - arenaHeight(sunk) + HEAD_OVERLAP + S;
+  sunk.y = 200 * tuning.S - arenaHeight(sunk) + tuning.HEAD_OVERLAP + tuning.S;
   resolveCombat(deep);
   assert.deepEqual(
     deep.events.map((event) => event.type),
@@ -404,13 +399,13 @@ test("landing on an enemy's head is a bounce, not a kill: both spring apart, nob
 
 /** The height of the unit's movement box right now. */
 function arenaHeight(unit: Unit): number {
-  return unit.kind === "warrior" ? 16127 : WORKER_HEIGHT;
+  return unit.kind === "warrior" ? 16127 : tuning.WORKER_HEIGHT;
 }
 
 test("invulnerable units, Workers locked in a gate or a hive hole, and the snail's meal take no part", () => {
   const cases: Partial<Unit>[] = [
     { invuln: 50 },
-    { gate: 1, gateProgress: GATE_OFFER },
+    { gate: 1, gateProgress: tuning.GATE_OFFER },
     { deposit: 3 },
     { eaten: true },
   ];
@@ -434,7 +429,7 @@ test("invulnerable units, Workers locked in a gate or a hive hole, and the snail
   put(offering, 2, 300, 200, { ...SWING, facing: 1 });
   const early = put(offering, 3, 306, 200, {
     gate: 1,
-    gateProgress: GATE_OFFER - 1,
+    gateProgress: tuning.GATE_OFFER - 1,
   });
   assert.equal(exposed(early), true);
   resolveCombat(offering);
@@ -476,7 +471,7 @@ test("a diving Queen kills whatever her blade touches, whichever way she faces, 
   const killed: number[] = [];
   for (let i = 0; i < 60 && queen.ground < 0; i += 1) {
     // The Warrior hovers in mid-air for her to pass.
-    hung.y = 195 * S;
+    hung.y = 195 * tuning.S;
     hung.vy = 0;
     stepRound(state, down);
     for (const event of ofType(state.events, "kill")) {
@@ -487,7 +482,7 @@ test("a diving Queen kills whatever her blade touches, whichever way she faces, 
   }
   assert.deepEqual(killed, [3, 5]);
   assert.equal(queen.dead, false);
-  assert.equal(queen.y, FLOOR * S);
+  assert.equal(queen.y, FLOOR * tuning.S);
   assert.deepEqual(ofType(state.events, "stomped"), []);
 });
 
@@ -514,7 +509,29 @@ test("a Queen has three lives: each death costs an egg, she hatches in the air a
   const state = bare();
   const queen = stand(state, 1, 240, FLOOR);
   assert.deepEqual(viewOf(state).hatching, [-1, -1]);
-  for (let life = QUEEN_EGGS; life > 0; life -= 1) {
+  function checkHatch(life: number) {
+    assert.equal(state.winner, null);
+    const index = tuning.QUEEN_EGGS - life;
+    // The view names the egg she will hatch from, and keeps it standing until she does.
+    assert.deepEqual(viewOf(state).hatching, [-1, index]);
+    assert.equal(viewOf(state).spares[1]?.[index]?.present, true);
+    put(state, 2, 20, 40, { kind: "warrior" });
+    const events = run(state, tuning.RESPAWN_STEPS);
+    assert.deepEqual(ofType(events, "respawn"), [
+      { type: "respawn", slot: 1, egg: index },
+    ]);
+    const egg = arenaOf(1).eggSpots[1][index];
+    assert.ok(egg);
+    assert.deepEqual([queen.x, queen.y], [egg.x, egg.y - tuning.HATCH_LIFT]);
+    assert.equal(queen.ground, -1);
+    assert.equal(queen.invuln, tuning.RESPAWN_INVULN);
+    assert.deepEqual(viewOf(state).hatching, [-1, -1]);
+    assert.deepEqual(
+      viewOf(state).spares[1]?.map((spare) => spare.present),
+      [false, life > 2],
+    );
+  }
+  for (let life = tuning.QUEEN_EGGS; life > 0; life -= 1) {
     stand(state, 1, 330, FLOOR, { invuln: 0 });
     put(state, 2, 322, FLOOR, { ...SWING, facing: 1 });
     stepRound(state, []);
@@ -522,28 +539,7 @@ test("a Queen has three lives: each death costs an egg, she hatches in the air a
       { type: "queenKill", victim: 1, killer: 2, eggsLeft: life - 1 },
     ]);
     assert.equal(state.eggs[1], life - 1);
-    if (life > 1) {
-      assert.equal(state.winner, null);
-      const index = QUEEN_EGGS - life;
-      // The view names the egg she will hatch from, and keeps it standing until she does.
-      assert.deepEqual(viewOf(state).hatching, [-1, index]);
-      assert.equal(viewOf(state).spares[1]?.[index]?.present, true);
-      put(state, 2, 20, 40, { kind: "warrior" });
-      const events = run(state, RESPAWN_STEPS);
-      assert.deepEqual(ofType(events, "respawn"), [
-        { type: "respawn", slot: 1, egg: index },
-      ]);
-      const egg = arenaOf(1).eggSpots[1][index];
-      assert.ok(egg);
-      assert.deepEqual([queen.x, queen.y], [egg.x, egg.y - HATCH_LIFT]);
-      assert.equal(queen.ground, -1);
-      assert.equal(queen.invuln, RESPAWN_INVULN);
-      assert.deepEqual(viewOf(state).hatching, [-1, -1]);
-      assert.deepEqual(
-        viewOf(state).spares[1]?.map((spare) => spare.present),
-        [false, life > 2],
-      );
-    }
+    if (life > 1) checkHatch(life);
   }
   assert.deepEqual(state.winner, { team: 0, kind: "military" });
   assert.deepEqual(state.events.at(-1), {

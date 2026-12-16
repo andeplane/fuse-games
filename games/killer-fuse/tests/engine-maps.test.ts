@@ -1,45 +1,22 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as tuning from "../src/engine/tuning.js";
 import {
-  EAT_STEPS,
-  GATE_STEPS,
-  HOLE_HALF,
-  PILE_HEIGHT,
-  WARRIOR_HALF,
-  WARRIOR_HEIGHT,
   MAPS,
   MAP_HEIGHT,
   MAP_IDS,
   MAP_WIDTH,
-  RESPAWN_STEPS,
-  S,
   WIDTH,
-  arenaOf,
-  createRound,
   halfOf,
   heightOf,
-  isMapId,
-  stepRound,
-  viewOf,
-  wrapDelta,
-  wrapX,
   type Point,
   type Rect,
 } from "../src/engine/index.js";
-import {
-  CELL,
-  COLS,
-  ROWS,
-  UNREACHABLE,
-  cellCentre,
-  cellOf,
-  flyNav,
-  flyToward,
-  platformAt,
-  platformBelow,
-  standable,
-  workerNav,
-} from "../src/engine/nav.js";
+import { arenaOf, isMapId, wrapDelta, wrapX } from "../src/engine/maps.js";
+import { createRound } from "../src/engine/round.js";
+import { stepRound } from "../src/engine/step.js";
+import { viewOf } from "../src/engine/view.js";
+import * as navigation from "../src/engine/nav.js";
 import { ALL_HUMANS, bare, stand, unitOf } from "./engine-kit.js";
 
 const mirrorX = (x: number): number => MAP_WIDTH - x;
@@ -49,6 +26,57 @@ const sameRect = (a: Rect, b: Rect): boolean =>
   a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
 
 const BERRIES: Readonly<Record<number, number>> = { 1: 66, 2: 66, 3: 54 };
+
+function verifyTeam(
+  arena: ReturnType<typeof arenaOf>,
+  team: 0 | 1,
+  speed: boolean,
+  nav: ReturnType<typeof navigation.workerNav>,
+  places: readonly number[],
+) {
+  const spawn = arena.spawns[2 + team];
+  assert.ok(spawn);
+  const home = navigation.platformAt(arena, spawn.x, spawn.y);
+  const there = (node: number): boolean =>
+    (nav.dist[home]?.[node] ?? navigation.UNREACHABLE) < navigation.UNREACHABLE;
+  const back = (node: number): boolean =>
+    (nav.dist[node]?.[home] ?? navigation.UNREACHABLE) < navigation.UNREACHABLE;
+  for (const place of places) {
+    assert.ok(there(place), `spawn to platform ${place}, speed ${speed}`);
+    assert.ok(back(place), `platform ${place} to spawn, speed ${speed}`);
+  }
+  // A pile or a hole is reached where it can be touched: standing beside it, or on a hop that brushes it.
+  nav.piles.forEach((spots, pile) =>
+    assert.ok(
+      spots.some((spot) => there(spot.node) && back(spot.node)),
+      `team ${team} cannot fetch from pile ${pile}, speed ${speed}`,
+    ),
+  );
+  nav.holes[team].forEach((spots, hole) =>
+    assert.ok(
+      spots.some((spot) => there(spot.node)),
+      `team ${team} cannot fill hole ${hole}, speed ${speed}`,
+    ),
+  );
+}
+function verifyEdges(
+  arena: ReturnType<typeof arenaOf>,
+  nav: ReturnType<typeof navigation.workerNav>,
+) {
+  for (const spots of [...nav.holes[0], ...nav.holes[1], ...nav.piles])
+    for (const spot of spots) {
+      const hop = nav.edges[spot.edge];
+      assert.equal(hop === undefined, spot.edge < 0);
+      if (hop) assert.deepEqual([hop.from, hop.x], [spot.node, spot.x]);
+      assert.ok(
+        navigation.standable(arena, spot.x, arena.solids[spot.node]?.y ?? 0),
+      );
+    }
+  // Route moves lead somewhere else; only the hops that touch a hole or pile may land where they started.
+  for (const routes of nav.out)
+    for (const index of routes)
+      assert.notEqual(nav.edges[index]?.from, nav.edges[index]?.to);
+}
 
 for (const id of MAP_IDS) {
   const map = MAPS[id];
@@ -136,10 +164,13 @@ for (const id of MAP_IDS) {
       ...arena.eggSpots[1],
     ];
     for (const at of standing)
-      assert.ok(platformAt(arena, at.x, at.y) >= 0, `${at.x / S}, ${at.y / S}`);
+      assert.ok(
+        navigation.platformAt(arena, at.x, at.y) >= 0,
+        `${at.x / tuning.S}, ${at.y / tuning.S}`,
+      );
     // A hanging pile grows down from a platform's underside or from the top of the screen.
     for (const pile of arena.piles.filter((each) => each.hanging)) {
-      const top = pile.y - PILE_HEIGHT;
+      const top = pile.y - tuning.PILE_HEIGHT;
       assert.ok(
         top === 0 ||
           arena.solids.some(
@@ -148,76 +179,42 @@ for (const id of MAP_IDS) {
               pile.x >= solid.x &&
               pile.x <= solid.x + solid.w,
           ),
-        `pile at ${pile.x / S}, ${pile.y / S} hangs from nothing`,
+        `pile at ${pile.x / tuning.S}, ${pile.y / tuning.S} hangs from nothing`,
       );
     }
     for (const gate of arena.gates)
       for (const solid of arena.solids)
         assert.ok(
-          gate.x + WARRIOR_HALF <= solid.x ||
-            gate.x - WARRIOR_HALF >= solid.x + solid.w ||
+          gate.x + tuning.WARRIOR_HALF <= solid.x ||
+            gate.x - tuning.WARRIOR_HALF >= solid.x + solid.w ||
             gate.y <= solid.y ||
-            gate.y - WARRIOR_HEIGHT >= solid.y + solid.h,
-          `no room in the gate at ${gate.x / S}, ${gate.y / S}`,
+            gate.y - tuning.WARRIOR_HEIGHT >= solid.y + solid.h,
+          `no room in the gate at ${gate.x / tuning.S}, ${gate.y / tuning.S}`,
         );
-    assert.equal(arena.solids[0]?.y, map.snail.y * S);
-    assert.equal(arena.snail.goals[0], map.snail.goals[0] * S);
+    assert.equal(arena.solids[0]?.y, map.snail.y * tuning.S);
+    assert.equal(arena.snail.goals[0], map.snail.goals[0] * tuning.S);
     assert.deepEqual(arena.eggSpots[0][0], {
-      x: (map.eggSpots[0][0]?.x ?? 0) * S,
-      y: (map.eggSpots[0][0]?.y ?? 0) * S,
+      x: (map.eggSpots[0][0]?.x ?? 0) * tuning.S,
+      y: (map.eggSpots[0][0]?.y ?? 0) * tuning.S,
     });
   });
 
   test(`map ${id}: a Worker can get from its spawn to every pile, gate, hive hole and the snail, and back`, () => {
     for (const speed of [false, true]) {
-      const nav = workerNav(id, speed);
-      assert.equal(workerNav(id, speed), nav, "derived once");
+      const nav = navigation.workerNav(id, speed);
+      assert.equal(navigation.workerNav(id, speed), nav, "derived once");
       const places = [
         ...arena.gates,
         { x: arena.snail.start, y: arena.snail.y },
-      ].map((at) => platformAt(arena, at.x, at.y));
-      for (const team of [0, 1] as const) {
-        const spawn = arena.spawns[2 + team];
-        assert.ok(spawn);
-        const home = platformAt(arena, spawn.x, spawn.y);
-        const there = (node: number): boolean =>
-          (nav.dist[home]?.[node] ?? UNREACHABLE) < UNREACHABLE;
-        const back = (node: number): boolean =>
-          (nav.dist[node]?.[home] ?? UNREACHABLE) < UNREACHABLE;
-        for (const place of places) {
-          assert.ok(there(place), `spawn to platform ${place}, speed ${speed}`);
-          assert.ok(back(place), `platform ${place} to spawn, speed ${speed}`);
-        }
-        // A pile or a hole is reached where it can be touched: standing beside it, or on a hop that brushes it.
-        nav.piles.forEach((spots, pile) =>
-          assert.ok(
-            spots.some((spot) => there(spot.node) && back(spot.node)),
-            `team ${team} cannot fetch from pile ${pile}, speed ${speed}`,
-          ),
-        );
-        nav.holes[team].forEach((spots, hole) =>
-          assert.ok(
-            spots.some((spot) => there(spot.node)),
-            `team ${team} cannot fill hole ${hole}, speed ${speed}`,
-          ),
-        );
-      }
-      for (const spots of [...nav.holes[0], ...nav.holes[1], ...nav.piles])
-        for (const spot of spots) {
-          const hop = nav.edges[spot.edge];
-          assert.equal(hop === undefined, spot.edge < 0);
-          if (hop) assert.deepEqual([hop.from, hop.x], [spot.node, spot.x]);
-          assert.ok(standable(arena, spot.x, arena.solids[spot.node]?.y ?? 0));
-        }
-      // Route moves lead somewhere else; only the hops that touch a hole or pile may land where they started.
-      for (const routes of nav.out)
-        for (const index of routes)
-          assert.notEqual(nav.edges[index]?.from, nav.edges[index]?.to);
+      ].map((at) => navigation.platformAt(arena, at.x, at.y));
+      for (const team of [0, 1] as const)
+        verifyTeam(arena, team, speed, nav, places);
+      verifyEdges(arena, nav);
     }
   });
 
   test(`map ${id}: the upper hive holes take a jump, and nobody spawns in front of a hole`, () => {
-    const nav = workerNav(id, false);
+    const nav = navigation.workerNav(id, false);
     const jumps = nav.holes[0].filter((spots) =>
       spots.every((spot) => spot.edge >= 0),
     ).length;
@@ -226,10 +223,10 @@ for (const id of MAP_IDS) {
     for (const unit of state.units)
       for (const hole of [...arena.holes[0], ...arena.holes[1]]) {
         const beside =
-            Math.abs(unit.x - hole.x) >= halfOf(unit.kind) + HOLE_HALF,
+            Math.abs(unit.x - hole.x) >= halfOf(unit.kind) + tuning.HOLE_HALF,
           clear =
-            unit.y - heightOf(unit.kind) >= hole.y + HOLE_HALF ||
-            unit.y <= hole.y - HOLE_HALF;
+            unit.y - heightOf(unit.kind) >= hole.y + tuning.HOLE_HALF ||
+            unit.y <= hole.y - tuning.HOLE_HALF;
         assert.ok(beside || clear, `slot ${unit.slot} covers a hole`);
       }
     // Two seconds with nobody touching a stick: no contact of any kind, and everyone still stands on its spawn.
@@ -244,25 +241,28 @@ for (const id of MAP_IDS) {
   });
 
   test(`map ${id}: a flyer finds a free way from its spawn to every gate`, () => {
-    const nav = flyNav(id);
-    assert.equal(flyNav(id), nav, "derived once");
+    const nav = navigation.flyNav(id);
+    assert.equal(navigation.flyNav(id), nav, "derived once");
     const queen = arena.spawns[0];
     assert.ok(queen);
     for (const gate of arena.gates) {
       let x = queen.x,
-        y = queen.y - 7 * S;
+        y = queen.y - 7 * tuning.S;
       const tx = gate.x,
-        ty = gate.y - 8 * S;
+        ty = gate.y - 8 * tuning.S;
       let hops = 0;
       while (hops < 200) {
-        const point = flyToward(id, x, y, tx, ty);
+        const point = navigation.flyToward(id, x, y, tx, ty);
         if (point.x === tx && point.y === ty) break;
-        assert.equal(nav.free[cellOf(point.x, point.y)], true);
+        assert.equal(nav.free[navigation.cellOf(point.x, point.y)], true);
         x = point.x;
         y = point.y;
         hops += 1;
       }
-      assert.ok(hops < 200, `gate at ${gate.x / S}, ${gate.y / S}`);
+      assert.ok(
+        hops < 200,
+        `gate at ${gate.x / tuning.S}, ${gate.y / tuning.S}`,
+      );
     }
   });
 }
@@ -276,7 +276,7 @@ test("horizontal wrap arithmetic", () => {
   assert.equal(wrapDelta(470, 10, 480), -20);
   assert.equal(wrapDelta(100, 90, 480), 10);
   assert.equal(wrapDelta(90, 100, 480), -10);
-  assert.equal(wrapDelta(S, WIDTH - S), 2 * S);
+  assert.equal(wrapDelta(tuning.S, WIDTH - tuning.S), 2 * tuning.S);
   assert.ok(isMapId(1) && isMapId(2) && isMapId(3));
   assert.equal(isMapId(4), false);
   assert.equal(isMapId("1"), false);
@@ -284,28 +284,37 @@ test("horizontal wrap arithmetic", () => {
 });
 
 test("the flyers' grid covers the screen, wraps and clamps", () => {
-  assert.equal(COLS * CELL, WIDTH);
-  assert.ok(ROWS * CELL >= MAP_HEIGHT * S);
-  assert.equal(cellOf(0, 0), 0);
-  assert.equal(cellOf(-1, 0), COLS - 1);
-  assert.equal(cellOf(WIDTH, 0), 0);
-  assert.equal(cellOf(0, -5 * S), 0);
-  assert.equal(cellOf(0, 9999 * S), (ROWS - 1) * COLS);
-  assert.deepEqual(cellCentre(COLS + 1), {
-    x: CELL + CELL / 2,
-    y: CELL + CELL / 2,
+  assert.equal(navigation.COLS * navigation.CELL, WIDTH);
+  assert.ok(navigation.ROWS * navigation.CELL >= MAP_HEIGHT * tuning.S);
+  assert.equal(navigation.cellOf(0, 0), 0);
+  assert.equal(navigation.cellOf(-1, 0), navigation.COLS - 1);
+  assert.equal(navigation.cellOf(WIDTH, 0), 0);
+  assert.equal(navigation.cellOf(0, -5 * tuning.S), 0);
+  assert.equal(
+    navigation.cellOf(0, 9999 * tuning.S),
+    (navigation.ROWS - 1) * navigation.COLS,
+  );
+  assert.deepEqual(navigation.cellCentre(navigation.COLS + 1), {
+    x: navigation.CELL + navigation.CELL / 2,
+    y: navigation.CELL + navigation.CELL / 2,
   });
   const arena = arenaOf(1);
   // Inside a platform there is no free cell; the way starts from the nearest free one.
   const floor = arena.solids[0];
   assert.ok(floor);
-  const nav = flyNav(1);
-  const buried = cellOf(100 * S, floor.y + 4 * S);
+  const nav = navigation.flyNav(1);
+  const buried = navigation.cellOf(100 * tuning.S, floor.y + 4 * tuning.S);
   assert.equal(nav.free[buried], false);
   assert.equal(nav.free[nav.nearest[buried] ?? buried], true);
-  assert.equal(platformAt(arena, 100 * S, 5 * S), -1);
-  assert.equal(platformBelow(arena, 100 * S, floor.y + S), -1);
-  assert.equal(platformBelow(arena, 300 * S, 250 * S), 0);
+  assert.equal(navigation.platformAt(arena, 100 * tuning.S, 5 * tuning.S), -1);
+  assert.equal(
+    navigation.platformBelow(arena, 100 * tuning.S, floor.y + tuning.S),
+    -1,
+  );
+  assert.equal(
+    navigation.platformBelow(arena, 300 * tuning.S, 250 * tuning.S),
+    0,
+  );
 });
 
 test("the view gives the renderer pixels, with the map's fixed pieces joined to their state", () => {
@@ -346,7 +355,7 @@ test("the view gives the renderer pixels, with the map's fixed pieces joined to 
   stand(busy, 2, gate.x, gate.y, {
     carrying: true,
     gate: 0,
-    gateProgress: GATE_STEPS / 2,
+    gateProgress: tuning.GATE_STEPS / 2,
     invuln: 5,
   });
   const gateState = busy.gates[0];
@@ -358,15 +367,15 @@ test("the view gives the renderer pixels, with the map's fixed pieces joined to 
   holes[0] = true;
   holes[1] = true;
   busy.loose.push({
-    x: 10 * S,
-    y: 20 * S,
+    x: 10 * tuning.S,
+    y: 20 * tuning.S,
     vx: 0,
     vy: 0,
     resting: true,
     wait: 0,
     by: 2,
   });
-  unitOf(busy, 3).respawn = RESPAWN_STEPS / 2;
+  unitOf(busy, 3).respawn = tuning.RESPAWN_STEPS / 2;
   stand(busy, 4, 240, 265, { riding: true, speed: true });
   busy.snail.rider = 4;
   busy.snail.victim = 3;
@@ -403,7 +412,7 @@ test("the view gives the renderer pixels, with the map's fixed pieces joined to 
   unitOf(busy, 0).dead = true;
   assert.ok(seen.snail.eating > 0.9 && seen.snail.eating < 1);
   busy.snail.rider = -1;
-  busy.snail.eat = EAT_STEPS / 2;
+  busy.snail.eat = tuning.EAT_STEPS / 2;
   assert.ok(Math.abs(viewOf(busy).snail.eating - 0.5) < 0.01);
   stepRound(state, []);
   assert.equal(viewOf(state).step, 1);
