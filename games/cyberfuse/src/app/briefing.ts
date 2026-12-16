@@ -1,5 +1,6 @@
 import { button, el } from "fuse-ui";
 import {
+  type Mission,
   CAMPAIGNS,
   DOGFIGHTS,
   WEAPONS,
@@ -20,6 +21,74 @@ interface BriefingOptions {
   cooperative?: boolean;
   personalKit?: number[];
   kitOnly?: boolean;
+}
+
+function showChoices(
+  campaignField: HTMLLabelElement,
+  campaign: HTMLSelectElement,
+  campaignId: number,
+  dogfight: boolean,
+) {
+  campaignField.firstChild!.textContent = dogfight ? "Arena" : "Campaign";
+  const choices = dogfight ? DOGFIGHTS : CAMPAIGNS;
+  const order = dogfight
+    ? choices.map((_, i) => i)
+    : [1, 0, ...choices.slice(2).map((_, i) => i + 2)];
+  campaign.replaceChildren(
+    ...order.map((i) => new Option(choices[i]!.title, String(i))),
+  );
+  campaign.value = String(campaignId);
+}
+
+function selectedMission(
+  campaignId: number,
+  dogfight: boolean,
+  index: number,
+): Mission {
+  const pack = CAMPAIGNS[campaignId] ?? CAMPAIGNS[0]!;
+  return dogfight
+    ? DOGFIGHTS[campaignId]!
+    : (pack.missions[index] ?? pack.missions[0]!);
+}
+
+function showLoadout(
+  armory: HTMLFieldSetElement,
+  mission: Mission,
+  options: BriefingOptions,
+  loadout: CyberfuseSettings["loadout"],
+  select: (ids: number[]) => void,
+) {
+  const { slot = 0 } = options;
+  const available = mission.allowedWeapons;
+  const custom = options.personalKit?.length ? options.personalKit : loadout;
+  let chosen = custom?.filter((id) => available.includes(id)) ?? [];
+  if (!chosen.length) chosen = defaultLoadout(Math.max(0, slot), mission);
+  armory.replaceChildren(
+    el(
+      "legend",
+      options.kitOnly
+        ? "Player 2 loadout · choose up to three"
+        : "Loadout · choose up to three",
+    ),
+  );
+  available.forEach((id) => {
+    const input = el("input");
+    input.type = "checkbox";
+    input.checked = chosen.includes(id);
+    input.disabled =
+      slot < 0 ||
+      (!input.checked && chosen.length >= 3) ||
+      (input.checked && chosen.length === 1);
+    input.onchange = () => {
+      const ids = input.checked
+        ? [...chosen, id]
+        : chosen.filter((w) => w !== id);
+      select(ids);
+    };
+    const label = el("label");
+    label.append(input, el("span", WEAPONS[id]!.name));
+    armory.append(label);
+  });
 }
 
 export function createBriefing(
@@ -99,27 +168,19 @@ export function createBriefing(
       submit.click();
     }
   };
-  const update = (value: CyberfuseSettings, options: BriefingOptions = {}) => {
+  function update(value: CyberfuseSettings, options: BriefingOptions = {}) {
     const signature = JSON.stringify([value, options]);
     if (previous === signature) return;
     previous = signature;
     selected = value;
     coop = options.cooperative ?? false;
-    const { host = true, between = false, slot = 0 } = options;
+    const { host = true, between = false } = options;
     mode.value = value.mode;
     mode.disabled = !host || between;
     campaign.disabled = mode.disabled;
     const dogfight = value.mode === "dogfight",
       campaignId = value.campaign ?? 0;
-    campaignField.firstChild!.textContent = dogfight ? "Arena" : "Campaign";
-    const choices = dogfight ? DOGFIGHTS : CAMPAIGNS;
-    const order = dogfight
-      ? choices.map((_, i) => i)
-      : [1, 0, ...choices.slice(2).map((_, i) => i + 2)];
-    campaign.replaceChildren(
-      ...order.map((i) => new Option(choices[i]!.title, String(i))),
-    );
-    campaign.value = String(campaignId);
+    showChoices(campaignField, campaign, campaignId, dogfight);
     resume.hidden = dogfight || between || !host;
     const key = String(campaignId) + ":" + coop;
     if (!resume.hidden && key !== codeContext) {
@@ -127,11 +188,11 @@ export function createBriefing(
       code.value = readMissionPassword(store, campaignId, 0, coop);
       feedback.textContent = "";
     }
-    const pack = CAMPAIGNS[campaignId] ?? CAMPAIGNS[0]!;
-    const mission = dogfight
-      ? DOGFIGHTS[campaignId]!
-      : (pack.missions[options.missionIndex ?? value.startMission ?? 0] ??
-        pack.missions[0]!);
+    const mission = selectedMission(
+      campaignId,
+      dogfight,
+      options.missionIndex ?? value.startMission ?? 0,
+    );
     settings.hidden = !!options.kitOnly;
     title.hidden = !!options.kitOnly;
     description.hidden = !!options.kitOnly;
@@ -142,40 +203,11 @@ export function createBriefing(
       ...mission.objectives.map((o) => el("li", o.description)),
     );
     objectives.hidden = !!options.kitOnly || !mission.objectives.length;
-    const available = mission.allowedWeapons;
-    const custom = options.personalKit?.length
-      ? options.personalKit
-      : value.loadout;
-    let chosen = custom?.filter((id) => available.includes(id)) ?? [];
-    if (!chosen.length) chosen = defaultLoadout(Math.max(0, slot), mission);
-    armory.replaceChildren(
-      el(
-        "legend",
-        options.kitOnly
-          ? "Player 2 loadout · choose up to three"
-          : "Loadout · choose up to three",
-      ),
-    );
-    available.forEach((id) => {
-      const input = el("input");
-      input.type = "checkbox";
-      input.checked = chosen.includes(id);
-      input.disabled =
-        slot < 0 ||
-        (!input.checked && chosen.length >= 3) ||
-        (input.checked && chosen.length === 1);
-      input.onchange = () => {
-        const ids = input.checked
-          ? [...chosen, id]
-          : chosen.filter((w) => w !== id);
-        if (equip) equip(ids);
-        else change({ ...selected, loadout: ids });
-      };
-      const label = el("label");
-      label.append(input, el("span", WEAPONS[id]!.name));
-      armory.append(label);
+    showLoadout(armory, mission, options, value.loadout, (ids) => {
+      if (equip) equip(ids);
+      else change({ ...selected, loadout: ids });
     });
-  };
+  }
   update(initial);
   return { element, update };
 }

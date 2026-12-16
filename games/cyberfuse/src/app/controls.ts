@@ -66,20 +66,18 @@ export const guide = {
   ],
 };
 
-export function bindControls(
+interface Input {
+  active: () => boolean;
+  inspecting: () => boolean;
+  set: (id: string, bits: number) => void;
+  opts: AddEventListenerOptions;
+}
+
+function heldControls(
+  stick: HTMLElement,
   send: (bits: number) => void,
-  active: () => boolean,
-  map: () => void,
   second?: (bits: number) => void,
-  inspecting: () => boolean = () => false,
 ) {
-  const root = el("div", "", "cf-pad");
-  const stick = el("div", "", "cf-stick");
-  stick.setAttribute("aria-label", "Directional pad");
-  stick.append(el("i"), el("span", "✦"));
-  const fire = button("Fire", "cf-fire"),
-    special = button("Slide / switch", "cf-special");
-  root.append(stick, special, fire);
   const pressed = new Map<string, number>();
   const set = (id: string, bits: number) => {
     if (bits) pressed.set(id, bits);
@@ -100,6 +98,17 @@ export function bindControls(
     stick.style.removeProperty("--dx");
     stick.style.removeProperty("--dy");
   };
+
+  return { pressed, set, clear };
+}
+
+function bindKeyboard(
+  { active, inspecting, set, opts }: Input,
+  pressed: ReadonlyMap<string, number>,
+  map: () => void,
+  clear: () => void,
+  second: boolean,
+) {
   const down = (event: KeyboardEvent) => {
     if (
       !active() ||
@@ -130,8 +139,7 @@ export function bindControls(
       set(event.code, 0);
     }
   };
-  const abort = new AbortController();
-  const opts = { signal: abort.signal };
+
   document.addEventListener("keydown", down, opts);
   document.addEventListener("keyup", up, opts);
   window.addEventListener("blur", clear, opts);
@@ -142,67 +150,98 @@ export function bindControls(
     },
     opts,
   );
+}
+
+function stickDirection(stick: HTMLElement, e: PointerEvent): number {
+  const rect = stick.getBoundingClientRect();
+  const dx = ((e.clientX - rect.left) / rect.width) * 2 - 1,
+    dy = ((e.clientY - rect.top) / rect.height) * 2 - 1;
+  const distance = Math.hypot(dx, dy);
+  stick.style.setProperty(
+    "--dx",
+    String((dx / Math.max(1, distance)) * 30) + "%",
+  );
+  stick.style.setProperty(
+    "--dy",
+    String((dy / Math.max(1, distance)) * 30) + "%",
+  );
+  const x = Math.abs(dx) > distance * 0.38,
+    y = Math.abs(dy) > distance * 0.38;
+  return distance < 0.15
+    ? 0
+    : (x ? (dx < 0 ? LEFT : RIGHT) : 0) | (y ? (dy < 0 ? UP : DOWN) : 0);
+}
+
+function bindPad(
+  { active, inspecting, set, opts }: Input,
+  node: HTMLElement,
+  bit: number,
+  stick: HTMLElement,
+) {
+  let current: number | null = null;
+  const move = (e: PointerEvent) => {
+    if (current !== e.pointerId) return;
+    if (bit) {
+      set(String(current), bit);
+      return;
+    }
+    set(String(current), stickDirection(stick, e));
+  };
+  node.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (!active() || inspecting() || current !== null) return;
+      e.preventDefault();
+      current = e.pointerId;
+      node.setPointerCapture(current);
+      move(e);
+    },
+    opts,
+  );
+  node.addEventListener("pointermove", move, opts);
+  const release = (e: PointerEvent) => {
+    if (e.pointerId !== current) return;
+    set(String(current), 0);
+    current = null;
+    if (!bit) {
+      stick.style.removeProperty("--dx");
+      stick.style.removeProperty("--dy");
+    }
+  };
+  for (const event of [
+    "pointerup",
+    "pointercancel",
+    "lostpointercapture",
+  ] as const)
+    node.addEventListener(event, release, opts);
+}
+
+export function bindControls(
+  send: (bits: number) => void,
+  active: () => boolean,
+  map: () => void,
+  second?: (bits: number) => void,
+  inspecting: () => boolean = () => false,
+) {
+  const root = el("div", "", "cf-pad");
+  const stick = el("div", "", "cf-stick");
+  stick.setAttribute("aria-label", "Directional pad");
+  stick.append(el("i"), el("span", "✦"));
+  const fire = button("Fire", "cf-fire"),
+    special = button("Slide / switch", "cf-special");
+  root.append(stick, special, fire);
+  const { pressed, set, clear } = heldControls(stick, send, second);
+  const abort = new AbortController();
+  const opts = { signal: abort.signal };
+  const input = { active, inspecting, set, opts };
+  bindKeyboard(input, pressed, map, clear, !!second);
   const pads: ReadonlyArray<readonly [HTMLElement, number]> = [
     [fire, FIRE],
     [special, SPECIAL],
     [stick, 0],
   ];
   for (const [node, bit] of pads) {
-    let current: number | null = null;
-    const move = (e: PointerEvent) => {
-      if (current !== e.pointerId) return;
-      if (bit) {
-        set(String(current), bit);
-        return;
-      }
-      const rect = stick.getBoundingClientRect();
-      const dx = ((e.clientX - rect.left) / rect.width) * 2 - 1,
-        dy = ((e.clientY - rect.top) / rect.height) * 2 - 1;
-      const distance = Math.hypot(dx, dy);
-      stick.style.setProperty(
-        "--dx",
-        String((dx / Math.max(1, distance)) * 30) + "%",
-      );
-      stick.style.setProperty(
-        "--dy",
-        String((dy / Math.max(1, distance)) * 30) + "%",
-      );
-      const x = Math.abs(dx) > distance * 0.38,
-        y = Math.abs(dy) > distance * 0.38;
-      set(
-        String(current),
-        distance < 0.15
-          ? 0
-          : (x ? (dx < 0 ? LEFT : RIGHT) : 0) | (y ? (dy < 0 ? UP : DOWN) : 0),
-      );
-    };
-    node.addEventListener(
-      "pointerdown",
-      (e) => {
-        if (!active() || inspecting() || current !== null) return;
-        e.preventDefault();
-        current = e.pointerId;
-        node.setPointerCapture(current);
-        move(e);
-      },
-      opts,
-    );
-    node.addEventListener("pointermove", move, opts);
-    const release = (e: PointerEvent) => {
-      if (e.pointerId !== current) return;
-      set(String(current), 0);
-      current = null;
-      if (!bit) {
-        stick.style.removeProperty("--dx");
-        stick.style.removeProperty("--dy");
-      }
-    };
-    for (const event of [
-      "pointerup",
-      "pointercancel",
-      "lostpointercapture",
-    ] as const)
-      node.addEventListener(event, release, opts);
+    bindPad(input, node, bit, stick);
   }
   return {
     element: root,
