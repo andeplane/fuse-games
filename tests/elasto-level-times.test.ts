@@ -15,6 +15,159 @@ import { DEFAULT_SETTINGS } from "../games/elasto-fuse/src/online/game.js";
 import { ElastoFuseRuntime } from "../games/elasto-fuse/src/online/runtime.js";
 import { elastoLevelTimesHttp } from "../service/elasto-level-times.js";
 
+async function openTimes(
+  database: MemoryTelemetryDatabase,
+  now: () => number,
+  key: string | undefined,
+  profileName?: string,
+) {
+  const service = createDevRoomService({
+    gameIds: ["elasto-fuse"],
+    httpExtension: () =>
+      elastoLevelTimesHttp(
+        database,
+        {
+          accounts: async () =>
+            profileName
+              ? new Map([
+                  ["private-id", { username: profileName, updatedAt: 0 }],
+                ])
+              : new Map(),
+        },
+        async (token) => (token === "signed-in" ? "private-id" : undefined),
+        key,
+        now,
+      ),
+  });
+  await new Promise<void>((resolve) =>
+    service.server.listen(0, "127.0.0.1", resolve),
+  );
+  const port = (service.server.address() as AddressInfo).port;
+  return {
+    url: `http://127.0.0.1:${port}/api/games/elasto-fuse/level-times`,
+    close: () => service.close(),
+  };
+}
+
+test("the overview expires at five minutes while individual levels stay current", async () => {
+  const database = new MemoryTelemetryDatabase();
+  let now = 500;
+  const app = await openTimes(database, () => now, "x".repeat(32));
+  try {
+    const overview = async () => {
+      const res = await fetch(app.url + "?from=0");
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      return (await res.json()).standings;
+    };
+    assert.deepEqual(await overview(), []);
+    await database.transact(async (tx) => {
+      tx.set(`telemetry-level-times/${RULES}-0`, {
+        players: [{ uid: "private-id", name: "Ada", steps: 2, endedAt: now }],
+      });
+    });
+    now += 299_999;
+    assert.deepEqual(await overview(), []);
+    const direct = await fetch(app.url + "?level=0");
+    assert.deepEqual(await direct.json(), {
+      players: [{ name: "Ada", steps: 2 }],
+    });
+    now++;
+    assert.deepEqual(await overview(), [{ name: "Ada", records: 1 }]);
+  } finally {
+    await app.close();
+  }
+});
+
+test("time requests reject unavailable service and ambiguous overview queries", async () => {
+  const database = new MemoryTelemetryDatabase();
+  const unavailable = await openTimes(database, () => 100, undefined);
+  try {
+    assert.equal((await fetch(unavailable.url + "?level=0")).status, 503);
+  } finally {
+    await unavailable.close();
+  }
+  const app = await openTimes(database, () => 100, "x".repeat(32));
+  try {
+    for (const query of ["", "?from=0&level=0", "?level=1.2", "?from=bad"]) {
+      assert.equal((await fetch(app.url + query)).status, 400);
+    }
+    assert.equal(
+      (await fetch(app.url + "?level=1", { method: "PUT" })).status,
+      405,
+    );
+  } finally {
+    await app.close();
+  }
+});
+
+test("invalid submissions and a verified time without a profile name leave the level unchanged", async () => {
+  const { run } = finishSolo();
+  const database = new MemoryTelemetryDatabase();
+  const app = await openTimes(database, () => 100, "x".repeat(32));
+  const url = app.url + "?level=" + run.level;
+  const post = (body: string, type = "application/json") =>
+    fetch(url, {
+      method: "POST",
+      headers: { Authorization: "Bearer signed-in", "Content-Type": type },
+      body,
+    });
+  try {
+    assert.equal((await post("{}", "text/plain")).status, 415);
+    assert.equal((await post("{")).status, 400);
+    assert.equal((await post(" ".repeat(400_001))).status, 413);
+    assert.equal((await post(JSON.stringify(run))).status, 409);
+    assert.deepEqual(await (await fetch(url)).json(), { players: [] });
+  } finally {
+    await app.close();
+  }
+});
+
+test("a full board resolves a finish at the cutoff by time and then account ID", async () => {
+  const { run, time } = finishSolo();
+  assert.ok(time !== undefined && time > 1);
+  const database = new MemoryTelemetryDatabase();
+  const app = await openTimes(database, () => 500, "x".repeat(32), "Ada");
+  const url = app.url + "?level=" + run.level;
+  const leaders = Array.from({ length: 99 }, (_, i) => ({
+    uid: String(i),
+    name: "Rider" + i,
+    steps: 1,
+    endedAt: i,
+  }));
+  try {
+    for (const [uid, endedAt, ranked] of [
+      ["zed", 499, false],
+      ["ben", 500, false],
+      ["zed", 500, true],
+    ] as const) {
+      await database.transact(async (tx) => {
+        tx.set(`telemetry-level-times/${RULES}-${run.level}`, {
+          players: [...leaders, { uid, endedAt, name: "Other", steps: time }],
+        });
+      });
+      const saved = await fetch(url, {
+        method: "POST",
+        headers: {
+          Authorization: "Bearer signed-in",
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify(run),
+      });
+      assert.equal(saved.status, 200);
+      assert.deepEqual(await saved.json(), { steps: time, ranked });
+      const { players } = await (await fetch(url)).json();
+      assert.equal(players.length, 100);
+      assert.deepEqual(players.at(-1), {
+        name: ranked ? "Ada" : "Other",
+        steps: time,
+      });
+    }
+  } finally {
+    await app.close();
+  }
+});
+
 /** Drive the normal solo runtime from the controls of a known finishing ride. */
 function finishSolo() {
   const id = "00000lk";

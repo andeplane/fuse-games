@@ -5,6 +5,16 @@
  * seen whole on a 1080p screen. Pure arithmetic; the scene copies the pose onto its three.js camera.
  */
 
+import type { MapGrid } from "../render/renderer.js";
+
+/** Pointer or screen corner in normalized device coordinates. */
+interface NdcPoint {
+  readonly x: number;
+  readonly y: number;
+}
+const TOP_RIGHT = { x: 1, y: 1 },
+  BOTTOM_RIGHT = { x: 1, y: -1 };
+
 export const PITCH = (55 * Math.PI) / 180;
 /** The pitch fully zoomed out: steep enough to read a big map like a board, still tilted enough to show height. */
 export const TOP_PITCH = (74 * Math.PI) / 180;
@@ -46,7 +56,7 @@ const smooth = (d: number, from: number, to: number) => {
 };
 
 /** The farthest zoom on a `width` × `height` map: far enough for the whole map on the 4:3-ish board, never under `FAR`. */
-export function farFor(width: number, height: number): number {
+export function farFor({ width, height }: MapGrid): number {
   return Math.max(FAR, Math.ceil(Math.max(width / 0.95, height / 0.76)));
 }
 
@@ -86,13 +96,9 @@ export function eye(rig: Rig): { x: number; y: number; z: number } {
  * target may come as close to the edge as the view's half-width: on a phone held upright a hero by a fort on the map's
  * edge stays in the middle of the screen (v3 M7b).
  */
-export function clampRig(
-  rig: Rig,
-  width: number,
-  height: number,
-  aspect = 5 / 3,
-): void {
-  rig.distance = Math.min(farFor(width, height), Math.max(NEAR, rig.distance));
+export function clampRig(rig: Rig, grid: MapGrid, aspect = 5 / 3): void {
+  const { width, height } = grid;
+  rig.distance = Math.min(farFor(grid), Math.max(NEAR, rig.distance));
   const d = rig.distance;
   const keep = (v: number, lo: number, hi: number) =>
     Math.min(Math.max(lo, hi), Math.max(lo, v));
@@ -124,14 +130,14 @@ export function zoomRig(rig: Rig, factor: number, far = FAR): void {
  */
 export function groundOffset(
   distance: number,
-  nx: number,
-  ny: number,
+  { x: nx, y: ny }: NdcPoint,
   aspect: number,
   h = 0,
 ): { x: number; z: number } | undefined {
   const pitch = pitchAt(distance),
     k = Math.tan((FOV * Math.PI) / 360);
-  const [sin, cos] = [Math.sin(pitch), Math.cos(pitch)];
+  const sin = Math.sin(pitch),
+    cos = Math.cos(pitch);
   // The camera's right is +x and its up (0, cos, −sin); it looks along (0, −sin, −cos).
   const dx = nx * k * aspect,
     dy = -sin + ny * k * cos,
@@ -143,8 +149,8 @@ export function groundOffset(
 
 /** Ground extents of the four screen corners. The left edge mirrors the right about the rig target. */
 export function groundBounds(rig: Rig, aspect: number) {
-  const top = groundOffset(rig.distance, 1, 1, aspect);
-  const bottom = groundOffset(rig.distance, 1, -1, aspect);
+  const top = groundOffset(rig.distance, TOP_RIGHT, aspect);
+  const bottom = groundOffset(rig.distance, BOTTOM_RIGHT, aspect);
   if (!top || !bottom) return undefined;
   const across = Math.max(top.x, bottom.x);
   return {
@@ -160,14 +166,20 @@ export function groundBounds(rig: Rig, aspect: number) {
  * shifts so that point stays under the cursor although the distance, and with it the tilt, changes. The map clamp
  * then wins, so near an edge the point drifts only as far as the clamp makes it.
  */
-// prettier-ignore
-export function zoomRigAt(rig: Rig, factor: number, nx: number, ny: number, aspect: number, width: number, height: number, h = 0): void {
-  const before = groundOffset(rig.distance, nx, ny, aspect, h);
-  zoomRig(rig, factor, farFor(width, height));
-  const after = groundOffset(rig.distance, nx, ny, aspect, h);
+export function zoomRigAt(
+  rig: Rig,
+  factor: number,
+  cursor: NdcPoint,
+  aspect: number,
+  grid: MapGrid,
+  h = 0,
+): void {
+  const before = groundOffset(rig.distance, cursor, aspect, h);
+  zoomRig(rig, factor, farFor(grid));
+  const after = groundOffset(rig.distance, cursor, aspect, h);
   if (before && after) {
     rig.x += before.x - after.x;
     rig.z += before.z - after.z;
   }
-  clampRig(rig, width, height, aspect);
+  clampRig(rig, grid, aspect);
 }

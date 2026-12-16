@@ -1,29 +1,8 @@
-import { docksideRegistration } from "dockside/platform";
-import { cyberfuseRegistration } from "cyberfuse/platform";
-import { fuseheadsRegistration } from "fuseheads/platform";
-import { diceRegistration } from "dice/platform";
-import { fuseParticlesRegistration } from "fuse-particles/platform";
-import { incredibleFuseRegistration } from "incredible-fuse/platform";
+import * as historyOnly from "./history-only.js";
+import * as rated from "./rated-games.js";
 import { lieroRegistration } from "fusero/platform";
-import { fuseDriversRegistration } from "fuse-drivers/platform";
 import { birdsRegistration } from "fuse-birds-game/platform";
-import { hookRegistration } from "hook-havok/platform";
-import { axeRegistration } from "fuse-axe/platform";
-import { bombersRegistration } from "fuse-bombers/platform";
-import { choppersRegistration } from "fuse-choppers/platform";
-import { craftRegistration } from "fuse-craft/platform";
-import { freightRegistration } from "fuse-freight/platform";
-import { frontRegistration } from "fuse-front/platform";
-import { graveyardRegistration } from "graveyard-shift/platform";
 import { fuseLaneRegistration } from "fuse-lane/platform";
-import { ballBrosRegistration } from "ball-bros/platform";
-import { fuseballRegistration } from "fuseball/platform";
-import { fuseVolleyRegistration } from "fuse-volley/platform";
-import { killerFuseRegistration } from "killer-fuse/platform";
-import { elastoFuseRegistration } from "elasto-fuse/platform";
-import { fuseSurgeRegistration } from "fuse-surge/platform";
-import { fuseFrogsRegistration } from "fuse-frogs/platform";
-import { fusemaniaRegistration } from "fusemania/platform";
 import {
   ACCOUNT_RULES,
   fuseRiders,
@@ -44,32 +23,32 @@ import {
 /** Every game this repo serves. tests/registered-games.test.ts fails when a game's `src/platform.ts` is missing here. */
 export const GAMES = [
   fuseRiders,
-  cyberfuseRegistration,
-  diceRegistration,
-  docksideRegistration,
-  fuseheadsRegistration,
-  fuseParticlesRegistration,
-  incredibleFuseRegistration,
+  historyOnly.cyberfuseRegistration,
+  rated.diceRegistration,
+  rated.docksideRegistration,
+  historyOnly.fuseheadsRegistration,
+  rated.fuseParticlesRegistration,
+  historyOnly.incredibleFuseRegistration,
   lieroRegistration,
-  hookRegistration,
-  choppersRegistration,
-  craftRegistration,
-  freightRegistration,
-  axeRegistration,
-  bombersRegistration,
+  historyOnly.hookRegistration,
+  historyOnly.choppersRegistration,
+  historyOnly.craftRegistration,
+  historyOnly.freightRegistration,
+  historyOnly.axeRegistration,
+  historyOnly.bombersRegistration,
   fuseLaneRegistration,
-  ballBrosRegistration,
-  graveyardRegistration,
-  fuseDriversRegistration,
+  historyOnly.ballBrosRegistration,
+  historyOnly.graveyardRegistration,
+  rated.fuseDriversRegistration,
   birdsRegistration,
-  frontRegistration,
-  fuseballRegistration,
-  fuseVolleyRegistration,
-  killerFuseRegistration,
-  elastoFuseRegistration,
-  fuseSurgeRegistration,
-  fusemaniaRegistration,
-  fuseFrogsRegistration,
+  historyOnly.frontRegistration,
+  rated.fuseballRegistration,
+  rated.fuseVolleyRegistration,
+  rated.killerFuseRegistration,
+  rated.elastoFuseRegistration,
+  rated.fuseSurgeRegistration,
+  rated.fusemaniaRegistration,
+  rated.fuseFrogsRegistration,
 ] as const;
 
 /** Fuse Riders plus the named games: a smaller service for tests. The room service is configured with the same ids. */

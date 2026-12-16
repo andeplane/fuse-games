@@ -45,20 +45,20 @@ class DepthQueue {
 export function battlefield(): Img {
   const img = new Img(480, 228);
   const B = BIOME.desert;
-  terrain(img, B, 3);
-  plateau(img, B, 5, "left", 138, 62);
-  plateau(img, B, 6, "right", 342, 62);
-  river(img, B, 4, (y) => 240 + Math.sin(y / 22) * 10, 16);
-  bridge(img, 221, 118, 26, 10);
+  terrain({ img, biome: B, seed: 3 });
+  plateau({ img, biome: B, seed: 5, side: "left", edgeX: 138, baseY: 62 });
+  plateau({ img, biome: B, seed: 6, side: "right", edgeX: 342, baseY: 62 });
+  river({ img, biome: B, seed: 4 }, (y) => 240 + Math.sin(y / 22) * 10, 16);
+  bridge(img, { x: 221, y: 118, w: 26, h: 10 });
   // prettier-ignore
-  for (const [x, y, a, b] of [[160, 100, 6, 3], [262, 162, 6, 3], [226, 50, 7, 3], [318, 150, 5, 3], [190, 188, 5, 3], [70, 200, 6, 3]] as const)
-    crater(img, B, x, y, a, b, x);
+  for (const stamp of [[160, 100, 6, 3], [262, 162, 6, 3], [226, 50, 7, 3], [318, 150, 5, 3], [190, 188, 5, 3], [70, 200, 6, 3]] as const)
+    crater(img, B, stamp, stamp[0]);
   // prettier-ignore
-  for (const [x, y, a, b] of [[252, 110, 10, 6], [268, 128, 8, 5], [150, 168, 12, 6], [322, 178, 11, 6], [200, 130, 9, 4]] as const)
-    scorch(img, x, y, a, b, y);
+  for (const stamp of [[252, 110, 10, 6], [268, 128, 8, 5], [150, 168, 12, 6], [322, 178, 11, 6], [200, 130, 9, 4]] as const)
+    scorch(img, stamp, stamp[1]);
   // prettier-ignore
-  for (const [x, y, a, b] of [[170, 70, 9, 5], [58, 114, 11, 6], [130, 212, 9, 5], [342, 214, 10, 6], [452, 114, 10, 6], [205, 200, 7, 4], [394, 124, 6, 4], [22, 204, 8, 5], [165, 34, 8, 5], [316, 30, 8, 5], [92, 30, 6, 4], [384, 32, 7, 4]] as const)
-    blob(img, x, y, a, b, B.rock, x + y);
+  for (const stamp of [[170, 70, 9, 5], [58, 114, 11, 6], [130, 212, 9, 5], [342, 214, 10, 6], [452, 114, 10, 6], [205, 200, 7, 4], [394, 124, 6, 4], [22, 204, 8, 5], [165, 34, 8, 5], [316, 30, 8, 5], [92, 30, 6, 4], [384, 32, 7, 4]] as const)
+    blob(img, stamp, B.rock, stamp[0]+stamp[1]);
   const q = new DepthQueue();
   q.add(56, () => fort(img, 12, 6, "red"));
   q.add(56, () => fort(img, 410, 6, "blue"));
@@ -157,25 +157,25 @@ export function battlefield(): Img {
 export function titleScene(): Img {
   const img = new Img(320, 200);
   const B = BIOME.desert;
-  terrain(img, B, 41);
-  plateau(img, B, 42, "left", 100, 48);
-  plateau(img, B, 43, "right", 236, 40);
-  river(img, B, 44, (y) => 214 + Math.sin(y / 18) * 6, 12);
-  bridge(img, 202, 84, 24, 9);
+  terrain({ img, biome: B, seed: 41 });
+  plateau({ img, biome: B, seed: 42, side: "left", edgeX: 100, baseY: 48 });
+  plateau({ img, biome: B, seed: 43, side: "right", edgeX: 236, baseY: 40 });
+  river({ img, biome: B, seed: 44 }, (y) => 214 + Math.sin(y / 18) * 6, 12);
+  bridge(img, { x: 202, y: 84, w: 24, h: 9 });
   // prettier-ignore
-  for (const [x, y, a, b] of [[150, 60, 8, 4], [280, 130, 10, 5], [60, 150, 9, 5], [180, 170, 7, 4], [300, 70, 6, 4]] as const)
-    blob(img, x, y, a, b, B.rock, x);
+  for (const stamp of [[150, 60, 8, 4], [280, 130, 10, 5], [60, 150, 9, 5], [180, 170, 7, 4], [300, 70, 6, 4]] as const)
+    blob(img, stamp, B.rock, stamp[0]);
   for (const [x, y] of [
     [250, 96],
     [190, 140],
     [120, 110],
   ] as const)
-    crater(img, B, x, y, 5, 3, x);
+    crater(img, B, [x, y, 5, 3], x);
   for (const [x, y] of [
     [240, 90],
     [256, 112],
   ] as const)
-    scorch(img, x, y, 10, 6, y);
+    scorch(img, [x, y, 10, 6], y);
   const q = new DepthQueue();
   q.add(50, () => fort(img, 20, 2, "red"));
   q.add(42, () => fort(img, 262, -4, "blue"));
@@ -251,7 +251,7 @@ const CARD: Readonly<
   longshot: {
     seed: 33,
     draw: (i) => {
-      blob(i, 20, 22, 9, 4, BIOME.desert.rock, 3);
+      blob(i, [20, 22, 9, 4], BIOME.desert.rock, 3);
       robot(i, LONG, 13, 10, "red");
       tracer(i, 26, 16, 40, 14);
     },
@@ -275,7 +275,7 @@ const CARD: Readonly<
 export function unitCard(id: UnitCardId): Img {
   const { seed, draw } = CARD[id];
   const img = new Img(40, 30);
-  terrain(img, BIOME.desert, seed);
+  terrain({ img, biome: BIOME.desert, seed: seed });
   draw(img);
   return img;
 }
@@ -283,8 +283,8 @@ export function unitCard(id: UnitCardId): Img {
 /** An 80×44 scene of a red factory with its product rolling out. */
 export function factoryScene(kind: FactoryKind): Img {
   const img = new Img(80, 44);
-  terrain(img, BIOME.desert, kind === "robot" ? 21 : 22);
-  blob(img, 70, 38, 6, 3, BIOME.desert.rock, 5);
+  terrain({ img, biome: BIOME.desert, seed: kind === "robot" ? 21 : 22 });
+  blob(img, [70, 38, 6, 3], BIOME.desert.rock, 5);
   factory(img, 12, 9, "red", kind);
   flag(img, 6, 40, "red");
   if (kind === "robot") {
@@ -298,10 +298,11 @@ export function factoryScene(kind: FactoryKind): Img {
 export function mapThumb(biome: BiomeId, s: number): Img {
   const B = BIOME[biome];
   const img = new Img(80, 40);
-  terrain(img, B, s);
+  const surface = { img, biome: B, seed: s };
+  terrain(surface);
   if (biome === "desert") {
-    river(img, B, s, (y) => 40 + Math.sin(y / 6) * 3, 6);
-    bridge(img, 35, 18, 11, 4);
+    river(surface, (y) => 40 + Math.sin(y / 6) * 3, 6);
+    bridge(img, { x: 35, y: 18, w: 11, h: 4 });
   }
   if (biome === "arctic") {
     for (let x = 0; x < 80; x++) {
@@ -315,22 +316,22 @@ export function mapThumb(biome: BiomeId, s: number): Img {
       [60, 32],
       [45, 10],
     ] as const)
-      blob(img, a, b, 4, 3, B.rock, a);
+      blob(img, [a, b, 4, 3], B.rock, a);
   }
   if (biome === "jungle") {
-    river(img, B, s, (y) => 40 + Math.sin(y / 5) * 4, 5);
+    river(surface, (y) => 40 + Math.sin(y / 5) * 4, 5);
     for (let i = 0; i < 16; i++)
       tree(img, 6 + hash(i, 1, s) * 68, 4 + hash(i, 2, s) * 32, 3, i);
   }
   if (biome === "volcanic") {
-    river(img, B, s, (y) => 40 + Math.cos(y / 5) * 5, 5);
+    river(surface, (y) => 40 + Math.cos(y / 5) * 5, 5);
     for (const [a, b] of [
       [16, 30],
       [62, 10],
       [30, 8],
       [52, 32],
     ] as const)
-      blob(img, a, b, 5, 3, B.rock, a);
+      blob(img, [a, b, 5, 3], B.rock, a);
   }
   bevel(img, 3, 15, 10, 8, teamRamp(TEAM.red));
   bevel(img, 67, 15, 10, 8, teamRamp(TEAM.blue));
