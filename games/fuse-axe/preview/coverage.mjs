@@ -1,5 +1,6 @@
 /** A solo run on a landscape phone through the same player-facing menu and hero picker. */
 import assert from "node:assert/strict";
+import { checkSharedTv } from "./coverage-room.mjs";
 import { launchSelected } from "../../../scripts/lib/browser.js";
 import { startGameCoverage } from "../../../scripts/lib/game-browser-coverage.js";
 import { openPlayOptions } from "../../../scripts/lib/main-menu.js";
@@ -69,6 +70,8 @@ try {
   console.log(
     "Fuse Axe: chose Rhea, walked with the pad, released and used the keyboard",
   );
+  await page.close();
+  await checkSharedTv(browser, base);
 } finally {
   await browser.close();
 }
