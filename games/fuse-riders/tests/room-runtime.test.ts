@@ -125,6 +125,41 @@ test("the creator opens a fresh world, seats joiners, adds bots and starts; ever
   guest.stop();
 });
 
+function steerGuest(
+  guest: RoomRuntime,
+  { index, elapsed, seq }: { index: number; elapsed: number; seq: number },
+) {
+  const flags = Math.floor(((elapsed / 50) * 7 + index * 13) % 5);
+  guest.command({
+    type: "input",
+    seq,
+    left: flags === 1,
+    right: flags === 2,
+    bomb: flags === 3,
+    ...(flags === 3
+      ? { bombAction: "press" as const }
+      : flags === 4
+        ? { bombAction: "release" as const }
+        : {}),
+  });
+}
+function trackGaps(
+  net: FakeNetwork,
+  gapSince: Map<string, number>,
+  longestGapMs: number,
+) {
+  for (const [id, runtime] of net.runtimes)
+    for (const [from, stream] of world(runtime).state.folds.size
+      ? world(runtime).streams
+      : []) {
+      const key = `${id}<${from}`;
+      if (stream.gap) {
+        if (!gapSince.has(key)) gapSince.set(key, net.now);
+        longestGapMs = Math.max(longestGapMs, net.now - gapSince.get(key)!);
+      } else gapSince.delete(key);
+    }
+  return longestGapMs;
+}
 test("six riders and a TV keep one world through 5% loss, 100 ms jitter and reordering; gaps repair within 600 ms", () => {
   const { net, join } = room(
     { loss: 0.05, baseMs: 20, jitterMs: 100, reliableMs: 40 },
@@ -149,32 +184,10 @@ test("six riders and a TV keep one world through 5% loss, 100 ms jitter and reor
     longestGapMs = 0;
   const gapSince = new Map<string, number>();
   for (let elapsed = 0; elapsed < 20_000; elapsed += 50) {
-    for (const [index, guest] of guests.entries()) {
-      const flags = Math.floor(((elapsed / 50) * 7 + index * 13) % 5);
-      guest.command({
-        type: "input",
-        seq: ++steer,
-        left: flags === 1,
-        right: flags === 2,
-        bomb: flags === 3,
-        ...(flags === 3
-          ? { bombAction: "press" as const }
-          : flags === 4
-            ? { bombAction: "release" as const }
-            : {}),
-      });
-    }
+    for (const [index, guest] of guests.entries())
+      steerGuest(guest, { index, elapsed, seq: ++steer });
     net.step(50);
-    for (const [id, runtime] of net.runtimes)
-      for (const [from, stream] of world(runtime).state.folds.size
-        ? world(runtime).streams
-        : []) {
-        const key = `${id}<${from}`;
-        if (stream.gap) {
-          if (!gapSince.has(key)) gapSince.set(key, net.now);
-          longestGapMs = Math.max(longestGapMs, net.now - gapSince.get(key)!);
-        } else gapSince.delete(key);
-      }
+    longestGapMs = trackGaps(net, gapSince, longestGapMs);
   }
   assert.ok(longestGapMs <= 600, `longest unrepaired gap ${longestGapMs} ms`);
   net.step(2500);

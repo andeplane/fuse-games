@@ -153,6 +153,29 @@ test("a rider that declares itself complete two seconds ahead cannot then steer 
   for (const runtime of honest) runtime.stop();
 });
 
+function checkResyncPace(
+  net: FakeNetwork,
+  ids: readonly string[],
+  attackAt: number,
+) {
+  for (const id of ids) {
+    const requests = net.reliableLog
+      .filter(
+        (message) =>
+          message.at >= attackAt &&
+          message.from === id &&
+          message.type === "snapshotRequest",
+      )
+      .map((message) => message.at);
+    assert.ok(requests.length >= 1, `${id} tried a resync`);
+    for (const [index, at] of requests.entries())
+      if (index > 0)
+        assert.ok(
+          at - requests[index - 1]! >= STALLED_GAP_MS,
+          `${id} asked again after ${at - requests[index - 1]!} ms`,
+        );
+  }
+}
 test("an inflated lastSeq opens no gap: replicas resync at the stalled-gap pace while the rider still counts as heard, then play on without it", () => {
   const { net, honest, ids, hostile } = matchWithHostile();
   const attackAt = net.now;
@@ -185,23 +208,7 @@ test("an inflated lastSeq opens no gap: replicas resync at the stalled-gap pace 
   assert.equal(seated(), false);
   for (const runtime of honest)
     assert.ok(runtime.tick > tick + 60, "the world runs on past the rider");
-  for (const id of ids) {
-    const requests = net.reliableLog
-      .filter(
-        (message) =>
-          message.at >= attackAt &&
-          message.from === id &&
-          message.type === "snapshotRequest",
-      )
-      .map((message) => message.at);
-    assert.ok(requests.length >= 1, `${id} tried a resync`);
-    for (const [index, at] of requests.entries())
-      if (index > 0)
-        assert.ok(
-          at - requests[index - 1]! >= STALLED_GAP_MS,
-          `${id} asked again after ${at - requests[index - 1]!} ms`,
-        );
-  }
+  checkResyncPace(net, ids, attackAt);
   // The asking backs off with the grace but never stops (a replica that could not send a request inside the grace
   // must still get one out): from here the attack costs each replica one snapshot request per grace period.
   const backedOffFrom = net.now;
@@ -237,22 +244,7 @@ test("an inflated lastSeq opens no gap: replicas resync at the stalled-gap pace 
   for (const runtime of honest) runtime.stop();
 });
 
-/**
- * Two riders on one page and generation each. The guest stops hearing anything while the host logs more entries than the
- * seq bound, then hears it again; for `unhealthyMs` after that its link to the host delivers but does not report as
- * sendable, so no snapshot request can go out. Returns how the guest recovered.
- */
-function outOfReach(unhealthyMs: number) {
-  const { net, join } = room();
-  const host = join(HOST, "Host");
-  net.step(200);
-  const guest = join(GUESTS[0]!, "Guest");
-  net.step(900);
-  assert.equal(host.command({ type: "action", action: "start" }), true);
-  net.step(COUNTDOWN_TICKS * 50 + 300);
-  const ids = [HOST, GUESTS[0]!],
-    transport = net.transports.get(GUESTS[0]!)!;
-  transport.deaf = true;
+function fillGuestGap(net: FakeNetwork, host: RoomRuntime) {
   const from = host.metrics().streams[HOST]!.lastSeq;
   for (
     let step = 0;
@@ -269,6 +261,24 @@ function outOfReach(unhealthyMs: number) {
       });
     net.step(50);
   }
+}
+/**
+ * Two riders on one page and generation each. The guest stops hearing anything while the host logs more entries than the
+ * seq bound, then hears it again; for `unhealthyMs` after that its link to the host delivers but does not report as
+ * sendable, so no snapshot request can go out. Returns how the guest recovered.
+ */
+function outOfReach(unhealthyMs: number) {
+  const { net, join } = room();
+  const host = join(HOST, "Host");
+  net.step(200);
+  const guest = join(GUESTS[0]!, "Guest");
+  net.step(900);
+  assert.equal(host.command({ type: "action", action: "start" }), true);
+  net.step(COUNTDOWN_TICKS * 50 + 300);
+  const ids = [HOST, GUESTS[0]!],
+    transport = net.transports.get(GUESTS[0]!)!;
+  transport.deaf = true;
+  fillGuestGap(net, host);
   assert.ok(
     host.metrics().streams[HOST]!.lastSeq >
       guest.metrics().streams[HOST]!.contiguous + SEQ_AHEAD,
@@ -561,70 +571,80 @@ function assertNothingRefused(net: FakeNetwork, label: string): void {
   }
 }
 
-test("heavy loss, duplication and reordering never trip the hardening checks, through a hidden tab, a reload and a deaf spell that forces a resync", () => {
-  for (const seed of [3, 11]) {
-    const { net, join } = room(
-      {
-        loss: 0.2,
-        baseMs: 20,
-        jitterMs: 150,
-        reliableMs: 40,
-        duplicate: 0.2,
-      },
-      seed,
-    );
-    const host = join(HOST, "Host");
-    net.step(200);
-    const riders = ["b-guest", "c-guest", "d-guest"];
-    for (const [index, id] of riders.entries()) {
-      join(id, `Rider ${index}`);
-      net.step(150);
-    }
-    net.step(1500);
-    assert.equal(host.command({ type: "action", action: "start" }), true);
-    net.step(COUNTDOWN_TICKS * 50 + 300);
-    let seq = playHard(net, 3000);
-    // A tab in the background for three seconds: it keeps sending, simulates nothing and logs no input. This exercises
-    // the runtime's hidden-state path only. FakeNetwork keeps ticking a hidden runtime every 10 ms, so real
-    // background-timer throttling (about one tick a second) is NOT modelled here: that is #258 N4, with a reproducer
-    // on codex/arch-hidden-policy.
-    net.setHidden("d-guest", true);
-    seq = playHard(net, 3000, seq);
-    net.setHidden("d-guest", false);
-    seq = playHard(net, 2000, seq);
-    // A reload: the same member comes back on a new generation and its old stream is retired.
-    net.reload("c-guest", settings, { humanName: "Rider 1" });
-    net.runtimes.get("c-guest")!.command({ type: "join", name: "Rider 1" });
-    seq = playHard(net, 4000, seq);
-    // Three seconds of hearing nothing, past every peer's retained window: nacks cannot close that, a snapshot does.
-    const requestsBefore = net.reliableLog.filter(
+function lossyMatch(seed: number) {
+  const { net, join } = room(
+    {
+      loss: 0.2,
+      baseMs: 20,
+      jitterMs: 150,
+      reliableMs: 40,
+      duplicate: 0.2,
+    },
+    seed,
+  );
+  const host = join(HOST, "Host");
+  net.step(200);
+  const riders = ["b-guest", "c-guest", "d-guest"];
+  for (const [index, id] of riders.entries()) {
+    join(id, `Rider ${index}`);
+    net.step(150);
+  }
+  net.step(1500);
+  assert.equal(host.command({ type: "action", action: "start" }), true);
+  net.step(COUNTDOWN_TICKS * 50 + 300);
+  return { net, riders };
+}
+function forceResync(net: FakeNetwork, seed: number) {
+  let seq = playHard(net, 3000);
+  // A tab in the background for three seconds: it keeps sending, simulates nothing and logs no input. This exercises
+  // the runtime's hidden-state path only. FakeNetwork keeps ticking a hidden runtime every 10 ms, so real
+  // background-timer throttling (about one tick a second) is NOT modelled here: that is #258 N4, with a reproducer
+  // on codex/arch-hidden-policy.
+  net.setHidden("d-guest", true);
+  seq = playHard(net, 3000, seq);
+  net.setHidden("d-guest", false);
+  seq = playHard(net, 2000, seq);
+  // A reload: the same member comes back on a new generation and its old stream is retired.
+  net.reload("c-guest", settings, { humanName: "Rider 1" });
+  net.runtimes.get("c-guest")!.command({ type: "join", name: "Rider 1" });
+  seq = playHard(net, 4000, seq);
+  // Three seconds of hearing nothing, past every peer's retained window: nacks cannot close that, a snapshot does.
+  const requestsBefore = net.reliableLog.filter(
+    (message) =>
+      message.from === "b-guest" && message.type === "snapshotRequest",
+  ).length;
+  net.transports.get("b-guest")!.deaf = true;
+  seq = playHard(net, 3000, seq);
+  net.transports.get("b-guest")!.deaf = false;
+  playHard(net, 5000, seq);
+  net.step(3000);
+  assert.ok(
+    net.reliableLog.filter(
       (message) =>
         message.from === "b-guest" && message.type === "snapshotRequest",
-    ).length;
-    net.transports.get("b-guest")!.deaf = true;
-    seq = playHard(net, 3000, seq);
-    net.transports.get("b-guest")!.deaf = false;
-    playHard(net, 5000, seq);
-    net.step(3000);
-    assert.ok(
-      net.reliableLog.filter(
-        (message) =>
-          message.from === "b-guest" && message.type === "snapshotRequest",
-      ).length > requestsBefore,
-      `seed ${seed}: the deaf spell forced a resync`,
-    );
-    assert.ok(net.droppedFast > 1000 && net.duplicatedFast > 1000);
-    assertNothingRefused(net, `seed ${seed}`);
-    for (const id of riders)
-      assert.ok(net.runtimes.get(id)!.metrics().hashChecks > 0, `seed ${seed}`);
-    assert.ok(
-      [...net.runtimes.values()].some(
-        (runtime) => runtime.metrics().rollbacks > 0,
-      ),
-    );
-    for (const player of net.frame(HOST)!.players)
-      assert.equal(player.connected, true, `seed ${seed}: ${player.name}`);
-    for (const runtime of net.runtimes.values()) runtime.stop();
+    ).length > requestsBefore,
+    `seed ${seed}: the deaf spell forced a resync`,
+  );
+}
+function checkLossyMatch(seed: number) {
+  const { net, riders } = lossyMatch(seed);
+  forceResync(net, seed);
+  assert.ok(net.droppedFast > 1000 && net.duplicatedFast > 1000);
+  assertNothingRefused(net, `seed ${seed}`);
+  for (const id of riders)
+    assert.ok(net.runtimes.get(id)!.metrics().hashChecks > 0, `seed ${seed}`);
+  assert.ok(
+    [...net.runtimes.values()].some(
+      (runtime) => runtime.metrics().rollbacks > 0,
+    ),
+  );
+  for (const player of net.frame(HOST)!.players)
+    assert.equal(player.connected, true, `seed ${seed}: ${player.name}`);
+  for (const runtime of net.runtimes.values()) runtime.stop();
+}
+test("heavy loss, duplication and reordering never trip the hardening checks, through a hidden tab, a reload and a deaf spell that forces a resync", () => {
+  for (const seed of [3, 11]) {
+    checkLossyMatch(seed);
   }
 });
 

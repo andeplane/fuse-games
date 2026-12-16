@@ -7,8 +7,7 @@ import {
   type FriendsState,
 } from "../src/online/friends-client.js";
 
-/** A clock whose timers run only when told to, and a fetch that records every request. */
-function harness(options: { token?: string | undefined } = {}) {
+function manualClock() {
   let now = 1_000_000;
   const timers = new Map<number, { run: () => void; at: number }>();
   let next = 1;
@@ -34,6 +33,21 @@ function harness(options: { token?: string | undefined } = {}) {
   const settle = async () => {
     for (let i = 0; i < 10; i++) await new Promise((r) => setImmediate(r));
   };
+  return { clock, advance, settle, timers: () => timers.size };
+}
+function friendsResponse(
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  view: FriendsView,
+) {
+  const url = String(input);
+  if (url.endsWith("/api/friends/sync"))
+    return Response.json(structuredClone(view));
+  if (url.includes("/invites") && init?.method === "POST")
+    return Response.json({ sent: 2 });
+  return Response.json({ ok: true });
+}
+function friendsApi() {
   const requests: {
     url: string;
     method: string;
@@ -67,32 +81,11 @@ function harness(options: { token?: string | undefined } = {}) {
         failWith.body === undefined ? "" : JSON.stringify(failWith.body),
         { status: failWith.status },
       );
-    const url = String(input);
-    if (url.endsWith("/api/friends/sync"))
-      return Response.json(structuredClone(view));
-    if (url.includes("/invites") && init?.method === "POST")
-      return Response.json({ sent: 2 });
-    return Response.json({ ok: true });
+    return friendsResponse(input, init, view);
   }) as typeof globalThis.fetch;
-  const token = "token" in options ? options.token : "id-token";
-  const states: FriendsState[] = [];
-  const client: FriendsClient = createFriendsClient({
-    presenceSession: () => "f".repeat(32),
-    fetch,
-    token: async () => token,
-    apiUrl: (path) => `https://api${path}`,
-    identity: () => ({ name: "Me", avatarId: "cat" }),
-    clock,
-    pollMs: 20_000,
-  });
-  client.watch((state) => states.push(state));
   return {
-    client,
+    fetch,
     requests,
-    states,
-    advance,
-    settle,
-    timers: () => timers.size,
     setView: (next: Partial<FriendsView>) => {
       view = { ...view, ...next };
     },
@@ -111,6 +104,31 @@ function harness(options: { token?: string | undefined } = {}) {
       });
     },
     release: () => openGate?.(),
+  };
+}
+/** A clock whose timers run only when told to, and a fetch that records every request. */
+function harness(options: { token?: string | undefined } = {}) {
+  const { clock, advance, settle, timers } = manualClock();
+  const { fetch, ...api } = friendsApi();
+  const token = "token" in options ? options.token : "id-token";
+  const states: FriendsState[] = [];
+  const client: FriendsClient = createFriendsClient({
+    presenceSession: () => "f".repeat(32),
+    fetch,
+    token: async () => token,
+    apiUrl: (path) => `https://api${path}`,
+    identity: () => ({ name: "Me", avatarId: "cat" }),
+    clock,
+    pollMs: 20_000,
+  });
+  client.watch((state) => states.push(state));
+  return {
+    client,
+    ...api,
+    states,
+    advance,
+    settle,
+    timers,
   };
 }
 
