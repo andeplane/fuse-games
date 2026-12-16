@@ -34,7 +34,14 @@ import {
   decodeArena,
   type Arena,
 } from "../engine/arena.js";
-import { parseInput, parseTuning, plain, integer } from "../engine/codec.js";
+import {
+  name,
+  avatar,
+  CAPACITY,
+  readSeats,
+  mismatchedSeats,
+} from "./room-roster.js";
+import { parseInput, parseTuning, plain } from "../engine/codec.js";
 import { POWER_PADS, padList } from "../engine/power-ups.js";
 import { powerPool } from "../engine/power-rules.js";
 import { blastRadius } from "../engine/bomb.js";
@@ -75,28 +82,24 @@ export interface View extends WorldView {
   round: number;
   history: Room["history"];
 }
-const name = (v: unknown): v is string =>
-  typeof v === "string" &&
-  v.trim() === v &&
-  v.length > 0 &&
-  v.length <= 24 &&
-  !/[\x00-\x1f\x7f]/.test(v);
 const match = (v: unknown): v is string =>
   typeof v === "string" && v.length > 0 && v.length <= 64;
-const avatar = (v: unknown): v is string => v === "keeper";
-/** AI seats are `bot:1`, `bot:2`, …; the room service gives people UUIDs. */
-const BOT_ID = /^bot:[1-9]\d?$/;
 /** AI keepers are named for the belfry's odd residents, one per seat. */
 export const BOT_NAMES = ["Clapper", "Wick", "Rook", "Tallow", "Gargoyle"];
+const HISTORY_LIMIT = 8;
+const STEPS_PER_TICK = 3;
+
+function hasStamp(raw: unknown): raw is unknown[] {
+  return (
+    Array.isArray(raw) &&
+    uint32(raw[0]) &&
+    !!raw[0] &&
+    uint32(raw[1]) &&
+    !!raw[1]
+  );
+}
 export function isEntry(raw: unknown): raw is Entry {
-  if (
-    !Array.isArray(raw) ||
-    !uint32(raw[0]) ||
-    !raw[0] ||
-    !uint32(raw[1]) ||
-    !raw[1]
-  )
-    return false;
+  if (!hasStamp(raw)) return false;
   if (raw[2] === 0)
     return (
       raw.length === 6 &&
@@ -110,7 +113,7 @@ export function isEntry(raw: unknown): raw is Entry {
       name,
       avatar,
       settings: (v) => !!parseTuning(v),
-      capacity: 5,
+      capacity: CAPACITY,
     })
   )
     return false;
@@ -118,9 +121,9 @@ export function isEntry(raw: unknown): raw is Entry {
   // fold would seat a bot `decode` cannot restore; a person's JOIN, LEAVE or
   // PRESENCE may not, or a stray LEAVE would mark a bot absent mid-round (it
   // would stop playing) and a JOIN would give it a stream generation.
-  if (raw[2] === BOT) return BOT_ID.test(raw[4] as string);
+  if (raw[2] === BOT) return isHistoryBot(raw[4] as string);
   if (raw[2] === JOIN || raw[2] === LEAVE || raw[2] === PRESENCE)
-    return !BOT_ID.test(raw[3] as string);
+    return !isHistoryBot(raw[3] as string);
   return true;
 }
 /** Pad draws differ per match and per restart, identically on every peer. */
@@ -290,7 +293,7 @@ export function foldTick(
         : [];
     return { keeper, steps: stepInputs(keeper.world.input, inputs) };
   });
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < STEPS_PER_TICK; i++) {
     for (const { keeper, steps } of controls)
       keeper.world.input = { ...steps[i]! };
     stepArena(r.simulation, r.stage === "running");
@@ -300,7 +303,7 @@ export function foldTick(
     const result = activityResult(hookGame.view(r));
     if (result) {
       r.history.push({ tick, result });
-      r.history = r.history.slice(-8);
+      r.history = r.history.slice(-HISTORY_LIMIT);
     }
   }
   return [];
@@ -318,20 +321,14 @@ export function encode(r: Room): unknown[] {
     structuredClone(r.history),
   ];
 }
-export function decode(f: readonly unknown[], tick: number): Room | undefined {
-  if (
-    f.length !== 7 ||
-    !uint32(tick) ||
-    !match(f[0]) ||
-    !uint32(f[1]) ||
-    (f[2] !== "lobby" && f[2] !== "running") ||
-    !Array.isArray(f[4]) ||
-    f[4].length > 5
-  )
-    return;
-  if (!Array.isArray(f[6]) || f[6].length > 8) return;
+
+function parseHistory(
+  values: unknown,
+  tick: number,
+): Room["history"] | undefined {
+  if (!Array.isArray(values) || values.length > HISTORY_LIMIT) return;
   const history: Room["history"] = [];
-  for (const raw of f[6]) {
+  for (const raw of values) {
     if (
       !plain(raw) ||
       Object.keys(raw).length !== 2 ||
@@ -356,95 +353,58 @@ export function decode(f: readonly unknown[], tick: number): Room | undefined {
       return;
     history.push({ tick: raw.tick, result });
   }
+  return history;
+}
+function hasBombState(simulation: Arena) {
+  return (
+    simulation.bombs.length ||
+    simulation.blasts.length ||
+    simulation.knockouts.length ||
+    simulation.keepers.some((k) => k.world.charge)
+  );
+}
+function validRoomHeader(
+  f: readonly unknown[],
+  tick: number,
+): f is readonly [
+  string,
+  number,
+  Room["stage"],
+  unknown,
+  unknown[],
+  unknown,
+  unknown,
+] {
+  return (
+    f.length === 7 &&
+    uint32(tick) &&
+    match(f[0]) &&
+    uint32(f[1]) &&
+    (f[2] === "lobby" || f[2] === "running") &&
+    Array.isArray(f[4]) &&
+    f[4].length <= CAPACITY
+  );
+}
+export function decode(f: readonly unknown[], tick: number): Room | undefined {
+  if (!validRoomHeader(f, tick)) return;
+  const history = parseHistory(f[6], tick);
+  if (!history) return;
   const settings = parseTuning(f[3]),
     simulation = decodeArena(f[5]);
   if (
     !settings ||
     !simulation ||
-    simulation.tick !== tick * 3 ||
+    simulation.tick !== tick * STEPS_PER_TICK ||
     JSON.stringify(settings) !== JSON.stringify(simulation.tuning) ||
     // The lobby holds a fresh arena that never runs: no bomb state at all.
-    (f[2] === "lobby" &&
-      (simulation.bombs.length ||
-        simulation.blasts.length ||
-        simulation.knockouts.length ||
-        simulation.keepers.some((k) => k.world.charge)))
+    (f[2] === "lobby" && hasBombState(simulation))
   )
     return;
-  const seats = new Map<string, SeatRecord>();
-  for (const s of f[4]) {
-    if (
-      !plain(s) ||
-      Object.keys(s).some(
-        (k) =>
-          ![
-            "id",
-            "name",
-            "slot",
-            "avatarId",
-            "connected",
-            "bot",
-            "generation",
-            "away",
-          ].includes(k),
-      ) ||
-      !memberId(s.id) ||
-      !name(s.name) ||
-      !integer(s.slot, 0, 4) ||
-      seats.has(s.id) ||
-      [...seats.values()].some((old) => old.slot === s.slot) ||
-      !avatar(s.avatarId) ||
-      typeof s.connected !== "boolean" ||
-      typeof s.bot !== "boolean" ||
-      // A bot seat: a bot id, always connected (`isEntry` refuses a LEAVE,
-      // JOIN or PRESENCE naming one), no stream generation, never away. A
-      // person: any other id, a generation, and away only while absent.
-      (s.bot
-        ? !BOT_ID.test(s.id) ||
-          s.connected !== true ||
-          Object.hasOwn(s, "generation") ||
-          Object.hasOwn(s, "away")
-        : BOT_ID.test(s.id) ||
-          !uint32(s.generation) ||
-          (s.away !== undefined && s.away !== true) ||
-          (s.away && s.connected))
-    )
-      return;
-    seats.set(
-      s.id,
-      s.bot
-        ? {
-            id: s.id,
-            name: s.name,
-            slot: s.slot,
-            avatarId: s.avatarId,
-            connected: s.connected,
-            bot: true,
-          }
-        : {
-            id: s.id,
-            name: s.name,
-            slot: s.slot,
-            avatarId: s.avatarId,
-            connected: s.connected,
-            bot: false,
-            generation: s.generation as number,
-            ...(s.away ? { away: true } : {}),
-          },
-    );
-  }
+
+  const seats = readSeats(f[4]);
   if (
-    simulation.keepers.length !== seats.size ||
-    simulation.keepers.some((k) => {
-      const seat = seats.get(k.id);
-      return (
-        !seat ||
-        seat.slot !== k.slot ||
-        (seat.generation ?? 0) !== k.generation ||
-        seat.connected !== k.connected ||
-        seat.bot !== (k.mind !== null)
-      );
-    }) ||
+    !seats ||
+    mismatchedSeats(simulation, seats) ||
     (f[2] === "running" && (!seats.size || !f[1]))
   )
     return;
@@ -470,8 +430,8 @@ export const hookGame: RollbackGame<Room, Entry, View, never, Tuning> = {
   createTicker: () => foldTick,
   scope: (r) => ({ matchId: r.matchId, round: r.round }),
   clock: (r) => r.simulation.tick,
-  steps: () => 3,
-  maxSteps: 3,
+  steps: () => STEPS_PER_TICK,
+  maxSteps: STEPS_PER_TICK,
   view: (r) => ({
     matchId: r.matchId,
     ...toView(
@@ -567,7 +527,7 @@ export const hookGame: RollbackGame<Room, Entry, View, never, Tuning> = {
   stage: (r) => r.stage,
   settings: (r) => r.settings,
   seating: {
-    capacity: 5,
+    capacity: CAPACITY,
     minPlayers: 1,
     maxWatchers: 0,
     seatName: (v) => (name(v.trim()) ? v.trim() : undefined),

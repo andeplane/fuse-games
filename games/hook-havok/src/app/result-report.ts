@@ -60,6 +60,22 @@ const EMPTY_TALLY: KeeperView["tally"] = {
   powerUps: 0,
 };
 
+function fateOf(out: boolean, tally: KeeperView["tally"]): string {
+  if (!out) return "STANDING";
+  switch (tally.fate) {
+    case "fall":
+      return "FELL";
+    case "self":
+      return "OWN BOMB";
+    case "bomb":
+      return "BOMBED";
+    case "hazard":
+      return tally.by ? "PUSHED" : "ZAPPED";
+    default:
+      return "LEFT";
+  }
+}
+
 /** The result of a round that is over; null in free play and while a round runs. */
 export function matchResult(
   view: RoundFacts,
@@ -79,19 +95,7 @@ export function matchResult(
     .map((entry) => {
       const keeper = view.keepers.find((k) => k.id === entry.id);
       const tally = keeper?.tally ?? EMPTY_TALLY;
-      const fate = !entry.out
-        ? "STANDING"
-        : tally.fate === "fall"
-          ? "FELL"
-          : tally.fate === "self"
-            ? "OWN BOMB"
-            : tally.fate === "bomb"
-              ? "BOMBED"
-              : tally.fate === "hazard"
-                ? tally.by
-                  ? "PUSHED"
-                  : "ZAPPED"
-                : "LEFT";
+      const fate = fateOf(entry.out, tally);
       return {
         id: entry.id,
         slot: entry.slot,

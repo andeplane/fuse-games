@@ -2,6 +2,7 @@ import type { MatchResult, PlayerResult } from "fuse-platform";
 import { parseHistoryPlayer } from "fuse-platform/history-api";
 import type { View } from "./game.js";
 
+/** AI seats are bot:1, bot:2, etc. People have UUIDs. */
 export const isHistoryBot = (id: string) => /^bot:[1-9]\d?$/.test(id);
 export interface HookHistoryPlayer extends PlayerResult {
   points: number;
@@ -11,6 +12,14 @@ export interface HookHistoryPlayer extends PlayerResult {
   rules: "score" | "elimination";
   map: "crossroads" | "spire" | "belfry";
 }
+const count = (n: unknown): n is number =>
+  typeof n === "number" && Number.isSafeInteger(n) && n >= 0 && n <= 1_000_000;
+
+function validPoints(n: unknown): n is number {
+  return (
+    typeof n === "number" && Number.isSafeInteger(n) && n >= -7200 && n <= 10800
+  );
+}
 export function parseHookHistoryPlayer(
   raw: unknown,
   rounds: number,
@@ -19,18 +28,10 @@ export function parseHookHistoryPlayer(
   const { points, knockouts, falls, thrown, rules, map, ...base } =
     raw as Record<string, unknown>;
   const player = parseHistoryPlayer(base, rounds);
-  const count = (n: unknown): n is number =>
-    typeof n === "number" &&
-    Number.isSafeInteger(n) &&
-    n >= 0 &&
-    n <= 1_000_000;
   if (
     !player ||
     rounds !== 1 ||
-    typeof points !== "number" ||
-    !Number.isSafeInteger(points) ||
-    points < -7200 ||
-    points > 10800 ||
+    !validPoints(points) ||
     !count(knockouts) ||
     !count(falls) ||
     !count(thrown) ||
