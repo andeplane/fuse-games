@@ -36,30 +36,26 @@ export interface LevelBoardPage {
   standings?: LevelRecordStanding[];
 }
 
-/** Replay a bounded solo trace and derive its finishing time. The client never submits a rank or time. */
-export function verifiedTime(raw: unknown): number | undefined {
-  if (!raw || typeof raw !== "object") return;
-  const { rules, level, steps, inputs } = raw as Partial<LevelRun>;
-  if (
-    rules !== RULES ||
-    !isLevel(level) ||
-    typeof steps !== "number" ||
-    !Number.isInteger(steps) ||
-    steps < 1 ||
-    steps > RACE_LIMIT ||
-    !Array.isArray(inputs) ||
-    inputs.length > steps
-  )
-    return;
+function validInputChanges(
+  inputs: readonly InputChange[],
+  steps: number,
+): boolean {
   let prior = -1;
   for (const change of inputs) {
-    if (!Array.isArray(change) || change.length !== 2) return;
+    if (!Array.isArray(change) || change.length !== 2) return false;
     const [at, bits] = change;
     if (!Number.isInteger(at) || at <= prior || at >= steps || !isInput(bits))
-      return;
+      return false;
     prior = at;
   }
+  return true;
+}
 
+function replay(
+  level: number,
+  steps: number,
+  inputs: readonly InputChange[],
+): number | undefined {
   const world = createWorld(["solo"], level, 0);
   const compiled = levelOf(world);
   const rider = world.riders[0]!;
@@ -75,4 +71,23 @@ export function verifiedTime(raw: unknown): number | undefined {
     if (rider.status === FINISHED)
       return step === steps - 1 ? rider.run : undefined;
   }
+}
+
+/** Replay a bounded solo trace and derive its finishing time. The client never submits a rank or time. */
+export function verifiedTime(raw: unknown): number | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const { rules, level, steps, inputs } = raw as Partial<LevelRun>;
+  if (
+    rules !== RULES ||
+    !isLevel(level) ||
+    typeof steps !== "number" ||
+    !Number.isInteger(steps) ||
+    steps < 1 ||
+    steps > RACE_LIMIT ||
+    !Array.isArray(inputs) ||
+    inputs.length > steps
+  )
+    return;
+  if (!validInputChanges(inputs, steps)) return;
+  return replay(level, steps, inputs);
 }

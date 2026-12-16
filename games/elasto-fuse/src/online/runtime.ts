@@ -126,6 +126,15 @@ export class ElastoFuseRuntime extends RoomRuntime<
     const slot = room.world.riders.findIndex((rider) => rider.id === this.id);
     return slot < 0 ? undefined : { room, slot };
   }
+  private logIntermission(room: Room): void {
+    this.stale = this.bits & PRESSES;
+    const key = `${room.matchId}:${room.round}:rest`,
+      bits = this.bits & ~this.stale;
+    if (this.sent.key === key && this.sent.bits === bits) return;
+    this.sent = { key, bits };
+    this.log(room, key, 0, bits);
+  }
+
   /**
    * Brings this device's clock up to now and logs what the room has not heard: the held bits when they changed (or
    * the race did), and how far the bike has run. Call it every frame and from the state callback.
@@ -136,15 +145,7 @@ export class ElastoFuseRuntime extends RoomRuntime<
     const { room, slot } = mine,
       world = room.world!,
       now = this.deps.now();
-    if (room.stage === "between") {
-      this.stale = this.bits & PRESSES;
-      const key = `${room.matchId}:${room.round}:rest`,
-        bits = this.bits & ~this.stale;
-      if (this.sent.key === key && this.sent.bits === bits) return;
-      this.sent = { key, bits };
-      this.log(room, key, 0, bits);
-      return;
-    }
+    if (room.stage === "between") return this.logIntermission(room);
     const key = `${room.matchId}:${room.round}`,
       rider = world.riders[slot]!;
     if (this.race.key !== key) {
