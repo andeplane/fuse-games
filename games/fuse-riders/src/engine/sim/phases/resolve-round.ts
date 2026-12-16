@@ -24,23 +24,11 @@ import {
 } from "../../match-stats.js";
 import { decideRound } from "../../shot-log.js";
 
-/**
- * The round ends when one rider or none is left, or when the clock draws it. Placements, scores, the match winner, the
- * decided round's shot log and rating standings are all settled here, on the tick of the last elimination.
- */
-export function resolveRound(ctx: TickContext): void {
-  const { state, events, elapsed } = ctx;
-  if (state.phase !== "playing") return;
-  const alive = sortedPlayers(state).filter((player) => player.alive);
-  if (alive.length > 1 && elapsed < ROUND_DRAW_TICK) return;
-
-  // Everything that can throw is computed before any mutation, so a rejected round
-  // cannot leave the state half-updated and re-throwing on every later step (#19).
-  const winner = alive.length === 1 ? alive[0] : undefined;
-  const winnerId = winner?.id;
-  const placements = state.roundScored
-    ? undefined
-    : rankRound(seatedParticipants(state));
+function roundChampions(
+  state: GameState,
+  placements: RoundPlacement[] | undefined,
+  winnerId: PlayerId | undefined,
+) {
   const scores = new Map(
     placements?.map((placement) => [placement.playerId, placement.scoreUnits]),
   );
@@ -59,19 +47,10 @@ export function resolveRound(ctx: TickContext): void {
         .map((entry) => entry.playerId)
     : [];
   const matchWinnerId = champions.length === 1 ? champions[0] : undefined;
+  return { fixedEnd, champions, matchWinnerId };
+}
 
-  if (winner) winner.roundWins += 1;
-  state.roundWinnerId = winnerId;
-  if (matchWinnerId !== undefined || fixedEnd)
-    state.matchWinnerId = matchWinnerId;
-  scoreRoundOnce(state, placements, winnerId, champions);
-  events.push(
-    winnerId === undefined
-      ? { type: "roundEnded" }
-      : { type: "roundEnded", winnerId },
-  );
-  // A round with a highlight pauses longer so every screen can replay it before the next countdown or the recap (ADR 044).
-  const pause = roundHasMoment(state) ? REPLAY_PAUSE_TICKS : 0;
+function recordRoundDecision(state: GameState) {
   // Nothing in this round can kill any more; bombs still in the air are cleared by the next round's start.
   const inFlight = new Set(
     sortedBombs(state).flatMap((bomb) =>
@@ -105,6 +84,44 @@ export function resolveRound(ctx: TickContext): void {
         : [];
     }),
   };
+}
+
+/**
+ * The round ends when one rider or none is left, or when the clock draws it. Placements, scores, the match winner, the
+ * decided round's shot log and rating standings are all settled here, on the tick of the last elimination.
+ */
+export function resolveRound(ctx: TickContext): void {
+  const { state, events, elapsed } = ctx;
+  if (state.phase !== "playing") return;
+  const alive = sortedPlayers(state).filter((player) => player.alive);
+  if (alive.length > 1 && elapsed < ROUND_DRAW_TICK) return;
+
+  // Everything that can throw is computed before any mutation, so a rejected round
+  // cannot leave the state half-updated and re-throwing on every later step (#19).
+  const winner = alive.length === 1 ? alive[0] : undefined;
+  const winnerId = winner?.id;
+  const placements = state.roundScored
+    ? undefined
+    : rankRound(seatedParticipants(state));
+  const { fixedEnd, champions, matchWinnerId } = roundChampions(
+    state,
+    placements,
+    winnerId,
+  );
+
+  if (winner) winner.roundWins += 1;
+  state.roundWinnerId = winnerId;
+  if (matchWinnerId !== undefined || fixedEnd)
+    state.matchWinnerId = matchWinnerId;
+  scoreRoundOnce(state, placements, winnerId, champions);
+  events.push(
+    winnerId === undefined
+      ? { type: "roundEnded" }
+      : { type: "roundEnded", winnerId },
+  );
+  // A round with a highlight pauses longer so every screen can replay it before the next countdown or the recap (ADR 044).
+  const pause = roundHasMoment(state) ? REPLAY_PAUSE_TICKS : 0;
+  recordRoundDecision(state);
   if (matchWinnerId !== undefined || fixedEnd) {
     state.matchFinishers = [...state.players.values()]
       .filter((player) => player.connected && state.matchStats.has(player.id))
