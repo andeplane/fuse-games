@@ -403,7 +403,7 @@ function recordWallCrash(
     obstacle: { motion?: unknown } & Parameters<
       typeof obstacleTouchesCircle
     >[0],
-  ) => obstacleTouchesCircle(obstacle, crashed.x, crashed.y, RIDER_RADIUS + 1);
+  ) => obstacleTouchesCircle(obstacle, crashed, RIDER_RADIUS + 1);
   if (obstacles.some(against)) {
     coverage.sceneryCrashes++;
     if (obstacles.some((obstacle) => obstacle.motion && against(obstacle)))
@@ -439,7 +439,7 @@ function recordRubble(
     if (game.obstacles.some((left) => left.id === obstacle.id)) continue;
     if (
       opened.some(({ circle }) =>
-        obstacleTouchesCircle(obstacle, circle.x, circle.y, circle.radius),
+        obstacleTouchesCircle(obstacle, circle, circle.radius),
       )
     )
       coverage.obstaclesBlasted++;
@@ -495,7 +495,7 @@ function recordTracers({ coverage, game }: TickObservation) {
     const stopped = isObstacleMap(game.map)
       ? game.obstacles.find(
           (obstacle) =>
-            obstacleDistanceSquared(obstacle, bomb.x, bomb.y) <=
+            obstacleDistanceSquared(obstacle, bomb) <=
             square(GUN_RADIUS + 1e-3),
         )
       : undefined;
@@ -507,13 +507,12 @@ function recordTracers({ coverage, game }: TickObservation) {
       game.obstacles.some(
         (obstacle) =>
           obstacle.id > stopped.id &&
-          segmentObstacleDistanceSquared(
-            obstacle,
-            bomb.launchX,
-            bomb.launchY,
-            bomb.launchX + vx * reach,
-            bomb.launchY + vy * reach,
-          ) <= square(GUN_RADIUS),
+          segmentObstacleDistanceSquared(obstacle, {
+            x1: bomb.launchX,
+            y1: bomb.launchY,
+            x2: bomb.launchX + vx * reach,
+            y2: bomb.launchY + vy * reach,
+          }) <= square(GUN_RADIUS),
       )
     )
       coverage.gunScreenedStops++;
@@ -554,8 +553,7 @@ function bounceSurfaces(
   if (
     obstacles.some(
       (obstacle) =>
-        obstacleDistanceSquared(obstacle, earlier.x, earlier.y) <=
-        square(SHELL_REACH),
+        obstacleDistanceSquared(obstacle, earlier) <= square(SHELL_REACH),
     )
   )
     near.push("scenery");

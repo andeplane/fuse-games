@@ -154,13 +154,12 @@ function gunFacesScenery(
   const inLine = game.obstacles
     .filter(
       (obstacle) =>
-        segmentObstacleDistanceSquared(
-          obstacle,
-          player.x,
-          player.y,
-          player.x + headingX * reach,
-          player.y + headingY * reach,
-        ) <=
+        segmentObstacleDistanceSquared(obstacle, {
+          x1: player.x,
+          y1: player.y,
+          x2: player.x + headingX * reach,
+          y2: player.y + headingY * reach,
+        }) <=
         GUN_RADIUS * GUN_RADIUS,
     )
     .sort(

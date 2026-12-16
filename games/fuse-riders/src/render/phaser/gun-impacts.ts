@@ -91,8 +91,7 @@ function contact(
     wall ||
     snapshot.obstacles.some(
       (obstacle) =>
-        obstacleDistanceSquared(obstacle, bomb.x, bomb.y) <=
-        (gunRadius + 0.1) ** 2,
+        obstacleDistanceSquared(obstacle, bomb) <= (gunRadius + 0.1) ** 2,
     )
   )
     return impact;

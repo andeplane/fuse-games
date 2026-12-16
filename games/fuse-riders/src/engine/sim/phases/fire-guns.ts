@@ -115,14 +115,12 @@ function shotLeg(
     dy = vy * distance;
   const gunReach = RIDER_RADIUS + GUN_RADIUS;
   const legImages = open
-    ? wrapImages(
-        state.width,
-        state.height,
-        Math.min(x, x + dx) - gunReach,
-        Math.min(y, y + dy) - gunReach,
-        Math.max(x, x + dx) + gunReach,
-        Math.max(y, y + dy) + gunReach,
-      )
+    ? wrapImages(state, {
+        minX: Math.min(x, x + dx) - gunReach,
+        minY: Math.min(y, y + dy) - gunReach,
+        maxX: Math.max(x, x + dx) + gunReach,
+        maxY: Math.max(y, y + dy) + gunReach,
+      })
     : NO_WRAP;
   return { x, y, wallX, wallY, distance, dx, dy, legImages };
 }
@@ -146,8 +144,10 @@ function riderContact(
       radius: number,
     ): void => {
       const touches = (t: number): boolean =>
-        segmentDistanceSquared(x, y, x + dx * t, y + dy * t, x1, y1, x2, y2) <=
-        square(radius);
+        segmentDistanceSquared(
+          { x1: x, y1: y, x2: x + dx * t, y2: y + dy * t },
+          { x1, y1, x2, y2 },
+        ) <= square(radius);
       if (!touches(contact)) return;
       const time = firstContactTime(touches);
       if (time < contact || !hit) {
@@ -195,8 +195,12 @@ function firstImpact(state: GameState, bullet: TracerState, leg: Leg) {
               y: obstacle.y - image.dy,
             };
       const touches = (t: number): boolean =>
-        segmentObstacleDistanceSquared(piece, x, y, x + dx * t, y + dy * t) <=
-        square(GUN_RADIUS);
+        segmentObstacleDistanceSquared(piece, {
+          x1: x,
+          y1: y,
+          x2: x + dx * t,
+          y2: y + dy * t,
+        }) <= square(GUN_RADIUS);
       if (!touches(contact)) continue;
       contact = firstContactTime(touches, contact);
       hit = undefined;
@@ -219,14 +223,12 @@ function recordImpact(
   const open = edgesOpen(state);
   // The hole is cut wherever the impact reaches, which near an open edge includes the trail on the far side.
   for (const { dx: shiftX, dy: shiftY } of open
-    ? wrapImages(
-        state.width,
-        state.height,
-        segment.x - GUN_HOLE_RADIUS,
-        segment.y - GUN_HOLE_RADIUS,
-        segment.x + GUN_HOLE_RADIUS,
-        segment.y + GUN_HOLE_RADIUS,
-      )
+    ? wrapImages(state, {
+        minX: segment.x - GUN_HOLE_RADIUS,
+        minY: segment.y - GUN_HOLE_RADIUS,
+        maxX: segment.x + GUN_HOLE_RADIUS,
+        maxY: segment.y + GUN_HOLE_RADIUS,
+      })
     : NO_WRAP)
     impacts.push({ x: segment.x + shiftX, y: segment.y + shiftY });
   // A body hit is only lethal near that body's own living head, never through splash.

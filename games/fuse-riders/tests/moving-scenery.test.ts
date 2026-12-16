@@ -327,14 +327,8 @@ function checkRailSpacing(
       if (gap <= 1 || gap === own.length - 1) return;
       assert.ok(
         segmentDistanceSquared(
-          a.from.x,
-          a.from.y,
-          a.to.x,
-          a.to.y,
-          b.from.x,
-          b.from.y,
-          b.to.x,
-          b.to.y,
+          { x1: a.from.x, y1: a.from.y, x2: a.to.x, y2: a.to.y },
+          { x1: b.from.x, y1: b.from.y, x2: b.to.x, y2: b.to.y },
         ) > 0,
         `line ${index} of seed ${seed} crosses itself`,
       );
@@ -346,14 +340,8 @@ function checkRailSpacing(
       for (const b of segments(other))
         assert.ok(
           segmentDistanceSquared(
-            a.from.x,
-            a.from.y,
-            a.to.x,
-            a.to.y,
-            b.from.x,
-            b.from.y,
-            b.to.x,
-            b.to.y,
+            { x1: a.from.x, y1: a.from.y, x2: a.to.x, y2: a.to.y },
+            { x1: b.from.x, y1: b.from.y, x2: b.to.x, y2: b.to.y },
           ) >=
             (2 * TRAIN_CAR_HALF_SIZE) ** 2 * 2,
           `two lines of seed ${seed} close in on each other`,
@@ -396,10 +384,12 @@ function checkCarClearance({ game, riders }: RailTrial, cars: Obstacle[]) {
       assert.ok(
         !obstacleBlocksPath(
           car,
-          player.x,
-          player.y,
-          player.x + Math.cos(player.angle) * SPAWN_CORRIDOR_LENGTH,
-          player.y + Math.sin(player.angle) * SPAWN_CORRIDOR_LENGTH,
+          {
+            x1: player.x,
+            y1: player.y,
+            x2: player.x + Math.cos(player.angle) * SPAWN_CORRIDOR_LENGTH,
+            y2: player.y + Math.sin(player.angle) * SPAWN_CORRIDOR_LENGTH,
+          },
           SPAWN_CORRIDOR_RADIUS,
         ),
         `car ${car.id} stands across the start of ${player.id} of ${riders}`,
@@ -677,7 +667,11 @@ test("a rider that crosses the rails in front of a train dies against the car; t
   assert.ok(!wreck.alive);
   assert.ok(
     movers(game).some((car) =>
-      obstacleBlocksPath(car, wreck.x, wreck.y, wreck.x, wreck.y, 4),
+      obstacleBlocksPath(
+        car,
+        { x1: wreck.x, y1: wreck.y, x2: wreck.x, y2: wreck.y },
+        4,
+      ),
     ),
     "the rider stopped against a car",
   );
@@ -711,7 +705,11 @@ test("a car that runs into a rider standing still kills it, and the rider dies w
   const wreck = rider(game, "p0");
   assert.ok(
     movers(game).some((car) =>
-      obstacleBlocksPath(car, wreck.x, wreck.y, wreck.x, wreck.y, 4),
+      obstacleBlocksPath(
+        car,
+        { x1: wreck.x, y1: wreck.y, x2: wreck.x, y2: wreck.y },
+        4,
+      ),
     ),
     "the rider died where the car reached it",
   );
@@ -1287,16 +1285,7 @@ test("the rails of every laid railway are drawn either side of its line without 
             const gap = Math.abs(i - j);
             if (gap <= 1 || gap === count - 1) return;
             assert.ok(
-              segmentDistanceSquared(
-                a.x1,
-                a.y1,
-                a.x2,
-                a.y2,
-                b.x1,
-                b.y1,
-                b.x2,
-                b.y2,
-              ) > 0,
+              segmentDistanceSquared(a, b) > 0,
               `rails ${i} and ${j} of seed ${seed} cross`,
             );
           }),
@@ -1330,7 +1319,11 @@ test("a fast car is met through its whole step: a rider grazing the rail it has 
   place(game, "p2", { x: 800, y: 600, angle: 0 });
   const end = { ...game.obstacles[0]!, x: pose.x + 7.5 };
   assert.ok(
-    !obstacleBlocksPath(end, x, y, x, y + 7.5, RIDER_OBSTACLE_RADIUS),
+    !obstacleBlocksPath(
+      end,
+      { x1: x, y1: y, x2: x, y2: y + 7.5 },
+      RIDER_OBSTACLE_RADIUS,
+    ),
     "where the car ends the tick misses the rider's step",
   );
   assert.deepEqual(run(game, 1), [{ playerId: "p0", cause: "wall" }]);

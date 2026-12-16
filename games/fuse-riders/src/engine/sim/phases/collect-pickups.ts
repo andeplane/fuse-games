@@ -20,14 +20,12 @@ export function collectPickups(ctx: TickContext): void {
       .filter(({ player }) => canCollect(pickup.type, player))
       .map((movement) => ({
         movement,
-        distance: pointSegmentDistanceSquared(
-          pickup.x,
-          pickup.y,
-          movement.oldX,
-          movement.oldY,
-          movement.x,
-          movement.y,
-        ),
+        distance: pointSegmentDistanceSquared(pickup, {
+          x1: movement.oldX,
+          y1: movement.oldY,
+          x2: movement.x,
+          y2: movement.y,
+        }),
       }))
       .filter(
         ({ distance }) =>

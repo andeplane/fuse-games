@@ -49,7 +49,7 @@ export function reflectAtObstacle(
 ): boolean {
   movement.x = movement.oldX + (movement.x - movement.oldX) * contactTime;
   movement.y = movement.oldY + (movement.y - movement.oldY) * contactTime;
-  const { nx, ny } = hitboxBounceNormal(hit, movement.x, movement.y);
+  const { nx, ny } = hitboxBounceNormal(hit, movement);
   const heading = { x: cos(movement.angle), y: sin(movement.angle) };
   const approach = heading.x * nx + heading.y * ny;
   if (approach >= 0) return false; // already turned away from the face by this tick's steering

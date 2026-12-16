@@ -38,14 +38,12 @@ export function isClearOfPortalWalls(
       (exemptPairId !== undefined && !isPortalActive(pair, state.tick)) ||
       pair.gates.every(
         (gate) =>
-          pointSegmentDistanceSquared(
-            point.x,
-            point.y,
-            gate.x,
-            gate.y - gate.halfLength,
-            gate.x,
-            gate.y + gate.halfLength,
-          ) > square(radius + PORTAL_WALL_HALF_WIDTH),
+          pointSegmentDistanceSquared(point, {
+            x1: gate.x,
+            y1: gate.y - gate.halfLength,
+            x2: gate.x,
+            y2: gate.y + gate.halfLength,
+          }) > square(radius + PORTAL_WALL_HALF_WIDTH),
       ),
   );
 }
@@ -57,7 +55,7 @@ function clearOfObstaclesAndBlasts(
 ) {
   if (
     state.obstacles.some((obstacle) =>
-      obstacleTouchesCircle(obstacle, point.x, point.y, radius),
+      obstacleTouchesCircle(obstacle, point, radius),
     )
   )
     return false;
@@ -113,14 +111,8 @@ export function isSafePortalPosition(
     }
     for (const trail of player.trail) {
       if (
-        pointSegmentDistanceSquared(
-          point.x,
-          point.y,
-          trail.x1,
-          trail.y1,
-          trail.x2,
-          trail.y2,
-        ) <= square(radius + TRAIL_WIDTH / 2)
+        pointSegmentDistanceSquared(point, trail) <=
+        square(radius + TRAIL_WIDTH / 2)
       )
         return false;
     }
@@ -128,14 +120,12 @@ export function isSafePortalPosition(
     if (
       movement &&
       !deaths.has(player.id) &&
-      pointSegmentDistanceSquared(
-        point.x,
-        point.y,
-        movement.oldX,
-        movement.oldY,
-        transit?.entryPoint.x ?? movement.x,
-        transit?.entryPoint.y ?? movement.y,
-      ) <= square(radius + TRAIL_WIDTH / 2)
+      pointSegmentDistanceSquared(point, {
+        x1: movement.oldX,
+        y1: movement.oldY,
+        x2: transit?.entryPoint.x ?? movement.x,
+        y2: transit?.entryPoint.y ?? movement.y,
+      }) <= square(radius + TRAIL_WIDTH / 2)
     )
       return false;
   }

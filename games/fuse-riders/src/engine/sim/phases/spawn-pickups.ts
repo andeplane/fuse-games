@@ -60,14 +60,8 @@ function isSafePickupPosition(state: GameState, x: number, y: number): boolean {
       return false;
     for (const trail of player.trail) {
       if (
-        pointSegmentDistanceSquared(
-          x,
-          y,
-          trail.x1,
-          trail.y1,
-          trail.x2,
-          trail.y2,
-        ) < square(PICKUP_TRAIL_CLEARANCE)
+        pointSegmentDistanceSquared({ x, y }, trail) <
+        square(PICKUP_TRAIL_CLEARANCE)
       )
         return false;
     }
@@ -83,8 +77,7 @@ function isSafePickupPosition(state: GameState, x: number, y: number): boolean {
     state.obstacles.some((obstacle) =>
       obstacleTouchesCircle(
         obstacle,
-        x,
-        y,
+        { x, y },
         PICKUP_RADIUS + PICKUP_OBSTACLE_CLEARANCE,
       ),
     )

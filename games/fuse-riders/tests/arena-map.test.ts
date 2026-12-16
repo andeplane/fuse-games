@@ -134,17 +134,7 @@ test("nothing is laid across a road that has to stay clear", () => {
     for (let seed = 1; seed <= 40; seed++) {
       for (const obstacle of layout(map, seed, keepClear)) {
         for (const capsule of keepClear) {
-          if (
-            obstacleBlocksPath(
-              obstacle,
-              capsule.x1,
-              capsule.y1,
-              capsule.x2,
-              capsule.y2,
-              capsule.radius,
-            )
-          )
-            touched++;
+          if (obstacleBlocksPath(obstacle, capsule, capsule.radius)) touched++;
         }
       }
     }
@@ -156,14 +146,7 @@ test("nothing is laid across a road that has to stay clear", () => {
     .flat()
     .filter((obstacle) =>
       keepClear.some((capsule) =>
-        obstacleBlocksPath(
-          obstacle,
-          capsule.x1,
-          capsule.y1,
-          capsule.x2,
-          capsule.y2,
-          capsule.radius,
-        ),
+        obstacleBlocksPath(obstacle, capsule, capsule.radius),
       ),
     );
   assert.ok(
@@ -238,54 +221,56 @@ test("a swept point meets an obstacle exactly when it comes within its radius", 
     halfHeight: 30,
   };
   assert.ok(
-    obstacleBlocksPath(obstacle, 200, 300, 600, 300, 1),
+    obstacleBlocksPath(obstacle, { x1: 200, y1: 300, x2: 600, y2: 300 }, 1),
     "a path straight through it",
   );
   assert.ok(
-    obstacleBlocksPath(obstacle, 200, 265, 600, 265, 6),
+    obstacleBlocksPath(obstacle, { x1: 200, y1: 265, x2: 600, y2: 265 }, 6),
     "a path grazing the top face within the radius",
   );
   assert.equal(
-    obstacleBlocksPath(obstacle, 200, 265, 600, 265, 4),
+    obstacleBlocksPath(obstacle, { x1: 200, y1: 265, x2: 600, y2: 265 }, 4),
     false,
     "the same path just outside it",
   );
   assert.equal(
-    obstacleBlocksPath(obstacle, 200, 100, 200, 500, 7),
+    obstacleBlocksPath(obstacle, { x1: 200, y1: 100, x2: 200, y2: 500 }, 7),
     false,
     "a path that never reaches it",
   );
   // Corners are rounded by the radius rather than squared off: the diagonal approach is the exact distance.
   assert.equal(
     Math.round(
-      Math.sqrt(segmentObstacleDistanceSquared(obstacle, 340, 260, 340, 260)) *
-        100,
+      Math.sqrt(
+        segmentObstacleDistanceSquared(obstacle, {
+          x1: 340,
+          y1: 260,
+          x2: 340,
+          y2: 260,
+        }),
+      ) * 100,
     ) / 100,
     14.14,
     "the corner is rounded, not squared",
   );
   assert.equal(
-    segmentObstacleDistanceSquared(obstacle, 350, 290, 351, 291),
+    segmentObstacleDistanceSquared(obstacle, {
+      x1: 350,
+      y1: 290,
+      x2: 351,
+      y2: 291,
+    }),
     0,
     "a segment inside it",
   );
-  assert.equal(obstacleDistanceSquared(obstacle, 400, 300), 0);
+  assert.equal(obstacleDistanceSquared(obstacle, { x: 400, y: 300 }), 0);
   assert.ok(
-    obstacleTouchesCircle(obstacle, 400, 345, 16) &&
-      !obstacleTouchesCircle(obstacle, 400, 345, 14),
+    obstacleTouchesCircle(obstacle, { x: 400, y: 345 }, 16) &&
+      !obstacleTouchesCircle(obstacle, { x: 400, y: 345 }, 14),
   );
   assert.equal(obstacleEdges(obstacle).length, 4);
   for (const edge of obstacleEdges(obstacle))
-    assert.equal(
-      segmentObstacleDistanceSquared(
-        obstacle,
-        edge.x1,
-        edge.y1,
-        edge.x2,
-        edge.y2,
-      ),
-      0,
-    );
+    assert.equal(segmentObstacleDistanceSquared(obstacle, edge), 0);
 });
 
 test("a bounce faces away from the surface actually hit, corners included", () => {
@@ -298,27 +283,27 @@ test("a bounce faces away from the surface actually hit, corners included", () =
     halfHeight: 30,
   };
   assert.deepEqual(
-    obstacleBounceNormal(obstacle, 340, 300),
+    obstacleBounceNormal(obstacle, { x: 340, y: 300 }),
     { nx: -1, ny: 0 },
     "the left face",
   );
   assert.deepEqual(
-    obstacleBounceNormal(obstacle, 470, 300),
+    obstacleBounceNormal(obstacle, { x: 470, y: 300 }),
     { nx: 1, ny: 0 },
     "the right face",
   );
   assert.deepEqual(
-    obstacleBounceNormal(obstacle, 400, 260),
+    obstacleBounceNormal(obstacle, { x: 400, y: 260 }),
     { nx: 0, ny: -1 },
     "the top face",
   );
   assert.deepEqual(
-    obstacleBounceNormal(obstacle, 400, 340),
+    obstacleBounceNormal(obstacle, { x: 400, y: 340 }),
     { nx: 0, ny: 1 },
     "the bottom face",
   );
   // Past the corner the normal is the diagonal, so a rider clipping it is not turned as if it met a flat side.
-  const corner = obstacleBounceNormal(obstacle, 460, 340);
+  const corner = obstacleBounceNormal(obstacle, { x: 460, y: 340 });
   assert.equal(
     Math.round(Math.hypot(corner.nx, corner.ny) * 1e6) / 1e6,
     1,
@@ -331,8 +316,8 @@ test("a bounce faces away from the surface actually hit, corners included", () =
   // Dead centre has no nearest face; any fixed outward direction will do, as long as it is one.
   assert.equal(
     Math.hypot(
-      obstacleBounceNormal(obstacle, 400, 300).nx,
-      obstacleBounceNormal(obstacle, 400, 300).ny,
+      obstacleBounceNormal(obstacle, { x: 400, y: 300 }).nx,
+      obstacleBounceNormal(obstacle, { x: 400, y: 300 }).ny,
     ),
     1,
   );
@@ -457,18 +442,30 @@ test("a round rock has a clear bounding-box corner for paths, blasts and pickups
     halfWidth: 50,
     halfHeight: 50,
   };
-  assert.equal(obstacleBlocksPath(rock, 445, 345, 450, 350, 5), false);
-  assert.equal(obstacleTouchesCircle(rock, 445, 345, 5), false);
-  assert.equal(obstacleDistanceSquared(rock, 460, 300), 100);
-  assert.equal(obstacleBlocksPath(rock, 300, 249, 500, 249, 0), false);
   assert.equal(
-    obstacleBlocksPath(rock, 300, 250, 500, 250, 0),
+    obstacleBlocksPath(rock, { x1: 445, y1: 345, x2: 450, y2: 350 }, 5),
+    false,
+  );
+  assert.equal(obstacleTouchesCircle(rock, { x: 445, y: 345 }, 5), false);
+  assert.equal(obstacleDistanceSquared(rock, { x: 460, y: 300 }), 100);
+  assert.equal(
+    obstacleBlocksPath(rock, { x1: 300, y1: 249, x2: 500, y2: 249 }, 0),
+    false,
+  );
+  assert.equal(
+    obstacleBlocksPath(rock, { x1: 300, y1: 250, x2: 500, y2: 250 }, 0),
     true,
     "tangent contact",
   );
-  assert.equal(obstacleBlocksPath(rock, 300, 300, 500, 300, 0), true);
-  assert.deepEqual(obstacleBounceNormal(rock, 400, 300), { nx: 1, ny: 0 });
-  const diagonal = obstacleBounceNormal(rock, 450, 350);
+  assert.equal(
+    obstacleBlocksPath(rock, { x1: 300, y1: 300, x2: 500, y2: 300 }, 0),
+    true,
+  );
+  assert.deepEqual(obstacleBounceNormal(rock, { x: 400, y: 300 }), {
+    nx: 1,
+    ny: 0,
+  });
+  const diagonal = obstacleBounceNormal(rock, { x: 450, y: 350 });
   assert.ok(
     Math.abs(diagonal.nx - Math.SQRT1_2) < 1e-12 &&
       Math.abs(diagonal.ny - Math.SQRT1_2) < 1e-12,

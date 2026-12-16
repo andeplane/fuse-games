@@ -154,10 +154,12 @@ function contactScenery(
   const touches = (time: number): boolean =>
     hitboxBlocksPath(
       stoodIn,
-      movement.oldX,
-      movement.oldY,
-      movement.oldX + (movement.x - movement.oldX - sweepX) * time,
-      movement.oldY + (movement.y - movement.oldY - sweepY) * time,
+      {
+        x1: movement.oldX,
+        y1: movement.oldY,
+        x2: movement.oldX + (movement.x - movement.oldX - sweepX) * time,
+        y2: movement.oldY + (movement.y - movement.oldY - sweepY) * time,
+      },
       RIDER_OBSTACLE_RADIUS,
     );
   const previous = obstacleContactTimes.get(movement.player.id) ?? 1;
@@ -170,10 +172,12 @@ function contactScenery(
     !touches(previous) ||
     hitboxBlocksPath(
       stoodIn,
-      movement.oldX,
-      movement.oldY,
-      movement.oldX,
-      movement.oldY,
+      {
+        x1: movement.oldX,
+        y1: movement.oldY,
+        x2: movement.oldX,
+        y2: movement.oldY,
+      },
       RIDER_OBSTACLE_RADIUS,
     )
   )
@@ -230,14 +234,8 @@ function detectTrails(ctx: TickContext, movement: Movement) {
           toY = movement.y + dy;
         if (
           segmentDistanceSquared(
-            fromX,
-            fromY,
-            toX,
-            toY,
-            trail.x1,
-            trail.y1,
-            trail.x2,
-            trail.y2,
+            { x1: fromX, y1: fromY, x2: toX, y2: toY },
+            trail,
           ) >
           square(RIDER_CONTACT_RADIUS + TRAIL_WIDTH / 2) + EPSILON
         )
@@ -247,14 +245,13 @@ function detectTrails(ctx: TickContext, movement: Movement) {
         const time = firstContactTime(
           (time) =>
             segmentDistanceSquared(
-              fromX,
-              fromY,
-              fromX + (toX - fromX) * time,
-              fromY + (toY - fromY) * time,
-              trail.x1,
-              trail.y1,
-              trail.x2,
-              trail.y2,
+              {
+                x1: fromX,
+                y1: fromY,
+                x2: fromX + (toX - fromX) * time,
+                y2: fromY + (toY - fromY) * time,
+              },
+              trail,
             ) <=
             square(RIDER_CONTACT_RADIUS + TRAIL_WIDTH / 2) + EPSILON,
           previous,
