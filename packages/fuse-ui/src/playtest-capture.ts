@@ -54,6 +54,88 @@ export async function capturePlaytestPage(document: Document): Promise<string> {
   }
 }
 
+const EMPTY_IMAGE =
+  "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E";
+function copyCanvas(original: HTMLElement, copy: HTMLElement, frame: Frame) {
+  const { document, images } = frame;
+  const canvas = original as HTMLCanvasElement;
+  let image = images.get(canvas);
+  if (!image) {
+    // Never probe with getContext: on a canvas that has no context yet it
+    // creates one, and the game's own getContext then fails. A canvas
+    // that cannot be read (tainted, or a renderer that supplied nothing)
+    // leaves an empty box instead of blocking the whole report.
+    try {
+      image = canvas.toDataURL("image/png");
+    } catch {
+      image = EMPTY_IMAGE;
+    }
+  }
+  const replacement = document.createElement("img");
+  replacement.src = image;
+  replacement.style.cssText = copy.style.cssText;
+  replacement.width = canvas.width;
+  replacement.height = canvas.height;
+  copy.replaceWith(replacement);
+}
+function copyImage(original: HTMLElement, copy: HTMLElement) {
+  const image = original as HTMLImageElement;
+  // An empty src resolves to the page URL; html-to-image would fetch HTML as
+  // an image and reject the whole report. Keep its box without that request.
+  (copy as HTMLImageElement).src =
+    image.currentSrc ||
+    (image.getAttribute("src")?.trim() ? image.src : "") ||
+    EMPTY_IMAGE;
+  copy.removeAttribute("srcset");
+}
+function copyInput(original: HTMLElement, copy: HTMLElement) {
+  const input = original as HTMLInputElement,
+    target = copy as HTMLInputElement;
+  target.value = input.type === "password" ? "" : input.value;
+  target.setAttribute("value", target.value);
+  if (input.checked) target.setAttribute("checked", "");
+  else target.removeAttribute("checked");
+}
+function copySelect(original: HTMLElement, copy: HTMLElement) {
+  const value = (original as HTMLSelectElement).value;
+  for (const option of copy.querySelectorAll("option"))
+    option.toggleAttribute("selected", option.value === value);
+}
+type Frame = {
+  document: Document;
+  images: ReadonlyMap<HTMLCanvasElement, string>;
+  view: Window;
+};
+function freezeElement(original: HTMLElement, copy: HTMLElement, frame: Frame) {
+  const { view } = frame;
+  if (
+    original.matches("script,link[rel=stylesheet],style,[data-fui-playtest]")
+  ) {
+    copy.remove();
+    return;
+  }
+  const style = view.getComputedStyle(original);
+  if (style.display === "none") {
+    copy.remove();
+    return;
+  }
+  for (let index = 0; index < style.length; index++) {
+    const property = style.item(index);
+    copy.style.setProperty(
+      property,
+      style.getPropertyValue(property),
+      style.getPropertyPriority(property),
+    );
+  }
+  if (original.tagName === "CANVAS") copyCanvas(original, copy, frame);
+  else if (original.tagName === "IMG") copyImage(original, copy);
+  else if (original.tagName === "INPUT") copyInput(original, copy);
+  else if (original.tagName === "TEXTAREA")
+    copy.textContent = (original as HTMLTextAreaElement).value;
+  else if (original.tagName === "SELECT") copySelect(original, copy);
+  copy.scrollTop = original.scrollTop;
+  copy.scrollLeft = original.scrollLeft;
+}
 /** Preserve the visible frame, without asking the image encoder to load hidden UI assets. */
 export function freezePlaytestPage(
   document: Document,
@@ -66,77 +148,14 @@ export function freezePlaytestPage(
   const clone = root.cloneNode(true) as HTMLElement;
   const originals = [root, ...root.querySelectorAll<HTMLElement>("*")];
   const copies = [clone, ...clone.querySelectorAll<HTMLElement>("*")];
+  const frame = { document, view, images };
   for (let i = 0; i < originals.length; i++) {
     const original = originals[i],
       copy = copies[i];
     // Descendants of a pruned subtree still occur in these parallel arrays.
     if (!original || !copy || (copy !== clone && !clone.contains(copy)))
       continue;
-    if (
-      original.matches("script,link[rel=stylesheet],style,[data-fui-playtest]")
-    ) {
-      copy.remove();
-      continue;
-    }
-    const style = view.getComputedStyle(original);
-    if (style.display === "none") {
-      copy.remove();
-      continue;
-    }
-    for (let index = 0; index < style.length; index++) {
-      const property = style.item(index);
-      copy.style.setProperty(
-        property,
-        style.getPropertyValue(property),
-        style.getPropertyPriority(property),
-      );
-    }
-    if (original.tagName === "CANVAS") {
-      const canvas = original as HTMLCanvasElement;
-      let image = images.get(canvas);
-      if (!image) {
-        // Never probe with getContext: on a canvas that has no context yet it
-        // creates one, and the game's own getContext then fails. A canvas
-        // that cannot be read (tainted, or a renderer that supplied nothing)
-        // leaves an empty box instead of blocking the whole report.
-        try {
-          image = canvas.toDataURL("image/png");
-        } catch {
-          image =
-            "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E";
-        }
-      }
-      const replacement = document.createElement("img");
-      replacement.src = image;
-      replacement.style.cssText = copy.style.cssText;
-      replacement.width = canvas.width;
-      replacement.height = canvas.height;
-      copy.replaceWith(replacement);
-    } else if (original.tagName === "IMG") {
-      const image = original as HTMLImageElement;
-      // An empty src resolves to the page URL; html-to-image would fetch HTML as
-      // an image and reject the whole report. Keep its box without that request.
-      (copy as HTMLImageElement).src =
-        image.currentSrc ||
-        (image.getAttribute("src")?.trim() ? image.src : "") ||
-        "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='1' height='1'/%3E";
-      copy.removeAttribute("srcset");
-    } else if (original.tagName === "INPUT") {
-      const input = original as HTMLInputElement,
-        target = copy as HTMLInputElement;
-      target.value = input.type === "password" ? "" : input.value;
-      target.setAttribute("value", target.value);
-      if (input.checked) target.setAttribute("checked", "");
-      else target.removeAttribute("checked");
-    } else if (original.tagName === "TEXTAREA")
-      copy.textContent = (original as HTMLTextAreaElement).value;
-    else if (original.tagName === "SELECT") {
-      const value = (original as HTMLSelectElement).value;
-      for (const option of copy.querySelectorAll("option"))
-        option.toggleAttribute("selected", option.value === value);
-    }
-    copy.scrollTop = original.scrollTop;
-    copy.scrollLeft = original.scrollLeft;
+    freezeElement(original, copy, frame);
   }
   return clone;
 }

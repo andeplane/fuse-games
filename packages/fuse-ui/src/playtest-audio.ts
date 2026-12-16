@@ -170,6 +170,118 @@ export const PCM_PROCESSOR = `class FusePlaytestPcm extends AudioWorkletProcesso
       if (this.count === this.buffer.length) this.flush(); } } return true; }
 } registerProcessor('fuse-playtest-pcm', FusePlaytestPcm);`;
 
+function gameChange(data: unknown): data is { type: "game"; gameId: string } {
+  return Boolean(
+    data &&
+    typeof data === "object" &&
+    "type" in data &&
+    data.type === "game" &&
+    "gameId" in data &&
+    typeof data.gameId === "string",
+  );
+}
+function watchCapture(
+  stream: CaptureStream,
+  context: CaptureContext,
+  {
+    stopped,
+    isStopping,
+  }: { stopped: (reason: string) => void; isStopping: () => boolean },
+) {
+  for (const track of stream.getAudioTracks())
+    track.addEventListener("ended", () => {
+      if (!isStopping()) stopped("Microphone disconnected. Recording stopped.");
+    });
+  const activeContext = context;
+  context.addEventListener("statechange", () => {
+    if (!isStopping() && activeContext.state === "suspended")
+      stopped("Microphone was suspended. Recording stopped.");
+  });
+}
+function captureChannel(
+  node: CaptureNode,
+  chunks: PcmChunks,
+  {
+    stopped,
+    gameFocus,
+  }: {
+    stopped: (reason: string) => void;
+    gameFocus: CaptureGameFocus | undefined;
+  },
+) {
+  let flushed: (() => void) | undefined;
+  let stopping = false;
+  let stopPromise: Promise<void> | undefined;
+  let requestedGame = gameFocus?.current();
+  const activeNode = node;
+  const setGame = (gameId: string) => {
+    // FIFO in both port directions drains the old game's worklet buffer
+    // before the encoder changes attribution, including rapid switches.
+    if (!stopPromise && gameId !== requestedGame) {
+      requestedGame = gameId;
+      activeNode.port.postMessage({ type: "game", gameId });
+    }
+  };
+  node.port.onmessage = (event: MessageEvent<unknown>) => {
+    if (event.data === "flushed") flushed?.();
+    else if (gameChange(event.data) && !stopping)
+      chunks.setGame(event.data.gameId);
+    else if (event.data instanceof Float32Array && !stopping) {
+      chunks.push(event.data);
+      if (chunks.durationMs() >= 60 * 60 * 1000)
+        stopped("Recording stopped at the one-hour limit.");
+    }
+  };
+  node.onprocessorerror = () =>
+    stopped("Microphone capture failed. Stop and start a new recording.");
+  return {
+    get requestedGame() {
+      return requestedGame;
+    },
+    setGame,
+    isStopping: () => stopping,
+    bind(
+      source: CaptureSource,
+      activeContext: CaptureContext,
+      stream: CaptureStream,
+      {
+        cancelFocus,
+        schedule,
+      }: {
+        cancelFocus: (() => void) | undefined;
+        schedule: (run: () => void, ms: number) => () => void;
+      },
+    ): MicrophoneCapture {
+      return {
+        offsetMs: () => chunks.offsetMs(),
+        setGame,
+        stop() {
+          if (stopPromise) return stopPromise;
+          stopPromise = (async () => {
+            // Drain the processor before disconnecting; this also captures the final partial WAV.
+            await new Promise<void>((resolve) => {
+              const cancel = schedule(resolve, 1000);
+              flushed = () => {
+                cancel();
+                resolve();
+              };
+              activeNode.port.postMessage("flush");
+            });
+            stopping = true;
+            cancelFocus?.();
+            source.disconnect();
+            activeNode.disconnect();
+            activeNode.port.close();
+            for (const track of stream.getTracks()) track.stop();
+            chunks.flush();
+            await activeContext.close();
+          })();
+          return stopPromise;
+        },
+      };
+    },
+  };
+}
 export async function startPcmMicrophone<
   Context extends CaptureContext,
   Node extends CaptureNode,
@@ -203,82 +315,18 @@ export async function startPcmMicrophone<
     dependencies.revokeUrl(url);
     url = undefined;
     node = dependencies.createNode(context, "fuse-playtest-pcm");
-    let flushed: (() => void) | undefined;
-    let stopping = false;
-    let stopPromise: Promise<void> | undefined;
-    let requestedGame = gameFocus?.current();
-    const activeNode = node;
-    const setGame = (gameId: string) => {
-      // FIFO in both port directions drains the old game's worklet buffer
-      // before the encoder changes attribution, including rapid switches.
-      if (!stopPromise && gameId !== requestedGame) {
-        requestedGame = gameId;
-        activeNode.port.postMessage({ type: "game", gameId });
-      }
-    };
-    node.port.onmessage = (event: MessageEvent<unknown>) => {
-      if (event.data === "flushed") flushed?.();
-      else if (
-        event.data &&
-        typeof event.data === "object" &&
-        "type" in event.data &&
-        event.data.type === "game" &&
-        "gameId" in event.data &&
-        typeof event.data.gameId === "string" &&
-        !stopping
-      )
-        chunks.setGame(event.data.gameId);
-      else if (event.data instanceof Float32Array && !stopping) {
-        chunks.push(event.data);
-        if (chunks.durationMs() >= 60 * 60 * 1000)
-          stopped("Recording stopped at the one-hour limit.");
-      }
-    };
-    node.onprocessorerror = () =>
-      stopped("Microphone capture failed. Stop and start a new recording.");
-    for (const track of stream.getAudioTracks())
-      track.addEventListener("ended", () => {
-        if (!stopping) stopped("Microphone disconnected. Recording stopped.");
-      });
-    const activeContext = context;
-    context.addEventListener("statechange", () => {
-      if (!stopping && activeContext.state === "suspended")
-        stopped("Microphone was suspended. Recording stopped.");
-    });
+    const channel = captureChannel(node, chunks, { stopped, gameFocus });
+    watchCapture(stream, context, { stopped, isStopping: channel.isStopping });
     // Permission/module loading can span desktop transitions. Read current
     // focus again before samples flow, then observe changes during resume.
-    if (requestedGame) chunks.setGame(requestedGame);
-    unsubscribeFocus = gameFocus?.subscribe(setGame);
+    if (channel.requestedGame) chunks.setGame(channel.requestedGame);
+    unsubscribeFocus = gameFocus?.subscribe(channel.setGame);
     source = dependencies.connect(context, node, stream);
     await context.resume();
-    const activeSource = source;
-    return {
-      offsetMs: () => chunks.offsetMs(),
-      setGame,
-      stop() {
-        if (stopPromise) return stopPromise;
-        stopPromise = (async () => {
-          // Drain the processor before disconnecting; this also captures the final partial WAV.
-          await new Promise<void>((resolve) => {
-            const cancel = dependencies.schedule(resolve, 1000);
-            flushed = () => {
-              cancel();
-              resolve();
-            };
-            activeNode.port.postMessage("flush");
-          });
-          stopping = true;
-          unsubscribeFocus?.();
-          activeSource.disconnect();
-          activeNode.disconnect();
-          activeNode.port.close();
-          for (const track of stream.getTracks()) track.stop();
-          chunks.flush();
-          await activeContext.close();
-        })();
-        return stopPromise;
-      },
-    };
+    return channel.bind(source, context, stream, {
+      cancelFocus: unsubscribeFocus,
+      schedule: (run, ms) => dependencies.schedule(run, ms),
+    });
   } catch (error) {
     unsubscribeFocus?.();
     if (url) dependencies.revokeUrl(url);
