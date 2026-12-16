@@ -10,58 +10,35 @@
  * tag, attack and keysound annotations) and strict about what the game needs: a chart with no playable note is
  * dropped, and a file with no usable timing or chart is refused.
  */
+import {
+  type ChartNote,
+  type SimChart,
+  type Simfile,
+  type NoteKind,
+  type TimingData,
+  type Message,
+  SimfileError,
+  MAX_NOTES,
+  MAX_BEAT,
+  MAX_FILE_CHARTS,
+  MAX_SIMFILE_BYTES,
+  messages,
+  pairs,
+  number,
+  chartMeter,
+} from "./simfile-fields.js";
+import { dwiFile } from "./simfile-dwi.js";
 
-export interface TimingData {
-  /** StepMania `#OFFSET` in seconds: beat 0 is heard `-offset` seconds into the music. */
-  offset: number;
-  bpms: readonly (readonly [beat: number, bpm: number])[];
-  /** Pauses after the row at `beat`; an `.ssc` delay (a pause before the row) is read as one. */
-  stops: readonly (readonly [beat: number, seconds: number])[];
-}
-export type NoteKind = "tap" | "hold" | "roll" | "mine";
-export interface ChartNote {
-  beat: number;
-  column: number;
-  kind: NoteKind;
-  /** Holds and rolls: the beat of the tail. */
-  endBeat?: number;
-}
-export interface SimChart {
-  /** `dance-single`, `dance-double`, `pump-single`… */
-  stepsType: string;
-  /** `Beginner`, `Easy`, `Medium`, `Hard`, `Challenge` or `Edit`, as the file spells it. */
-  difficulty: string;
-  meter: number;
-  description: string;
-  credit: string;
-  notes: readonly ChartNote[];
-  /** `.ssc` split timing, when a chart carries its own. */
-  timing?: TimingData;
-}
-export interface Simfile {
-  title: string;
-  subtitle: string;
-  artist: string;
-  credit: string;
-  /** The music file's name as the simfile gives it. */
-  music: string;
-  timing: TimingData;
-  /** Seconds into the music where the song select's preview starts, and how long it lasts. */
-  sampleStart: number;
-  sampleLength: number;
-  charts: readonly SimChart[];
-}
-
-export class SimfileError extends Error {}
-
-/** The most text a simfile may be: real ones are tens of kilobytes; a megabyte chart is a mistake or an attack. */
-export const MAX_SIMFILE_BYTES = 4 * 1024 * 1024;
-/** The most notes one chart keeps; the rest of a longer one is cut. */
-export const MAX_NOTES = 20_000;
-const MAX_BEAT = 100_000;
-/** Tempo changes or stops read from one tag, and charts read from one file: more than any real file has. */
-const MAX_MARKS = 2000;
-const MAX_FILE_CHARTS = 32;
+export {
+  type ChartNote,
+  type SimChart,
+  type Simfile,
+  type NoteKind,
+  type TimingData,
+  SimfileError,
+  MAX_NOTES,
+  MAX_SIMFILE_BYTES,
+} from "./simfile-fields.js";
 
 /** Columns per steps type; a type missing here is read with as many columns as its first row has. */
 const COLUMNS: Record<string, number> = {
@@ -74,82 +51,6 @@ const COLUMNS: Record<string, number> = {
   "pump-double": 10,
   "pump-halfdouble": 6,
 };
-
-interface Message {
-  tag: string;
-  value: string;
-}
-
-/** The file as its `#TAG:value;` messages, comments removed. A tag that starts a line ends an unterminated value. */
-function messages(text: string): Message[] {
-  const out: Message[] = [];
-  const clean = text
-    .replace(/^﻿/, "")
-    .replace(/\r\n?/g, "\n")
-    .replace(/\/\/[^\n]*/g, "");
-  let at = 0;
-  while (at < clean.length) {
-    const start = clean.indexOf("#", at);
-    if (start < 0) break;
-    const colon = clean.indexOf(":", start);
-    if (colon < 0) break;
-    const tag = clean
-      .slice(start + 1, colon)
-      .trim()
-      .toUpperCase();
-    let end = colon + 1,
-      value = "";
-    for (; end < clean.length; end++) {
-      const char = clean[end]!;
-      if (char === ";") break;
-      // A missing semicolon: the next tag at the start of a line ends this one.
-      if (
-        char === "#" &&
-        clean[end - 1] === "\n" &&
-        /^#[A-Za-z]+:/.test(clean.slice(end, end + 40))
-      )
-        break;
-      if (char === "\\" && end + 1 < clean.length) {
-        value += clean[++end]!;
-        continue;
-      }
-      value += char;
-    }
-    if (/^[A-Z0-9_]+$/.test(tag)) out.push({ tag, value });
-    at = clean[end] === ";" ? end + 1 : end;
-  }
-  return out;
-}
-
-const number = (raw: string | undefined, fallback = 0): number => {
-  const text = (raw ?? "").trim(),
-    value = Number(text);
-  // A tag that is absent or empty is not a zero.
-  return text && Number.isFinite(value) ? value : fallback;
-};
-
-const chartMeter = (raw: string | undefined): number =>
-  Math.max(1, Math.min(99, Math.round(number(raw, 1))));
-
-/** `beat=value,beat=value` pairs, in beat order; pairs that are not two finite numbers are dropped. */
-function pairs(raw: string | undefined): [number, number][] {
-  const out: [number, number][] = [];
-  for (const part of (raw ?? "").split(",")) {
-    if (out.length >= MAX_MARKS) break;
-    const [left, right] = part.split("=");
-    if (left === undefined || right === undefined) continue;
-    const beat = Number(left.trim()),
-      value = Number(right.trim());
-    if (
-      Number.isFinite(beat) &&
-      Number.isFinite(value) &&
-      beat >= 0 &&
-      beat <= MAX_BEAT
-    )
-      out.push([beat, value]);
-  }
-  return out.sort((a, b) => a[0] - b[0]);
-}
 
 function timingOf(
   tags: ReadonlyMap<string, string>,
@@ -179,294 +80,145 @@ const SM_NOTES: Readonly<Record<string, NoteKind>> = {
   M: "mine",
 };
 
+interface NoteStream {
+  notes: ChartNote[];
+  open: Map<number, ChartNote>;
+  columns: number;
+}
+
+function appendCell(
+  stream: NoteStream,
+  beat: number,
+  char: string,
+  column: number,
+): boolean {
+  const head = stream.open.get(column);
+  if (head) {
+    // A new note in a column whose hold never got its tail: the hold was a tap after all.
+    if (char !== "3") head.kind = "tap";
+    else if (beat > head.beat) head.endBeat = beat;
+    stream.open.delete(column);
+  }
+  const kind = SM_NOTES[char];
+  if (!kind) return true;
+  if (stream.notes.length >= MAX_NOTES) return false;
+  const note: ChartNote = { beat, column, kind };
+  stream.notes.push(note);
+  if (kind === "hold" || kind === "roll") stream.open.set(column, note);
+  return true;
+}
+
+function appendRow(stream: NoteStream, row: string, beat: number): boolean {
+  if (beat > MAX_BEAT) return false;
+  if (!stream.columns) stream.columns = row.length;
+  for (
+    let column = 0;
+    column < Math.min(stream.columns, row.length);
+    column++
+  ) {
+    const char = row[column]!;
+    if (char !== "0" && !appendCell(stream, beat, char, column)) return false;
+  }
+  return true;
+}
+
 /** A chart's note data as notes in time order. */
-function notesOf(data: string, stepsType: string): ChartNote[] {
+function notesOf({
+  data,
+  stepsType,
+}: {
+  data: string;
+  stepsType: string;
+}): ChartNote[] {
   // Attack `{…}` and keysound `[…]` annotations sit inside rows in some files. They are short and on one line; the
   // bounds keep a file of unclosed brackets from costing its length squared.
   const measures = data
     .replace(/\{[^}\n]{0,256}\}|\[[^\]\n]{0,256}\]/g, "")
     .split(",");
-  const notes: ChartNote[] = [];
-  let columns = COLUMNS[stepsType] ?? 0;
-  /** The open hold or roll in each column. */
-  const open = new Map<number, ChartNote>();
+  const stream: NoteStream = {
+    notes: [],
+    columns: COLUMNS[stepsType] ?? 0,
+    open: new Map(),
+  };
   for (const [measure, text] of measures.entries()) {
     const rows = text
       .split("\n")
       .map((row) => row.trim())
       .filter((row) => row.length > 0);
     for (const [index, row] of rows.entries()) {
-      if (!columns) columns = row.length;
       const beat = measure * 4 + (index * 4) / rows.length;
-      if (beat > MAX_BEAT) return notes;
-      for (let column = 0; column < Math.min(columns, row.length); column++) {
-        const char = row[column]!;
-        if (char === "0") continue;
-        if (char === "3") {
-          const head = open.get(column);
-          if (head && beat > head.beat) head.endBeat = beat;
-          open.delete(column);
-          continue;
-        }
-        // A new note in a column whose hold never got its tail: the hold was a tap after all.
-        const unfinished = open.get(column);
-        if (unfinished) {
-          unfinished.kind = "tap";
-          open.delete(column);
-        }
-        const kind = SM_NOTES[char];
-        if (!kind) continue;
-        if (notes.length >= MAX_NOTES) return notes;
-        const note: ChartNote = { beat, column, kind };
-        notes.push(note);
-        if (kind === "hold" || kind === "roll") open.set(column, note);
-      }
+      if (!appendRow(stream, row, beat)) return stream.notes;
     }
   }
-  for (const head of open.values()) head.kind = "tap";
-  return notes;
+  for (const head of stream.open.values()) head.kind = "tap";
+  return stream.notes;
 }
 
-const DWI_ARROWS: Readonly<Record<string, readonly number[]>> = {
-  "0": [],
-  "5": [],
-  "1": [0, 1],
-  "2": [1],
-  "3": [1, 3],
-  "4": [0],
-  "6": [3],
-  "7": [0, 2],
-  "8": [2],
-  "9": [2, 3],
-  A: [1, 2],
-  B: [0, 3],
-};
-
-const DWI_ROWS_PER_BEAT = 48;
-const DWI_EIGHTH_NOTE = DWI_ROWS_PER_BEAT / 2;
-
-const DWI_SUBDIVISIONS: Readonly<Record<string, number>> = {
-  "(": 12,
-  "[": 8,
-  "{": 3,
-  "`": 1,
-  ")": DWI_EIGHTH_NOTE,
-  "]": DWI_EIGHTH_NOTE,
-  "}": DWI_EIGHTH_NOTE,
-  "'": DWI_EIGHTH_NOTE,
-  ">": DWI_EIGHTH_NOTE,
-};
-
-/**
- * DWI uses keypad arrows, eighth-note slots and optional finer subdivisions. A hold marker (`!`) changes
- * the following arrows to heads; their next occurrence closes them and is consumed as the tail.
- * Timing follows StepMania's NotesLoaderDWI: GAP/FREEZE are milliseconds, change positions are quarter-beats.
- */
-function dwiNotes(raw: string): ChartNote[] {
-  const data = raw.replace(/\s/g, "").toUpperCase();
-  const cells = new Map<number, Map<number, boolean>>();
-  let row = 0,
-    increment = DWI_EIGHTH_NOTE,
-    count = 0;
-  const put = (char: string, hold: boolean): boolean => {
-    const columns = DWI_ARROWS[char];
-    if (!columns) return false;
-    for (const column of columns) {
-      let at = cells.get(row);
-      if (!at) cells.set(row, (at = new Map()));
-      if (!at.has(column) && ++count > MAX_NOTES) return false;
-      at.set(column, hold || at.get(column) === true);
-    }
-    return true;
-  };
-  const readArrow = (at: number): number => {
-    if (!put(data[at++]!, false)) return -1;
-    if (data[at] !== "!") return at;
-    return put(data[at + 1] ?? "", true) ? at + 2 : -1;
-  };
-  for (let at = 0; at < data.length;) {
-    const char = data[at]!;
-    const subdivision = DWI_SUBDIVISIONS[char];
-    if (subdivision !== undefined) {
-      increment = subdivision;
-      at++;
-      continue;
-    }
-    if (char === "<") {
-      // Older files use <...0...> for 192nds; newer files use <...> for simultaneous arrows.
-      const end = data.indexOf(">", ++at);
-      if (end < 0) return [];
-      const group = data.slice(at, end);
-      // Reject nesting before rescanning a shared suffix for every malformed opener.
-      if (group.includes("<")) return [];
-      if (group.includes("0")) {
-        increment = 1;
-        continue;
-      }
-      do {
-        at = readArrow(at);
-        if (at < 0) return [];
-      } while (at < end);
-      if (at !== end) return [];
-      at++;
-    } else {
-      at = readArrow(at);
-      if (at < 0) return [];
-    }
-    row += increment;
-    if (row > MAX_BEAT * DWI_ROWS_PER_BEAT) return [];
-  }
-  const notes: ChartNote[] = [];
-  const open = new Map<number, ChartNote>();
-  for (const [at, columns] of cells)
-    for (const [column, hold] of columns) {
-      const head = open.get(column);
-      if (head) {
-        head.endBeat = at / DWI_ROWS_PER_BEAT;
-        notes.push(head);
-        open.delete(column);
-      } else if (hold) {
-        open.set(column, {
-          beat: at / DWI_ROWS_PER_BEAT,
-          column,
-          kind: "hold",
-        });
-      } else notes.push({ beat: at / DWI_ROWS_PER_BEAT, column, kind: "tap" });
-    }
-  return notes.sort((a, b) => a.beat - b.beat || a.column - b.column);
-}
-
-function dwiFile(all: readonly Message[]): Simfile {
-  const tags = new Map(all.map(({ tag, value }) => [tag, value]));
-  const bpm = number(tags.get("BPM"));
-  if (!(bpm > 0 && bpm < 100_000))
-    throw new SimfileError("That DWI file has no valid tempo (#BPM).");
-  const marks = (names: readonly string[]) =>
-    all
-      .filter(({ tag }) => names.includes(tag))
-      .flatMap(({ value }) => pairs(value))
-      .slice(0, MAX_MARKS);
-  const changes = marks(["CHANGEBPM", "BPMCHANGE"])
-    .map(([beat, value]) => [beat / 4, value] as const)
-    .filter(([, value]) => value > 0 && value < 100_000);
-  const timing: TimingData = {
-    offset: -number(tags.get("GAP")) / 1000,
-    bpms: [[0, bpm] as const, ...changes].sort((a, b) => a[0] - b[0]),
-    stops: marks(["FREEZE"])
-      .map(([beat, ms]) => [beat / 4, ms / 1000] as const)
-      .filter(([, seconds]) => seconds > 0 && seconds < 600)
-      .sort((a, b) => a[0] - b[0]),
-  };
-  const difficulty = (raw: string): string => {
-    const name = raw.trim().toLowerCase();
-    if (["basic", "easy", "light"].includes(name)) return "Easy";
-    if (["another", "medium", "trick", "standard", "difficult"].includes(name))
-      return "Medium";
-    if (["maniac", "hard", "ssr", "heavy"].includes(name)) return "Hard";
-    if (["smaniac", "challenge", "expert", "oni"].includes(name))
-      return "Challenge";
-    return name === "beginner" ? "Beginner" : "Edit";
-  };
-  const charts: SimChart[] = [];
-  for (const { tag, value } of all) {
-    // Fusemania plays four panels. Refuse six- and eight-panel modes rather than misreading their arrows.
-    if (tag !== "SINGLE" || charts.length >= MAX_FILE_CHARTS) continue;
-    const [description = "", meter, data] = value.split(":");
-    if (data === undefined) continue;
-    const notes = dwiNotes(data);
-    if (!notes.length) continue;
-    charts.push({
-      stepsType: "dance-single",
-      description: description.trim(),
-      difficulty: difficulty(description),
-      meter: chartMeter(meter),
-      credit: (tags.get("CREDIT") ?? "").trim(),
-      notes,
-    });
-  }
-  if (!charts.length)
-    throw new SimfileError("That DWI file has no readable 4-panel steps.");
-  const timestamp = (raw: string | undefined, fallback: number): number => {
-    if (!raw?.trim()) return fallback;
-    const parts = raw.split(":");
-    const value =
-      parts.length > 1
-        ? parts.reduce((sum, part) => sum * 60 + number(part), 0)
-        : number(raw) / (raw.includes(".") ? 1 : 1000);
-    return Number.isFinite(value) ? Math.max(0, value) : fallback;
-  };
-  const sampleLength = timestamp(tags.get("SAMPLELENGTH"), 12);
+function smChart(value: string) {
+  // `.sm`: steps type, description, difficulty, meter, radar values, note data.
+  const fields = value.split(":");
+  if (fields.length < 6) return;
   return {
-    title: (tags.get("TITLE") ?? "").trim() || "Untitled",
-    subtitle: "",
-    artist: (tags.get("ARTIST") ?? "").trim(),
-    credit: (tags.get("CREDIT") ?? "").trim(),
-    music: (tags.get("FILE") ?? "").trim(),
-    timing,
-    charts,
-    sampleStart: timestamp(tags.get("SAMPLESTART"), 0),
-    sampleLength:
-      sampleLength > 0 && sampleLength < 1 ? sampleLength * 1000 : sampleLength,
+    tags: new Map([
+      ["STEPSTYPE", fields[0]!],
+      ["DESCRIPTION", fields[1]!],
+      ["DIFFICULTY", fields[2]!],
+      ["METER", fields[3]!],
+    ]),
+    notes: fields.slice(5).join(":"),
   };
+}
+
+function readChart(
+  tags: ReadonlyMap<string, string>,
+  notes: string,
+): SimChart | undefined {
+  const stepsType = (tags.get("STEPSTYPE") ?? "").trim().toLowerCase();
+  const parsed = notesOf({ data: notes, stepsType });
+  if (!parsed.some((note) => note.kind !== "mine")) return;
+  return {
+    stepsType,
+    difficulty: (tags.get("DIFFICULTY") ?? "").trim() || "Edit",
+    meter: chartMeter(tags.get("METER")),
+    description: (tags.get("DESCRIPTION") ?? "").trim(),
+    credit: (tags.get("CREDIT") ?? "").trim(),
+    notes: parsed,
+  };
+}
+
+function stepManiaCharts(all: readonly Message[]) {
+  const header = new Map<string, string>();
+  const charts: SimChart[] = [];
+  /** Each chart's own tags, for the tempo it may carry: read once the header's is known. */
+  const chartTags: ReadonlyMap<string, string>[] = [];
+  let chart: Map<string, string> | undefined;
+  for (const { tag, value } of all) {
+    if (tag === "NOTEDATA") {
+      chart = new Map();
+    } else if (tag === "NOTES" || tag === "NOTES2") {
+      const entry = chart ? { tags: chart, notes: value } : smChart(value);
+      chart = undefined;
+      if (!entry || charts.length >= MAX_FILE_CHARTS) continue;
+      const parsed = readChart(entry.tags, entry.notes);
+      if (!parsed) continue;
+      chartTags.push(entry.tags);
+      charts.push(parsed);
+    } else (chart ?? header).set(tag, value);
+  }
+  return { header, charts, chartTags };
 }
 
 /** Reads `.sm`, `.ssc` or four-panel `.dwi`. Throws `SimfileError` for unusable timing or steps. */
 export function parseSimfile(text: string): Simfile {
   if (text.length > MAX_SIMFILE_BYTES)
     throw new SimfileError("That simfile is too large.");
-  const header = new Map<string, string>();
-  const charts: SimChart[] = [];
-  /** Each chart's own tags, for the tempo it may carry: read once the header's is known. */
-  const chartTags: ReadonlyMap<string, string>[] = [];
-  let chart: Map<string, string> | undefined;
   const all = messages(text);
   if (
     all.some(({ tag }) => tag === "SINGLE") &&
     !all.some(({ tag }) => tag === "NOTES" || tag === "NOTEDATA")
   )
     return dwiFile(all);
-  const finish = (tags: ReadonlyMap<string, string>, notes: string) => {
-    if (charts.length >= MAX_FILE_CHARTS) return;
-    const stepsType = (tags.get("STEPSTYPE") ?? "").trim().toLowerCase();
-    const parsed = notesOf(notes, stepsType);
-    if (!parsed.some((note) => note.kind !== "mine")) return;
-    chartTags.push(tags);
-    charts.push({
-      stepsType,
-      difficulty: (tags.get("DIFFICULTY") ?? "").trim() || "Edit",
-      meter: chartMeter(tags.get("METER")),
-      description: (tags.get("DESCRIPTION") ?? "").trim(),
-      credit: (tags.get("CREDIT") ?? "").trim(),
-      notes: parsed,
-    });
-  };
-  for (const { tag, value } of all) {
-    if (tag === "NOTEDATA") {
-      chart = new Map();
-      continue;
-    }
-    if (tag === "NOTES" || tag === "NOTES2") {
-      if (chart) {
-        finish(chart, value);
-        chart = undefined;
-        continue;
-      }
-      // `.sm`: steps type, description, difficulty, meter, radar values, note data.
-      const fields = value.split(":");
-      if (fields.length < 6) continue;
-      finish(
-        new Map([
-          ["STEPSTYPE", fields[0]!],
-          ["DESCRIPTION", fields[1]!],
-          ["DIFFICULTY", fields[2]!],
-          ["METER", fields[3]!],
-        ]),
-        fields.slice(5).join(":"),
-      );
-      continue;
-    }
-    (chart ?? header).set(tag, value);
-  }
+  const { header, charts, chartTags } = stepManiaCharts(all);
   const timing = timingOf(header);
   if (!timing) throw new SimfileError("That simfile has no tempo (#BPMS).");
   if (charts.length === 0) throw new SimfileError("That simfile has no steps.");
