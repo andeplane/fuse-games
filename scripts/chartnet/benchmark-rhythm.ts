@@ -220,7 +220,7 @@ const write = (path: string, value: unknown) => {
   renameSync(`${path}.tmp`, path);
 };
 
-async function analyse(song: Song) {
+async function cacheAudio(song: Song) {
   const audioHash = song.audio.split("/").at(-2)!;
   const stem = join(cacheRoot, `${song.id}-${audioHash.slice(0, 12)}`);
   const audioPath = `${stem}.${song.audio.split(".").at(-1)}`;
@@ -237,6 +237,10 @@ async function analyse(song: Song) {
     renameSync(`${audioPath}.tmp`, audioPath);
   } else if (hash(readFileSync(audioPath)) !== audioHash)
     throw new Error(`${song.id}: cached audio checksum mismatch`);
+  return { audioHash, audioPath, stem };
+}
+
+function readSpectrum(song: Song, stem: string, audioPath: string) {
   const cache = `${stem}-${version.slice(0, 12)}`;
   let detail: Float32Array,
     frames: number,
@@ -282,6 +286,10 @@ async function analyse(song: Song) {
       duration,
     });
   }
+  return { frames, detail, detailBins, duration };
+}
+
+function referenceCharts(song: Song, duration: number) {
   const sim = parseSimfile(song.ssc);
   const charts = sim.charts
     .filter((c) => c.stepsType === "dance-single")
@@ -335,6 +343,17 @@ async function analyse(song: Song) {
           ORDER.indexOf(b.difficulty.toLowerCase()) || a.meter - b.meter,
     )
     .at(-1)!;
+  return { sim, charts, primary };
+}
+
+async function analyse(song: Song) {
+  const { audioHash, stem, audioPath } = await cacheAudio(song);
+  const { frames, detail, detailBins, duration } = readSpectrum(
+    song,
+    stem,
+    audioPath,
+  );
+  const { sim, charts, primary } = referenceCharts(song, duration);
   const features: Pick<Spectra, "frames" | "detail" | "detailBins"> = {
     frames,
     detail,
