@@ -83,10 +83,15 @@ const commands: ReadonlySet<string> = new Set<PartyCommand["type"]>([
   "leave",
 ]);
 
+// Keep the envelope check separate from token validation. Arrays are objects
+// without a token, so they follow the same unauthenticated path as {}.
+const isObject = (value: unknown): value is object =>
+  value !== null && typeof value === "object";
+
 /** Only validate the routing fields here. updateParty checks payloads against live state. */
 function validRoute(command: PartyCommand) {
   return (
-    typeof command === "object" &&
+    isObject(command) &&
     wireField.isString(command.type) &&
     commands.has(command.type) &&
     (!isSync(command) || Number.isSafeInteger(command.revision))
@@ -94,12 +99,11 @@ function validRoute(command: PartyCommand) {
 }
 
 function request(value: unknown): PartyRequest {
-  if (!wireField.isRecord(value))
+  if (!isObject(value))
     throw new RoomError(status.badRequest, "Invalid request");
-  const { token, code } = value;
+  const { token, code, command } = value as Partial<PartyRequest>;
   if (!wireField.isString(token) || !validToken(token))
     throw new RoomError(status.unauthorized, "Invalid party token");
-  const { command } = value as Partial<PartyRequest>;
   if (!command || !validRoute(command))
     throw new RoomError(status.badRequest, "Invalid party command");
   if (isCreate(command)) return { code: "", token, command };
