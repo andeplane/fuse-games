@@ -37,33 +37,13 @@ export function craftDecision(
     ),
   };
 }
-export function parseCraftDecision(
-  raw: unknown,
+function validNames(
+  entries: [string, unknown][],
   world: World,
-  tick: number,
-): CraftDecision | null | undefined {
-  if (raw === null) return world.finished ? undefined : null;
-  if (!raw || typeof raw !== "object" || Array.isArray(raw) || !world.finished)
-    return;
-  const data = raw as Record<string, unknown>,
-    names = data.names,
-    finishers = data.finishers;
-  if (
-    Object.keys(data).sort().join() !== "finishers,names,tick" ||
-    !Number.isSafeInteger(data.tick) ||
-    Number(data.tick) < 1 ||
-    Number(data.tick) > tick ||
-    !names ||
-    typeof names !== "object" ||
-    Array.isArray(names) ||
-    !Array.isArray(finishers) ||
-    finishers.length > world.players.length
-  )
-    return;
-  const entries = Object.entries(names);
-  if (
-    entries.length !== world.players.length ||
-    !entries.every(
+): entries is [string, string][] {
+  return (
+    entries.length === world.players.length &&
+    entries.every(
       ([id, name]) =>
         world.players.some((player) => player.id === id) &&
         typeof name === "string" &&
@@ -71,21 +51,49 @@ export function parseCraftDecision(
         name.length <= 64 &&
         !/[\u0000-\u001f\u007f]/.test(name),
     )
-  )
+  );
+}
+function validFinishers(
+  finishers: unknown[],
+  world: World,
+): finishers is string[] {
+  return finishers.every(
+    (id: unknown, index: number) =>
+      typeof id === "string" &&
+      !isCraftBot(id) &&
+      world.players.some((player) => player.id === id) &&
+      (index === 0 || (finishers[index - 1] as string) < id),
+  );
+}
+function isDictionary(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+function validDecisionTick(data: Record<string, unknown>, tick: number) {
+  return (
+    Object.keys(data).sort().join() === "finishers,names,tick" &&
+    Number.isSafeInteger(data.tick) &&
+    Number(data.tick) >= 1 &&
+    Number(data.tick) <= tick
+  );
+}
+export function parseCraftDecision(
+  raw: unknown,
+  world: World,
+  tick: number,
+): CraftDecision | null | undefined {
+  if (raw === null) return world.finished ? undefined : null;
+  if (!world.finished || !isDictionary(raw)) return;
+  const data = raw;
+  if (!validDecisionTick(data, tick)) return;
+  const { names, finishers } = data;
+  if (!isDictionary(names)) return;
+  if (!Array.isArray(finishers) || finishers.length > world.players.length)
     return;
-  if (
-    !finishers.every(
-      (id: unknown, index: number) =>
-        typeof id === "string" &&
-        !isCraftBot(id) &&
-        world.players.some((player) => player.id === id) &&
-        (index === 0 || finishers[index - 1] < id),
-    )
-  )
-    return;
+  const entries = Object.entries(names);
+  if (!validNames(entries, world) || !validFinishers(finishers, world)) return;
   return {
     tick: Number(data.tick),
-    names: Object.fromEntries(entries) as Record<string, string>,
+    names: Object.fromEntries(entries),
     finishers: [...finishers],
   };
 }

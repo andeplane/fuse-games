@@ -60,14 +60,51 @@ export function territoryCounts(world: Readonly<World>): Map<string, number> {
   return counts;
 }
 
+function territoryWinner(ready: World["players"]): string | null {
+  // With three or more players two can hold a dominant share at once: the
+  // longest hold wins, then the larger territory; an exact tie plays on.
+  ready.sort(
+    (a, b) =>
+      a.dominanceSince! - b.dominanceSince! || b.territory - a.territory,
+  );
+  const [first, second] = ready;
+  if (!first) return null;
+  if (
+    second &&
+    second.dominanceSince === first.dominanceSince &&
+    second.territory === first.territory
+  )
+    return null;
+  return first.id;
+}
+type DominanceEvent = (
+  playerId: string,
+  type: "dominating" | "dominanceBroken",
+) => void;
+function advanceClock(
+  w: World,
+  p: World["players"][number],
+  dominant: boolean,
+  emit: DominanceEvent,
+) {
+  if (dominant && p.dominanceSince === null) {
+    p.dominanceSince = w.tick;
+    emit(p.id, "dominating");
+  } else if (!dominant && p.dominanceSince !== null) {
+    p.dominanceSince = null;
+    emit(p.id, "dominanceBroken");
+  }
+  return (
+    dominant &&
+    p.dominanceSince !== null &&
+    w.tick - p.dominanceSince >= TERRITORY.dominanceTicks
+  );
+}
 /**
  * Updates each player's territory, pays the trickle once a second, and runs
  * the dominance clock. Returns the dominant winner, if the clock ran out.
  */
-export function territoryPhase(
-  w: World,
-  emit: (playerId: string, type: "dominating" | "dominanceBroken") => void,
-): string | null {
+export function territoryPhase(w: World, emit: DominanceEvent): string | null {
   const counts = territoryCounts(w);
   const needed = dominanceCells(w);
   const ready: typeof w.players = [];
@@ -95,33 +132,7 @@ export function territoryPhase(
       w.players.length > 1 &&
       p.territory >= needed &&
       p.territory >= rival * DOMINANCE_LEAD;
-    if (dominant && p.dominanceSince === null) {
-      p.dominanceSince = w.tick;
-      emit(p.id, "dominating");
-    } else if (!dominant && p.dominanceSince !== null) {
-      p.dominanceSince = null;
-      emit(p.id, "dominanceBroken");
-    }
-    if (
-      dominant &&
-      p.dominanceSince !== null &&
-      w.tick - p.dominanceSince >= TERRITORY.dominanceTicks
-    )
-      ready.push(p);
+    if (advanceClock(w, p, dominant, emit)) ready.push(p);
   }
-  // With three or more players two can hold a dominant share at once: the
-  // longest hold wins, then the larger territory; an exact tie plays on.
-  ready.sort(
-    (a, b) =>
-      a.dominanceSince! - b.dominanceSince! || b.territory - a.territory,
-  );
-  const [first, second] = ready;
-  if (!first) return null;
-  if (
-    second &&
-    second.dominanceSince === first.dominanceSince &&
-    second.territory === first.territory
-  )
-    return null;
-  return first.id;
+  return territoryWinner(ready);
 }

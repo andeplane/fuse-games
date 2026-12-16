@@ -70,24 +70,17 @@ export function sample(w: Readonly<World>): TimelineSample {
   };
 }
 
-/** Records this tick's decisive moments and, on schedule or at the end, a sample. */
-export function recordTimeline(w: World, outcomes: readonly Outcome[]): void {
-  const log = (event: MatchEvent) => {
-    if (w.events.length < TIMELINE.maxEvents) w.events.push(event);
-  };
+function recordEvents(
+  w: World,
+  outcomes: readonly Outcome[],
+  log: (event: MatchEvent) => void,
+) {
   for (const o of outcomes) {
-    if (o.type === "researched" && o.reason)
+    if ((o.type === "researched" || o.type === "claimed") && o.reason)
       log({
         tick: w.tick,
         playerId: o.playerId,
-        type: "researched",
-        detail: o.reason,
-      });
-    else if (o.type === "claimed" && o.reason)
-      log({
-        tick: w.tick,
-        playerId: o.playerId,
-        type: "claimed",
+        type: o.type,
         detail: o.reason,
       });
     else if (
@@ -97,6 +90,12 @@ export function recordTimeline(w: World, outcomes: readonly Outcome[]): void {
     )
       log({ tick: w.tick, playerId: o.playerId, type: o.type });
   }
+}
+function recordDamage(
+  w: World,
+  outcomes: readonly Outcome[],
+  log: (event: MatchEvent) => void,
+) {
   const damage = outcomes.filter(
     (o) => o.type === "damage" && o.cell !== undefined,
   );
@@ -120,6 +119,14 @@ export function recordTimeline(w: World, outcomes: readonly Outcome[]): void {
         detail: victim.ownerId,
       });
   }
+}
+/** Records this tick's decisive moments and, on schedule or at the end, a sample. */
+export function recordTimeline(w: World, outcomes: readonly Outcome[]): void {
+  const log = (event: MatchEvent) => {
+    if (w.events.length < TIMELINE.maxEvents) w.events.push(event);
+  };
+  recordEvents(w, outcomes, log);
+  recordDamage(w, outcomes, log);
   if (
     (w.tick % TIMELINE.interval === 0 || w.finished) &&
     w.timeline.length < TIMELINE.maxSamples &&
