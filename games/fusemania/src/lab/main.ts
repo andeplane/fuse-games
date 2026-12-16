@@ -45,19 +45,15 @@ import {
   quantile,
   type Spectra,
 } from "./spectrum.js";
-import type { SpectrumReply, SpectrumRequest } from "./spectrum-worker.js";
-import { analyseInWorker } from "./analysis-worker.js";
 import type { RhythmResult } from "./rhythm.js";
 import { scoreRhythm } from "./rhythm-score.js";
+import { LEVELS, mapReferences, type Level } from "./rhythm-policy.js";
 import {
-  LEVELS,
-  mapReferences,
-  selectPolicyEvents,
-  type Level,
-} from "./rhythm-policy.js";
-import { RHYTHM_POLICIES } from "./rhythm-policies.js";
-import { completeRhythmEvents } from "./complete-rhythm.js";
-import type { RhythmRequest, RhythmReply } from "./rhythm-worker.js";
+  adjustedRhythm,
+  policyDescription,
+  songPolicies,
+} from "./policy-preview.js";
+import { analyseSpectrum, analyseRhythm, monoSamples } from "./analysis.js";
 import { parseResume, resumeHash, revealTop, typingIn } from "./playback.js";
 import { labShortcut } from "./shortcuts.js";
 import { hiddenAtStart, parseShown } from "./shown.js";
@@ -70,7 +66,6 @@ import {
   removeSpan,
   removeTap,
   tapAt,
-  tapGridBeat,
   writeTaps,
   type Tap,
   type TapsFile,
@@ -84,13 +79,19 @@ import {
   type Grab,
   type Span,
 } from "./band.js";
-import { quantOf as gameQuantOf } from "../render/palette.js";
-import type { SpriteCanvas } from "../render/pen.js";
 import {
-  createSprites,
-  type Sprite,
-  type SpriteSet,
-} from "../render/sprites.js";
+  TAPPED,
+  DETECTED,
+  HEADER,
+  RULER,
+  LANE,
+  CLICK_X,
+  computeLayout,
+  type Layout,
+  type Selection,
+} from "./plot-layout.js";
+import { drawPlot } from "./plot.js";
+import { spectrumTiles } from "./plot-spectrum.js";
 
 const BASE = import.meta.env.BASE_URL;
 const NOTES_KEY = "fusemania-lab:notes";
@@ -99,17 +100,6 @@ const EDITS_KEY = (song: string) => `fusemania-lab:edits:${song}`;
 const MARKER_KEY = (song: string) => `fusemania-lab:marker:${song}`;
 const TAPS_KEY = (song: string) => `fusemania-lab:taps:${song}`;
 const RECORD_FROM_KEY = (song: string) => `fusemania-lab:record-from:${song}`;
-/** The key of the column that shows the tapped rhythm. */
-const TAPPED = "taps";
-const DETECTED = "detected";
-const HEADER = 30;
-const RULER = 58;
-const LANE = 30;
-const CHART_GAP = 10;
-const CURVES = 76;
-const OVERVIEW = 22;
-/** Where a chart's "♪ click" switch starts in its header, from the chart's left edge. */
-const CLICK_X = 56;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Storage: per-viewer conveniences, every access guarded.
@@ -510,14 +500,6 @@ app.append(
 // ---------------------------------------------------------------------------------------------------------------------
 // State
 
-interface Selection {
-  start: number;
-  end: number;
-  lowHz?: number;
-  highHz?: number;
-  chart?: string;
-}
-
 let songId = "";
 let sim: Simfile | undefined;
 let charts: LabChart[] = [];
@@ -641,11 +623,7 @@ function savedTime(key: string): number | undefined {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
 }
 
-async function loadSong(id: string): Promise<void> {
-  const data = SONGS_DATA.find((song) => song.id === id) ?? SONGS_DATA[0]!;
-  songLoad?.abort();
-  songLoad = new AbortController();
-  const { signal } = songLoad;
+function prepareSong(data: (typeof SONGS_DATA)[number]) {
   stop();
   songId = data.id;
   songSelect.value = data.id;
@@ -686,57 +664,54 @@ async function loadSong(id: string): Promise<void> {
   renderNotes();
   renderSelection();
   say("loading audio…");
+}
+
+function preparePlayback(decoded: AudioBuffer) {
+  playBuffer = decoded;
+  duration = decoded.duration;
+  if (resumeAt !== undefined) {
+    // Back where the page was before it was reloaded.
+    playhead = Math.min(resumeAt, duration);
+    topTime = playhead - viewSeconds() * 0.3;
+    clampView();
+    resumeAt = undefined;
+  }
+}
+
+async function analyseAudio(audioUrl: string, signal: AbortSignal, id: string) {
+  const bytes = await (await fetch(audioUrl, { signal })).arrayBuffer();
+  signal.throwIfAborted();
+  const context = ensureContext();
+  const decoded = await context.decodeAudioData(bytes.slice(0));
+  signal.throwIfAborted();
+  preparePlayback(decoded);
+  const offline = new OfflineAudioContext(1, 1, LAB_RATE);
+  const low = await offline.decodeAudioData(bytes);
+  signal.throwIfAborted();
+  const mono = monoSamples(low);
+  say("analysing audio…");
+  draw();
+  const result = await analyseSpectrum(mono, signal, say);
+  signal.throwIfAborted();
+  spectra = result;
+  detectButton.disabled = false;
+  rhythmStatus.textContent = RHYTHM_READY;
+  onsetScale = Math.max(1e-6, quantile(result.onset, 0.995));
+  buildTiles();
+  updateFlux();
+  say(`${id}: ${duration.toFixed(1)} s, ${result.frames} frames`);
+}
+async function loadSong(id: string): Promise<void> {
+  const data = SONGS_DATA.find((song) => song.id === id) ?? SONGS_DATA[0]!;
+  songLoad?.abort();
+  songLoad = new AbortController();
+  const { signal } = songLoad;
+  prepareSong(data);
   const audioUrl = /^(blob:|https?:)/.test(data.audio)
     ? data.audio
     : `${BASE}${data.audio}`;
   try {
-    const bytes = await (await fetch(audioUrl, { signal })).arrayBuffer();
-    signal.throwIfAborted();
-    const context = ensureContext();
-    const decoded = await context.decodeAudioData(bytes.slice(0));
-    signal.throwIfAborted();
-    playBuffer = decoded;
-    duration = decoded.duration;
-    if (resumeAt !== undefined) {
-      // Back where the page was before it was reloaded.
-      playhead = Math.min(resumeAt, duration);
-      topTime = playhead - viewSeconds() * 0.3;
-      clampView();
-      resumeAt = undefined;
-    }
-    const offline = new OfflineAudioContext(1, 1, LAB_RATE);
-    const low = await offline.decodeAudioData(bytes);
-    signal.throwIfAborted();
-    const mono = new Float32Array(low.length);
-    for (let channel = 0; channel < low.numberOfChannels; channel++) {
-      const data = low.getChannelData(channel);
-      for (let i = 0; i < mono.length; i++)
-        mono[i]! += data[i]! / low.numberOfChannels;
-    }
-    say("analysing audio…");
-    draw();
-    const result = await analyseInWorker<SpectrumReply, Spectra>({
-      create: () =>
-        new Worker(new URL("./spectrum-worker.ts", import.meta.url), {
-          type: "module",
-        }),
-      signal,
-      request: { samples: mono, rate: LAB_RATE } satisfies SpectrumRequest,
-      transfer: [mono.buffer],
-      read(reply) {
-        if (reply.kind === "done") return reply;
-        say(`analysing audio… ${Math.round(reply.share * 100)}%`);
-      },
-      failure: (event) => event.message || "the analysis worker failed",
-    });
-    signal.throwIfAborted();
-    spectra = result;
-    detectButton.disabled = false;
-    rhythmStatus.textContent = RHYTHM_READY;
-    onsetScale = Math.max(1e-6, quantile(result.onset, 0.995));
-    buildTiles();
-    updateFlux();
-    say(`${data.id}: ${duration.toFixed(1)} s, ${result.frames} frames`);
+    await analyseAudio(audioUrl, signal, data.id);
   } catch (error) {
     if (signal.aborted) return;
     say(
@@ -944,7 +919,7 @@ async function runRhythm(): Promise<void> {
     eventsButton.disabled = !rhythm;
     renderComparison();
   };
-  let reply: RhythmReply;
+  let reply: Awaited<ReturnType<typeof analyseRhythm>>;
   try {
     const frequencies = rhythmBand();
     const options = {
@@ -961,25 +936,7 @@ async function runRhythm(): Promise<void> {
       minGapBeats: Number(rhythmGap.value),
       timing: sim.timing,
     };
-    const detail = spectra.detail.slice();
-    reply = await analyseInWorker<RhythmReply, RhythmReply>({
-      create: () =>
-        new Worker(new URL("./rhythm-worker.ts", import.meta.url), {
-          type: "module",
-        }),
-      signal,
-      request: {
-        spectra: {
-          frames: spectra.frames,
-          detailBins: spectra.detailBins,
-          detail,
-        },
-        options,
-      } satisfies RhythmRequest,
-      transfer: [detail.buffer],
-      read: (result) => result,
-      failure: () => "Detection failed. Press Detect rhythm to retry.",
-    });
+    reply = await analyseRhythm(spectra, options, signal);
     signal.throwIfAborted();
   } catch (error) {
     if (signal.aborted) return;
@@ -1044,25 +1001,15 @@ function applyDifficultyPolicy(): void {
   for (const option of policySelect.options)
     option.disabled = Boolean(option.value) && !policiesForSong();
   if (!policy && level) policySelect.value = "";
-  policyText.textContent =
-    level === "Challenge" && policy
-      ? "Challenge keeps the full detected rhythm, with fine beat-grid timing and no density or stream suppression."
-      : policy
-        ? `Decisions: budget ${policy.targetNps} rows/s · peak ${policy.peakNps2s} rows/s over 2 s · subdivisions ${policy.subdivisions.join("/")} per beat · streams ≤${policy.maxStreamBeats} beats, recovery ${policy.recoveryBeats} beats. Clicks snap to the song's grid.`
-        : policiesForSong()
-          ? "Raw musical events. Choose Easy–Challenge to apply a Decisions policy."
-          : "No Decisions policy cached for this song yet. Raw detection is available.";
+  policyText.textContent = policyDescription(
+    level,
+    policy,
+    Boolean(policiesForSong()),
+  );
   if (!rawRhythm || !timing || rhythmRun) return;
   cancelTicks();
   const { start, end } = rawRhythm.options;
-  rhythm = {
-    ...rawRhythm,
-    events: policy
-      ? level === "Challenge"
-        ? completeRhythmEvents(rawRhythm.events, timing, start, end)
-        : selectPolicyEvents(rawRhythm.events, timing, start, end, policy)
-      : rawRhythm.events,
-  };
+  rhythm = adjustedRhythm(rawRhythm, timing, level, policy);
   if (policy && referenceSelect.value !== TAPPED)
     referenceSelect.value =
       mapReferences(charts.filter((c) => c.source === "song")).find(
@@ -1079,7 +1026,7 @@ function applyDifficultyPolicy(): void {
 }
 
 function policiesForSong() {
-  return RHYTHM_POLICIES[songId.replace(/^dsp-/, "")];
+  return songPolicies(songId);
 }
 
 function audition(choice: string, start: number, end: number): void {
@@ -1091,114 +1038,11 @@ function audition(choice: string, start: number, end: number): void {
   play();
 }
 
-function drawRhythm(g: CanvasRenderingContext2D, t0: number, t1: number): void {
-  if (!rhythm) return;
-  const { start, end } = rhythm.options;
-  g.save();
-  g.beginPath();
-  g.rect(layout.specX, HEADER, layout.specW, layout.height - HEADER);
-  g.clip();
-  g.strokeStyle = "rgba(255,255,255,0.8)";
-  g.lineWidth = 1.5;
-  g.beginPath();
-  let previousHz = 0;
-  for (
-    let frame = Math.max(
-      rhythm.fromFrame,
-      Math.floor(Math.max(start, t0) * FRAMES_PER_SECOND),
-    );
-    frame <=
-    Math.min(
-      Math.ceil(Math.min(end, t1) * FRAMES_PER_SECOND),
-      rhythm.fromFrame + rhythm.pitch.length - 1,
-    );
-    frame++
-  ) {
-    const hz = rhythm.pitch[frame - rhythm.fromFrame]!;
-    if (hz > 0) {
-      const x = xOfHz(hz),
-        y = yOf(frame / FRAMES_PER_SECOND);
-      if (!previousHz || Math.abs(Math.log2(hz / previousHz)) > 0.3)
-        g.moveTo(x, y);
-      else g.lineTo(x, y);
-    }
-    previousHz = hz;
-  }
-  g.stroke();
-  for (const event of rhythm.events) {
-    if (event.time < t0 || event.time > t1) continue;
-    const y = yOf(event.time);
-    g.strokeStyle =
-      event.kind === "pitch"
-        ? "rgba(255,226,59,0.45)"
-        : "rgba(255,174,91,0.45)";
-    g.lineWidth = 1;
-    g.beginPath();
-    g.moveTo(layout.specX, y);
-    g.lineTo(layout.specX + layout.specW, y);
-    g.stroke();
-    g.fillStyle = event.kind === "pitch" ? "#ffe23b" : "#ffae5b";
-    const x = event.hz > 0 ? xOfHz(event.hz) : layout.specX + 6;
-    if (event.kind === "pitch") g.fillRect(x - 3, y - 3, 6, 6);
-    else {
-      g.beginPath();
-      g.arc(x, y, 3, 0, Math.PI * 2);
-      g.fill();
-    }
-  }
-  g.restore();
-}
-
-/** A neon magma: black, violet, magenta, orange, pale yellow. */
-const COLOUR_STOPS: [number, number, number, number][] = [
-  [0, 4, 6, 18],
-  [0.25, 48, 10, 92],
-  [0.5, 170, 30, 150],
-  [0.75, 255, 120, 60],
-  [1, 255, 245, 190],
-];
-const LUT = (() => {
-  const lut = new Uint8ClampedArray(256 * 3);
-  for (let i = 0; i < 256; i++) {
-    const v = i / 255;
-    const upper = COLOUR_STOPS.findIndex(([at]) => at >= v);
-    const b = COLOUR_STOPS[Math.max(1, upper)]!;
-    const a = COLOUR_STOPS[Math.max(0, upper - 1)]!;
-    const f = b[0] === a[0] ? 0 : (v - a[0]) / (b[0] - a[0]);
-    for (let c = 0; c < 3; c++)
-      lut[i * 3 + c] = a[c + 1]! + (b[c + 1]! - a[c + 1]!) * f;
-  }
-  return lut;
-})();
-
 const isModel = () => viewSelect.value === "model";
 
 function buildTiles(): void {
-  if (!spectra) return;
-  const values = isModel() ? spectra.model : spectra.detail;
-  const bins = isModel() ? MEL_BANDS : spectra.detailBins;
-  const high = quantile(values, 0.997);
-  const low = quantile(values, Number(floorInput.value));
-  const span = Math.max(1e-6, high - low);
-  tiles = [];
-  for (let from = 0; from < spectra.frames; from += 4096) {
-    const frames = Math.min(4096, spectra.frames - from);
-    const tile = el("canvas", { width: bins, height: frames });
-    const context = tile.getContext("2d")!;
-    const image = context.createImageData(bins, frames);
-    for (let f = 0; f < frames; f++)
-      for (let b = 0; b < bins; b++) {
-        const v = (values[(from + f) * bins + b]! - low) / span;
-        const i = Math.max(0, Math.min(255, Math.round(v * 255)));
-        const o = (f * bins + b) * 4;
-        image.data[o] = LUT[i * 3]!;
-        image.data[o + 1] = LUT[i * 3 + 1]!;
-        image.data[o + 2] = LUT[i * 3 + 2]!;
-        image.data[o + 3] = 255;
-      }
-    context.putImageData(image, 0, 0);
-    tiles.push({ canvas: tile, from, frames });
-  }
+  if (spectra)
+    tiles = spectrumTiles(spectra, isModel(), Number(floorInput.value));
 }
 
 function updateFlux(): void {
@@ -1220,15 +1064,6 @@ function updateFlux(): void {
 // ---------------------------------------------------------------------------------------------------------------------
 // Layout and coordinates
 
-interface Layout {
-  width: number;
-  height: number;
-  columns: { chart: LabChart; x: number }[];
-  curvesX: number;
-  specX: number;
-  specW: number;
-}
-
 let layout: Layout = {
   width: 0,
   height: 0,
@@ -1237,28 +1072,6 @@ let layout: Layout = {
   specX: 0,
   specW: 0,
 };
-
-function computeLayout(): Layout {
-  const width = canvas.clientWidth;
-  const height = canvas.clientHeight;
-  let x = RULER + 6;
-  const columns: Layout["columns"] = [];
-  for (const chart of charts) {
-    if (hidden.has(chart.key)) continue;
-    columns.push({ chart, x });
-    x += LANE * 4 + CHART_GAP;
-  }
-  const curvesX = x;
-  const specX = curvesX + CURVES + 6;
-  return {
-    width,
-    height,
-    columns,
-    curvesX,
-    specX,
-    specW: Math.max(40, width - specX - 4),
-  };
-}
 
 const yOf = (time: number) => HEADER + (time - topTime) * pxPerSec;
 const timeOf = (y: number) => topTime + (y - HEADER) / pxPerSec;
@@ -1282,461 +1095,42 @@ function hzOfX(x: number): number {
 // Drawing
 
 function draw(): void {
-  const ratio = window.devicePixelRatio || 1;
-  layout = computeLayout();
-  const { width, height } = layout;
-  if (
-    canvas.width !== Math.round(width * ratio) ||
-    canvas.height !== Math.round(height * ratio)
-  ) {
-    canvas.width = Math.round(width * ratio);
-    canvas.height = Math.round(height * ratio);
-  }
-  const g = canvas.getContext("2d")!;
-  g.setTransform(ratio, 0, 0, ratio, 0, 0);
-  g.fillStyle = "#04091a";
-  g.fillRect(0, 0, width, height);
-  const t0 = timeOf(HEADER);
-  const t1 = timeOf(height);
-
-  // Spectrogram.
-  const { specX, specW } = layout;
-  g.save();
-  g.beginPath();
-  g.rect(specX, HEADER, specW, height - HEADER);
-  g.clip();
-  g.imageSmoothingEnabled = true;
-  for (const tile of tiles) {
-    const top = tile.from / FRAMES_PER_SECOND - 0.5 / FRAMES_PER_SECOND;
-    const bottom = top + tile.frames / FRAMES_PER_SECOND;
-    if (bottom < t0 || top > t1) continue;
-    g.drawImage(tile.canvas, specX, yOf(top), specW, (bottom - top) * pxPerSec);
-  }
-  g.restore();
-
-  // Beat grid across everything.
-  if (sim) {
-    const timing = charts[0]?.timing;
-    if (timing) {
-      const firstBeat = Math.floor(timing.beatAt(Math.max(t0, -2)) * 4) / 4;
-      const lastBeat = timing.beatAt(t1);
-      const dense = gridInput.checked && pxPerSec >= 120;
-      for (let beat = firstBeat; beat <= lastBeat; beat += 0.25) {
-        const y = yOf(timing.timeAt(beat));
-        const measure = Math.abs(beat / 4 - Math.round(beat / 4)) < 1e-6;
-        const whole = Math.abs(beat - Math.round(beat)) < 1e-6;
-        if (!whole && !dense) continue;
-        g.strokeStyle = measure
-          ? "rgba(140,200,255,0.55)"
-          : whole
-            ? "rgba(140,200,255,0.22)"
-            : "rgba(255,226,59,0.13)";
-        g.lineWidth = measure ? 1.2 : 1;
-        g.beginPath();
-        g.moveTo(whole ? RULER - 14 : RULER - 6, y);
-        g.lineTo(width, y);
-        g.stroke();
-        if (measure) {
-          g.fillStyle = "#8cc8ff";
-          g.font = "10px ui-monospace, monospace";
-          g.fillText(`m${Math.round(beat / 4) + 1}`, 4, y - 2);
-        }
-      }
-    }
-  }
-  // Seconds on the ruler.
-  g.fillStyle = "#6b7590";
-  g.font = "10px ui-monospace, monospace";
-  for (let s = Math.ceil(Math.max(0, t0)); s <= t1; s++) {
-    const y = yOf(s);
-    g.fillRect(RULER - 8, y, 8, 1);
-    if (pxPerSec >= 40 || s % 5 === 0)
-      g.fillText(
-        `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`,
-        22,
-        y + 10,
-      );
-  }
-
-  // Notes and the selection, under the arrows.
-  for (const note of notes.notes.filter((n) => n.song === songId))
-    drawSavedNote(g, note);
-  if (selection)
-    drawSpan(g, selection, "rgba(255,107,213,0.14)", "#ff6bd5", true);
-
-  // Charts.
-  for (const { chart, x } of layout.columns) {
-    g.fillStyle = "rgba(255,255,255,0.03)";
-    g.fillRect(x, HEADER, LANE * 4, height - HEADER);
-    for (let lane = 1; lane < 4; lane++) {
-      g.fillStyle = "rgba(255,255,255,0.05)";
-      g.fillRect(x + lane * LANE, HEADER, 1, height - HEADER);
-    }
-    for (const note of visibleNotes(chart.notes, t0 - 2, t1))
-      drawNote(g, note, x, chart.key === TAPPED);
-    if (chart.key === TAPPED && pickedTap) {
-      // The picked tap, ringed.
-      g.strokeStyle = "#ffffff";
-      g.lineWidth = 2;
-      g.beginPath();
-      g.arc(
-        x + pickedTap.column * LANE + LANE / 2,
-        yOf(pickedTap.time),
-        LANE * 0.62,
-        0,
-        Math.PI * 2,
-      );
-      g.stroke();
-      g.lineWidth = 1;
-    }
-  }
-
-  // Curves: ChartNet's onset strength (cyan) and the selected band's flux (pink).
-  const { curvesX } = layout;
-  g.fillStyle = "rgba(255,255,255,0.025)";
-  g.fillRect(curvesX, HEADER, CURVES, height - HEADER);
-  if (spectra) drawCurve(g, spectra.onset, onsetScale, "#3bffd0", t0, t1);
-  if (flux) drawCurve(g, flux, fluxScale, "#ff6bd5", t0, t1);
-
-  // The listening band: what is muted is dimmed.
-  const listening = bandSpan();
-  if (band) {
-    const { specX, specW } = layout;
-    const heard = hear();
-    g.fillStyle = "rgba(4,9,26,0.62)";
-    if (!heard.below)
-      g.fillRect(specX, HEADER, listening.from - specX, height - HEADER);
-    if (!heard.band)
-      g.fillRect(
-        listening.from,
-        HEADER,
-        listening.to - listening.from,
-        height - HEADER,
-      );
-    if (!heard.above)
-      g.fillRect(
-        listening.to,
-        HEADER,
-        specX + specW - listening.to,
-        height - HEADER,
-      );
-    g.fillStyle = "rgba(59,255,208,0.7)";
-    g.fillRect(listening.from - 1, HEADER, 1, height - HEADER);
-    g.fillRect(listening.to, HEADER, 1, height - HEADER);
-  }
-
-  drawRhythm(g, t0, t1);
-
-  // The selected Custom arrow's moment, as a line across the curves and the spectrogram: drag the arrow (or press
-  // W and S) until the line sits on the sound it belongs to.
-  if (pickedTap && !hidden.has(TAPPED)) {
-    const y = Math.round(yOf(pickedTap.time)) + 0.5;
-    if (y > HEADER && y < height) {
-      g.strokeStyle = "rgba(120,255,140,0.95)";
-      g.lineWidth = 1.5;
-      g.beginPath();
-      g.moveTo(layout.curvesX, y);
-      g.lineTo(layout.specX + layout.specW, y);
-      g.stroke();
-      g.lineWidth = 1;
-    }
-  }
-
-  // Where recording starts.
-  if (recordFrom !== undefined) {
-    const ry = yOf(recordFrom);
-    g.fillStyle = "#ff2e6e";
-    g.fillRect(RULER - 10, ry - 1, width, 2);
-    g.font = "bold 10px ui-monospace, monospace";
-    g.fillText(`rec from ${recordFrom.toFixed(2)}s`, 2, ry - 4);
-  }
-
-  // The marker to come back to.
-  if (marker !== undefined) {
-    const my = yOf(marker);
-    g.fillStyle = "#ffe46b";
-    g.fillRect(RULER - 10, my - 1, width, 2);
-    g.font = "bold 10px ui-monospace, monospace";
-    g.fillText(`x ${marker.toFixed(2)}s`, 2, my + 11);
-  }
-
-  // Playhead.
-  const py = yOf(playhead);
-  g.fillStyle = "#ffffff";
-  g.fillRect(RULER - 10, py - 1, width, 2);
-  g.fillStyle = "rgba(255,255,255,0.9)";
-  g.font = "10px ui-monospace, monospace";
-  const beatHere = charts[0]?.timing.beatAt(playhead);
-  g.fillText(
-    `${playhead.toFixed(2)}s${beatHere !== undefined ? ` b${beatHere.toFixed(2)}` : ""}`,
-    2,
-    py - 4,
-  );
-
-  // Header: column labels and the frequency axis.
-  g.fillStyle = "#0b1230";
-  g.fillRect(0, 0, width, HEADER);
-  g.font = "10px ui-monospace, monospace";
-  for (const { chart, x } of layout.columns) {
-    g.fillStyle = "#cfd8ff";
-    g.fillText(chart.label.slice(0, 9), x, 12);
-    // The chart's own click: lit when its steps tick during playback.
-    const clicking = tickSelect.value === chart.key;
-    g.fillStyle = clicking ? "#ffe46b" : "#6b7590";
-    g.fillText(clicking ? "♪ click on" : "♪ click", x + CLICK_X, 12);
-    g.fillStyle = "#6b7590";
-    for (const [lane, arrow] of ["←", "↓", "↑", "→"].entries())
-      g.fillText(arrow, x + lane * LANE + LANE / 2 - 3, 25);
-  }
-  g.fillStyle = "#3bffd0";
-  g.fillText("onset", curvesX, 12);
-  g.fillStyle = "#ff6bd5";
-  g.fillText(flux ? "band" : "", curvesX + 40, 12);
-  g.fillStyle = "#cfd8ff";
-  let lastLabel = -Infinity;
-  for (const hz of [50, 100, 200, 500, 1000, 2000, 4000, 8000]) {
-    const x = xOfHz(hz);
-    if (x < specX || x > specX + specW - 20 || x - lastLabel < 30) continue;
-    lastLabel = x;
-    g.fillRect(x, HEADER - 6, 1, 6);
-    g.fillText(hz >= 1000 ? `${hz / 1000}k` : String(hz), x + 2, 22);
-  }
-  g.fillText(isModel() ? "mel bands (Hz) →" : "frequency (Hz) →", specX, 10);
-  // The listening box, always there, with a handle on each edge. With a band set, the bar shows the three parts:
-  // green where the song is heard (stronger on the band), red where it is muted. A click on a part switches it.
-  if (band) {
-    const heard = hear();
-    const part = (on: boolean, from: number, to: number, strong: boolean) => {
-      g.fillStyle = on
-        ? `rgba(59,255,140,${strong ? 0.5 : 0.2})`
-        : "rgba(255,70,90,0.42)";
-      g.fillRect(from, 1, Math.max(0, to - from), HEADER - 2);
-    };
-    part(heard.below, specX, listening.from, false);
-    part(heard.band, listening.from, listening.to, true);
-    part(heard.above, listening.to, specX + layout.specW, false);
-  } else {
-    g.fillStyle = "rgba(59,255,208,0.08)";
-    g.fillRect(listening.from, 1, listening.to - listening.from, HEADER - 2);
-  }
-  g.fillStyle = "#3bffd0";
-  g.fillRect(listening.from, 1, 3, HEADER - 2);
-  g.fillRect(listening.to - 3, 1, 3, HEADER - 2);
-  if (band)
-    g.fillText(
-      `${Math.round(band.lowHz)}–${Math.round(band.highHz)} Hz`,
-      Math.min(listening.from + 6, specX + layout.specW - 150),
-      HEADER + 12,
-    );
-  if (!spectra) {
-    g.fillStyle = "#cfd8ff";
-    g.fillText(status.textContent ?? "", specX + 10, HEADER + 30);
-  }
-  drawOverview();
-}
-
-function drawSpan(
-  g: CanvasRenderingContext2D,
-  span: Selection | LabNote,
-  fill: string,
-  stroke: string,
-  dashed: boolean,
-): void {
-  const y0 = yOf(span.start);
-  const y1 = Math.max(y0 + 2, yOf(span.end));
-  let x0 = RULER - 10;
-  let x1 = layout.width;
-  if (span.lowHz !== undefined && span.highHz !== undefined) {
-    x0 = xOfHz(span.lowHz);
-    x1 = xOfHz(span.highHz);
-  } else if (span.chart) {
-    const column = layout.columns.find((c) => c.chart.label === span.chart);
-    if (column) {
-      x0 = column.x - 3;
-      x1 = column.x + LANE * 4 + 3;
-    }
-  }
-  g.fillStyle = fill;
-  g.fillRect(x0, y0, x1 - x0, y1 - y0);
-  g.strokeStyle = stroke;
-  g.setLineDash(dashed ? [4, 3] : []);
-  g.strokeRect(x0 + 0.5, y0 + 0.5, x1 - x0 - 1, y1 - y0 - 1);
-  g.setLineDash([]);
-}
-
-/** A saved note on the canvas: its rectangle, and what was written about it on a label at its top. */
-function drawSavedNote(g: CanvasRenderingContext2D, note: LabNote): void {
-  if (yOf(note.end) < HEADER || yOf(note.start) > layout.height) return;
-  if (note.lowHz !== undefined) {
-    // A note on a frequency band also marks its time span across the charts, the Custom one included.
-    const y0 = yOf(note.start);
-    const y1 = Math.max(y0 + 2, yOf(note.end));
-    g.fillStyle = "rgba(59,255,208,0.1)";
-    g.fillRect(RULER - 10, y0, layout.curvesX - RULER + 10, y1 - y0);
-    g.fillStyle = "rgba(59,255,208,0.6)";
-    g.fillRect(RULER - 10, y0, layout.curvesX - RULER + 10, 1);
-    g.fillRect(RULER - 10, y1 - 1, layout.curvesX - RULER + 10, 1);
-  }
-  g.lineWidth = 2;
-  drawSpan(g, note, "rgba(59,255,208,0.16)", "#3bffd0", false);
-  g.lineWidth = 1;
-  const words = [note.text, ...note.tags].filter(Boolean).join(" · ");
-  if (!words) return;
-  const banded = note.lowHz !== undefined && note.highHz !== undefined;
-  const x = banded ? xOfHz(note.lowHz!) : layout.curvesX;
-  g.font = "11px ui-sans-serif, system-ui, sans-serif";
-  const room = layout.width - x - 12;
-  let label = words;
-  while (label.length > 4 && g.measureText(label).width > room)
-    label = `${label.slice(0, -4)}…`;
-  const y = Math.max(HEADER + 2, yOf(note.start) + 2);
-  g.fillStyle = "rgba(4,9,26,0.85)";
-  g.fillRect(x + 2, y, g.measureText(label).width + 10, 16);
-  g.fillStyle = "#3bffd0";
-  g.fillText(label, x + 7, y + 12);
-}
-
-function visibleNotes(
-  list: readonly PlacedNote[],
-  from: number,
-  to: number,
-): PlacedNote[] {
-  let lo = 0;
-  let hi = list.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >> 1;
-    if (list[mid]!.time < from) lo = mid + 1;
-    else hi = mid;
-  }
-  const out: PlacedNote[] = [];
-  for (let i = lo; i < list.length && list[i]!.time <= to; i++)
-    out.push(list[i]!);
-  // Holds that started before the window.
-  for (const note of list)
-    if (note.endTime !== undefined && note.time < from && note.endTime >= from)
-      out.push(note);
-  return out;
-}
-
-function drawNote(
-  g: CanvasRenderingContext2D,
-  note: PlacedNote,
-  x: number,
-  tapped = false,
-): void {
-  const cx = x + note.column * LANE + LANE / 2;
-  const y = yOf(note.time);
-  const set = gameSprites();
-  if (note.kind === "mine") {
-    blit(g, set.mines[0]!, cx, y);
-    return;
-  }
-  if (note.endTime !== undefined) {
-    g.fillStyle =
-      note.kind === "roll" ? "rgba(255,155,59,0.55)" : "rgba(59,255,120,0.45)";
-    g.fillRect(cx - LANE * 0.22, y, LANE * 0.44, yOf(note.endTime) - y);
-  }
-  // The game's own arrow for this beat and lane.
-  // A tapped note is never exactly on the grid: it takes the colour of the subdivision it most plausibly means.
-  const sprite =
-    set.arrows[gameQuantOf(tapped ? tapGridBeat(note.beat) : note.beat)]?.[
-      note.column
-    ];
-  if (sprite) blit(g, sprite, cx, y);
-}
-
-/** The game's note sprites at the lab's lane width, redrawn when the screen's pixel ratio changes. */
-const spriteElements = new WeakMap<SpriteCanvas, HTMLCanvasElement>();
-let spriteSet: SpriteSet | undefined;
-let spriteRatio = 0;
-function gameSprites(): SpriteSet {
-  const ratio = window.devicePixelRatio || 1;
-  if (!spriteSet || spriteRatio !== ratio) {
-    spriteRatio = ratio;
-    spriteSet = createSprites((width, height) => {
-      const element = el("canvas", { width, height });
-      spriteElements.set(element, element);
-      return element;
-    }, LANE * ratio);
-  }
-  return spriteSet;
-}
-/** Draws a sprite (device pixels) centred on a point in the lab's CSS pixels. */
-function blit(
-  g: CanvasRenderingContext2D,
-  sprite: Sprite,
-  cx: number,
-  cy: number,
-): void {
-  const image = spriteElements.get(sprite.canvas);
-  if (!image) return;
-  const size = sprite.size / spriteRatio;
-  g.drawImage(image, cx - size / 2, cy - size / 2, size, size);
-}
-
-function drawCurve(
-  g: CanvasRenderingContext2D,
-  values: Float32Array,
-  scale: number,
-  colour: string,
-  t0: number,
-  t1: number,
-): void {
-  const { curvesX } = layout;
-  const from = Math.max(0, Math.floor(t0 * FRAMES_PER_SECOND));
-  const to = Math.min(values.length - 1, Math.ceil(t1 * FRAMES_PER_SECOND));
-  g.strokeStyle = colour;
-  g.globalAlpha = 0.85;
-  g.beginPath();
-  for (let f = from; f <= to; f++) {
-    const x = curvesX + 2 + Math.min(1.2, values[f]! / scale) * (CURVES - 6);
-    const y = yOf(f / FRAMES_PER_SECOND);
-    if (f === from) g.moveTo(x, y);
-    else g.lineTo(x, y);
-  }
-  g.stroke();
-  g.globalAlpha = 1;
-}
-
-function drawOverview(): void {
-  const ratio = window.devicePixelRatio || 1;
-  const width = overview.clientWidth;
-  const height = overview.clientHeight;
-  overview.width = Math.round(width * ratio);
-  overview.height = Math.round(height * ratio);
-  const g = overview.getContext("2d")!;
-  g.setTransform(ratio, 0, 0, ratio, 0, 0);
-  g.fillStyle = "#070d24";
-  g.fillRect(0, 0, width, height);
-  const yAt = (time: number) => (time / duration) * height;
-  if (spectra) {
-    const step = Math.max(1, Math.floor(spectra.frames / height));
-    g.fillStyle = "rgba(59,255,208,0.5)";
-    for (let y = 0; y < height; y++) {
-      const f = Math.floor((y / height) * spectra.frames);
-      let peak = 0;
-      for (let i = f; i < Math.min(spectra.frames, f + step); i++)
-        peak = Math.max(peak, spectra.onset[i]!);
-      g.fillRect(0, y, Math.min(1, peak / onsetScale) * width, 1);
-    }
-  }
-  g.fillStyle = "rgba(59,255,208,0.9)";
-  for (const note of notes.notes.filter((n) => n.song === songId))
-    g.fillRect(
-      width - 5,
-      yAt(note.start),
-      5,
-      Math.max(2, yAt(note.end) - yAt(note.start)),
-    );
-  g.strokeStyle = "#ffffff";
-  g.strokeRect(
-    0.5,
-    yAt(topTime) + 0.5,
-    width - 1,
-    Math.max(4, yAt(viewSeconds())),
-  );
-  g.fillStyle = "#ff6bd5";
-  g.fillRect(0, yAt(playhead), width, 2);
+  layout = computeLayout(canvas, charts, hidden);
+  drawPlot({
+    canvas,
+    layout,
+    overview,
+    charts,
+    timing: sim ? charts[0]?.timing : undefined,
+    showGrid: gridInput.checked,
+    model: isModel(),
+    t0: timeOf(HEADER),
+    t1: timeOf(layout.height),
+    topTime,
+    pxPerSec,
+    duration,
+    playhead,
+    clickTrack: tickSelect.value,
+    songId,
+    rhythm,
+    spectra,
+    onsetScale,
+    tiles,
+    flux,
+    fluxScale,
+    notes: notes.notes,
+    selection,
+    pickedTap,
+    showTaps: !hidden.has(TAPPED),
+    recordFrom,
+    marker,
+    band,
+    heard: hear(),
+    listening: bandSpan(),
+    status: status.textContent ?? "",
+    xOfHz,
+    yOf,
+  });
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1893,18 +1287,24 @@ function cancelTicks(): void {
       : playhead;
 }
 
-function scheduleTicks(): void {
-  if (!audioContext || !source || !tickBuffer) return;
-  const choice = tickSelect.value;
-  // Look ahead on the audio clock, not the heard time: output latency must not eat the lookahead.
-  const horizon = Math.min(
-    auditionEnd ?? duration,
-    startSong + (audioContext.currentTime + 0.3 - startCtx) * rate,
-  );
-  if (horizon <= scheduledUntil || !choice) {
-    scheduledUntil = Math.max(scheduledUntil, horizon);
-    return;
-  }
+function chartClickTimes(choice: string, horizon: number): number[] {
+  const times: number[] = [];
+  const chart = charts.find((c) => c.key === choice);
+  let last = -1;
+  for (const note of chart?.notes ?? [])
+    if (
+      note.kind !== "mine" &&
+      note.time >= scheduledUntil &&
+      note.time < horizon &&
+      note.time !== last
+    ) {
+      times.push(note.time);
+      last = note.time;
+    }
+  return times;
+}
+
+function clickTimes(choice: string, horizon: number): number[] {
   const times: number[] = [];
   if (choice === "beats") {
     const timing = charts[0]?.timing;
@@ -1919,20 +1319,23 @@ function scheduleTicks(): void {
     for (const event of rhythm?.events ?? [])
       if (event.time >= scheduledUntil && event.time < horizon)
         times.push(event.time);
-  } else {
-    const chart = charts.find((c) => c.key === choice);
-    let last = -1;
-    for (const note of chart?.notes ?? [])
-      if (
-        note.kind !== "mine" &&
-        note.time >= scheduledUntil &&
-        note.time < horizon &&
-        note.time !== last
-      ) {
-        times.push(note.time);
-        last = note.time;
-      }
+  } else return chartClickTimes(choice, horizon);
+  return times;
+}
+
+function scheduleTicks(): void {
+  if (!audioContext || !source || !tickBuffer) return;
+  const choice = tickSelect.value;
+  // Look ahead on the audio clock, not the heard time: output latency must not eat the lookahead.
+  const horizon = Math.min(
+    auditionEnd ?? duration,
+    startSong + (audioContext.currentTime + 0.3 - startCtx) * rate,
+  );
+  if (horizon <= scheduledUntil || !choice) {
+    scheduledUntil = Math.max(scheduledUntil, horizon);
+    return;
   }
+  const times = clickTimes(choice, horizon);
   for (const time of times) {
     // Music has a short lead/tail; both click sources use exactly the scored phrase.
     if (
@@ -2144,29 +1547,51 @@ function zoneAt(x: number): Drag["zone"] {
   return "chart";
 }
 
-canvas.addEventListener("pointerdown", (event) => {
+type Point = Pick<Drag, "x" | "y">;
+function pointerPosition(event: PointerEvent): Point {
   const rect = canvas.getBoundingClientRect();
   const x = event.clientX - rect.left;
   const y = event.clientY - rect.top;
-  if (y < HEADER) {
-    if (x < layout.specX) {
-      // A chart's "♪ click" switch: its steps tick during playback, or stop ticking.
-      const column = layout.columns.find(
-        (c) => x >= c.x + CLICK_X - 4 && x < c.x + LANE * 4 && y < 17,
-      );
-      if (column) {
-        tickSelect.value =
-          tickSelect.value === column.chart.key ? "" : column.chart.key;
-        cancelTicks();
-        draw();
-      }
-      return;
+  return { x, y };
+}
+
+function pressHeader(event: PointerEvent, { x, y }: Point) {
+  if (x < layout.specX) {
+    // A chart's "♪ click" switch: its steps tick during playback, or stop ticking.
+    const column = layout.columns.find(
+      (c) => x >= c.x + CLICK_X - 4 && x < c.x + LANE * 4 && y < 17,
+    );
+    if (column) {
+      tickSelect.value =
+        tickSelect.value === column.chart.key ? "" : column.chart.key;
+      cancelTicks();
+      draw();
     }
-    const span = bandSpan();
-    bandDrag = { x, start: span, grab: grabAt(span, x), moved: false };
-    canvas.setPointerCapture(event.pointerId);
     return;
   }
+  const span = bandSpan();
+  bandDrag = { x, start: span, grab: grabAt(span, x), moved: false };
+  canvas.setPointerCapture(event.pointerId);
+}
+
+function tapAtPoint(
+  { x, y }: Point,
+  column: Layout["columns"][number] | undefined,
+) {
+  return column?.chart.key === TAPPED
+    ? tapAt(
+        taps,
+        timeOf(y),
+        Math.floor((x - column.x) / LANE),
+        (LANE * 0.55) / pxPerSec,
+      )
+    : undefined;
+}
+
+function pressPointer(event: PointerEvent) {
+  const point = pointerPosition(event);
+  const { x, y } = point;
+  if (y < HEADER) return pressHeader(event, point);
   const zone = zoneAt(x);
   const column = layout.columns.find((c) => x >= c.x && x < c.x + LANE * 4);
   if (zone === "chart" && editInput.checked && column) {
@@ -2174,56 +1599,50 @@ canvas.addEventListener("pointerdown", (event) => {
     return;
   }
   // A press on one of the Custom chart's arrows takes hold of it: a drag moves it in time, a click selects it.
-  const held =
-    column?.chart.key === TAPPED
-      ? tapAt(
-          taps,
-          timeOf(y),
-          Math.floor((x - column.x) / LANE),
-          (LANE * 0.55) / pxPerSec,
-        )
-      : undefined;
+  const held = tapAtPoint(point, column);
   if (held) tapDrag = { tap: held, y, moved: false };
   drag = { x, y, zone, ...(column ? { chart: column.chart } : {}) };
   canvas.setPointerCapture(event.pointerId);
-});
+}
+canvas.addEventListener("pointerdown", pressPointer);
 
-canvas.addEventListener("pointermove", (event) => {
-  const rect = canvas.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
-  if (bandDrag) {
-    // A press that does not move is a click (it switches a part on pointerup), not a drag of the box.
-    if (!bandDrag.moved && Math.abs(x - bandDrag.x) < 4) return;
-    bandDrag.moved = true;
-    const { specX, specW } = layout;
-    const span = dragSpan(
-      bandDrag.start,
-      bandDrag.grab,
-      bandDrag.x,
-      x,
-      specX,
-      specX + specW,
-    );
-    band = coversAll(span, specX, specX + specW)
-      ? undefined
-      : { lowHz: hzOfX(span.from), highHz: hzOfX(span.to) };
-    applyBand();
-    draw();
-    return;
-  }
-  if (!drag) {
-    // Over the frequency axis the cursor says what a press would do to the listening band.
-    const grab =
-      y < HEADER && x >= layout.specX ? grabAt(bandSpan(), x) : undefined;
-    canvas.style.cursor =
-      grab === "move"
-        ? "grab"
-        : grab === "low" || grab === "high"
-          ? "ew-resize"
-          : "";
-    return;
-  }
+function moveBand(press: NonNullable<typeof bandDrag>, x: number) {
+  // A press that does not move is a click (it switches a part on pointerup), not a drag of the box.
+  if (!press.moved && Math.abs(x - press.x) < 4) return;
+  press.moved = true;
+  const { specX, specW } = layout;
+  const span = dragSpan(
+    press.start,
+    press.grab,
+    press.x,
+    x,
+    specX,
+    specX + specW,
+  );
+  band = coversAll(span, specX, specX + specW)
+    ? undefined
+    : { lowHz: hzOfX(span.from), highHz: hzOfX(span.to) };
+  applyBand();
+  draw();
+}
+
+function updateBandCursor({ x, y }: Point) {
+  // Over the frequency axis the cursor says what a press would do to the listening band.
+  const grab =
+    y < HEADER && x >= layout.specX ? grabAt(bandSpan(), x) : undefined;
+  canvas.style.cursor =
+    grab === "move"
+      ? "grab"
+      : grab === "low" || grab === "high"
+        ? "ew-resize"
+        : "";
+}
+
+function movePointer(event: PointerEvent) {
+  const point = pointerPosition(event);
+  const { x, y } = point;
+  if (bandDrag) return moveBand(bandDrag, x);
+  if (!drag) return updateBandCursor(point);
   if (Math.abs(y - drag.y) < 4 && Math.abs(x - drag.x) < 4) return;
   if (tapDrag) {
     // The arrow follows the pointer, unsnapped; it is stored when the pointer lets go.
@@ -2232,9 +1651,11 @@ canvas.addEventListener("pointermove", (event) => {
     tapDrag.tap = retimeTap(tapDrag.tap, timeOf(y), false);
     return;
   }
-  selection = selectionFrom(drag, x, y);
+  selection = selectionFrom(drag, point);
   draw();
-});
+}
+
+canvas.addEventListener("pointermove", movePointer);
 
 canvas.addEventListener("dblclick", (event) => {
   const rect = canvas.getBoundingClientRect();
@@ -2252,23 +1673,52 @@ canvas.addEventListener("pointercancel", () => {
   tapDrag = undefined;
 });
 
-canvas.addEventListener("pointerup", (event) => {
-  if (bandDrag) {
-    const press = bandDrag;
-    bandDrag = undefined;
-    if (!press.moved && band) {
-      // A click on the bar: the part under it (below the band, the band, above it) is muted or heard again.
-      const part = partAt(press.start, press.x);
-      heardParts[part] = !heardParts[part];
-      applyBand();
-      draw();
-    }
+function finishBandDrag(press: NonNullable<typeof bandDrag>) {
+  bandDrag = undefined;
+  if (!press.moved && band) {
+    // A click on the bar: the part under it (below the band, the band, above it) is muted or heard again.
+    const part = partAt(press.start, press.x);
+    heardParts[part] = !heardParts[part];
+    applyBand();
+    draw();
+  }
+}
+
+function pickOrSeek(point: Point) {
+  const { x, y } = point;
+  // A click on one of the Custom chart's arrows picks it (delete removes it); anywhere else moves the playhead.
+  const column = layout.columns.find((c) => x >= c.x && x < c.x + LANE * 4);
+  const picked = tapAtPoint(point, column);
+  if (picked) {
+    pickedTap = picked;
+    say(
+      `tap at ${picked.time.toFixed(2)} s selected: drag it or press W S to move it, delete removes it, ⌘Z undoes`,
+    );
+    draw();
     return;
   }
+  pickedTap = undefined;
+  seek(timeOf(y));
+}
+
+function finishSelection(start: Drag, point: Point) {
+  pickedTap = undefined;
+  selection = selectionFrom(start, point);
+  // A box dragged on the spectrogram is also the listening band, so its frequencies can be heard alone or muted.
+  if (selection.lowHz !== undefined && selection.highHz !== undefined) {
+    band = { lowHz: selection.lowHz, highHz: selection.highHz };
+    applyBand();
+  }
+  updateFlux();
+  renderSelection();
+  draw();
+}
+
+function releasePointer(event: PointerEvent) {
+  if (bandDrag) return finishBandDrag(bandDrag);
   if (!drag) return;
-  const rect = canvas.getBoundingClientRect();
-  const x = event.clientX - rect.left;
-  const y = event.clientY - rect.top;
+  const point = pointerPosition(event);
+  const { x, y } = point;
   const start = drag;
   drag = undefined;
   const dragged = tapDrag;
@@ -2280,43 +1730,13 @@ canvas.addEventListener("pointerup", (event) => {
     );
     return;
   }
-  if (Math.abs(y - start.y) < 4 && Math.abs(x - start.x) < 4) {
-    // A click on one of the Custom chart's arrows picks it (delete removes it); anywhere else moves the playhead.
-    const column = layout.columns.find((c) => x >= c.x && x < c.x + LANE * 4);
-    const picked =
-      column?.chart.key === TAPPED
-        ? tapAt(
-            taps,
-            timeOf(y),
-            Math.floor((x - column.x) / LANE),
-            (LANE * 0.55) / pxPerSec,
-          )
-        : undefined;
-    if (picked) {
-      pickedTap = picked;
-      say(
-        `tap at ${picked.time.toFixed(2)} s selected: drag it or press W S to move it, delete removes it, ⌘Z undoes`,
-      );
-      draw();
-      return;
-    }
-    pickedTap = undefined;
-    seek(timeOf(y));
-    return;
-  }
-  pickedTap = undefined;
-  selection = selectionFrom(start, x, y);
-  // A box dragged on the spectrogram is also the listening band, so its frequencies can be heard alone or muted.
-  if (selection.lowHz !== undefined && selection.highHz !== undefined) {
-    band = { lowHz: selection.lowHz, highHz: selection.highHz };
-    applyBand();
-  }
-  updateFlux();
-  renderSelection();
-  draw();
-});
+  if (Math.abs(y - start.y) < 4 && Math.abs(x - start.x) < 4)
+    return pickOrSeek(point);
+  finishSelection(start, point);
+}
+canvas.addEventListener("pointerup", releasePointer);
 
-function selectionFrom(start: Drag, x: number, y: number): Selection {
+function selectionFrom(start: Drag, { x, y }: Point): Selection {
   const a = Math.max(0, timeOf(start.y));
   const b = Math.max(0, timeOf(y));
   const span: Selection = { start: Math.min(a, b), end: Math.max(a, b) };
@@ -2451,23 +1871,8 @@ function inSpan(chart: LabChart, span: Selection): PlacedNote[] {
   );
 }
 
-function renderSelection(): void {
-  if (!selection) {
-    selectionBox.replaceChildren(
-      el("h2", { textContent: "Selection" }),
-      el("p", {
-        className: "lab-dim",
-        textContent: "Drag on the spectrogram or a chart to select.",
-      }),
-    );
-    return;
-  }
-  const span = selection;
-  const timing = charts[0]?.timing;
-  const beats = timing
-    ? `beats ${timing.beatAt(span.start).toFixed(2)}–${timing.beatAt(span.end).toFixed(2)}`
-    : "";
-  const rows = charts
+function selectionStats(span: Selection) {
+  return charts
     .filter((chart) => !hidden.has(chart.key))
     .map((chart) => {
       const list = inSpan(chart, span);
@@ -2487,12 +1892,10 @@ function renderSelection(): void {
         textContent: `${chart.label}: ${times.size} steps${parts ? ` (${parts})` : ""}`,
       });
     });
-  const text = el("textarea", {
-    rows: 4,
-    placeholder: "What do you hear? What should the chart do here?",
-  });
-  const picked = new Set<NoteTag>();
-  const tags = el(
+}
+
+function selectionTags(picked: Set<NoteTag>) {
+  return el(
     "div",
     { className: "lab-tags" },
     ...NOTE_TAGS.map((tag) => {
@@ -2504,39 +1907,48 @@ function renderSelection(): void {
       return chip;
     }),
   );
-  const saveNote = () => {
-    const note: LabNote = {
-      id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-      created: new Date().toISOString(),
-      song: songId,
-      start: round(span.start, 3),
-      end: round(span.end, 3),
-      startBeat: round(timing?.beatAt(span.start) ?? 0, 3),
-      endBeat: round(timing?.beatAt(span.end) ?? 0, 3),
-      tags: [...picked],
-      text: text.value.trim(),
-    };
-    if (span.lowHz !== undefined && span.highHz !== undefined) {
-      note.lowHz = span.lowHz;
-      note.highHz = span.highHz;
-    }
-    if (span.chart) note.chart = span.chart;
-    // A picture of the lab as it is now, the selection still marked, to go with the note.
-    let png: string | undefined;
-    try {
-      png = canvas.toDataURL("image/png");
-    } catch {
-      png = undefined;
-    }
-    setNotes(
-      mergeNotes(notes, { version: 1, notes: [note] }),
-      png ? { id: note.id, png } : undefined,
-    );
-    selection = undefined;
-    flux = undefined;
-    renderSelection();
-    draw();
+}
+
+function saveSelection(
+  span: Selection,
+  timing: LabChart["timing"] | undefined,
+  picked: Set<NoteTag>,
+  text: HTMLTextAreaElement,
+) {
+  const note: LabNote = {
+    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+    created: new Date().toISOString(),
+    song: songId,
+    start: round(span.start, 3),
+    end: round(span.end, 3),
+    startBeat: round(timing?.beatAt(span.start) ?? 0, 3),
+    endBeat: round(timing?.beatAt(span.end) ?? 0, 3),
+    tags: [...picked],
+    text: text.value.trim(),
   };
+  if (span.lowHz !== undefined && span.highHz !== undefined) {
+    note.lowHz = span.lowHz;
+    note.highHz = span.highHz;
+  }
+  if (span.chart) note.chart = span.chart;
+  // A picture of the lab as it is now, the selection still marked, to go with the note.
+  let png: string | undefined;
+  try {
+    png = canvas.toDataURL("image/png");
+  } catch {
+    png = undefined;
+  }
+  setNotes(
+    mergeNotes(notes, { version: 1, notes: [note] }),
+    png ? { id: note.id, png } : undefined,
+  );
+  selection = undefined;
+  flux = undefined;
+  renderSelection();
+  draw();
+}
+
+function bindNoteKeys(text: HTMLTextAreaElement, saveNote: () => void) {
   text.addEventListener("keydown", (event) => {
     // Enter saves; shift + enter is a new line.
     if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
@@ -2554,6 +1966,33 @@ function renderSelection(): void {
       event.preventDefault();
     event.stopPropagation();
   });
+}
+
+function renderSelection(): void {
+  if (!selection) {
+    selectionBox.replaceChildren(
+      el("h2", { textContent: "Selection" }),
+      el("p", {
+        className: "lab-dim",
+        textContent: "Drag on the spectrogram or a chart to select.",
+      }),
+    );
+    return;
+  }
+  const span = selection;
+  const timing = charts[0]?.timing;
+  const beats = timing
+    ? `beats ${timing.beatAt(span.start).toFixed(2)}–${timing.beatAt(span.end).toFixed(2)}`
+    : "";
+  const rows = selectionStats(span);
+  const text = el("textarea", {
+    rows: 4,
+    placeholder: "What do you hear? What should the chart do here?",
+  });
+  const picked = new Set<NoteTag>();
+  const tags = selectionTags(picked);
+  const saveNote = () => saveSelection(span, timing, picked, text);
+  bindNoteKeys(text, saveNote);
   selectionBox.replaceChildren(
     el("h2", { textContent: "Selection" }),
     el(
@@ -2868,23 +2307,11 @@ function toggleRecordingStart(): void {
   draw();
 }
 
-window.addEventListener("keydown", (event) => {
-  const target = event.target instanceof HTMLElement ? event.target : null;
-  if (typingIn(target)) return;
-  const shortcut = labShortcut(event, {
-    canNudge: Boolean(pickedTap && !source),
-    recording: recordInput.checked,
-    marker,
-  });
-  switch (shortcut?.type) {
-    case "play":
-    case "seek":
-      // Playback takes precedence over the focused button, menu, or slider.
-      if (target !== document.body) target?.blur();
-      event.preventDefault();
-      if (shortcut.type === "seek") seekBy(shortcut.seconds);
-      else if (!event.repeat) togglePlay();
-      return;
+function handleEditShortcut(
+  event: KeyboardEvent,
+  shortcut: NonNullable<ReturnType<typeof labShortcut>>,
+) {
+  switch (shortcut.type) {
     case "delete":
       if (deleteSelectedTaps()) event.preventDefault();
       return;
@@ -2906,6 +2333,31 @@ window.addEventListener("keydown", (event) => {
       event.preventDefault();
       if (!event.repeat) recordTap(shortcut.column);
       return;
+    case "clear-selection":
+      selection = undefined;
+      flux = undefined;
+      renderSelection();
+      draw();
+  }
+}
+function handleShortcut(event: KeyboardEvent) {
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (typingIn(target)) return;
+  const shortcut = labShortcut(event, {
+    canNudge: Boolean(pickedTap && !source),
+    recording: recordInput.checked,
+    marker,
+  });
+  if (!shortcut) return;
+  switch (shortcut.type) {
+    case "play":
+    case "seek":
+      // Playback takes precedence over the focused button, menu, or slider.
+      if (target !== document.body) target?.blur();
+      event.preventDefault();
+      if (shortcut.type === "seek") seekBy(shortcut.seconds);
+      else if (!event.repeat) togglePlay();
+      return;
     case "mark":
       marker = Math.max(0, heardTime());
       save(MARKER_KEY(songId), marker.toFixed(3));
@@ -2926,13 +2378,11 @@ window.addEventListener("keydown", (event) => {
       clampView();
       draw();
       return;
-    case "clear-selection":
-      selection = undefined;
-      flux = undefined;
-      renderSelection();
-      draw();
+    default:
+      handleEditShortcut(event, shortcut);
   }
-});
+}
+window.addEventListener("keydown", handleShortcut);
 
 new ResizeObserver(() => draw()).observe(stage);
 

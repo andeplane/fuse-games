@@ -232,6 +232,25 @@ function melFilters(
   });
 }
 
+function writeDetailFrame(
+  frame: number,
+  detail: Float32Array,
+  stfts: Map<number, Stft>,
+  plan: ReturnType<typeof detailPlan>,
+) {
+  for (let bin = 0; bin < DETAIL_BINS; bin++) {
+    const { window, from, weights } = plan[bin]!;
+    const power = stfts.get(window)!.power;
+    let value = 0;
+    for (let k = 0; k < weights.length; k++)
+      value += weights[k]! * power[from + k]!;
+    // Window-energy normalization alone leaves a pure tone proportional to FFT length.
+    // Equalise coherent-tone gain so changing resolution does not invent a 3 dB attack.
+    value *= MODEL_WINDOW / window;
+    detail[frame * DETAIL_BINS + bin] = 10 * Math.log10(value + 1e-10);
+  }
+}
+
 /**
  * Both views of `samples` (mono at `rate`, normally `LAB_RATE`). `progress` hears the share done now and then, for a
  * long song in a worker.
@@ -251,21 +270,7 @@ export function computeSpectra(
   const onset = new Float32Array(frames);
   const melDb = new Float64Array(MEL_BANDS);
   const lastDb = new Float64Array(MEL_BANDS);
-  for (let frame = 0; frame < frames; frame++) {
-    const centre = Math.round(frame * hop);
-    for (const stft of stfts.values()) stft.frame(samples, centre);
-    for (let bin = 0; bin < DETAIL_BINS; bin++) {
-      const { window, from, weights } = plan[bin]!;
-      const power = stfts.get(window)!.power;
-      let value = 0;
-      for (let k = 0; k < weights.length; k++)
-        value += weights[k]! * power[from + k]!;
-      // Window-energy normalization alone leaves a pure tone proportional to FFT length.
-      // Equalise coherent-tone gain so changing resolution does not invent a 3 dB attack.
-      value *= MODEL_WINDOW / window;
-      detail[frame * DETAIL_BINS + bin] = 10 * Math.log10(value + 1e-10);
-    }
-    const power = stfts.get(MODEL_WINDOW)!.power;
+  function writeMelFrame(frame: number, power: Float64Array) {
     let flux = 0;
     for (let band = 0; band < MEL_BANDS; band++) {
       const { from, weights } = filters[band]!;
@@ -278,6 +283,12 @@ export function computeSpectra(
     }
     onset[frame] = flux / MEL_BANDS;
     lastDb.set(melDb);
+  }
+  for (let frame = 0; frame < frames; frame++) {
+    const centre = Math.round(frame * hop);
+    for (const stft of stfts.values()) stft.frame(samples, centre);
+    writeDetailFrame(frame, detail, stfts, plan);
+    writeMelFrame(frame, stfts.get(MODEL_WINDOW)!.power);
     if (progress && frame % 1000 === 999) progress(frame / frames);
   }
   return { frames, detail, detailBins: DETAIL_BINS, model, onset };

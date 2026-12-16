@@ -71,6 +71,37 @@ export function rhythmStats(
   };
 }
 
+function easierThanPrevious(p: RhythmPolicy, previous: RhythmPolicy) {
+  return (
+    p.targetNps < previous.targetNps ||
+    p.peakNps2s < previous.peakNps2s ||
+    p.maxStreamBeats < previous.maxStreamBeats ||
+    p.recoveryBeats > previous.recoveryBeats ||
+    !previous.subdivisions.every((s) => p.subdivisions.includes(s))
+  );
+}
+
+function validDensity(p: RhythmPolicy) {
+  return (
+    [p.targetNps, p.peakNps2s, p.maxStreamBeats, p.recoveryBeats].every(
+      Number.isFinite,
+    ) &&
+    p.targetNps >= 0.25 &&
+    p.targetNps <= 24
+  );
+}
+
+function validStream(p: RhythmPolicy) {
+  return (
+    p.peakNps2s >= p.targetNps &&
+    p.peakNps2s <= 32 &&
+    p.maxStreamBeats >= 1 &&
+    p.maxStreamBeats <= 128 &&
+    p.recoveryBeats >= 0 &&
+    p.recoveryBeats <= 32
+  );
+}
+
 export function validateLadder(value: unknown): PolicyLadder {
   if (!value || typeof value !== "object")
     throw Error("Missing difficulty policy");
@@ -79,23 +110,9 @@ export function validateLadder(value: unknown): PolicyLadder {
     const p = (value as Record<string, RhythmPolicy>)[level];
     if (
       !p ||
-      ![p.targetNps, p.peakNps2s, p.maxStreamBeats, p.recoveryBeats].every(
-        Number.isFinite,
-      ) ||
-      p.targetNps < 0.25 ||
-      p.targetNps > 24 ||
-      (previous &&
-        (p.targetNps < previous.targetNps ||
-          p.peakNps2s < previous.peakNps2s ||
-          p.maxStreamBeats < previous.maxStreamBeats ||
-          p.recoveryBeats > previous.recoveryBeats ||
-          !previous.subdivisions.every((s) => p.subdivisions.includes(s)))) ||
-      p.peakNps2s < p.targetNps ||
-      p.peakNps2s > 32 ||
-      p.maxStreamBeats < 1 ||
-      p.maxStreamBeats > 128 ||
-      p.recoveryBeats < 0 ||
-      p.recoveryBeats > 32 ||
+      !validDensity(p) ||
+      (previous && easierThanPrevious(p, previous)) ||
+      !validStream(p) ||
       !Array.isArray(p.subdivisions) ||
       !p.subdivisions.length ||
       !p.subdivisions.every((s) => [1, 2, 3, 4, 6, 8].includes(s))
@@ -106,14 +123,13 @@ export function validateLadder(value: unknown): PolicyLadder {
   return value as PolicyLadder;
 }
 
-/** Select candidates on a beat grid, then enforce row budget, peak rate and stream/recovery bounds. */
-export function selectPolicyEvents(
+function rankEvents(
   events: readonly RhythmEvent[],
   timing: Timing,
   start: number,
   end: number,
   policy: RhythmPolicy,
-): RhythmEvent[] {
+) {
   const candidates = new Map<number, RhythmEvent>();
   for (const event of events) {
     const beat = timing.beatAt(event.time);
@@ -131,12 +147,31 @@ export function selectPolicyEvents(
     if (!previous || previous.strength < event.strength)
       candidates.set(time, { ...event, time });
   }
-  const budget = Math.max(0, Math.floor((end - start) * policy.targetNps));
-  const ranked = [...candidates.values()].sort(
+  return [...candidates.values()].sort(
     (a, b) => b.strength - a.strength || a.time - b.time,
   );
+}
+
+function fitsPeak(kept: RhythmEvent[], event: RhythmEvent, cap: number) {
+  const nearby = [
+    ...kept.filter((e) => Math.abs(e.time - event.time) < 2),
+    event,
+  ].sort((a, b) => a.time - b.time);
+  let left = 0;
+  for (let right = 0; right < nearby.length; right++) {
+    while (nearby[right]!.time - nearby[left]!.time >= 2) left++;
+    if (right - left + 1 > cap) return false;
+  }
+  return true;
+}
+
+function keepBudget(
+  ranked: RhythmEvent[],
+  start: number,
+  budget: number,
+  cap: number,
+) {
   const kept: RhythmEvent[] = [];
-  const cap = Math.max(1, Math.floor(2 * policy.peakNps2s));
   const blockOf = (time: number) => Math.floor((time - start) / 2);
   const blockCandidates = new Map<number, number>();
   const blockKept = new Map<number, number>();
@@ -160,24 +195,18 @@ export function selectPolicyEvents(
       ),
     );
     if ((blockKept.get(block) ?? 0) >= quota) continue;
-    const nearby = [
-      ...kept.filter((e) => Math.abs(e.time - event.time) < 2),
-      event,
-    ].sort((a, b) => a.time - b.time);
-    let left = 0,
-      fits = true;
-    for (let right = 0; right < nearby.length; right++) {
-      while (nearby[right]!.time - nearby[left]!.time >= 2) left++;
-      if (right - left + 1 > cap) {
-        fits = false;
-        break;
-      }
-    }
-    if (fits) {
-      kept.push(event);
-      blockKept.set(block, (blockKept.get(block) ?? 0) + 1);
-    }
+    if (!fitsPeak(kept, event, cap)) continue;
+    kept.push(event);
+    blockKept.set(block, (blockKept.get(block) ?? 0) + 1);
   }
+  return kept;
+}
+
+function limitStreams(
+  kept: RhythmEvent[],
+  timing: Timing,
+  policy: RhythmPolicy,
+) {
   const out: RhythmEvent[] = [];
   let runStart = 0,
     previousBeat = -Infinity,
@@ -203,4 +232,19 @@ export function selectPolicyEvents(
     previousBeat = beat;
   }
   return out;
+}
+
+/** Select candidates on a beat grid, then enforce row budget, peak rate and stream/recovery bounds. */
+export function selectPolicyEvents(
+  events: readonly RhythmEvent[],
+  timing: Timing,
+  start: number,
+  end: number,
+  policy: RhythmPolicy,
+): RhythmEvent[] {
+  const ranked = rankEvents(events, timing, start, end, policy);
+  const budget = Math.max(0, Math.floor((end - start) * policy.targetNps));
+  const cap = Math.max(1, Math.floor(2 * policy.peakNps2s));
+  const kept = keepBudget(ranked, start, budget, cap);
+  return limitStreams(kept, timing, policy);
 }
