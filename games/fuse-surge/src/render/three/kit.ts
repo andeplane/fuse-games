@@ -99,6 +99,14 @@ export const bar = (
     Math.PI / 2,
   );
 
+function releaseMaterial(material: THREE.Material) {
+  for (const value of Object.values(material))
+    if (value instanceof THREE.Texture) value.dispose();
+  if (material instanceof THREE.ShaderMaterial)
+    for (const uniform of Object.values(material.uniforms))
+      if (uniform.value instanceof THREE.Texture) uniform.value.dispose();
+  material.dispose();
+}
 /**
  * Frees everything under `root` that holds GPU memory: geometry, materials and their textures, the instance
  * buffers of an instanced mesh, and the shadow map of a lamp that casts one.
@@ -123,12 +131,7 @@ export function release(root: THREE.Object3D): void {
     for (const material of materials) {
       if (seen.has(material)) continue;
       seen.add(material);
-      for (const value of Object.values(material))
-        if (value instanceof THREE.Texture) value.dispose();
-      if (material instanceof THREE.ShaderMaterial)
-        for (const uniform of Object.values(material.uniforms))
-          if (uniform.value instanceof THREE.Texture) uniform.value.dispose();
-      material.dispose();
+      releaseMaterial(material);
     }
   });
 }

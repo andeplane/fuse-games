@@ -97,6 +97,52 @@ void main() {
   #include <tonemapping_fragment>
   #include <colorspace_fragment>
 }`;
+
+function addMotes(
+  group: THREE.Group,
+  theme: Theme,
+  { random, sprite }: { random: () => number; sprite: THREE.Texture },
+) {
+  // ---- what drifts in the air ----
+  const motes = theme.motes;
+  const spots = new Float32Array(motes.count * 3),
+    sway = new Float32Array(motes.count);
+  for (let i = 0; i < motes.count; i++) {
+    spots[i * 3] = -4 + random() * 18;
+    spots[i * 3 + 1] = PIT_Y + random() * 10;
+    spots[i * 3 + 2] = -6 + random() * 11;
+    sway[i] = random() * 6.28;
+  }
+  const moteGeometry = new THREE.BufferGeometry().setAttribute(
+    "position",
+    new THREE.BufferAttribute(spots, 3),
+  );
+  const moteMaterial = new THREE.PointsMaterial({
+    size: motes.size * 2.2,
+    map: sprite,
+    color: tint(motes.color).multiplyScalar(motes.glow ? 2 : 1),
+    transparent: true,
+    opacity: motes.glow ? 0.9 : 0.85,
+    depthWrite: false,
+    blending: motes.glow ? THREE.AdditiveBlending : THREE.NormalBlending,
+  });
+  moteMaterial.toneMapped = !motes.glow;
+  const cloud = new THREE.Points(moteGeometry, moteMaterial);
+  cloud.frustumCulled = false;
+  group.add(cloud);
+
+  return (t: number, dt: number) => {
+    for (let i = 0; i < motes.count; i++) {
+      let y = spots[i * 3 + 1]! + motes.rise * dt;
+      if (y > PIT_Y + 10) y -= 10;
+      if (y < PIT_Y) y += 10;
+      spots[i * 3 + 1] = y;
+      spots[i * 3] =
+        spots[i * 3]! + Math.sin(t * 0.7 + sway[i]!) * motes.drift * dt;
+    }
+    moteGeometry.attributes.position!.needsUpdate = true;
+  };
+}
 export function buildSet(theme: Theme, doc: Document): StageSet {
   const group = new THREE.Group();
   const animators: Animate[] = [];
@@ -208,7 +254,7 @@ export function buildSet(theme: Theme, doc: Document): StageSet {
     const key = `${lanes}:${maxHits}`;
     if (key === painted_) return;
     painted_ = key;
-    const paintDeck = deckPainter(theme, lanes, maxHits);
+    const paintDeck = deckPainter(theme, { lanes, maxHits });
     topMaterial.map?.dispose();
     topMaterial.map = painted(doc, TEX_W, TEX_H, (c) => paintDeck(c, false));
     if (deck.glow > 0) {
@@ -426,34 +472,7 @@ export function buildSet(theme: Theme, doc: Document): StageSet {
     pitY: PIT_Y,
   });
 
-  // ---- what drifts in the air ----
-  const motes = theme.motes;
-  const spots = new Float32Array(motes.count * 3),
-    sway = new Float32Array(motes.count);
-  for (let i = 0; i < motes.count; i++) {
-    spots[i * 3] = -4 + random() * 18;
-    spots[i * 3 + 1] = PIT_Y + random() * 10;
-    spots[i * 3 + 2] = -6 + random() * 11;
-    sway[i] = random() * 6.28;
-  }
-  const moteGeometry = new THREE.BufferGeometry().setAttribute(
-    "position",
-    new THREE.BufferAttribute(spots, 3),
-  );
-  const moteMaterial = new THREE.PointsMaterial({
-    size: motes.size * 2.2,
-    map: sprite,
-    color: tint(motes.color).multiplyScalar(motes.glow ? 2 : 1),
-    transparent: true,
-    opacity: motes.glow ? 0.9 : 0.85,
-    depthWrite: false,
-    blending: motes.glow ? THREE.AdditiveBlending : THREE.NormalBlending,
-  });
-  moteMaterial.toneMapped = !motes.glow;
-  const cloud = new THREE.Points(moteGeometry, moteMaterial);
-  cloud.frustumCulled = false;
-  group.add(cloud);
-
+  const updateMotes = addMotes(group, theme, { random, sprite });
   return {
     group,
     fog,
@@ -463,15 +482,7 @@ export function buildSet(theme: Theme, doc: Document): StageSet {
         dt = dtMs / 1000;
       pitMaterial.uniforms.uTime!.value = t;
       for (const animate of animators) animate(t, dt);
-      for (let i = 0; i < motes.count; i++) {
-        let y = spots[i * 3 + 1]! + motes.rise * dt;
-        if (y > PIT_Y + 10) y -= 10;
-        if (y < PIT_Y) y += 10;
-        spots[i * 3 + 1] = y;
-        spots[i * 3] =
-          spots[i * 3]! + Math.sin(t * 0.7 + sway[i]!) * motes.drift * dt;
-      }
-      moteGeometry.attributes.position!.needsUpdate = true;
+      updateMotes(t, dt);
       const run = ((flow % runnerGap) + runnerGap) % runnerGap;
       for (let i = 0; i < RUNNERS; i++) {
         const x = Math.max(0.15, DECK_LEN - i * runnerGap - run);

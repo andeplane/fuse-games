@@ -151,8 +151,11 @@ function paintPitStripe(c: CanvasRenderingContext2D, danger: string): void {
   c.restore();
 }
 
-/** Prepare geometry and colors shared by the color and glow textures of one deck. */
-export function deckPainter(theme: Theme, lanes: number, maxHits: number) {
+interface DeckLayout {
+  lanes: number;
+  maxHits: number;
+}
+function deckGeometry(theme: Theme, { lanes, maxHits }: DeckLayout) {
   const laneH = TEX_H / lanes;
   const pads: { top: number; y: number; color: string }[] = [];
   for (let lane = 0; lane < lanes; lane++) {
@@ -181,35 +184,59 @@ export function deckPainter(theme: Theme, lanes: number, maxHits: number) {
     dash: [26, 20],
   }));
   crossings.push({ x: px(GATE_X * UNIT), color: theme.flip, dash: [10, 22] });
+  return { pads, padX, padWidth, padHeight, laneH, boundaries, crossings };
+}
+type Layout = ReturnType<typeof deckGeometry>;
+function paintPads(
+  c: CanvasRenderingContext2D,
+  { pads, padX, padWidth, padHeight, laneH }: Layout,
+  glowOnly: boolean,
+) {
+  for (const { top, y, color } of pads) {
+    if (!glowOnly) {
+      c.globalAlpha = 0.09;
+      c.fillStyle = color;
+      c.fillRect(0, top, TEX_W, laneH);
+    }
+    c.globalAlpha = glowOnly ? 0.75 : 0.95;
+    c.strokeStyle = color;
+    c.lineWidth = 9;
+    c.beginPath();
+    c.roundRect(padX, y, padWidth, padHeight, 18);
+    c.stroke();
+    c.globalAlpha = 1;
+  }
+}
+function cross(
+  c: CanvasRenderingContext2D,
+  x: number,
+  color: string,
+  dash: number[],
+  width: number,
+) {
+  c.strokeStyle = color;
+  c.lineWidth = width;
+  c.setLineDash(dash);
+  c.beginPath();
+  c.moveTo(x, 0);
+  c.lineTo(x, TEX_H);
+  c.stroke();
+  c.setLineDash([]);
+}
+
+/** Prepare geometry and colors shared by the color and glow textures of one deck. */
+export function deckPainter(theme: Theme, size: DeckLayout) {
+  const layout = deckGeometry(theme, size);
+  const { crossings, boundaries } = layout;
   const deck = theme.deck;
-  return (c: CanvasRenderingContext2D, glowOnly: boolean): void => {
-    const cross = (x: number, color: string, dash: number[], width: number) => {
-      c.strokeStyle = color;
-      c.lineWidth = width;
-      c.setLineDash(dash);
-      c.beginPath();
-      c.moveTo(x, 0);
-      c.lineTo(x, TEX_H);
-      c.stroke();
-      c.setLineDash([]);
-    };
+  return function paintDeck(
+    c: CanvasRenderingContext2D,
+    glowOnly: boolean,
+  ): void {
     c.fillStyle = glowOnly ? "#000000" : deck.base;
     c.fillRect(0, 0, TEX_W, TEX_H);
     if (!glowOnly) patterns[deck.pattern](c, deck);
-    for (const { top, y, color } of pads) {
-      if (!glowOnly) {
-        c.globalAlpha = 0.09;
-        c.fillStyle = color;
-        c.fillRect(0, top, TEX_W, laneH);
-      }
-      c.globalAlpha = glowOnly ? 0.75 : 0.95;
-      c.strokeStyle = color;
-      c.lineWidth = 9;
-      c.beginPath();
-      c.roundRect(padX, y, padWidth, padHeight, 18);
-      c.stroke();
-      c.globalAlpha = 1;
-    }
+    paintPads(c, layout, glowOnly);
     c.strokeStyle = deck.line;
     c.globalAlpha = glowOnly ? 0.5 : 0.6;
     for (const { y, width } of boundaries) {
@@ -220,8 +247,8 @@ export function deckPainter(theme: Theme, lanes: number, maxHits: number) {
       c.stroke();
     }
     c.globalAlpha = 1;
-    for (const { x, color, dash } of crossings) cross(x, color, dash, 8);
-    if (glowOnly) cross(px(0.06), theme.danger, [], 14);
+    for (const { x, color, dash } of crossings) cross(c, x, color, dash, 8);
+    if (glowOnly) cross(c, px(0.06), theme.danger, [], 14);
     else paintPitStripe(c, theme.danger);
   };
 }
