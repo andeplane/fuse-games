@@ -245,37 +245,12 @@ function rank(trucks: Truck[], previous: number[]): number[] {
     .map((t) => t.slot);
 }
 
-/** One deterministic tick (ADR 002). Never mutates `state`. */
-export function step(
-  state: RaceState,
-  inputs: readonly TruckInput[],
-  track: Track,
-  botSlots: readonly boolean[] = [],
-  itemPresses?: readonly boolean[],
-): StepResult {
-  const tick = state.tick + 1;
-  const events: RaceEvent[] = [];
-  let rng = state.rngState;
-
-  if (state.phase === "countdown" && tick < state.countdownEndTick)
-    return { state: { ...state, tick }, events };
-  if (state.phase === "countdown") events.push({ tick, type: "start" });
-  if (state.phase === "finished") return { state, events };
-
-  const prev = state.trucks;
-  let paceOrder = state.paceOrder;
-  const starting = prev.slice();
-  const battle =
-    state.battle &&
-    stepBattle(state.battle, starting, inputs, tick, itemPresses);
-  const pickup = stepOffroadPickups(
-    state.pickups,
-    OFFROAD_COURSE_NAMES.indexOf(track.name) % 8,
-    prev.map((t) => t.motion),
-    rng,
-  );
-  rng = pickup.randomSeed;
-  const award = pickup.award;
+function givePickup(
+  starting: Truck[],
+  award: ReturnType<typeof stepOffroadPickups>["award"],
+  tick: number,
+  events: RaceEvent[],
+) {
   if (award) {
     events.push({ tick, type: "pickup", slot: award.slot });
     const owner = starting[award.slot]!;
@@ -293,6 +268,8 @@ export function step(
       };
     }
   }
+}
+function resolveContacts(starting: Truck[], track: Track) {
   const masks = starting.map(() => 0);
   for (let i = 0; i < starting.length; i++) {
     for (let j = i + 1; j < starting.length; j++) {
@@ -313,71 +290,98 @@ export function step(
       }
     }
   }
-  const trucks = starting;
+  return masks;
+}
+interface DriveFrame {
+  trucks: Truck[];
+  track: Track;
+  botSlots: readonly boolean[];
+  paceOrder: number[];
+  rng: number;
+}
+function cpuInput(frame: DriveFrame, i: number) {
+  const { trucks, paceOrder, track, botSlots, rng } = frame;
+  const t = trucks[i]!;
+  const distance = getOffroadCourse(track.name).lapDistance;
+  const normalize = (value: number) => offroadPaceProgress(value, distance);
+  // Ivan compares against the leading human, or the last ranked CPU in an exhibition.
+  const ranked = i === 3 ? nativeOrder(trucks, paceOrder, distance) : [];
+  const challenger =
+    ranked.find((slot) => !botSlots[slot] && !trucks[slot]!.cpu) ??
+    ranked.at(-1);
+  const leader = challenger === undefined ? undefined : trucks[challenger];
+  const base = t.cpuBase ?? offroadStartingLevel(track.name, i, botSlots);
+  const cpu = driveOffroadCpu(
+    track.name,
+    t.cpu,
+    {
+      ...t.motion,
+      region: t.checkpoint,
+      difficulty: base,
+      ...(leader && i === 3
+        ? {
+            catchupLevel: offroadCatchupLevel(
+              base,
+              t.laps,
+              normalize(t.dosProgress) >>> 8,
+              leader.laps,
+              normalize(leader.dosProgress) >>> 8,
+            ),
+            repeatedCatchupLevel: offroadCatchupLevel(
+              base,
+              t.laps,
+              normalize(normalize(t.dosProgress)) >>> 8,
+              leader.laps,
+              normalize(normalize(leader.dosProgress)) >>> 8,
+            ),
+          }
+        : {}),
+    },
+    rng,
+  );
+  frame.rng = cpu.seed;
+  if (i === 3 && leader) {
+    if (cpu.paceCount) frame.paceOrder = ranked;
+    for (let pace = 0; pace < cpu.paceCount; pace++) {
+      for (let j = 0; j < trucks.length; j++)
+        trucks[j] = {
+          ...trucks[j]!,
+          dosProgress: normalize(trucks[j]!.dosProgress),
+        };
+    }
+  }
+  const truck = { ...trucks[i]!, cpu: cpu.state, cpuBase: base };
+  const input = {
+    ...NEUTRAL_INPUT,
+    gas: cpu.input.gas,
+    nitro: cpu.input.nitro,
+    left: cpu.input.steer < 0,
+    right: cpu.input.steer > 0,
+  };
+  return { truck, input };
+}
+
+function driveFrame(
+  frame: DriveFrame,
+  state: RaceState,
+  inputs: readonly TruckInput[],
+  masks: number[],
+  events: RaceEvent[],
+) {
+  const { trucks, track, botSlots } = frame;
+  const prev = state.trucks;
+  const tick = state.tick + 1;
   for (let i = 0; i < trucks.length; i++) {
     let t = trucks[i]!;
     if (t.finishedTick) continue;
     let input = inputs[i] ?? NEUTRAL_INPUT;
     if (botSlots[i] || t.cpu) {
-      const distance = getOffroadCourse(track.name).lapDistance;
-      const normalize = (value: number) => offroadPaceProgress(value, distance);
-      // Ivan compares against the leading human, or the last ranked CPU in an exhibition.
-      const ranked = i === 3 ? nativeOrder(trucks, paceOrder, distance) : [];
-      const challenger =
-        ranked.find((slot) => !botSlots[slot] && !trucks[slot]!.cpu) ??
-        ranked.at(-1);
-      const leader = challenger === undefined ? undefined : trucks[challenger];
-      const base = t.cpuBase ?? offroadStartingLevel(track.name, i, botSlots);
-      const cpu = driveOffroadCpu(
-        track.name,
-        t.cpu,
-        {
-          ...t.motion,
-          region: t.checkpoint,
-          difficulty: base,
-          ...(leader && i === 3
-            ? {
-                catchupLevel: offroadCatchupLevel(
-                  base,
-                  t.laps,
-                  normalize(t.dosProgress) >>> 8,
-                  leader.laps,
-                  normalize(leader.dosProgress) >>> 8,
-                ),
-                repeatedCatchupLevel: offroadCatchupLevel(
-                  base,
-                  t.laps,
-                  normalize(normalize(t.dosProgress)) >>> 8,
-                  leader.laps,
-                  normalize(normalize(leader.dosProgress)) >>> 8,
-                ),
-              }
-            : {}),
-        },
-        rng,
-      );
-      rng = cpu.seed;
-      if (i === 3 && leader) {
-        if (cpu.paceCount) paceOrder = ranked;
-        for (let pace = 0; pace < cpu.paceCount; pace++) {
-          for (let j = 0; j < trucks.length; j++)
-            trucks[j] = {
-              ...trucks[j]!,
-              dosProgress: normalize(trucks[j]!.dosProgress),
-            };
-        }
-      }
-      t = { ...trucks[i]!, cpu: cpu.state, cpuBase: base };
-      input = {
-        ...NEUTRAL_INPUT,
-        gas: cpu.input.gas,
-        nitro: cpu.input.nitro,
-        left: cpu.input.steer < 0,
-        right: cpu.input.steer > 0,
-      };
+      const result = cpuInput(frame, i);
+      t = result.truck;
+      input = result.input;
     }
-    const [moved, nextSeed] = driveTruck(track, t, input, tick, rng);
-    rng = nextSeed;
+    const [moved, nextSeed] = driveTruck(track, t, input, tick, frame.rng);
+    frame.rng = nextSeed;
     if (moved.wallTicks === 1)
       events.push({ tick, type: "wall", slot: t.slot });
     if (t.airborneUntilTick && !moved.airborneUntilTick)
@@ -391,6 +395,47 @@ export function step(
       state,
     );
   }
+}
+/** One deterministic tick (ADR 002). Never mutates `state`. */
+export function step(
+  state: RaceState,
+  inputs: readonly TruckInput[],
+  track: Track,
+  botSlots: readonly boolean[] = [],
+  itemPresses?: readonly boolean[],
+): StepResult {
+  const tick = state.tick + 1;
+  const events: RaceEvent[] = [];
+
+  if (state.phase === "countdown" && tick < state.countdownEndTick)
+    return { state: { ...state, tick }, events };
+  if (state.phase === "countdown") events.push({ tick, type: "start" });
+  if (state.phase === "finished") return { state, events };
+
+  const prev = state.trucks;
+  const starting = prev.slice();
+  const battle =
+    state.battle &&
+    stepBattle(state.battle, starting, inputs, tick, itemPresses);
+  const pickup = stepOffroadPickups(
+    state.pickups,
+    OFFROAD_COURSE_NAMES.indexOf(track.name) % 8,
+    prev.map((t) => t.motion),
+    state.rngState,
+  );
+
+  givePickup(starting, pickup.award, tick, events);
+  const masks = resolveContacts(starting, track);
+  const frame = {
+    trucks: starting,
+    track,
+    botSlots,
+    paceOrder: state.paceOrder,
+    rng: pickup.randomSeed,
+  };
+  driveFrame(frame, state, inputs, masks, events);
+  const { trucks, rng } = frame;
+  let { paceOrder } = frame;
   const finishing = trucks.some((t) => t.finishedTick === tick);
   if (finishing)
     paceOrder = nativeOrder(

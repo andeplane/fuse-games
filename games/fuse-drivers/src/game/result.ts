@@ -1,5 +1,5 @@
 import type { MatchResult } from "fuse-platform";
-import { playerKey, validMatchId, type FuseDriversRoom } from "./rules.js";
+import { playerKey, validMatchId, type FuseDriversRoom } from "./room.js";
 import { CAPACITY, MAX_ROUNDS, isBotId } from "./basics.js";
 import { parseRaceStats, type FuseDriversStats } from "./result-stats.js";
 import { uint32 } from "fuse-netcode";
@@ -52,6 +52,96 @@ export function encodeRecentFinishes(
   ]);
 }
 
+function decodePlayer(fields: unknown, count: number) {
+  if (
+    !Array.isArray(fields) ||
+    fields.length !== 11 ||
+    !fields.slice(2).every(uint32)
+  )
+    return;
+  const [
+    playerId,
+    name,
+    slot,
+    matchScoreUnits,
+    matchPlacement,
+    earlyExits,
+    laps,
+    kills,
+    deaths,
+    lapsLed,
+    nitrosUsed,
+  ] = fields;
+  return parseRaceStats(
+    {
+      playerId,
+      name,
+      slot,
+      roundsPlayed: 1,
+      roundWins: Number(matchPlacement === 1),
+      matchScoreUnits,
+      matchPlacement,
+      earlyExits,
+      laps,
+      kills,
+      deaths,
+      lapsLed,
+      nitrosUsed,
+    },
+    1,
+    playerKey,
+    count,
+  );
+}
+
+function decodeRoster(roster: unknown) {
+  if (!Array.isArray(roster) || !roster.length || roster.length > CAPACITY)
+    return;
+  const players: FuseDriversStats[] = [];
+  for (const fields of roster) {
+    const player = decodePlayer(fields, roster.length);
+    if (
+      !player ||
+      player.slot <= (players.at(-1)?.slot ?? -1) ||
+      player.matchPlacement > roster.length ||
+      players.some(
+        (p) =>
+          p.playerId === player.playerId ||
+          p.matchPlacement === player.matchPlacement,
+      )
+    )
+      return;
+    players.push(player);
+  }
+  return players;
+}
+
+function validRound(value: unknown): value is number {
+  return uint32(value) && value > 0 && value <= MAX_ROUNDS;
+}
+
+function decodeFinish(
+  row: unknown,
+  earliest: number,
+  tick: number,
+): FinishedRace | undefined {
+  if (!Array.isArray(row) || row.length !== 5) return;
+  const [at, matchId, round, duration, roster] = row;
+  if (
+    !uint32(at) ||
+    at <= earliest ||
+    at > tick ||
+    !validMatchId(matchId) ||
+    !validRound(round) ||
+    !uint32(duration) ||
+    duration === 0
+  )
+    return;
+  const players = decodeRoster(roster);
+  if (!players) return;
+  return { tick: at, matchId, round, duration, players };
+}
+
 export function decodeRecentFinishes(
   raw: unknown,
   tick: number,
@@ -59,76 +149,9 @@ export function decodeRecentFinishes(
   if (!Array.isArray(raw) || raw.length > RETAINED_FINISHES) return;
   const finishes: FinishedRace[] = [];
   for (const row of raw) {
-    if (!Array.isArray(row) || row.length !== 5) return;
-    const [at, matchId, round, duration, roster] = row;
-    if (
-      !uint32(at) ||
-      at <= (finishes.at(-1)?.tick ?? 0) ||
-      at > tick ||
-      !validMatchId(matchId) ||
-      !uint32(round) ||
-      round === 0 ||
-      round > MAX_ROUNDS ||
-      !uint32(duration) ||
-      duration === 0 ||
-      !Array.isArray(roster) ||
-      !roster.length ||
-      roster.length > CAPACITY
-    )
-      return;
-    const players: FuseDriversStats[] = [];
-    for (const fields of roster) {
-      if (
-        !Array.isArray(fields) ||
-        fields.length !== 11 ||
-        !fields.slice(2).every(uint32)
-      )
-        return;
-      const [
-        playerId,
-        name,
-        slot,
-        matchScoreUnits,
-        matchPlacement,
-        earlyExits,
-        laps,
-        kills,
-        deaths,
-        lapsLed,
-        nitrosUsed,
-      ] = fields;
-      const player = parseRaceStats(
-        {
-          playerId,
-          name,
-          slot,
-          roundsPlayed: 1,
-          roundWins: Number(matchPlacement === 1),
-          matchScoreUnits,
-          matchPlacement,
-          earlyExits,
-          laps,
-          kills,
-          deaths,
-          lapsLed,
-          nitrosUsed,
-        },
-        1,
-        playerKey,
-        roster.length,
-      );
-      if (
-        !player ||
-        slot <= (players.at(-1)?.slot ?? -1) ||
-        matchPlacement > roster.length ||
-        players.some(
-          (p) => p.playerId === playerId || p.matchPlacement === matchPlacement,
-        )
-      )
-        return;
-      players.push(player);
-    }
-    finishes.push({ tick: at, matchId, round, duration, players });
+    const race = decodeFinish(row, finishes.at(-1)?.tick ?? 0, tick);
+    if (!race) return;
+    finishes.push(race);
   }
   return finishes;
 }

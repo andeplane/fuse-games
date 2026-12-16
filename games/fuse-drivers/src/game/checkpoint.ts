@@ -1,3 +1,4 @@
+import { CONTROL_BITS } from "./entries.js";
 import {
   hashCheckpointJson,
   uint32,
@@ -6,7 +7,6 @@ import {
 } from "fuse-netcode";
 import {
   CAPACITY,
-  CONTROL_BITS,
   MAX_ROUNDS,
   MAX_WATCHERS,
   isAvatar,
@@ -18,7 +18,7 @@ import {
   validMatchId,
   validName,
   type FuseDriversRoom,
-} from "./rules.js";
+} from "./room.js";
 import type { RaceState } from "./sim/race.js";
 import { decodeRace, encodeRace } from "./race-checkpoint.js";
 import {
@@ -160,6 +160,16 @@ function validSeries(stage: Stage, race: number, length: number): boolean {
     : race > 0 && (length === 0 || race <= length);
 }
 
+function validFinishTime(
+  finishTick: unknown,
+  stage: Stage,
+  tick: number,
+): finishTick is number {
+  if (!uint32(finishTick)) return false;
+  return stage === "over"
+    ? finishTick >= 1 && finishTick <= tick
+    : finishTick === 0;
+}
 function decodeHeader(raw: unknown, tick: number) {
   if (!Array.isArray(raw) || raw.length !== 6) return;
   const [matchId, round, stage, finishTick, seriesRace, seriesLength] = raw;
@@ -169,14 +179,12 @@ function decodeHeader(raw: unknown, tick: number) {
     round < 1 ||
     round > MAX_ROUNDS ||
     !isStage(stage) ||
-    !uint32(finishTick) ||
+    !validFinishTime(finishTick, stage, tick) ||
     !uint32(seriesRace) ||
     seriesRace > tick ||
     !isSeriesLength(seriesLength) ||
     !validSeries(stage, seriesRace, seriesLength)
   )
-    return;
-  if (stage === "over" ? finishTick < 1 || finishTick > tick : finishTick !== 0)
     return;
   return { matchId, round, stage, finishTick, seriesRace, seriesLength };
 }
@@ -375,8 +383,36 @@ export function decodeRoom(
   const recentFinishes = decodeRecentFinishes(rawRecentFinishes, tick);
   const seats = decodeSeats(rawSeats);
   if (!header || !settings || !recentFinishes || !seats) return;
-
-  const { stage } = header;
+  return decodeGridState(
+    { ...header, tick, seats, settings, recentFinishes },
+    { rawGrid, rawControls, rawFinishSeats, rawGarage, campaignIndex, rawRace },
+  );
+}
+type RoomHeader = Pick<
+  FuseDriversRoom,
+  | "tick"
+  | "matchId"
+  | "round"
+  | "stage"
+  | "finishTick"
+  | "seriesRace"
+  | "seriesLength"
+  | "seats"
+  | "settings"
+  | "recentFinishes"
+>;
+function decodeGridState(
+  { recentFinishes, ...header }: RoomHeader,
+  {
+    rawGrid,
+    rawControls,
+    rawFinishSeats,
+    rawGarage,
+    campaignIndex,
+    rawRace,
+  }: Record<string, unknown>,
+): FuseDriversRoom | undefined {
+  const { stage, seats } = header;
   const grid = decodeGrid(rawGrid, stage, seats);
   const controls = decodeControls(rawControls, stage);
   if (!grid || !controls) return;
@@ -393,9 +429,6 @@ export function decodeRoom(
 
   const room: FuseDriversRoom = {
     ...header,
-    tick,
-    seats,
-    settings,
     grid,
     controls,
     garage,
@@ -403,6 +436,10 @@ export function decodeRoom(
     finishSeats,
     recentFinishes,
   };
+  return restoreRace(room, rawRace);
+}
+function restoreRace(room: FuseDriversRoom, rawRace: unknown) {
+  const { stage, grid, campaignIndex, seats, tick } = room;
   // A lobby has no race, grid, or controls. A running or completed room must carry its race.
   if (stage === "lobby")
     return rawRace === null && !grid.length && campaignIndex === -1
