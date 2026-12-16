@@ -1,257 +1,30 @@
 import { inShape, apart } from "./collide.js";
 import { drift, freshBarriers } from "./gadgets.js";
-import {
-  isCircle,
-  isSeed,
-  type MapDef,
-  type Rect,
-  type Goal,
-  type Circle,
-} from "./maps.js";
+import { isCircle, isSeed, type MapDef, type Pt, type Rect } from "./maps.js";
 import { SUB } from "./math.js";
-
-const W = 640,
-  H = 360,
-  RIDER = 9,
-  BALL = 8;
-const squared = (n: number) => n * n;
-/** Integer output, including for seed zero. No ambient or evolving gameplay randomness. */
-function random(seed: number): () => number {
-  let state = seed;
-  return () => {
-    state = (state + 0x6d2b79f5) >>> 0;
-    let n = Math.imul(state ^ (state >>> 15), state | 1);
-    n ^= n + Math.imul(n ^ (n >>> 7), n | 61);
-    return (n ^ (n >>> 14)) >>> 0;
-  };
-}
-const rect = (x: number, y: number, w: number, h: number): Rect => ({
-  x,
-  y,
-  w,
-  h,
-});
-const flip = (r: Rect): Rect => ({ ...r, x: W - r.x - r.w });
-
-/**
- * Original parameterised construction; it never copies a handmade arena. With `gadgets`, the seed's last rolls add
- * one kind of gadget where it fits; without, the same layout is left bare, which is what a level falls back to when
- * its gadgets make it unplayable.
- */
-export function levelCandidate(seed: number, gadgets = true): MapDef {
-  const next = random(seed),
-    pick = (n: number) => next() % n;
-  const wrapX = pick(2) === 1,
-    wrapY = pick(2) === 1,
-    kind = pick(4);
-  const solids: Rect[] = [],
-    goals: Goal[] = [];
-  const pair = (r: Rect) => solids.push(r, flip(r));
-  const goalPair = (r: Rect) =>
-    goals.push({ team: 1, ...r }, { team: 0, ...flip(r) });
-  const mouth = 104 + pick(4) * 8,
-    height = 88 + pick(4) * 8;
-  // Side gaps are real recesses on closed axes, and traversable seams on wrapping axes.
-  if (kind === 0 || wrapX) {
-    const wall = wrapX ? 12 : 24;
-    pair(rect(0, 0, wall, mouth));
-    pair(rect(0, mouth + height, wall, H - mouth - height));
-    if (!wrapX) pair(rect(0, mouth, 4, height));
-    if (kind === 0)
-      goalPair(rect(wrapX ? 0 : 4, mouth, wrapX ? 12 : 20, height));
-  } else pair(rect(0, 0, 12, H));
-
-  const pits = kind === 1 || kind === 2;
-  const start = kind === 2 ? 12 : 72 + pick(3) * 8;
-  const width = 64 + pick(4) * 8;
-  const holes = pits || wrapY;
-  const floor = wrapY ? 344 : pits ? 340 : 344;
-  if (holes) {
-    pair(rect(0, floor, start, H - floor));
-    solids.push(rect(start + width, floor, W - 2 * (start + width), H - floor));
-    if (wrapY) {
-      pair(rect(0, 0, start, 16));
-      solids.push(rect(start + width, 0, W - 2 * (start + width), 16));
-    } else {
-      solids.push(rect(0, 0, W, 12));
-      pair(rect(start, 356, width, 4));
-    }
-    if (pits) {
-      goalPair(rect(start, floor, width, (wrapY ? 360 : 356) - floor));
-      if (wrapY) goalPair(rect(start, 0, width, 16));
-    }
-  } else solids.push(rect(0, 0, W, 12), rect(0, floor, W, H - floor));
-  if (kind === 3) {
-    const y = 100 + pick(4) * 16,
-      r = 18 + pick(3) * 2;
-    goals.push({ team: 1, x: 60, y, r }, { team: 0, x: 580, y, r });
-  }
-  const rows = pick(4),
-    shelves: Rect[] = [];
-  for (let row = 0; row < rows; row++) {
-    const x = 100 + pick(4) * 16,
-      w = 56 + pick(4) * 8;
-    shelves.push(rect(x, 160 + row * 64, w, 10));
-  }
-  if (pick(2)) solids.push(rect(264, pick(4) === 0 ? 96 : 192, 112, 12));
-  if (pick(3) === 0) solids.push(rect(314, 272, 12, floor - 272));
-  const cloudY = 216 + pick(3) * 16,
-    radius = 28 + pick(4) * 4;
-  const level: Level = {
-    id: "random",
-    name: "Random",
-    w: W,
-    h: H,
-    wrapX,
-    wrapY,
-    solids,
-    goals,
-    clouds: pick(2)
-      ? [
-          { x: 80, y: cloudY, r: radius },
-          { x: 560, y: cloudY, r: radius },
-        ]
-      : [{ x: 320, y: 268, r: radius }],
-    spawns: [
-      { x: 220, y: floor - RIDER },
-      { x: 420, y: floor - RIDER },
-    ],
-    ballAnchor: { x: 320, y: 100 },
-    barriers: [],
-    bumpers: [],
-    portals: [],
-    ledges: [],
-    movers: [],
-    goo: [],
-    streams: [],
-  };
-
-  // The gadgets come last, so a seed's layout is the same with or without them. One kind a level, from those that
-  // fit its goals; two rolls in every handful leave it bare.
-  const kinds: (() => void)[] = [];
-  /** Up to `tries` rolls of `place`; the first whose gadgets pass the check stays, and the rest are undone. */
-  const attempt = (tries: number, place: () => () => void): void => {
-    for (let n = 0; n < tries; n++) {
-      const undo = place();
-      if (gadgetFaults(level).length === 0) return;
-      undo();
-    }
-  };
-  // A force field across each goal mouth in the side walls: three strikes break it.
-  if (kind === 0)
-    kinds.push(() => {
-      const field = rect((wrapX ? 12 : 24) + 4, mouth, 8, height);
-      level.barriers.push(
-        { kind: "field", hits: 3, ...flip(field) },
-        { kind: "field", hits: 3, ...field },
-      );
-    });
-  // A trapdoor over each pit that has a bottom: knocked open by a ball that lands on it hard.
-  if (pits && !wrapY)
-    kinds.push(() => {
-      const gate = rect(start, floor, width, 6);
-      level.barriers.push(
-        { kind: "gate", ...flip(gate) },
-        { kind: "gate", ...gate },
-      );
-    });
-  // One or two pairs of bumpers in the open air.
-  kinds.push(() => {
-    for (let pairs = 1 + pick(2); pairs > 0; pairs--)
-      attempt(6, () => {
-        const x = 120 + pick(8) * 20,
-          y = 70 + pick(8) * 24;
-        level.bumpers.push({ x, y, r: 12 }, { x: W - x, y, r: 12 });
-        return () => level.bumpers.splice(-2);
-      });
-  });
-  // A portal low on each side whose other end hangs high over the far side.
-  kinds.push(() =>
-    attempt(6, () => {
-      const a = { x: 40 + pick(4) * 12, y: floor - 30 - pick(3) * 30 },
-        b = { x: W - 90 - pick(5) * 30, y: 60 + pick(4) * 20 };
-      level.portals.push(
-        { hue: 0, r: 14, a, b },
-        {
-          hue: 1,
-          r: 14,
-          a: { x: W - a.x, y: a.y },
-          b: { x: W - b.x, y: b.y },
-        },
-      );
-      return () => level.portals.splice(-2);
-    }),
-  );
-  // The shelves as ledges to come up through, or a pair of ledges where there are no shelves.
-  const asLedges = () => {
-    if (shelves.length) {
-      for (const shelf of shelves.splice(0)) {
-        const ledge = { ...shelf, h: 6 };
-        level.ledges.push(ledge, flip(ledge));
-      }
-      return;
-    }
-    attempt(6, () => {
-      const ledge = rect(110 + pick(4) * 16, 170 + pick(4) * 30, 72, 6);
-      level.ledges.push(ledge, flip(ledge));
-      return () => level.ledges.splice(-2);
-    });
-  };
-  kinds.push(asLedges);
-  // A pair of movers: lifts up from near the floor, or shuttles that slide towards the middle and back.
-  kinds.push(() =>
-    attempt(8, () => {
-      const lift = pick(3) !== 0,
-        far = 80 + pick(4) * 20,
-        dwell = 60,
-        body = lift
-          ? rect(96 + pick(6) * 20, floor - 44 - pick(2) * 20, 56, 10)
-          : rect(60 + pick(4) * 20, 150 + pick(4) * 20, 56, 10),
-        // Half a pixel a step.
-        period = 2 * (2 * far + dwell),
-        travel = lift ? { x: 0, y: -far } : { x: far, y: 0 };
-      level.movers.push(
-        { ...body, travel, period, dwell },
-        { ...flip(body), travel: { x: -travel.x, y: travel.y }, period, dwell },
-      );
-      return () => level.movers.splice(-2);
-    }),
-  );
-  const roll = pick(kinds.length + 2),
-    chosen = gadgets ? kinds[roll] : undefined;
-  // The shelves are solid unless they are the ledges, and they are in place before anything is put among them.
-  if (chosen !== asLedges) for (const shelf of shelves.splice(0)) pair(shelf);
-  chosen?.();
-  return level;
-}
-/** A level while it is being put together: its gadget lists can still be added to. */
-type Level = MapDef & {
-  barriers: MapDef["barriers"][number][];
-  bumpers: MapDef["bumpers"][number][];
-  portals: MapDef["portals"][number][];
-  ledges: Rect[];
-  movers: MapDef["movers"][number][];
-};
+import { RIDER, BALL, squared } from "./level-shapes.js";
+import { gadgetFaults } from "./gadget-faults.js";
+import { levelCandidate } from "./level-candidate.js";
 
 /** Squared pixel distance to a solid, measured across wrapping seams. */
-function gapAt(map: MapDef, x: number, y: number, r: Rect): number {
+function gapAt(map: MapDef, { x, y }: Pt, r: Rect): number {
   const d = apart(x, y, (r.x + r.w / 2) * SUB, (r.y + r.h / 2) * SUB, map);
   const dx = Math.max(0, Math.abs(d.dx) - (r.w * SUB) / 2),
     dy = Math.max(0, Math.abs(d.dy) - (r.h * SUB) / 2);
   return dx * dx + dy * dy;
 }
-const gap = (map: MapDef, x: number, y: number, r: Rect) =>
-  gapAt(map, x * SUB, y * SUB, r);
-const freeAt = (map: MapDef, x: number, y: number, radius: number): boolean =>
-  (map.wrapX || (x >= radius && x <= map.w * SUB - radius)) &&
-  (map.wrapY || (y >= radius && y <= map.h * SUB - radius)) &&
-  map.solids.every((r) => gapAt(map, x, y, r) >= radius * radius);
+const gap = (map: MapDef, { x, y }: Pt, r: Rect) =>
+  gapAt(map, { x: x * SUB, y: y * SUB }, r);
+const freeAt = (map: MapDef, point: Pt, radius: number): boolean =>
+  (map.wrapX || (point.x >= radius && point.x <= map.w * SUB - radius)) &&
+  (map.wrapY || (point.y >= radius && point.y <= map.h * SUB - radius)) &&
+  map.solids.every((r) => gapAt(map, point, r) >= radius * radius);
 export const levelFree = (
   map: MapDef,
   x: number,
   y: number,
   radius: number,
-): boolean => freeAt(map, x * SUB, y * SUB, radius * SUB);
+): boolean => freeAt(map, { x: x * SUB, y: y * SUB }, radius * SUB);
 
 /** Flood the ball's free configuration space; infinite air-jumps also let riders use these corridors. */
 function reachable(map: MapDef): boolean {
@@ -260,7 +33,7 @@ function reachable(map: MapDef): boolean {
     rows = Math.floor(map.h / size);
   const seen = new Set<number>(),
     queue: number[] = [];
-  const add = (x: number, y: number) => {
+  const add = ({ x, y }: Pt) => {
     if (map.wrapX) x = (x + cols) % cols;
     if (map.wrapY) y = (y + rows) % rows;
     if (x < 0 || y < 0 || x >= cols || y >= rows) return;
@@ -273,15 +46,15 @@ function reachable(map: MapDef): boolean {
     ay = Math.floor(map.ballAnchor.y / size);
   // The anchor can touch a platform exactly; the nearest cell centre may be inside that platform.
   for (let dy = -1; dy <= 1; dy++)
-    for (let dx = -1; dx <= 1; dx++) add(ax + dx, ay + dy);
+    for (let dx = -1; dx <= 1; dx++) add({ x: ax + dx, y: ay + dy });
   for (let at = 0; at < queue.length; at++) {
     const key = queue[at]!,
       x = key % cols,
       y = Math.floor(key / cols);
-    add(x - 1, y);
-    add(x + 1, y);
-    add(x, y - 1);
-    add(x, y + 1);
+    add({ x: x - 1, y: y });
+    add({ x: x + 1, y: y });
+    add({ x: x, y: y - 1 });
+    add({ x: x, y: y + 1 });
   }
   return [...map.goals, ...map.spawns.map((p) => ({ ...p, r: 16 }))].every(
     (shape) =>
@@ -305,7 +78,7 @@ function deadRest(map: MapDef): string | undefined {
       )
         continue;
       for (const vx of [0, 2, -2]) {
-        const fault = dropFault(map, x, y, vx);
+        const fault = dropFault(map, { x, y }, vx);
         if (fault) return fault;
       }
     }
@@ -316,12 +89,7 @@ const REST_STEPS = 120;
 const DROP_SAMPLE = 4800;
 const DROP_LIMIT = DROP_SAMPLE + REST_STEPS;
 
-function dropFault(
-  map: MapDef,
-  x: number,
-  y: number,
-  vx: number,
-): string | undefined {
+function dropFault(map: MapDef, { x, y }: Pt, vx: number): string | undefined {
   const ball = { x: x * SUB, y: y * SUB, vx: vx * SUB, vy: 0 };
   const barriers = freshBarriers(map);
   let still = 0,
@@ -345,248 +113,28 @@ function dropFault(
     return map.wrapY
       ? undefined
       : `moving from ${x},${y} at ${ball.x / SUB},${ball.y / SUB}`;
-  const { x: bx, y: by } = ball;
+  return blockedRest(map, ball, { x, y });
+}
+function blockedRest(map: MapDef, { x: bx, y: by }: Pt, { x, y }: Pt) {
   const reach = (RIDER + BALL) * SUB;
   if (
-    !freeAt(map, bx, by - reach, RIDER * SUB) &&
-    !freeAt(map, bx - reach, by - SUB, RIDER * SUB) &&
-    !freeAt(map, bx + reach, by - SUB, RIDER * SUB)
+    !freeAt(map, { x: bx, y: by - reach }, RIDER * SUB) &&
+    !freeAt(map, { x: bx - reach, y: by - SUB }, RIDER * SUB) &&
+    !freeAt(map, { x: bx + reach, y: by - SUB }, RIDER * SUB)
   )
     return `rest from ${x},${y} at ${bx},${by} sub-units`;
 }
 
-const overlap = (a: Rect, b: Rect, margin = 0): boolean =>
-  a.x < b.x + b.w + margin &&
-  b.x < a.x + a.w + margin &&
-  a.y < b.y + b.h + margin &&
-  b.y < a.y + a.h + margin;
-const overlapsAny = (
-  box: Rect,
-  obstacles: readonly Rect[],
-  margin = 0,
-): boolean => obstacles.some((obstacle) => overlap(box, obstacle, margin));
-const around = (x: number, y: number, r: number): Rect =>
-  rect(x - r, y - r, 2 * r, 2 * r);
-type Point = Pick<Circle, "x" | "y">;
-const distanceSquared = (a: Point, b: Point): number =>
-  squared(a.x - b.x) + squared(a.y - b.y);
-const even = (r: Rect): boolean =>
-  [r.x, r.y, r.w, r.h].every((n) => Number.isInteger(n) && n % 2 === 0) &&
-  r.w > 0 &&
-  r.h > 0;
-const inField = (r: Rect): boolean =>
-  r.x >= 0 && r.y >= 0 && r.x + r.w <= W && r.y + r.h <= H;
-/** Everything a mover passes over, end to end. */
-export const sweepOf = (mover: MapDef["movers"][number]): Rect =>
-  rect(
-    Math.min(mover.x, mover.x + mover.travel.x),
-    Math.min(mover.y, mover.y + mover.travel.y),
-    mover.w + Math.abs(mover.travel.x),
-    mover.h + Math.abs(mover.travel.y),
-  );
-/** Room for a rider between a mover at the end of its travel and whatever is past it, so nothing is crushed. */
-const CRUSH = 2 * RIDER + 4;
-
-/**
- * What is wrong with a map's gadgets: each kind on whole even pixels inside the field, clear of the solids and of
- * each other by enough that the ball is never wedged, and its own mirror image left to right.
- */
-export function gadgetFaults(map: MapDef): string[] {
-  const faults: string[] = [];
-  const { barriers, bumpers, ledges, movers, portals, solids } = map;
-  if (!(
-    barriers.length ||
-    bumpers.length ||
-    ledges.length ||
-    movers.length ||
-    portals.length
-  ))
-    return faults;
-  // Prepare once per check. The generator can add or remove pairs before checking the same map again.
-  const goals = map.goals.map((goal) =>
-    isCircle(goal) ? around(goal.x, goal.y, goal.r) : goal,
-  );
-  const swept = movers.map((mover) => ({ mover, box: sweepOf(mover) }));
-  const sweeps = swept.map(({ box }) => box);
-  const ledgeSolids = [...solids, ...barriers];
-  const moverSolids = [...solids, ...ledges, ...barriers];
-  const bumperSolids = [...solids, ...ledges, ...sweeps];
-  const portalSolids = [...moverSolids, ...sweeps];
-  const mirrored = (
-    rects: readonly Rect[],
-    same: (a: Rect, b: Rect) => boolean,
-  ) =>
-    rects.every((r) => {
-      const reflected = flip(r);
-      return rects.some((other) => same(reflected, other));
-    });
-  const sameRect = (a: Rect, b: Rect) =>
-    a.x === b.x && a.y === b.y && a.w === b.w && a.h === b.h;
-
-  for (const kind of ["field", "gate"] as const) {
-    const barriers = map.barriers.filter((b) => b.kind === kind);
-    if (!mirrored(barriers, sameRect)) faults.push("barrier symmetry");
-  }
-  for (const barrier of map.barriers) {
-    if (!even(barrier) || !inField(barrier)) faults.push("barrier");
-    if (barrier.kind === "field" && !(barrier.hits >= 2 && barrier.hits <= 9))
-      faults.push("field hits");
-    if (overlapsAny(barrier, solids)) faults.push("barrier in a solid");
-  }
-
-  for (const bumper of map.bumpers) {
-    const box = around(bumper.x, bumper.y, bumper.r);
-    if (
-      ![bumper.x, bumper.y, bumper.r].every(Number.isInteger) ||
-      bumper.r < BALL ||
-      !inField(box)
-    )
-      faults.push("bumper");
-    if (
-      !map.bumpers.some(
-        (o) => o.x === W - bumper.x && o.y === bumper.y && o.r === bumper.r,
-      )
-    )
-      faults.push("bumper symmetry");
-    // Clear of every solid by more than the ball, so the ball is never wedged between the two.
-    if (overlapsAny(box, bumperSolids, 2 * BALL + 2))
-      faults.push("bumper near a solid");
-    if (overlapsAny(box, goals)) faults.push("bumper in a goal");
-    if (
-      map.bumpers.some(
-        (o) =>
-          o !== bumper &&
-          distanceSquared(o, bumper) <= squared(o.r + bumper.r + 2 * BALL),
-      )
-    )
-      faults.push("bumpers too close");
-    if (
-      distanceSquared(bumper, map.ballAnchor) <= squared(bumper.r + BALL) ||
-      map.spawns.some(
-        (spawn) =>
-          distanceSquared(bumper, spawn) <=
-          squared(bumper.r + 2 * BALL + RIDER),
-      )
-    )
-      faults.push("bumper on a mark");
-  }
-
-  const ends = map.portals.flatMap((portal) =>
-    [portal.a, portal.b].map((end) => ({ ...end, r: portal.r })),
-  );
-  const pairKey = (a: { x: number; y: number }, b: { x: number; y: number }) =>
-    [`${a.x},${a.y}`, `${b.x},${b.y}`].sort().join(">");
-  const pairs = new Set(map.portals.map((p) => pairKey(p.a, p.b)));
-  for (const portal of map.portals) {
-    if (
-      !pairs.has(
-        pairKey(
-          { x: W - portal.a.x, y: portal.a.y },
-          { x: W - portal.b.x, y: portal.b.y },
-        ),
-      )
-    )
-      faults.push("portal symmetry");
-    if (portal.hue !== 0 && portal.hue !== 1) faults.push("portal");
-  }
-  for (const end of ends) {
-    const box = around(end.x, end.y, BALL);
-    const opening = around(end.x, end.y, end.r);
-    if (
-      ![end.x, end.y, end.r].every(Number.isInteger) ||
-      end.r < BALL + 4 ||
-      !inField(opening)
-    )
-      faults.push("portal");
-    // A ball arriving at an end's centre is not inside a solid, a goal, a gadget or another portal.
-    if (overlapsAny(box, portalSolids)) faults.push("portal in a solid");
-    if (overlapsAny(opening, goals)) faults.push("portal in a goal");
-    if (
-      ends.some(
-        (o) => o !== end && distanceSquared(o, end) <= squared(o.r + end.r),
-      ) ||
-      map.bumpers.some(
-        (o) => distanceSquared(o, end) <= squared(o.r + end.r + BALL),
-      )
-    )
-      faults.push("portal too close");
-  }
-
-  if (!mirrored(map.ledges, sameRect)) faults.push("ledge symmetry");
-  for (const ledge of map.ledges) {
-    if (!even(ledge) || !inField(ledge) || ledge.w < 2 * RIDER + 6)
-      faults.push("ledge");
-    if (
-      overlapsAny(ledge, ledgeSolids) ||
-      map.ledges.some((o) => o !== ledge && overlap(ledge, o, 2 * BALL))
-    )
-      faults.push("ledge in a solid");
-    if (overlapsAny(ledge, goals)) faults.push("ledge in a goal");
-  }
-
-  for (const { mover, box: sweep } of swept) {
-    const { travel, period, dwell } = mover,
-      far = Math.abs(travel.x) + Math.abs(travel.y);
-    const reflected = flip(mover);
-    if (
-      !even(mover) ||
-      ![travel.x, travel.y, period, dwell].every(
-        (n) => Number.isInteger(n) && n % 2 === 0,
-      ) ||
-      dwell < 0 ||
-      (travel.x !== 0) === (travel.y !== 0) ||
-      // No faster than a pixel a step, and never so slow a ride is a wait.
-      period < 2 * (far + dwell) ||
-      period > 1800 ||
-      !inField(sweep) ||
-      mover.w < 2 * RIDER + 6
-    )
-      faults.push("mover");
-    if (
-      !map.movers.some(
-        (o) =>
-          sameRect(o, reflected) &&
-          o.travel.x === -travel.x &&
-          o.travel.y === travel.y &&
-          o.period === period &&
-          o.dwell === dwell,
-      )
-    )
-      faults.push("mover symmetry");
-    // Past either end of its travel there is room for a rider, so nothing is crushed against a solid.
-    const reach = rect(
-      sweep.x - (travel.x ? CRUSH : 0),
-      sweep.y - (travel.y ? CRUSH : 0),
-      sweep.w + (travel.x ? 2 * CRUSH : 0),
-      sweep.h + (travel.y ? 2 * CRUSH : 0),
-    );
-    if (
-      overlapsAny(reach, moverSolids) ||
-      swept.some((other) => other.mover !== mover && overlap(reach, other.box))
-    )
-      faults.push("mover in a solid");
-    if (overlapsAny(sweep, goals)) faults.push("mover in a goal");
-    if (
-      overlap(sweep, around(map.ballAnchor.x, map.ballAnchor.y, BALL)) ||
-      map.spawns.some((spawn) =>
-        overlap(sweep, around(spawn.x, spawn.y, RIDER)),
-      )
-    )
-      faults.push("mover on a mark");
-  }
-  return faults;
-}
-
-/** Shared acceptance checks for written and generated maps. Empty means playable. */
-export function levelFaults(map: MapDef): string[] {
-  const faults: string[] = [],
-    W = map.w,
-    H = map.h,
-    flip = (r: Rect): Rect => ({ ...r, x: W - r.x - r.w });
-  if (![W, H].every((n) => Number.isInteger(n) && n % 2 === 0 && n >= 64))
-    faults.push("field");
+function symmetry(map: MapDef) {
+  const { w: W, h: H } = map;
+  const flip = (r: Rect): Rect => ({ ...r, x: W - r.x - r.w });
   const key = (r: Rect) =>
     `${map.wrapX ? (r.x + W) % W : r.x},${map.wrapY ? (r.y + H) % H : r.y},${r.w},${r.h}`;
+  return { key, flip };
+}
+function checkSolids(map: MapDef, faults: string[]) {
+  const { w: W, h: H } = map;
+  const { key, flip } = symmetry(map);
   const solids = new Set(map.solids.map(key));
   for (const r of map.solids) {
     if (
@@ -603,6 +151,9 @@ export function levelFaults(map: MapDef): string[] {
       faults.push("solid");
     if (!solids.has(key(flip(r)))) faults.push("symmetry");
   }
+}
+function checkSpawns(map: MapDef, faults: string[]) {
+  const W = map.w;
   if (
     map.ballAnchor.x !== W / 2 ||
     map.spawns.length % 2 !== 0 ||
@@ -624,6 +175,9 @@ export function levelFaults(map: MapDef): string[] {
     )
   )
     faults.push("fairness");
+}
+function checkClouds(map: MapDef, faults: string[]) {
+  const { w: W, h: H } = map;
   if (!map.clouds.length) faults.push("clouds");
   for (const c of map.clouds) {
     if (
@@ -644,14 +198,10 @@ export function levelFaults(map: MapDef): string[] {
     )
       faults.push("cloud symmetry");
   }
-  for (const spawn of map.spawns)
-    if (
-      !levelFree(map, spawn.x, spawn.y, RIDER) ||
-      !map.solids.some((r) => gap(map, spawn.x, spawn.y + RIDER + 1, r) === 0)
-    )
-      faults.push("spawn");
-  if (!levelFree(map, map.ballAnchor.x, map.ballAnchor.y, BALL))
-    faults.push("anchor");
+}
+function checkGoals(map: MapDef, faults: string[]) {
+  const { key, flip } = symmetry(map);
+  const W = map.w;
   for (const g of map.goals) {
     const x = isCircle(g) ? g.x : g.x + g.w / 2,
       y = isCircle(g) ? g.y : g.y + g.h / 2;
@@ -674,7 +224,9 @@ export function levelFaults(map: MapDef): string[] {
   }
   if (![0, 1].every((team) => map.goals.some((g) => g.team === team)))
     faults.push("goals");
-  faults.push(...gadgetFaults(map));
+}
+function checkSeams(map: MapDef, faults: string[]) {
+  const { w: W, h: H } = map;
   const opening = (length: number, open: (at: number) => boolean) => {
     let best = 0,
       run = 0;
@@ -686,14 +238,39 @@ export function levelFaults(map: MapDef): string[] {
   };
   const sides = opening(
     H,
-    (y) => !map.solids.some((r) => gap(map, 0, y, r) === 0),
+    (y) => !map.solids.some((r) => gap(map, { x: 0, y: y }, r) === 0),
   );
   const ends = opening(
     W,
-    (x) => !map.solids.some((r) => gap(map, x, 0, r) === 0),
+    (x) => !map.solids.some((r) => gap(map, { x: x, y: 0 }, r) === 0),
   );
   if (map.wrapX ? sides <= RIDER * 2 + 8 : sides !== 0) faults.push("wrapX");
   if (map.wrapY ? ends <= RIDER * 2 + 8 : ends !== 0) faults.push("wrapY");
+}
+/** Shared acceptance checks for written and generated maps. Empty means playable. */
+export function levelFaults(map: MapDef): string[] {
+  const faults: string[] = [],
+    W = map.w,
+    H = map.h;
+  if (![W, H].every((n) => Number.isInteger(n) && n % 2 === 0 && n >= 64))
+    faults.push("field");
+
+  checkSolids(map, faults);
+  checkSpawns(map, faults);
+  checkClouds(map, faults);
+  for (const spawn of map.spawns)
+    if (
+      !levelFree(map, spawn.x, spawn.y, RIDER) ||
+      !map.solids.some(
+        (r) => gap(map, { x: spawn.x, y: spawn.y + RIDER + 1 }, r) === 0,
+      )
+    )
+      faults.push("spawn");
+  if (!levelFree(map, map.ballAnchor.x, map.ballAnchor.y, BALL))
+    faults.push("anchor");
+  checkGoals(map, faults);
+  faults.push(...gadgetFaults(map));
+  checkSeams(map, faults);
   if (!faults.length && !reachable(map)) faults.push("reachability");
   if (!faults.length) {
     const dead = deadRest(map);
@@ -728,3 +305,6 @@ export function generateLevel(seed: number): MapDef {
   }
   return fallbackLevel();
 }
+
+export { levelCandidate } from "./level-candidate.js";
+export { gadgetFaults, sweepOf } from "./gadget-faults.js";
