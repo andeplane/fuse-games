@@ -1,7 +1,7 @@
 import { placeRoomElements } from "./room-placement.js";
 import { createAnnouncementPanel } from "./room-announcement.js";
 import { createRoomRoster } from "./room-roster.js";
-import type { FuseView, SpectatorView } from "./fuse-game.js";
+
 import { createRoomMetrics } from "./room-metrics.js";
 import { friendRoomUrl } from "fuse-ui/social";
 import {
@@ -149,7 +149,9 @@ import { connectStatus } from "./analytics-text.js";
 import { createFunnel } from "./funnel.js";
 import { eliminationLine } from "../client/arena-announcer.js";
 
-type RoomPlayer = FuseView["players"][number];
+type RoomFrame = Parameters<Callbacks["state"]>[0];
+type SpectatorView = RoomFrame["spectators"][number];
+type RoomPlayer = RoomFrame["players"][number];
 
 function powerupShortcut(event: KeyboardEvent, mac: boolean) {
   return !(
@@ -1109,7 +1111,7 @@ export async function startOnline(): Promise<void> {
     else app.append(overCard);
     showScreen(endedScreen(screen));
   }
-  function rateRound(state: FuseView) {
+  function rateRound(state: RoomFrame) {
     const roundReport =
       party || localPlayers || (solo && !remembersSignIn())
         ? undefined
@@ -1137,7 +1139,7 @@ export async function startOnline(): Promise<void> {
       ).then(() => roomAccount.refresh());
     }
   }
-  function receiveSnapshot(state: FuseView, rules: RoomSettings) {
+  function receiveSnapshot(state: RoomFrame, rules: RoomSettings) {
     const matchId = state.matchId;
     snapshot = state;
     readyPlayers = state.readyPlayers;
@@ -1182,7 +1184,7 @@ export async function startOnline(): Promise<void> {
       state,
     });
   }
-  function prepareRecap(state: FuseView) {
+  function prepareRecap(state: RoomFrame) {
     // The final-round pause keeps the arena visible until phaseEndsAtTick; the report opens once per match afterwards and stays reopenable.
     recapIsReady = !party && recapReady(state);
     setIfChanged(results, "hidden", !recapIsReady);
@@ -1190,7 +1192,7 @@ export async function startOnline(): Promise<void> {
     if (!recapIsReady) dialogs.close("recap");
     if (state.phase === "lobby") lastRecap = "";
   }
-  function syncSeatColor(state: FuseView, player: RoomPlayer | undefined) {
+  function syncSeatColor(state: RoomFrame, player: RoomPlayer | undefined) {
     // Seated at last: ask for the colour the join form chose, once. The join gave this rider the lowest free colour,
     // so it already has one; this is the preference on top, and a single attempt is right because the fold's answer
     // is final — a colour someone else holds stays theirs rather than being retried every frame.
@@ -1219,7 +1221,10 @@ export async function startOnline(): Promise<void> {
         runtime.command({ type: "color", colorIndex: asked });
     }
   }
-  function rememberAppearance(state: FuseView, player: RoomPlayer | undefined) {
+  function rememberAppearance(
+    state: RoomFrame,
+    player: RoomPlayer | undefined,
+  ) {
     // What this rider actually wears is what the browser remembers, so the next room opens on the name, colour and
     // head it wore rather than on ones it asked for and did not get.
     if (party || !player || localPlayers) return;
@@ -1242,7 +1247,7 @@ export async function startOnline(): Promise<void> {
       runtime.command({ type: "join", name: account });
     }
   }
-  function syncMembership(state: FuseView) {
+  function syncMembership(state: RoomFrame) {
     const player = state.players.find((player) => player.id === id);
     prepareRecap(state);
     joined = Boolean(player);
@@ -1257,7 +1262,7 @@ export async function startOnline(): Promise<void> {
     setIfChanged(kickedNote, "hidden", !kickedFromRoom);
     return { player, watcher };
   }
-  function roomView(state: FuseView) {
+  function roomView(state: RoomFrame) {
     // The screen, once per frame: every class and every arena/lobby visibility below follows from it.
     showScreen(roomScreen(screenInput()));
     return presentRoom({
@@ -1324,7 +1329,7 @@ export async function startOnline(): Promise<void> {
     runtime.command({ type: "spectate", name: watcher.name });
   }
   function recoverSeat(
-    state: FuseView,
+    state: RoomFrame,
     player: RoomPlayer | undefined,
     watcher: SpectatorView | undefined,
   ) {
@@ -1354,7 +1359,7 @@ export async function startOnline(): Promise<void> {
       }
     } else rejoinPending = false;
   }
-  function updateRecap(state: FuseView) {
+  function updateRecap(state: RoomFrame) {
     if (!screen.arenaHidden)
       replay.observe(state, state.matchId, performance.now());
     // Opened after the layout above so the close button can say where it lands.
@@ -1364,7 +1369,7 @@ export async function startOnline(): Promise<void> {
       reportResult(state);
     }
   }
-  function reportResult(state: FuseView) {
+  function reportResult(state: RoomFrame) {
     // Every rider's device reports the result it computed; the room service keeps one that a majority agree on
     // (README, "Login and match history"). Only state the match froze goes in: devices open the recap at different moments.
     const report =
@@ -1433,7 +1438,7 @@ export async function startOnline(): Promise<void> {
       setIfChanged(fireLabel, "textContent", view.fire.label);
     setIfChanged(notice, "textContent", view.notice);
   }
-  function showReadiness(state: FuseView, view: RoomView) {
+  function showReadiness(state: RoomFrame, view: RoomView) {
     const waitingRiders = state.players.filter(
       (p) => p.connected && !p.id.startsWith("bot:"),
     );
@@ -1456,7 +1461,7 @@ export async function startOnline(): Promise<void> {
     });
     setIfChanged(controllerReadyCount, "textContent", readyText);
   }
-  function updateActions(state: FuseView, view: RoomView) {
+  function updateActions(state: RoomFrame, view: RoomView) {
     setIfChanged(addAI, "disabled", view.actions.addAIDisabled);
     if (startLabel !== view.actions.start.label)
       start.textContent = startLabel = view.actions.start.label;
@@ -1488,7 +1493,7 @@ export async function startOnline(): Promise<void> {
       !!party || !isHost || replacedHost || view.actions.shareHidden,
     );
   }
-  function updateVoiceRoster(state: FuseView) {
+  function updateVoiceRoster(state: RoomFrame) {
     voice?.setRoster(id, state.players);
     for (const [playerId, row] of rosterEntries)
       if (voice)
@@ -1497,7 +1502,7 @@ export async function startOnline(): Promise<void> {
       if (voice)
         setIfChanged(entry.dataset, "voice", voice.indicator(playerId));
   }
-  function announceRound(state: FuseView, view: RoomView) {
+  function announceRound(state: RoomFrame, view: RoomView) {
     setIfChanged(roundChip, "textContent", view.roundClock);
     setIfChanged(roundChip, "hidden", view.roundChipHidden);
     showAnnouncement(state, {
@@ -1532,7 +1537,7 @@ export async function startOnline(): Promise<void> {
       setIfChanged(hudRound, "textContent", view.hud.clock);
     }
   }
-  function receiveFrame(state: FuseView, rules: RoomSettings) {
+  function receiveFrame(state: RoomFrame, rules: RoomSettings) {
     if (roomEnded) return;
     const confirmed = runtime.confirmedFrame();
     party?.tick(runtime, partyResult(confirmed?.decidedRound));
@@ -1559,7 +1564,7 @@ export async function startOnline(): Promise<void> {
     receiveSnapshot(state, rules);
     renderRoom(state);
   }
-  function renderRoom(state: FuseView) {
+  function renderRoom(state: RoomFrame) {
     const { player, watcher } = syncMembership(state);
     const view = roomView(state);
     updateJoinControls(view);
