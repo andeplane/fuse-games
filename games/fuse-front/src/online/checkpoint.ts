@@ -43,6 +43,30 @@ function validSeatPosition(watcher: unknown, slot: unknown, avatarId: unknown) {
     : isInt(slot, 0, CAPACITY - 1) && isAvatar(avatarId);
 }
 
+function seatFlags({
+  bot,
+  watcher,
+  generation,
+  away,
+  connected,
+}: {
+  bot: unknown;
+  watcher: unknown;
+  generation: unknown;
+  away: unknown;
+  connected: unknown;
+}) {
+  if (bot ? generation !== -1 || watcher : !uint32(generation)) return;
+  if (away && connected) return;
+  return {
+    connected: connected as boolean,
+    bot: bot as boolean,
+    ...(watcher ? { watcher: true as const } : {}),
+    ...(bot ? {} : { generation: generation as number }),
+    ...(away ? { away: true as const } : {}),
+  };
+}
+
 function decodeSeat(raw: unknown): SeatRecord | undefined {
   if (!Array.isArray(raw) || raw.length !== 9) return;
   const [id, name, slot, avatarId, connected, bot, watcher, generation, away] =
@@ -55,12 +79,15 @@ function decodeSeat(raw: unknown): SeatRecord | undefined {
   )
     return;
   if (!validSeatPosition(watcher, slot, avatarId)) return;
-  if (bot ? generation !== -1 || watcher : !uint32(generation)) return;
-  if (away && connected) return;
-  // prettier-ignore
-  return { id, name, slot: slot as number, avatarId: avatarId as string, connected: connected as boolean,
-    bot: bot as boolean, ...(watcher ? { watcher: true } : {}), ...(bot ? {} : { generation: generation as number }),
-    ...(away ? { away: true } : {}) };
+  const status = seatFlags({ bot, watcher, generation, away, connected });
+  if (!status) return;
+  return {
+    id,
+    name,
+    slot: slot as number,
+    avatarId: avatarId as string,
+    ...status,
+  };
 }
 
 const decodeSeats = createSeatListDecoder({
@@ -83,12 +110,16 @@ export function encode(room: Room): unknown[] {
   ];
 }
 
-function restoreMatch(
-  room: Room,
-  rawWorld: unknown,
-  rawDecided: unknown,
-): Room | undefined {
-  const { tick, stage, play, startAt } = room;
+function validTimeline(room: Room, world: NonNullable<Room["world"]>) {
+  const { startAt, tick, stage } = room;
+  if (startAt < 1 || startAt > tick + COUNTDOWN_TICKS) return false;
+  const folded = tick >= startAt ? tick - startAt + 1 : 0;
+  if (world.step !== folded * STEPS_PER_TICK) return false;
+  if ((stage === "over") !== (world.winner !== NO_WINNER)) return false;
+  return true;
+}
+
+function readMatchWorld(rawWorld: unknown, play: Room["play"]) {
   if (play.map === null) return;
   const world = decodeWorld(rawWorld, mapById(play.map));
   if (!world || world.players.length % 2 !== 0) return;
@@ -96,10 +127,18 @@ function restoreMatch(
   if (world.players.length > 2 * mapChoice(play.map).teams) return;
   if (world.players.length < 2 * play.size) return;
   if (world.players.some((p, index) => p.seat !== index)) return;
-  if (startAt < 1 || startAt > tick + COUNTDOWN_TICKS) return;
-  const folded = tick >= startAt ? tick - startAt + 1 : 0;
-  if (world.step !== folded * STEPS_PER_TICK) return;
-  if ((stage === "over") !== (world.winner !== NO_WINNER)) return;
+  return world;
+}
+
+function restoreMatch(
+  room: Room,
+  rawWorld: unknown,
+  rawDecided: unknown,
+): Room | undefined {
+  const { tick, play, startAt } = room;
+  const world = readMatchWorld(rawWorld, play);
+  if (!world) return;
+  if (!validTimeline(room, world)) return;
   room.world = world;
   const decided = parseFrontDecision(rawDecided, world, tick);
   if (decided === undefined || (decided && decided.tick < startAt)) return;
@@ -107,15 +146,11 @@ function restoreMatch(
   return room;
 }
 
-/**
- * The room `encode` wrote at log tick `tick`, or undefined: every field checked, then the world against the room —
- * its players are slots 0 to 2·size − 1, its step is exactly `STEPS_PER_TICK` per log tick folded since `startAt`,
- * and the stage is "over" exactly when it has a winner. Never a partial room, and never a throw.
- */
-export function decode(
-  fields: readonly unknown[],
-  tick: number,
-): Room | undefined {
+function validLobby(room: Room, world: unknown, decision: unknown) {
+  return room.startAt === 0 && world === null && decision === null;
+}
+
+function readRoom(fields: readonly unknown[], tick: number) {
   if (fields.length !== 9 || !uint32(tick)) return;
   const [
     matchId,
@@ -144,10 +179,23 @@ export function decode(
   if (!history) return;
   // prettier-ignore
   const room: Room = { tick, matchId, stage: stage as Stage, seats, settings, play, startAt, world: null, decided: null, history };
-  if (stage === "lobby")
-    return startAt === 0 && rawWorld === null && rawDecided === null
-      ? room
-      : undefined;
+  return { room, rawWorld, rawDecided };
+}
+
+/**
+ * The room `encode` wrote at log tick `tick`, or undefined: every field checked, then the world against the room —
+ * its players are slots 0 to 2·size − 1, its step is exactly `STEPS_PER_TICK` per log tick folded since `startAt`,
+ * and the stage is "over" exactly when it has a winner. Never a partial room, and never a throw.
+ */
+export function decode(
+  fields: readonly unknown[],
+  tick: number,
+): Room | undefined {
+  const decoded = readRoom(fields, tick);
+  if (!decoded) return;
+  const { room, rawWorld, rawDecided } = decoded;
+  if (room.stage === "lobby")
+    return validLobby(room, rawWorld, rawDecided) ? room : undefined;
   return restoreMatch(room, rawWorld, rawDecided);
 }
 /**

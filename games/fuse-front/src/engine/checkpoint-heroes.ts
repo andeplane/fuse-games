@@ -25,7 +25,7 @@ import {
 } from "./tuning.js";
 import { MARKS, type Hero, type Player } from "./world.js";
 import { MAX_ID, insideMap, isInt, readTarget } from "./input-values.js";
-import { tuple, list } from "./checkpoint-fields.js";
+import { tuple, list, positionInMap } from "./checkpoint-fields.js";
 
 const COUNT = MAX_ID;
 const ORDER_ARGS = {
@@ -34,6 +34,13 @@ const ORDER_ARGS = {
   attack: 2,
   cast: 5,
 } satisfies Record<Order["type"], number>;
+
+function castOrder(args: unknown[], map: GameMap): Order | undefined {
+  const [slot, x, y, of, id] = args;
+  if (!isInt(slot, 0, 3) || !insideMap(map, x, y)) return;
+  const target = of === -1 && id === -1 ? { of, id } : readTarget(of, id);
+  if (target) return { type: "cast", slot, x, y: y as number, ...target };
+}
 
 /** A queued order on `map`: a move to an open tile, an attack on a target, or a cast of a slot at a tile. */
 function order(raw: unknown, map: GameMap): Order | undefined {
@@ -46,13 +53,7 @@ function order(raw: unknown, map: GameMap): Order | undefined {
     const target = readTarget(args[0], args[1]);
     return target && { type, ...target };
   }
-  if (type === "cast") {
-    const [slot, x, y, of, id] = args;
-    if (!isInt(slot, 0, 3) || !insideMap(map, x, y)) return;
-    const target = of === -1 && id === -1 ? { of, id } : readTarget(of, id);
-    if (target) return { type, slot, x, y: y as number, ...target };
-    return;
-  }
+  if (type === "cast") return castOrder(args, map);
   const [x, y] = args;
   if (!insideMap(map, x, y) || !openTile(map, x, y as number)) return;
   return { type, x, y: y as number };
@@ -94,6 +95,31 @@ function orders(t: unknown[], map: GameMap) {
   return { queue, wait, ...state };
 }
 
+function validFocus(
+  focus: unknown,
+  lost: unknown,
+  {
+    hp,
+    sweep,
+    steerX,
+    steerY,
+  }: {
+    hp: unknown;
+    sweep: unknown;
+    steerX: unknown;
+    steerY: unknown;
+  },
+) {
+  return (
+    isInt(focus, 0, COUNT) &&
+    isInt(lost, 0, FOCUS_GIVE_UP - 1) &&
+    hp !== 0 &&
+    sweep === 0 &&
+    steerX === 0 &&
+    steerY === 0
+  );
+}
+
 function focusState(t: unknown[]) {
   const hp = t[3],
     goal = t[9],
@@ -105,15 +131,7 @@ function focusState(t: unknown[]) {
   if (!isInt(focusOf, -1, MARKS.length - 1) || !isInt(sweep, 0, 1)) return;
   if (focusOf === -1) {
     if (focus !== -1 || lost !== 0) return;
-  } else if (
-    !isInt(focus, 0, COUNT) ||
-    !isInt(lost, 0, FOCUS_GIVE_UP - 1) ||
-    hp === 0 ||
-    sweep !== 0 ||
-    steerX !== 0 ||
-    steerY !== 0
-  )
-    return;
+  } else if (!validFocus(focus, lost, { hp, sweep, steerX, steerY })) return;
   if (sweep === 1 && goal === -1) return;
   return { focusOf, focus, lost, sweep };
 }
@@ -139,28 +157,62 @@ function statuses(t: unknown[], map: GameMap) {
   return { kind, cloak, blitz, flareLeft, marked };
 }
 
-function vitals(
-  t: unknown[],
-  map: GameMap,
+function combatVitals(
+  {
+    hp,
+    energy,
+    cooldown,
+    respawn,
+    facing,
+  }: Record<"hp" | "energy" | "cooldown" | "respawn" | "facing", unknown>,
+  level: number,
   kind: Hero["kind"],
   bonus: ReturnType<typeof bonusOf>,
 ) {
-  const [seat, x, y, hp, energy, xp, cooldown, respawn, facing] = t;
-  const quiet = t[13];
-  // Steps since it last fought, counted up to calm.
-  if (!isInt(quiet, 0, HERO.calm)) return;
-  if (!isInt(seat, 0, MAX_SEATS - 1) || !isInt(xp, 0, MAX_XP)) return;
-  const level = levelOf(xp);
-  if (!isInt(x, 0, map.width * TILE - 1) || !isInt(y, 0, map.height * TILE - 1))
-    return;
-  if (!openTile(map, div(x, TILE), div(y, TILE))) return;
   if (!isInt(hp, 0, maxHp(level, kind) + bonus.hp)) return;
   if (!isInt(energy, 0, maxEnergy(level) + bonus.energy)) return;
   // A living hero has no respawn timer; a dead one has one running and its gun at rest.
   if (hp > 0 ? respawn !== 0 : !isInt(respawn, 1, respawnSteps(level))) return;
   if (!isInt(cooldown, 0, hp > 0 ? HERO.cooldown : 0)) return;
   if (!isInt(facing, 0, DIRS.length - 1)) return;
-  return { seat, x, y, hp, energy, xp, cooldown, respawn, facing, quiet };
+  return { hp, energy, cooldown, respawn, facing };
+}
+
+function vitals(
+  t: unknown[],
+  map: GameMap,
+  kind: Hero["kind"],
+  bonus: ReturnType<typeof bonusOf>,
+) {
+  const [seat, rawX, rawY, hp, energy, xp, cooldown, respawn, facing] = t;
+  const quiet = t[13];
+  // Steps since it last fought, counted up to calm.
+  if (!isInt(quiet, 0, HERO.calm)) return;
+  if (!isInt(seat, 0, MAX_SEATS - 1) || !isInt(xp, 0, MAX_XP)) return;
+  const level = levelOf(xp);
+  const position = positionInMap(map, rawX, rawY);
+  if (!position) return;
+  const { x, y } = position;
+  if (!openTile(map, div(x, TILE), div(y, TILE))) return;
+  const combat = combatVitals(
+    { hp, energy, cooldown, respawn, facing },
+    level,
+    kind,
+    bonus,
+  );
+  if (!combat) return;
+  return {
+    seat,
+    x,
+    y,
+    hp: combat.hp,
+    energy: combat.energy,
+    xp,
+    cooldown: combat.cooldown,
+    respawn: combat.respawn,
+    facing: combat.facing,
+    quiet,
+  };
 }
 
 function movement(t: unknown[], map: GameMap, kind: Hero["kind"]) {
@@ -248,30 +300,51 @@ function validHits(h: Hero, seats: ReadonlySet<number>) {
       return false;
   return true;
 }
+interface TargetContext {
+  map: GameMap;
+  seats: ReadonlySet<number>;
+  nextId: number;
+}
+function aimable(
+  { map, seats, nextId }: TargetContext,
+  seat: number,
+  { of, id }: { of: number; id: number },
+): boolean {
+  // A focus names an enemy hero in play, a turret or fort, or a unit id already given out; it may since have died
+  // (the next step drops it), but never a friend.
+  if (of === 0) return id < nextId;
+  if (of === 1) return seats.has(id) && teamOf(id) !== teamOf(seat);
+  const kind = map.sites[id]?.kind;
+  return kind === "turret" || kind === "fort";
+}
+
+function validQueue(h: Hero, context: TargetContext) {
+  const { map, seats, nextId } = context;
+  // A queued attack names what a focus may; a queued cast's chosen target any unit given out, seat in play or site.
+  for (const o of h.queue) {
+    if (o.type === "attack" && !aimable(context, h.seat, o)) return false;
+    if (o.type !== "cast" || o.of < 0) continue;
+    if (!castable(map, nextId, (seat) => seats.has(seat), o.of, o.id))
+      return false;
+  }
+  return true;
+}
+
 function validTargets(
   map: GameMap,
   heroes: Hero[],
   seats: ReadonlySet<number>,
   nextId: number,
 ) {
-  // A focus names an enemy hero in play, a turret or fort, or a unit id already given out; it may since have died
-  // (the next step drops it), but never a friend.
-  const aimable = (seat: number, of: number, id: number): boolean => {
-    if (of === 0) return id < nextId;
-    if (of === 1) return seats.has(id) && teamOf(id) !== teamOf(seat);
-    const kind = map.sites[id]?.kind;
-    return kind === "turret" || kind === "fort";
-  };
+  const context = { map, seats, nextId };
   for (const h of heroes) {
-    if (h.focusOf >= 0 && !aimable(h.seat, h.focusOf, h.focus)) return false;
+    if (
+      h.focusOf >= 0 &&
+      !aimable(context, h.seat, { of: h.focusOf, id: h.focus })
+    )
+      return false;
     if (!validHits(h, seats)) return false;
-    // A queued attack names what a focus may; a queued cast's chosen target any unit given out, seat in play or site.
-    for (const o of h.queue) {
-      if (o.type === "attack" && !aimable(h.seat, o.of, o.id)) return false;
-      if (o.type !== "cast" || o.of < 0) continue;
-      if (!castable(map, nextId, (seat) => seats.has(seat), o.of, o.id))
-        return false;
-    }
+    if (!validQueue(h, context)) return false;
   }
   return true;
 }

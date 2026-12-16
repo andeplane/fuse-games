@@ -4,7 +4,6 @@ import {
   type Tile,
   LANE_NAMES,
   type LaneName,
-  type Symmetry,
   type LaneSide,
   type Lane,
   type GameMap,
@@ -79,17 +78,8 @@ function laneGround(map: LaneMap, open: Uint8Array, claims: Claims) {
 
 type LaneGround = ReturnType<typeof laneGround>;
 
-function readPath(
-  ground: LaneGround,
-  value: Record<string, unknown>,
-  label: string,
-) {
-  const { tile, open, index, cost, width, isWalkable, nearBase } = ground;
-  if (!isList(value.path, 2, MAX_WAYPOINTS))
-    return fail(`${label}: 2 to ${MAX_WAYPOINTS} waypoints`);
-  const path = value.path.map((each, i) =>
-    tile(each, `${label} waypoint ${i}`),
-  );
+function tracePath(ground: LaneGround, path: Tile[], label: string) {
+  const { open, index, cost, width, isWalkable } = ground;
   const mine = new Uint8Array(open.length);
   for (const [i, point] of path.entries()) {
     const at = `${label} waypoint ${i}`;
@@ -109,11 +99,49 @@ function readPath(
         `${at}: not further from team 0's fort and nearer team 1's than waypoint ${i - 1}`,
       );
   }
+  return mine;
+}
+
+function readPath(
+  ground: LaneGround,
+  value: Record<string, unknown>,
+  label: string,
+) {
+  const { tile, nearBase } = ground;
+  if (!isList(value.path, 2, MAX_WAYPOINTS))
+    return fail(`${label}: 2 to ${MAX_WAYPOINTS} waypoints`);
+  const path = value.path.map((each, i) =>
+    tile(each, `${label} waypoint ${i}`),
+  );
+  const mine = tracePath(ground, path, label);
   if (!nearBase(path[0]!, 0) || !nearBase(path[path.length - 1]!, 1))
     fail(
       `${label}: runs from a team 0 fort to a team 1 fort, ${LANE_BASE_REACH} tiles from each`,
     );
   return { path, mine };
+}
+
+function checkSlot(
+  ground: LaneGround,
+  mine: Uint8Array,
+  spot: Tile,
+  {
+    team,
+    before,
+    at,
+    gate,
+  }: { team: number; before: number; at: string; gate: boolean },
+) {
+  const { map, isOpen, cost, nearBase } = ground;
+  if (!isOpen(spot)) fail(`${at}: (${spot.x}, ${spot.y}) is not open ground`);
+  if (!within(map, mine, spot, LANE_SLOT_REACH))
+    fail(`${at}: more than ${LANE_SLOT_REACH} tiles from its lane`);
+  if (cost(team, spot) >= cost(1 - team, spot))
+    fail(`${at}: on the other team's side`);
+  if (cost(team, spot) >= before)
+    fail(`${at}: not nearer its base than the slot before`);
+  if (gate && !nearBase(spot, team))
+    fail(`${at}: more than ${LANE_BASE_REACH} tiles from its team's forts`);
 }
 
 function readSide(
@@ -123,7 +151,7 @@ function readSide(
   side: unknown,
   team: number,
 ): LaneSide {
-  const { map, tile, claim, isOpen, cost, nearBase, blocksDoor } = ground;
+  const { tile, claim, cost, blocksDoor } = ground;
   const of = `${label} team ${team}`;
   if (!isRecord(side) || !isList(side.towers, TOWERS_PER_SIDE, TOWERS_PER_SIDE))
     return fail(`${of}: ${TOWERS_PER_SIDE} towers and a gate`);
@@ -131,15 +159,12 @@ function readSide(
   const slots = [...side.towers, side.gate].map((each, i) => {
     const at = i < TOWERS_PER_SIDE ? `${of} tower ${i}` : `${of} gate`;
     const spot = tile(each, at);
-    if (!isOpen(spot)) fail(`${at}: (${spot.x}, ${spot.y}) is not open ground`);
-    if (!within(map, mine, spot, LANE_SLOT_REACH))
-      fail(`${at}: more than ${LANE_SLOT_REACH} tiles from its lane`);
-    if (cost(team, spot) >= cost(1 - team, spot))
-      fail(`${at}: on the other team's side`);
-    if (cost(team, spot) >= before)
-      fail(`${at}: not nearer its base than the slot before`);
-    if (i === TOWERS_PER_SIDE && !nearBase(spot, team))
-      fail(`${at}: more than ${LANE_BASE_REACH} tiles from its team's forts`);
+    checkSlot(ground, mine, spot, {
+      team,
+      before,
+      at,
+      gate: i === TOWERS_PER_SIDE,
+    });
     before = cost(team, spot);
     blocksDoor(spot, at);
     claim(spot, at);
@@ -180,23 +205,29 @@ function checkJungleFlags({ map, onLanes }: LaneGround) {
       fail(`flag ${i}: (${flag.x}, ${flag.y}) is on lane ground`);
 }
 
-function readCamps(ground: LaneGround, raw: Record<string, unknown>) {
+function readCamp(ground: LaneGround, value: unknown, i: number) {
   const { map, onLanes, tile, claim, index, isOpen, blocksDoor } = ground;
+  const spot = tile(value, `camp ${i}`);
+  if (!isOpen(spot))
+    fail(`camp ${i}: (${spot.x}, ${spot.y}) is not open ground`);
+  if (within(map, onLanes, spot, LANE_CLEAR))
+    fail(`camp ${i}: (${spot.x}, ${spot.y}) is on lane ground`);
+  blocksDoor(spot, `camp ${i}`);
+  claim(spot, `camp ${i}`);
+  const sector = map.sectorOf[index(spot)]!;
+  if (map.sectorKinds[sector] !== "jungle")
+    fail(`camp ${i}: not in a jungle sector`);
+  return { sector, spot };
+}
+
+function readCamps(ground: LaneGround, raw: Record<string, unknown>) {
+  const { map } = ground;
   if (!isList(raw.camps, 0, MAX_FLAGS))
     return fail(`camps: a list of at most ${MAX_FLAGS}`);
   const camps = new Array<number>(map.flags.length).fill(0);
   const factories = [...camps];
   for (const [i, value] of raw.camps.entries()) {
-    const spot = tile(value, `camp ${i}`);
-    if (!isOpen(spot))
-      fail(`camp ${i}: (${spot.x}, ${spot.y}) is not open ground`);
-    if (within(map, onLanes, spot, LANE_CLEAR))
-      fail(`camp ${i}: (${spot.x}, ${spot.y}) is on lane ground`);
-    blocksDoor(spot, `camp ${i}`);
-    claim(spot, `camp ${i}`);
-    const sector = map.sectorOf[index(spot)]!;
-    if (map.sectorKinds[sector] !== "jungle")
-      fail(`camp ${i}: not in a jungle sector`);
+    const { sector, spot } = readCamp(ground, value, i);
     camps[sector]!++;
     map.camps.push(spot);
   }
@@ -227,74 +258,4 @@ export function readLanes(
     readLane(ground, number, value);
   checkJungleFlags(ground);
   readCamps(ground, raw);
-}
-
-function checkLaneSymmetry(
-  map: GameMap,
-  symmetry: Symmetry,
-  image: (t: Tile) => Tile,
-  key: (t: Tile) => number,
-) {
-  const keysOf = (tiles: readonly Tile[]) => tiles.map(key).join();
-  const slots = (side: LaneSide | undefined, turn: boolean) =>
-    side === undefined
-      ? ""
-      : keysOf([...side.towers, side.gate].map(turn ? image : (t) => t));
-  for (const lane of map.lanes) {
-    const path = keysOf(lane.path.map(image).reverse());
-    // A half turn swaps top and bot; a mirror keeps each lane's name.
-    const name =
-      symmetry === "mirror" || lane.name === "mid"
-        ? lane.name
-        : lane.name === "top"
-          ? "bot"
-          : "top";
-    const twin = map.lanes.find((other) => keysOf(other.path) === path);
-    if (
-      twin?.name !== name ||
-      [0, 1].some(
-        (team) =>
-          slots(lane.sides[team], true) !== slots(twin.sides[1 - team], false),
-      )
-    )
-      fail(`symmetry: the ${lane.name} lane has no image`);
-  }
-}
-
-/** Checks the map is its own image under `symmetry`, seat 2k's fort and side matching seat 2k + 1's. */
-export function checkSymmetry(map: GameMap, symmetry: unknown): void {
-  if (symmetry !== "mirror" && symmetry !== "rotate")
-    return fail("symmetry: mirror or rotate");
-  const { width, height } = map;
-  const image = (t: Tile): Tile =>
-    symmetry === "mirror"
-      ? { x: width - 1 - t.x, y: t.y }
-      : { x: width - 1 - t.x, y: height - 1 - t.y };
-  const key = (t: Tile) => t.y * width + t.x;
-  const where = (t: Tile) => `(${t.x}, ${t.y})`;
-  for (let y = 0; y < height; y++)
-    for (let x = 0; x < width; x++) {
-      const to = image({ x, y });
-      if (map.terrain[y]![x] !== map.terrain[to.y]![to.x])
-        fail(`symmetry: terrain at ${where({ x, y })} differs from its image`);
-    }
-  for (const [label, list] of [
-    ["flag", map.flags],
-    ["camp", map.camps],
-  ] as const) {
-    const keys = new Set(list.map(key));
-    for (const t of list)
-      if (!keys.has(key(image(t))))
-        fail(`symmetry: the ${label} at ${where(t)} has no image`);
-  }
-  const sites = new Map(map.sites.map((s) => [key(s), s]));
-  for (const site of map.sites) {
-    const other = sites.get(key(image(site)));
-    if (
-      other?.kind !== site.kind ||
-      (site.kind === "fort" && other.seat !== (site.seat ^ 1))
-    )
-      fail(`symmetry: the ${site.kind} at ${where(site)} has no image`);
-  }
-  checkLaneSymmetry(map, symmetry, image, key);
 }
