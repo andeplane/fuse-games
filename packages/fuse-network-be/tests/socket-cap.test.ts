@@ -21,6 +21,41 @@ const socket = (): GatewaySocket => ({
   bufferedAmount: 0,
 });
 
+async function occupySocketCapacity(
+  connect: (address: string) => Promise<string>,
+) {
+  const ids = [];
+  for (let i = 0; i < MAX_SOCKETS_PER_ADDRESS; i++)
+    ids.push(await connect("shared"));
+  await assert.rejects(connect("shared"), /Socket capacity reached/);
+  ids.push(await connect("another"));
+  for (let i = ids.length; i < MAX_ADMITTED_SOCKETS; i++)
+    ids.push(await connect(`address-${i}`));
+  await assert.rejects(connect("fresh"), /Socket capacity reached/);
+  return ids;
+}
+async function checkHTTPAvailability(url: string) {
+  assert.equal((await fetch(`${url}/api/health`)).status, 200);
+  assert.equal(
+    (await fetch(`${url}/api/rooms`, { method: "POST" })).status,
+    201,
+  );
+  const ready = (await (await fetch(`${url}/api/ready`)).json()) as {
+    socketCapacity: {
+      admitted: number;
+      limit: number;
+      maxAddressUsage: number;
+    };
+  };
+  assert.deepEqual(
+    [
+      ready.socketCapacity.admitted,
+      ready.socketCapacity.limit,
+      ready.socketCapacity.maxAddressUsage,
+    ],
+    [MAX_ADMITTED_SOCKETS, MAX_ADMITTED_SOCKETS, MAX_SOCKETS_PER_ADDRESS],
+  );
+}
 test("F-01 caps each address and the instance, releases capacity, and keeps HTTP available", async () => {
   const store = new RoomStore(new MemoryRoomDatabase(), {
     now: Date.now,
@@ -54,34 +89,8 @@ test("F-01 caps each address and the instance, releases capacity, and keeps HTTP
     );
   };
   try {
-    const ids = [];
-    for (let i = 0; i < MAX_SOCKETS_PER_ADDRESS; i++)
-      ids.push(await connect("shared"));
-    await assert.rejects(connect("shared"), /Socket capacity reached/);
-    ids.push(await connect("another"));
-    for (let i = ids.length; i < MAX_ADMITTED_SOCKETS; i++)
-      ids.push(await connect(`address-${i}`));
-    await assert.rejects(connect("fresh"), /Socket capacity reached/);
-    assert.equal((await fetch(`${url}/api/health`)).status, 200);
-    assert.equal(
-      (await fetch(`${url}/api/rooms`, { method: "POST" })).status,
-      201,
-    );
-    const ready = (await (await fetch(`${url}/api/ready`)).json()) as {
-      socketCapacity: {
-        admitted: number;
-        limit: number;
-        maxAddressUsage: number;
-      };
-    };
-    assert.deepEqual(
-      [
-        ready.socketCapacity.admitted,
-        ready.socketCapacity.limit,
-        ready.socketCapacity.maxAddressUsage,
-      ],
-      [MAX_ADMITTED_SOCKETS, MAX_ADMITTED_SOCKETS, MAX_SOCKETS_PER_ADDRESS],
-    );
+    const ids = await occupySocketCapacity(connect);
+    await checkHTTPAvailability(url);
     const reservePoll = gateway.reservePartyPoll;
     assert.equal(reservePoll(), undefined, "no spare slot for a long poll");
     await gateway.disconnect(ids[0]!);

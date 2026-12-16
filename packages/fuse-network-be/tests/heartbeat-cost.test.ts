@@ -279,6 +279,47 @@ test("leases survive a hidden tab throttled from 1 Hz down to 0.2 Hz", async () 
  */
 const MISSES_BEFORE_A_LAPSE = 10;
 
+async function hourWithLoss(loss: number, seed: number) {
+  let lapses = 0;
+  const f = fixture(),
+    seats = await room(f, 5),
+    random = mulberry32(seed),
+    missed = seats.map(() => 0);
+  /** Any seat may be closed by any step: its own heartbeat, or another member's admission pruning it. */
+  const settle = async () => {
+    for (const [i, s] of seats.entries()) {
+      if (s.socket.closes.length === 0) continue;
+      assert.deepEqual(s.socket.closes, [4000], `seed ${seed}`);
+      assert.ok(
+        missed[i]! >= MISSES_BEFORE_A_LAPSE,
+        `seed ${seed}: closed after only ${missed[i]} missed heartbeats`,
+      );
+      lapses++;
+      missed[i] = 0;
+      seats[i] = await seat(f, token(i));
+      const welcome = seats[i]!.socket.messages[0]!;
+      assert.equal(welcome.type, "welcome");
+      assert.equal(
+        (await stored(f)).members[peerId(token(i))]!.connectionId,
+        welcome.connectionId,
+      );
+    }
+  };
+  for (let t = 2000; t <= 3_600_000; t += 2000) {
+    f.advance(2000);
+    for (const [i, s] of seats.entries()) {
+      if (random() < loss) {
+        missed[i]!++;
+        continue;
+      }
+      await heartbeat(s);
+      await settle();
+      missed[i] = 0;
+    }
+  }
+  await f.stop();
+  return lapses;
+}
 test("whatever heartbeats go missing, a seat closes only after ten in a row, closes retryable, and is re-admitted", async () => {
   let lapses = 0;
   for (const [loss, seeds] of [
@@ -286,45 +327,8 @@ test("whatever heartbeats go missing, a seat closes only after ten in a row, clo
     [0.6, 10],
   ] as const) {
     let lapsesAtThisLoss = 0;
-    for (let seed = 1; seed <= seeds; seed++) {
-      const f = fixture(),
-        seats = await room(f, 5),
-        random = mulberry32(seed),
-        missed = seats.map(() => 0);
-      /** Any seat may be closed by any step: its own heartbeat, or another member's admission pruning it. */
-      const settle = async () => {
-        for (const [i, s] of seats.entries()) {
-          if (s.socket.closes.length === 0) continue;
-          assert.deepEqual(s.socket.closes, [4000], `seed ${seed}`);
-          assert.ok(
-            missed[i]! >= MISSES_BEFORE_A_LAPSE,
-            `seed ${seed}: closed after only ${missed[i]} missed heartbeats`,
-          );
-          lapsesAtThisLoss++;
-          missed[i] = 0;
-          seats[i] = await seat(f, token(i));
-          const welcome = seats[i]!.socket.messages[0]!;
-          assert.equal(welcome.type, "welcome");
-          assert.equal(
-            (await stored(f)).members[peerId(token(i))]!.connectionId,
-            welcome.connectionId,
-          );
-        }
-      };
-      for (let t = 2000; t <= 3_600_000; t += 2000) {
-        f.advance(2000);
-        for (const [i, s] of seats.entries()) {
-          if (random() < loss) {
-            missed[i]!++;
-            continue;
-          }
-          await heartbeat(s);
-          await settle();
-          missed[i] = 0;
-        }
-      }
-      await f.stop();
-    }
+    for (let seed = 1; seed <= seeds; seed++)
+      lapsesAtThisLoss += await hourWithLoss(loss, seed);
     // 250 guest-hours at 30%: a lapse needs ten misses in a row at the wrong moment. At 60% it is routine, which is
     // what shows the invariant above was exercised rather than vacuous.
     if (loss === 0.3) assert.ok(lapsesAtThisLoss <= 5, `${lapsesAtThisLoss}`);
