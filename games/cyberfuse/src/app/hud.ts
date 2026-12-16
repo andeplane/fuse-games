@@ -1,5 +1,11 @@
 import { button, el } from "fuse-ui";
 import { WEAPONS, getMission } from "../campaign/index.js";
+import {
+  SIM_HZ,
+  TILE_WIDTH,
+  TILE_HEIGHT,
+  EXTRACTION_TICKS,
+} from "../sim/types.js";
 import type { MissionState } from "../sim/index.js";
 
 const objectiveColors = ["#ffd382", "#6ef4d4", "#ff7795", "#b9a6ff", "#81c9ff"];
@@ -10,14 +16,18 @@ const keys: Record<string, string> = {
   red: "#ff7382",
 };
 
-function drawMap(canvas: HTMLCanvasElement, world: MissionState) {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
-  const unit = 8;
-  canvas.width = world.width * unit;
-  canvas.height = world.height * unit;
-  ctx.fillStyle = "#08131c";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
+function tileColor(tile: string | undefined, ready: boolean) {
+  if (tile === "#") return "#667881";
+  if (ready && tile === "E") return "#55d19f";
+  if (tile === "D") return "#e1ae69";
+  return "#243946";
+}
+
+function drawMapTerrain(
+  ctx: CanvasRenderingContext2D,
+  world: MissionState,
+  unit: number,
+) {
   const ready = world.objectives.every((o) => o.done >= o.required);
   let left = world.width,
     right = -1,
@@ -33,14 +43,7 @@ function drawMap(canvas: HTMLCanvasElement, world: MissionState) {
         bottom = Math.max(bottom, y);
       }
       if (world.seen[y]?.[x] !== "1") continue;
-      ctx.fillStyle =
-        t === "#"
-          ? "#667881"
-          : ready && t === "E"
-            ? "#55d19f"
-            : t === "D"
-              ? "#e1ae69"
-              : "#243946";
+      ctx.fillStyle = tileColor(t, ready);
       ctx.fillRect(x * unit, y * unit, unit, unit);
     }
   if (right >= left) {
@@ -53,14 +56,28 @@ function drawMap(canvas: HTMLCanvasElement, world: MissionState) {
       (bottom - top + 1) * unit - 2,
     );
   }
+}
+
+function drawMapMarkers(
+  ctx: CanvasRenderingContext2D,
+  world: MissionState,
+  unit: number,
+) {
   const mark = (x: number, y: number, color: string, r = 3) => {
     ctx.beginPath();
     ctx.fillStyle = color;
-    ctx.arc((x / 16) * unit, (y / 12) * unit, r, 0, Math.PI * 2);
+    ctx.arc(
+      (x / TILE_WIDTH) * unit,
+      (y / TILE_HEIGHT) * unit,
+      r,
+      0,
+      Math.PI * 2,
+    );
     ctx.fill();
   };
   const visible = (x: number, y: number) =>
-    world.seen[Math.floor(y / 12)]?.[Math.floor(x / 16)] === "1";
+    world.seen[Math.floor(y / TILE_HEIGHT)]?.[Math.floor(x / TILE_WIDTH)] ===
+    "1";
   for (const door of world.doors)
     if (door.key && world.seen[door.y]?.[door.x] === "1") {
       ctx.fillStyle = keys[door.key]!;
@@ -88,6 +105,18 @@ function drawMap(canvas: HTMLCanvasElement, world: MissionState) {
       if (actor.seat !== null) mark(actor.x, actor.y, "#f5f5ed", 4);
       else objectiveMark(actor);
     }
+}
+
+function drawMap(canvas: HTMLCanvasElement, world: MissionState) {
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+  const unit = 8;
+  canvas.width = world.width * unit;
+  canvas.height = world.height * unit;
+  ctx.fillStyle = "#08131c";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  drawMapTerrain(ctx, world, unit);
+  drawMapMarkers(ctx, world, unit);
 }
 
 /** Accept a clean touch release even when the browser omits its synthesized click. */
@@ -136,6 +165,26 @@ function bindMapButton(button: HTMLButtonElement, activate: () => void): void {
     },
     { passive: false },
   );
+}
+
+function objectiveHint(world: MissionState) {
+  if (world.mode === "dogfight") return "Last operative standing";
+  const next = world.objectives.find((o) => o.done < o.required);
+  if (next) {
+    if (next.flags & 8) return next.description;
+    return (
+      next.description +
+      " · " +
+      Math.min(next.done, next.required) +
+      "/" +
+      next.required
+    );
+  }
+  return world.extraction > 0
+    ? "Extracting · " +
+        Math.ceil((EXTRACTION_TICKS - world.extraction) / SIM_HZ) +
+        " s"
+    : "Rendezvous at extraction";
 }
 
 export function createHud(inspect: (open: boolean) => void) {
@@ -195,20 +244,7 @@ export function createHud(inspect: (open: boolean) => void) {
             world.campaign < 0 ? undefined : world.campaign,
           )?.title;
       mission.textContent = description ?? "Mission";
-      const next = world.objectives.find((o) => o.done < o.required);
-      objective.textContent = dog
-        ? "Last operative standing"
-        : next
-          ? next.flags & 8
-            ? next.description
-            : next.description +
-              " · " +
-              Math.min(next.done, next.required) +
-              "/" +
-              next.required
-          : world.extraction > 0
-            ? "Extracting · " + Math.ceil((350 - world.extraction) / 70) + " s"
-            : "Rendezvous at extraction";
+      objective.textContent = objectiveHint(world);
       vitals.hidden = !actor;
       if (actor) {
         hp.max = actor.maxHp;

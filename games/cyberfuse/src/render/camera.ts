@@ -1,7 +1,7 @@
 import type { MissionState } from "../sim/index.js";
 
-export const TILE_W = 16;
-export const TILE_H = 12;
+import { TILE_WIDTH as TILE_W, TILE_HEIGHT as TILE_H } from "../sim/types.js";
+export { TILE_W, TILE_H };
 export type Actor = MissionState["actors"][number];
 type Point = { x: number; y: number };
 
@@ -39,15 +39,10 @@ function localScale(width: number, height: number) {
   return Math.min(width / (width > height ? 300 : 150), height / 200);
 }
 
-/** GAME.C uses strict 300 × 180 world-pixel bounds for the two DOS seats. For three
- * to six Fuse operators, merge the closest compatible groups while preserving seat
- * order for the final panels. A chain of neighbours cannot join across a larger gap. */
-export function cameraPanels<T extends Point>(
-  party: readonly T[],
-  width: number,
-  height: number,
-  phone = false,
-): Panel<T>[] {
+const GROUP_WIDTH = 300;
+const GROUP_HEIGHT = 180;
+
+function groupOperators<T extends Point>(party: readonly T[]) {
   const groups = party.map((operator) => [operator]);
   for (;;) {
     let first = -1,
@@ -58,8 +53,8 @@ export function cameraPanels<T extends Point>(
         const together = [...groups[i]!, ...groups[j]!];
         const dx = span(together, "x"),
           dy = span(together, "y");
-        const distance = (dx / 300) ** 2 + (dy / 180) ** 2;
-        if (dx < 300 && dy < 180 && distance < nearest) {
+        const distance = (dx / GROUP_WIDTH) ** 2 + (dy / GROUP_HEIGHT) ** 2;
+        if (dx < GROUP_WIDTH && dy < GROUP_HEIGHT && distance < nearest) {
           first = i;
           second = j;
           nearest = distance;
@@ -70,6 +65,19 @@ export function cameraPanels<T extends Point>(
     groups.splice(second, 1);
   }
   if (!groups.length) groups.push([]);
+  return groups;
+}
+
+/** GAME.C uses strict 300 × 180 world-pixel bounds for the two DOS seats. For three
+ * to six Fuse operators, merge the closest compatible groups while preserving seat
+ * order for the final panels. A chain of neighbours cannot join across a larger gap. */
+export function cameraPanels<T extends Point>(
+  party: readonly T[],
+  width: number,
+  height: number,
+  phone = false,
+): Panel<T>[] {
+  const groups = groupOperators(party);
   const baseZoom = localScale(width, height);
   // The original framing spends much of a phone screen on space outside the
   // operative's line of sight. Keep at least eight columns and twelve rows in

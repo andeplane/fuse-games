@@ -100,6 +100,45 @@ export function drawHelmetLight(
   ctx.restore();
 }
 
+function floorVariant(surface: string | undefined) {
+  if (surface === "1") return 2;
+  if (surface === "2") return 3;
+  return 1;
+}
+
+function drawExit(
+  ctx: Context,
+  art: Art,
+  world: MissionState,
+  exitStyle: number,
+  {
+    col,
+    row,
+    x,
+    y,
+    shadow,
+  }: { col: number; row: number; x: number; y: number; shadow: boolean },
+) {
+  const active = world.objectives.every((o) => o.done >= o.required);
+  if (!active) return;
+  art.drawSprite(ctx, (exitStyle % 2 ? 380 : 375) + Number(shadow), x, y);
+  ctx.fillStyle = "rgba(56,255,187,.23)";
+  ctx.fillRect(x, y, TILE_W, TILE_H);
+  const rows = world.tiles;
+  ctx.fillStyle = "#6fffcd";
+  if (rows[row - 1]?.[col] !== "E") ctx.fillRect(x, y + 0.5, TILE_W, 0.75);
+  if (rows[row + 1]?.[col] !== "E") ctx.fillRect(x, y + 10.75, TILE_W, 0.75);
+  if (rows[row]?.[col - 1] !== "E") ctx.fillRect(x + 0.5, y, 0.75, TILE_H);
+  if (rows[row]?.[col + 1] !== "E") ctx.fillRect(x + 14.75, y, 0.75, TILE_H);
+  ctx.beginPath();
+  ctx.moveTo(x + 5, y + 7);
+  ctx.lineTo(x + 8, y + 4);
+  ctx.lineTo(x + 11, y + 7);
+  ctx.lineTo(x + 8, y + 5.5);
+  ctx.closePath();
+  ctx.fill();
+}
+
 export function drawDeck(
   ctx: Context,
   art: Art,
@@ -116,7 +155,7 @@ export function drawDeck(
   const noise = tileNoise(col, row);
   const shadow = world.tiles[row - 1]?.[col] === "#";
   const surface = world.decor[row]?.[col];
-  const variant = shadow ? 0 : surface === "1" ? 2 : surface === "2" ? 3 : 1;
+  const variant = shadow ? 0 : floorVariant(surface);
   if (surface === "r")
     materials.draw(
       ctx,
@@ -141,30 +180,13 @@ export function drawDeck(
       spec.floorRange,
     );
   if (tile === "E") {
-    const active = world.objectives.every((o) => o.done >= o.required);
-    if (!active) return;
-    art.drawSprite(
-      ctx,
-      (spec.exitStyle % 2 ? 380 : 375) + Number(shadow),
+    return drawExit(ctx, art, world, spec.exitStyle, {
+      col,
+      row,
       x,
       y,
-    );
-    ctx.fillStyle = "rgba(56,255,187,.23)";
-    ctx.fillRect(x, y, TILE_W, TILE_H);
-    const rows = world.tiles;
-    ctx.fillStyle = "#6fffcd";
-    if (rows[row - 1]?.[col] !== "E") ctx.fillRect(x, y + 0.5, TILE_W, 0.75);
-    if (rows[row + 1]?.[col] !== "E") ctx.fillRect(x, y + 10.75, TILE_W, 0.75);
-    if (rows[row]?.[col - 1] !== "E") ctx.fillRect(x + 0.5, y, 0.75, TILE_H);
-    if (rows[row]?.[col + 1] !== "E") ctx.fillRect(x + 14.75, y, 0.75, TILE_H);
-    ctx.beginPath();
-    ctx.moveTo(x + 5, y + 7);
-    ctx.lineTo(x + 8, y + 4);
-    ctx.lineTo(x + 11, y + 7);
-    ctx.lineTo(x + 8, y + 5.5);
-    ctx.closePath();
-    ctx.fill();
-    return;
+      shadow,
+    });
   }
   // Painted alignment cross and embedded service channel. Both lie flush with the deck.
   if (noise % 31 === 1) {
@@ -218,26 +240,47 @@ export function drawStructure(
       ctx.fillRect(x + 5.75, y + 1.2, 4.5, 0.65);
     }
   } else if (tile === "D" || tile === "+") {
-    const door = world.doors.find((d) => d.x === col && d.y === row);
-    const horizontal = door?.horizontal ?? false;
-    const bank = Math.abs(spec.doorStyle) % 4;
-    const suffix = ["", "2", "3", "4"][bank];
-    const locked = door?.key;
-    if (tile === "+" && horizontal) {
-      art.drawSprite(ctx, [109, 342, 546, 561][bank]!, x, y);
-    } else {
-      const stem = horizontal
-        ? locked || bank >= 2
-          ? "hdoor"
-          : "door"
-        : "vdoor";
-      const name =
-        tile === "+"
-          ? bank
-            ? "vdoor2_open"
-            : "vdoor_open"
-          : stem + suffix + (locked ? "_" + locked : "");
-      art.prop(ctx, name, x, y - TILE_H);
-    }
+    drawDoor(ctx, art, world, spec.doorStyle, {
+      col,
+      row,
+      x,
+      y,
+      open: tile === "+",
+    });
+  }
+}
+
+function drawDoor(
+  ctx: Context,
+  art: Art,
+  world: MissionState,
+  doorStyle: number,
+  {
+    col,
+    row,
+    x,
+    y,
+    open,
+  }: { col: number; row: number; x: number; y: number; open: boolean },
+) {
+  const door = world.doors.find((d) => d.x === col && d.y === row);
+  const horizontal = door?.horizontal ?? false;
+  const bank = Math.abs(doorStyle) % 4;
+  const suffix = ["", "2", "3", "4"][bank];
+  const locked = door?.key;
+  if (open && horizontal) {
+    art.drawSprite(ctx, [109, 342, 546, 561][bank]!, x, y);
+  } else {
+    const stem = horizontal
+      ? locked || bank >= 2
+        ? "hdoor"
+        : "door"
+      : "vdoor";
+    const name = open
+      ? bank
+        ? "vdoor2_open"
+        : "vdoor_open"
+      : stem + suffix + (locked ? "_" + locked : "");
+    art.prop(ctx, name, x, y - TILE_H);
   }
 }
