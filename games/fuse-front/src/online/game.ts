@@ -1,41 +1,27 @@
 import {
+  seatPlayerName as seatName,
+  validPlayerName as validName,
+} from "fuse-platform/player-name";
+import {
   orderedSeats,
   applyManagementTick,
   defaultText,
-  hasLogPosition,
-  isManagementEntry,
-  memberId,
-  uint32,
   type LifecycleHooks,
   type ManagedRoom,
-  type ManagementEntry,
   type RollbackGame,
   type SeatRecord,
   type Stage,
   type StreamEntries,
-  createSeatListDecoder,
   entriesForGeneration,
 } from "fuse-netcode";
 import {
   COMMANDS_PER_SEAT,
-  DIFFICULTIES,
-  HERO_KINDS,
-  ITEMS,
-  ITEM_SLOTS,
-  MAP_MAX,
-  MARKS,
-  MAX_ID,
-  MAX_SEATS,
   NO_WINNER,
   RULES,
-  STEER_MAX,
   STEPS_PER_TICK,
   botCommands,
   pickHeroes,
   createWorld,
-  decodeWorld,
-  encodeWorld,
-  isInt,
   seedOf,
   step,
   viewOf,
@@ -43,215 +29,63 @@ import {
   type Command,
   type Difficulty,
   type GameMap,
-  type HeroKind,
   type World,
   type WorldView,
 } from "../engine/index.js";
-import { MAP_IDS, mapById, mapChoice, resolveMap } from "./maps.js";
+import { mapById, resolveMap } from "./maps.js";
+import { frontDecision, type FrontDecision, frontResults } from "./result.js";
+import type { HistoryReceipt } from "fuse-platform/history-api";
 import {
-  frontDecision,
-  parseFrontDecision,
-  type FrontDecision,
-} from "./result.js";
-import { frontResults, isFrontBot } from "./result.js";
-import {
-  parseHistoryPlayer,
-  parseHistoryReceipts,
-  type HistoryReceipt,
-} from "fuse-platform/history-api";
-import {
-  seatPlayerName as seatName,
-  validPlayerName as validName,
-} from "fuse-platform/player-name";
+  AVATAR,
+  CAPACITY,
+  COUNTDOWN_TICKS,
+  MAX_WATCHERS,
+  BOT_PREFIX,
+  BOT_NAMES,
+  DEFAULT_SETTINGS,
+  LAST,
+  command,
+  isEntry,
+  parseSettings,
+  isAvatar,
+  type Settings,
+  type ControlEntry,
+  type Entry,
+} from "./entries.js";
+import { encode, decode, hash } from "./checkpoint.js";
 
 export { seatName, validName };
-
+export {
+  MOVE,
+  STEER,
+  CAST,
+  ATTACK,
+  ATTACK_MOVE,
+  BUY,
+  SELL,
+  USE_ITEM,
+  CAPACITY,
+  MAX_WATCHERS,
+  COUNTDOWN_TICKS,
+  AVATAR,
+  BOT_PREFIX,
+  BOT_NAMES,
+  validMatchId,
+  DEFAULT_SETTINGS,
+  parseSettings,
+  command,
+  isEntry,
+  type Settings,
+  type ControlEntry,
+  type Entry,
+} from "./entries.js";
+export { encode, decode, hash };
 /**
  * Fuse Front behind the netcode's `RollbackGame`. The room keeps the seats, the match and its world. Seats are slots
  * 0–5 and a slot's team is `slot % 2`; a match plays slots 0 to 2·size − 1, and a slot nobody connected sits in is
  * played by `botCommands` at the slot's difficulty, folded in the ticker. So a friend who joins mid-match takes the
  * lowest free slot and with it a bot's hero and army, and a rider who drops hands theirs back to a bot.
  */
-export interface Settings {
-  /** Riders per team: 1v1, 2v2 or 3v3. A start grows it to fit the highest seated slot. */
-  size: number;
-  /** The difficulty of the bot that plays each slot (0–5) while nobody does. */
-  bots: Difficulty[];
-  /** One shared screen, with phones as controllers. */
-  display: boolean;
-  /**
-   * The hero picked for each slot (0–5), or null to take the first free one (`pickHeroes`). A hero is picked once a
-   * team (slots of one parity); the other team may pick it too.
-   */
-  heroes: (HeroKind | null)[];
-  /**
-   * The map (`maps.ts`), or null for the size's default. A match fixes it at its start: `play.map` names the map the
-   * match plays, the default when the chosen one has too few forts for the size it starts at.
-   */
-  map: string | null;
-}
-export const DEFAULT_SETTINGS: Settings = {
-  size: 1,
-  bots: Array<Difficulty>(MAX_SEATS).fill("normal"),
-  display: false,
-  heroes: Array<HeroKind | null>(MAX_SEATS).fill(null),
-  map: null,
-};
-const SETTING_KEYS = ["bots", "display", "heroes", "map", "size"];
-/** Exactly these five own keys, in range; anything else is refused. */
-export function parseSettings(raw: unknown): Settings | undefined {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return;
-  const keys = Object.keys(raw).sort();
-  if (keys.join() !== SETTING_KEYS.join()) return;
-  const { size, bots, display, heroes, map } = raw as Record<string, unknown>;
-  if (map !== null && !MAP_IDS.includes(map as string)) return;
-  if (!uint32(size) || size < 1 || size > MAX_SEATS / 2) return;
-  if (typeof display !== "boolean" || !Array.isArray(bots)) return;
-  if (bots.length !== MAX_SEATS) return;
-  if (!Array.isArray(heroes) || heroes.length !== MAX_SEATS) return;
-  const picks = heroes.map((h) =>
-    h === null ? null : HERO_KINDS.find((k) => k === h),
-  );
-  const repeated = picks.some(
-    (h, slot) =>
-      h && picks.findIndex((o, s) => o === h && s % 2 === slot % 2) !== slot,
-  );
-  if (picks.includes(undefined) || repeated) return;
-  const levels = bots.map((b) => DIFFICULTIES.find((d) => d === b));
-  if (levels.every((d) => d !== undefined))
-    return {
-      size,
-      bots: levels,
-      display,
-      heroes: picks as (HeroKind | null)[],
-      map: map as string | null,
-    };
-}
-
-/**
- * Control kinds. A control entry is `[seq, tick, kind, matchId, ...args]` and counts only in the match it names; its
- * seat is the slot its author sits in, never a field. Kinds 0 and 1 (a factory's order and the army's stance) went
- * with v3's waves and are refused at the boundary. Args: MOVE `x, y` (a tile); STEER `dx, dy` (the stick); CAST `slot, x, y` or `slot, x, y, markIndex, id` (a unit spell's
- * chosen target); ATTACK `markIndex, id` (`MARKS`: a unit's id, a hero's seat or a building's site id); ATTACK_MOVE
- * `x, y` (a tile). MOVE, ATTACK, ATTACK_MOVE and CAST take one more arg, `1`, to queue the order behind the hero's
- * current one (shift-click, `orders.ts`) instead of replacing it. BUY `itemId` (`ITEMS`), SELL `slot` and USE_ITEM
- * `slot, x, y` (a tile, for a BLINK) work the shop (`shop.ts`). Whether the target exists and is an enemy, and whether
- * the hero may buy, sell or use, is the engine's to check on the step.
- */
-export const MOVE = 2,
-  STEER = 3,
-  CAST = 4,
-  ATTACK = 5,
-  ATTACK_MOVE = 6,
-  BUY = 7,
-  SELL = 8,
-  USE_ITEM = 9;
-/** The highest control kind. */
-const LAST = USE_ITEM;
-export type ControlEntry = [number, number, number, string, ...number[]];
-export type Entry = ManagementEntry<Settings> | ControlEntry;
-
-export const CAPACITY = MAX_SEATS;
-export const MAX_WATCHERS = 6;
-/** Log ticks (of 50 ms) between the start and the first step. */
-export const COUNTDOWN_TICKS = 60;
-export const AVATAR = "brick";
-export const BOT_PREFIX = "bot:";
-export const BOT_NAMES = "Rivet Sprocket Tread Bolt Gasket Piston".split(" ");
-
-// ---- names and ids ----
-export const validMatchId = (value: unknown): value is string =>
-  typeof value === "string" && /^[\x21-\x7e]{1,64}$/.test(value);
-/** A member id safe as a record key: never one of `Object.prototype`'s names. */
-const playerKey = (value: unknown): value is string =>
-  memberId(value) && !(value in Object.prototype);
-const isAvatar = (value: unknown): value is string => value === AVATAR;
-
-// ---- entries ----
-const int = isInt;
-/** A target: its `MARKS` index and an id in range. */
-const mark = ([of, id]: unknown[]) =>
-  int(of, 0, MARKS.length - 1) && int(id, 0, MAX_ID);
-/** A tile, then the queued flag when present. */
-const tile = ([x, y, ...queued]: unknown[]) =>
-  int(x, 0, MAP_MAX - 1) && int(y, 0, MAP_MAX - 1) && flag(queued);
-/** The optional trailing queued flag: absent, or exactly 1. */
-const flag = (rest: unknown[]) =>
-  rest.length === 0 || (rest.length === 1 && rest[0] === 1);
-const ARGS: Readonly<Record<number, (args: unknown[]) => boolean>> = {
-  [MOVE]: tile,
-  [STEER]: ([x, y]) =>
-    int(x, -STEER_MAX, STEER_MAX) && int(y, -STEER_MAX, STEER_MAX),
-  [CAST]: ([s, x, y, ...rest]) =>
-    int(s, 0, 3) &&
-    int(x, 0, MAP_MAX - 1) &&
-    int(y, 0, MAP_MAX - 1) &&
-    (rest.length < 2 ? flag(rest) : mark(rest) && flag(rest.slice(2))),
-  [ATTACK]: (args) => mark(args) && flag(args.slice(2)),
-  [ATTACK_MOVE]: tile,
-  [BUY]: ([id]) => int(id, 0, ITEMS.length - 1),
-  [SELL]: ([slot]) => int(slot, 0, ITEM_SLOTS - 1),
-  [USE_ITEM]: ([slot, x, y]) =>
-    int(slot, 0, ITEM_SLOTS - 1) &&
-    int(x, 0, MAP_MAX - 1) &&
-    int(y, 0, MAP_MAX - 1),
-};
-/** The argument counts each control kind takes. */
-const ARITY: Readonly<Record<number, readonly number[]>> = {
-  [MOVE]: [2, 3],
-  [STEER]: [2],
-  [CAST]: [3, 4, 5, 6],
-  [ATTACK]: [2, 3],
-  [ATTACK_MOVE]: [2, 3],
-  [BUY]: [1],
-  [SELL]: [1],
-  [USE_ITEM]: [3],
-};
-const payloads = {
-  name: validName,
-  avatar: isAvatar,
-  settings: (value: unknown) => parseSettings(value) !== undefined,
-  memberKey: playerKey,
-  matchKey: validMatchId,
-  capacity: CAPACITY,
-};
-/** The wire boundary: management entries by the shared rules, controls by shape and integer range. */
-export function isEntry(raw: unknown): raw is Entry {
-  if (isManagementEntry(raw, payloads)) return true;
-  if (!hasLogPosition(raw)) return false;
-  const [, , kind, matchId, ...args] = raw;
-  return (
-    int(kind, MOVE, LAST) &&
-    validMatchId(matchId) &&
-    ARITY[kind]!.includes(args.length) &&
-    ARGS[kind]!(args)
-  );
-}
-
-/** The engine command an accepted control entry asks of `seat`. */
-export function command(entry: ControlEntry, seat: number): Command {
-  const [, , kind, , a = 0, b = 0, c = 0, d, e, f] = entry;
-  if (kind === STEER) return { seat, type: "steer", dx: a, dy: b };
-  if (kind === BUY) return { seat, type: "buy", item: a };
-  if (kind === SELL) return { seat, type: "sell", slot: a };
-  if (kind === USE_ITEM) return { seat, type: "useItem", slot: a, x: b, y: c };
-  // The queued flag is the last arg of a queued entry: the third of a MOVE, ATTACK or ATTACK_MOVE, a CAST's fourth or
-  // sixth.
-  const queued =
-    kind === CAST
-      ? entry.length === 8 || entry.length === 10
-      : entry.length === 7;
-  const q = queued ? { queued } : {};
-  if (kind === MOVE) return { seat, type: "move", x: a, y: b, ...q };
-  if (kind === ATTACK) return { seat, type: "attack", of: a, id: b, ...q };
-  if (kind === ATTACK_MOVE)
-    return { seat, type: "attackMove", x: a, y: b, ...q };
-  if (d !== undefined && e !== undefined && entry.length >= 9)
-    return { seat, type: "cast", slot: a, x: b, y: c, of: d, id: e, ...q };
-  return { seat, type: "cast", slot: a, x: b, y: c, ...q };
-}
-
-// ---- the room ----
 export interface Room extends ManagedRoom<Settings> {
   tick: number;
   matchId: string;
@@ -415,143 +249,6 @@ export function foldTick(
   }
   room.tick = tick;
   return structuredClone(out);
-}
-
-// ---- checkpoint and hash ----
-const STAGES: readonly Stage[] = ["lobby", "running", "over"];
-/** A seat as a tuple in a fixed order, so the encoding (and so the hash) never depends on key insertion order. */
-// prettier-ignore
-const seatTuple = (s: SeatRecord) =>
-  [s.id, s.name, s.slot, s.avatarId, s.connected, s.bot, s.watcher === true, s.bot ? -1 : (s.generation ?? -1), s.away === true];
-function decodeSeat(raw: unknown): SeatRecord | undefined {
-  if (!Array.isArray(raw) || raw.length !== 9) return;
-  const [id, name, slot, avatarId, connected, bot, watcher, generation, away] =
-    raw as unknown[];
-  const flags = [connected, bot, watcher, away];
-  if (
-    !playerKey(id) ||
-    !validName(name) ||
-    flags.some((f) => typeof f !== "boolean")
-  )
-    return;
-  if (
-    watcher
-      ? slot !== -1 || avatarId !== ""
-      : !int(slot, 0, CAPACITY - 1) || !isAvatar(avatarId)
-  )
-    return;
-  if (bot ? generation !== -1 || watcher : !uint32(generation)) return;
-  if (away && connected) return;
-  // prettier-ignore
-  return { id, name, slot: slot as number, avatarId: avatarId as string, connected: connected as boolean,
-    bot: bot as boolean, ...(watcher ? { watcher: true } : {}), ...(bot ? {} : { generation: generation as number }),
-    ...(away ? { away: true } : {}) };
-}
-
-const decodeSeats = createSeatListDecoder({
-  capacity: CAPACITY,
-  maxWatchers: MAX_WATCHERS,
-  decodeSeat,
-});
-/** `[matchId, stage, settings, play]` before the netcode's streams and hash, then `[seats, startAt, world]`. */
-export function encode(room: Room): unknown[] {
-  return [
-    room.matchId,
-    room.stage,
-    structuredClone(room.settings),
-    structuredClone(room.play),
-    orderedSeats(room.seats.values()).map(seatTuple),
-    room.startAt,
-    room.world && encodeWorld(room.world),
-    room.decided && structuredClone(room.decided),
-    structuredClone(room.history),
-  ];
-}
-
-/**
- * The room `encode` wrote at log tick `tick`, or undefined: every field checked, then the world against the room —
- * its players are slots 0 to 2·size − 1, its step is exactly `STEPS_PER_TICK` per log tick folded since `startAt`,
- * and the stage is "over" exactly when it has a winner. Never a partial room, and never a throw.
- */
-export function decode(
-  fields: readonly unknown[],
-  tick: number,
-): Room | undefined {
-  if (fields.length !== 9 || !uint32(tick)) return;
-  const [
-    matchId,
-    stage,
-    rawSettings,
-    rawPlay,
-    rawSeats,
-    startAt,
-    rawWorld,
-    rawDecided,
-    rawHistory,
-  ] = fields;
-  const settings = parseSettings(rawSettings),
-    play = parseSettings(rawPlay);
-  if (!validMatchId(matchId) || !STAGES.includes(stage as Stage)) return;
-  if (!settings || !play || !uint32(startAt)) return;
-  const seats = decodeSeats(rawSeats);
-  if (!seats) return;
-  const history = parseHistoryReceipts(
-    rawHistory,
-    tick,
-    parseHistoryPlayer,
-    playerKey,
-    isFrontBot,
-  );
-  if (!history) return;
-  // prettier-ignore
-  const room: Room = { tick, matchId, stage: stage as Stage, seats, settings, play, startAt, world: null, decided: null, history };
-  if (stage === "lobby")
-    return startAt === 0 && rawWorld === null && rawDecided === null
-      ? room
-      : undefined;
-  if (play.map === null) return;
-  const world = decodeWorld(rawWorld, mapById(play.map));
-  if (!world || world.players.length % 2 !== 0) return;
-  // The map must hold the match: a fort for every slot in play.
-  if (world.players.length > 2 * mapChoice(play.map).teams) return;
-  if (world.players.length < 2 * play.size) return;
-  if (world.players.some((p, index) => p.seat !== index)) return;
-  if (startAt < 1 || startAt > tick + COUNTDOWN_TICKS) return;
-  const folded = tick >= startAt ? tick - startAt + 1 : 0;
-  if (world.step !== folded * STEPS_PER_TICK) return;
-  if ((stage === "over") !== (world.winner !== NO_WINNER)) return;
-  room.world = world;
-  const decided = parseFrontDecision(rawDecided, world, tick);
-  if (decided === undefined || (decided && decided.tick < startAt)) return;
-  room.decided = decided;
-  return room;
-}
-
-/**
- * 16 hex characters: two 32-bit FNV-1a passes over the canonical JSON of the log tick and the checkpoint, one
- * forward from the standard basis and one backward from another, so a collision has to fool both. The world's
- * `events` are presentation and left out (`encodeWorld` skips them).
- */
-export function hash(room: Room): string {
-  const text = JSON.stringify(
-    [room.tick, ...encode(room)],
-    (_key, value: unknown) =>
-      value && typeof value === "object" && !Array.isArray(value)
-        ? Object.fromEntries(
-            Object.entries(value).sort(([a], [b]) =>
-              a < b ? -1 : a > b ? 1 : 0,
-            ),
-          )
-        : value,
-  );
-  let a = 0x811c9dc5,
-    b = 0x050c5d1f;
-  for (let i = 0, j = text.length - 1; i < text.length; i++, j--) {
-    a = Math.imul(a ^ text.charCodeAt(i), 0x01000193);
-    b = Math.imul(b ^ text.charCodeAt(j), 0x01000193);
-  }
-  const hex = (h: number) => (h >>> 0).toString(16).padStart(8, "0");
-  return hex(a) + hex(b);
 }
 
 // ---- view ----

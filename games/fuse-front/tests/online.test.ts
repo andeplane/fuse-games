@@ -9,10 +9,12 @@ import {
   SELL,
   USE_ITEM,
   CAST,
-  COUNTDOWN_TICKS,
-  DEFAULT_SETTINGS,
   MOVE,
   STEER,
+} from "../src/online/entries.js";
+import {
+  COUNTDOWN_TICKS,
+  DEFAULT_SETTINGS,
   createRoom,
   decode,
   encode,
