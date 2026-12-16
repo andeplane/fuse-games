@@ -130,147 +130,87 @@ export function buddyFrom(friend: FriendsView["friends"][number]): Buddy {
   };
 }
 
-export function createRealPresenceService(
+function fromClient(state: FriendsState): Partial<PresenceSnapshot> {
+  const view = state.view;
+  return {
+    loading: state.loading,
+    ...(state.error === undefined ? {} : { error: state.error }),
+    ...(view
+      ? {
+          loaded: true,
+          me: view.me,
+          buddies: view.friends.map(buddyFrom),
+          incoming: view.incoming,
+          outgoing: view.outgoing,
+          invites: view.invites,
+        }
+      : {}),
+  };
+}
+function playerCard(value: unknown): PlayerCard {
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("publicId" in value) ||
+    typeof value.publicId !== "string" ||
+    !isPublicId(value.publicId) ||
+    !("name" in value) ||
+    typeof value.name !== "string" ||
+    value.name.length > 128
+  )
+    throw new Error("Invalid search results. Try Search again.");
+  return { publicId: value.publicId, name: value.name };
+}
+
+function searchResults(body: unknown): PlayerCard[] {
+  if (
+    typeof body !== "object" ||
+    body === null ||
+    !("players" in body) ||
+    !Array.isArray(body.players) ||
+    body.players.length > 20
+  )
+    throw new Error("Invalid search results. Try Search again.");
+  return body.players.map(playerCard);
+}
+
+type AccountSession = {
+  signedIn: boolean;
+  accountGeneration: number;
+  disposed: boolean;
+};
+function friendSearch(
   options: RealPresenceOptions,
-): PresenceService {
-  const auth = options.auth ?? browserAccountAuth;
-  const store = new SnapshotStore({
-    ...EMPTY_SNAPSHOT,
-    account: auth.remembers() ? { kind: "restoring" } : { kind: "signed-out" },
-  });
-  const client = (options.createClient ?? createFriendsClient)({
-    fetch: options.fetch,
-    token: auth.token,
-    apiUrl: options.apiUrl,
-    identity: () => ({}),
-    // The desktop is never the page in a room: its polls keep the account online and leave the room claim to the
-    // game's own page. A service without #665 ignores the flag.
-    passive: true,
-    ...(options.clock ? { clock: options.clock } : {}),
-    ...(options.pollMs ? { pollMs: options.pollMs } : {}),
-  });
-  let signedIn = false,
-    accountGeneration = 0,
-    suspended = false,
-    disposed = false;
-  const apply = () => {
-    if (!disposed) client.setSignedIn(signedIn && !suspended);
-  };
-  const fromClient = (state: FriendsState): Partial<PresenceSnapshot> => {
-    const view = state.view;
-    return {
-      loading: state.loading,
-      ...(state.error === undefined ? {} : { error: state.error }),
-      ...(view
-        ? {
-            loaded: true,
-            me: view.me,
-            buddies: view.friends.map(buddyFrom),
-            incoming: view.incoming,
-            outgoing: view.outgoing,
-            invites: view.invites,
-          }
-        : {}),
-    };
-  };
-  const stopClient = client.watch((state) => {
-    // Pausing keeps the last list on screen; only a sign-out empties it.
-    if (!signedIn) return;
-    if (suspended && state.view === undefined) return;
-    const { error: _error, ...rest } = store.get();
-    store.set({ ...rest, ...fromClient(state) });
-  });
-  // The watch reports "nobody" at once, before a remembered sign-in has been restored; that is not a sign-out.
-  let restoring = store.get().account.kind === "restoring";
-  const stopAuth = auth.watch((account) => {
-    accountGeneration++;
-    // Auth notifications can switch directly from account A to B (even with the same display name). End the old
-    // polling generation and clear its private lists before starting the new account's request.
-    if (signedIn && account) client.setSignedIn(false);
-    signedIn = account !== undefined;
-    if (account) restoring = false;
-    const status: AccountStatus = account
-      ? { kind: "signed-in", name: account.name }
-      : restoring
-        ? { kind: "restoring" }
-        : { kind: "signed-out" };
-    store.set({ ...EMPTY_SNAPSHOT, account: status, suspended });
-    apply();
-  });
-  // A remembered sign-in that the SDK could not restore is a signed-out browser, not one forever restoring.
-  if (restoring)
-    auth.ready().then(
-      () => {
-        restoring = false;
-        if (!disposed && store.get().account.kind === "restoring")
-          store.patch({ account: { kind: "signed-out" } });
-      },
-      () => {
-        restoring = false;
-        if (!disposed && store.get().account.kind === "restoring")
-          store.patch({
-            account: { kind: "signed-out" },
-            error: "Could not reach the sign-in service.",
-          });
+  auth: BrowserAccountAuth,
+  session: AccountSession,
+) {
+  return async function searchFriends(query: string): Promise<PlayerCard[]> {
+    if (!session.signedIn || session.disposed) throw new Error("Sign in first");
+    const account = session.accountGeneration;
+    const token = await auth.token();
+    if (!token || account !== session.accountGeneration || session.disposed)
+      throw new Error("Sign in first");
+    const response = await options.fetch(
+      options.apiUrl(`/api/friends/search?q=${encodeURIComponent(query)}`),
+      {
+        headers: { Authorization: `Bearer ${token}` },
       },
     );
-  const failing = async (work: () => Promise<unknown>): Promise<void> => {
-    try {
-      await work();
-    } catch (error) {
-      store.patch({
-        error:
-          error instanceof Error && error.message
-            ? error.message
-            : "Friends unavailable",
-      });
-      throw error;
-    }
+    if (!response.ok)
+      throw new Error("Could not search for friends. Try Search again.");
+    const body: unknown = await response.json();
+    if (
+      !session.signedIn ||
+      session.disposed ||
+      session.accountGeneration !== account
+    )
+      throw new Error("Your account changed. Search again.");
+    return searchResults(body);
   };
+}
+
+function accountActions(auth: BrowserAccountAuth, store: SnapshotStore) {
   return {
-    capabilities: { away: true, demo: false },
-    async searchFriends(query): Promise<PlayerCard[]> {
-      if (!signedIn || disposed) throw new Error("Sign in first");
-      const account = accountGeneration;
-      const token = await auth.token();
-      if (!token || account !== accountGeneration || disposed)
-        throw new Error("Sign in first");
-      const response = await options.fetch(
-        options.apiUrl(`/api/friends/search?q=${encodeURIComponent(query)}`),
-        {
-          headers: { Authorization: `Bearer ${token}` },
-        },
-      );
-      if (!response.ok)
-        throw new Error("Could not search for friends. Try Search again.");
-      const body: unknown = await response.json();
-      if (!signedIn || disposed || accountGeneration !== account)
-        throw new Error("Your account changed. Search again.");
-      if (
-        typeof body !== "object" ||
-        body === null ||
-        !("players" in body) ||
-        !Array.isArray(body.players) ||
-        body.players.length > 20
-      )
-        throw new Error("Invalid search results. Try Search again.");
-      return body.players.map((value: unknown) => {
-        if (
-          typeof value !== "object" ||
-          value === null ||
-          !("publicId" in value) ||
-          typeof value.publicId !== "string" ||
-          !isPublicId(value.publicId) ||
-          !("name" in value) ||
-          typeof value.name !== "string" ||
-          value.name.length > 128
-        )
-          throw new Error("Invalid search results. Try Search again.");
-        return { publicId: value.publicId, name: value.name };
-      });
-    },
-    snapshot: () => store.get(),
-    subscribe: (listener) => store.subscribe(listener),
     warmSignIn: () => auth.warm(),
     async signIn() {
       try {
@@ -291,6 +231,122 @@ export function createRealPresenceService(
         throw new Error("Could not sign out. Try again.");
       }
     },
+  };
+}
+
+interface AccountWatcher {
+  auth: BrowserAccountAuth;
+  store: SnapshotStore;
+  client: FriendsClient;
+  session: AccountSession;
+  apply: () => void;
+  suspended: () => boolean;
+}
+function watchAccount({
+  auth,
+  store,
+  client,
+  session,
+  apply,
+  suspended,
+}: AccountWatcher) {
+  // The watch reports "nobody" at once, before a remembered sign-in has been restored; that is not a sign-out.
+  let restoring = store.get().account.kind === "restoring";
+  const stopAuth = auth.watch((account) => {
+    session.accountGeneration++;
+    // Auth notifications can switch directly from account A to B (even with the same display name). End the old
+    // polling generation and clear its private lists before starting the new account's request.
+    if (session.signedIn && account) client.setSignedIn(false);
+    session.signedIn = account !== undefined;
+    if (account) restoring = false;
+    const status: AccountStatus = account
+      ? { kind: "signed-in", name: account.name }
+      : restoring
+        ? { kind: "restoring" }
+        : { kind: "signed-out" };
+    store.set({ ...EMPTY_SNAPSHOT, account: status, suspended: suspended() });
+    apply();
+  });
+
+  const finishRestoring = (error?: string) => {
+    restoring = false;
+    if (!session.disposed && store.get().account.kind === "restoring")
+      store.patch({
+        account: { kind: "signed-out" },
+        ...(error === undefined ? {} : { error }),
+      });
+  };
+  // A remembered sign-in that the SDK could not restore is a signed-out browser, not one forever restoring.
+  if (restoring)
+    auth.ready().then(
+      () => finishRestoring(),
+      () => finishRestoring("Could not reach the sign-in service."),
+    );
+  return stopAuth;
+}
+
+export function createRealPresenceService(
+  options: RealPresenceOptions,
+): PresenceService {
+  const auth = options.auth ?? browserAccountAuth;
+  const store = new SnapshotStore({
+    ...EMPTY_SNAPSHOT,
+    account: auth.remembers() ? { kind: "restoring" } : { kind: "signed-out" },
+  });
+  const client = (options.createClient ?? createFriendsClient)({
+    fetch: options.fetch,
+    token: auth.token,
+    apiUrl: options.apiUrl,
+    identity: () => ({}),
+    // The desktop is never the page in a room: its polls keep the account online and leave the room claim to the
+    // game's own page. A service without #665 ignores the flag.
+    passive: true,
+    ...(options.clock ? { clock: options.clock } : {}),
+    ...(options.pollMs ? { pollMs: options.pollMs } : {}),
+  });
+  const session: AccountSession = {
+    signedIn: false,
+    accountGeneration: 0,
+    disposed: false,
+  };
+  let suspended = false;
+  const apply = () => {
+    if (!session.disposed) client.setSignedIn(session.signedIn && !suspended);
+  };
+  const stopClient = client.watch((state) => {
+    // Pausing keeps the last list on screen; only a sign-out empties it.
+    if (!session.signedIn) return;
+    if (suspended && state.view === undefined) return;
+    const { error: _error, ...rest } = store.get();
+    store.set({ ...rest, ...fromClient(state) });
+  });
+  const stopAuth = watchAccount({
+    auth,
+    store,
+    client,
+    session,
+    apply,
+    suspended: () => suspended,
+  });
+  const failing = async (work: () => Promise<unknown>): Promise<void> => {
+    try {
+      await work();
+    } catch (error) {
+      store.patch({
+        error:
+          error instanceof Error && error.message
+            ? error.message
+            : "Friends unavailable",
+      });
+      throw error;
+    }
+  };
+  return {
+    capabilities: { away: true, demo: false },
+    searchFriends: friendSearch(options, auth, session),
+    snapshot: () => store.get(),
+    subscribe: (listener) => store.subscribe(listener),
+    ...accountActions(auth, store),
     refresh: () => client.refresh(),
     addFriend: (publicId) => failing(() => client.add(publicId)),
     removeFriend: (publicId) => failing(() => client.remove(publicId)),
@@ -303,7 +359,7 @@ export function createRealPresenceService(
     },
     setMode: () => undefined,
     dispose() {
-      disposed = true;
+      session.disposed = true;
       stopClient();
       stopAuth();
       client.dispose();

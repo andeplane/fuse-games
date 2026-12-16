@@ -3,14 +3,17 @@ import { useContext, useEffect, useRef, useState } from "react";
 import { Win98Icon } from "../ui/icons";
 
 import { useAppState } from "../state/useAppState";
-import type { WindowKind } from "../state/appState";
-import { useWindowCommands } from "../windows/useWindowCommands";
+import type { AppState, WindowKind } from "../state/appState";
+import {
+  useWindowCommands,
+  type WindowCommands,
+} from "../windows/useWindowCommands";
 
-import { FriendsDepsContext } from "./friendsDepsContext";
-import { MessengerReadContext } from "./messengerRead";
+import { FriendsDepsContext, type FriendsDeps } from "./friendsDepsContext";
+import { MessengerReadContext, type MessengerReadStore } from "./messengerRead";
 import type { PresenceEvent } from "./presenceEvents";
 import { presenceEvents } from "./presenceEvents";
-import type { PresenceSnapshot } from "./presenceService";
+import type { Buddy, PresenceSnapshot } from "./presenceService";
 import { PresenceServiceContext } from "./presenceService";
 import {
   useGameName,
@@ -66,6 +69,75 @@ function toastRoom(
   return undefined;
 }
 
+type MessageAlerts = {
+  read: MessengerReadStore;
+  commands: WindowCommands;
+  deps: FriendsDeps;
+  windows: { current: AppState["windows"] };
+  announced: Map<string, number>;
+  mountedAt: number;
+};
+
+function announceMessage(
+  buddy: Buddy,
+  me: string,
+  events: PresenceEvent[],
+  { read, commands, deps, windows, announced, mountedAt }: MessageAlerts,
+) {
+  const key = `${me}:${buddy.publicId}`;
+  const last = buddy.lastMessage;
+  if (!last || last.from !== buddy.publicId) return;
+  const seen = Math.max(
+    read.lastRead(me, buddy.publicId) ?? mountedAt - INCOMING_GRACE_MS,
+    announced.get(key) ?? -1,
+  );
+  if (last.at <= seen) return;
+  announced.set(key, last.at);
+  const open = windows.current;
+  // An open chat loads the new message itself (the buddy's marker changed).
+  if (
+    open.some(
+      (w) =>
+        w.kind === "im" &&
+        !w.minimized &&
+        w.accountId === me &&
+        w.buddyId === buddy.publicId,
+    )
+  )
+    return;
+  const front = open.filter((window) => !window.minimized).at(-1);
+  if (front && !front.minimized && PLAYING_KINDS.has(front.kind))
+    events.push({ type: "message", buddy });
+  else {
+    commands.open({
+      kind: "im",
+      accountId: me,
+      buddyId: buddy.publicId,
+      name: buddy.name,
+    });
+    deps.playAlert();
+  }
+}
+
+function collectMessages(
+  snapshot: PresenceSnapshot,
+  events: PresenceEvent[],
+  alerts: MessageAlerts,
+) {
+  const { announced } = alerts;
+  const me = snapshot.me?.publicId;
+  const contacts = new Set(
+    snapshot.buddies.map((buddy) => `${me}:${buddy.publicId}`),
+  );
+  for (const key of announced.keys())
+    if (!contacts.has(key)) announced.delete(key);
+  if (!me || snapshot.mode !== "live" || snapshot.account.kind !== "signed-in")
+    return;
+  for (const buddy of snapshot.buddies) {
+    announceMessage(buddy, me, events, alerts);
+  }
+}
+
 /**
  * The tray icon beside the clock and the "uh-oh" toasts above it: a buddy signing in, starting a game, an invite,
  * a friend request. The toasts come from diffing snapshots, so the live and the demo service announce alike.
@@ -97,54 +169,14 @@ export function FriendsTray() {
         ? presenceEvents(previous.current, snapshot)
         : [];
     previous.current = snapshot;
-    const me = snapshot.me?.publicId;
-    const contacts = new Set(
-      snapshot.buddies.map((buddy) => `${me}:${buddy.publicId}`),
-    );
-    for (const key of announced.current.keys())
-      if (!contacts.has(key)) announced.current.delete(key);
-    if (
-      me &&
-      snapshot.mode === "live" &&
-      snapshot.account.kind === "signed-in"
-    ) {
-      for (const buddy of snapshot.buddies) {
-        const key = `${me}:${buddy.publicId}`;
-        const last = buddy.lastMessage;
-        if (!last || last.from !== buddy.publicId) continue;
-        const seen = Math.max(
-          read.lastRead(me, buddy.publicId) ??
-            mountedAt.current - INCOMING_GRACE_MS,
-          announced.current.get(key) ?? -1,
-        );
-        if (last.at <= seen) continue;
-        announced.current.set(key, last.at);
-        const open = windows.current;
-        // An open chat loads the new message itself (the buddy's marker changed).
-        if (
-          open.some(
-            (w) =>
-              w.kind === "im" &&
-              !w.minimized &&
-              w.accountId === me &&
-              w.buddyId === buddy.publicId,
-          )
-        )
-          continue;
-        const front = open.filter((window) => !window.minimized).at(-1);
-        if (front && !front.minimized && PLAYING_KINDS.has(front.kind))
-          events.push({ type: "message", buddy });
-        else {
-          commands.open({
-            kind: "im",
-            accountId: me,
-            buddyId: buddy.publicId,
-            name: buddy.name,
-          });
-          deps.playAlert();
-        }
-      }
-    }
+    collectMessages(snapshot, events, {
+      read,
+      commands,
+      deps,
+      windows,
+      announced: announced.current,
+      mountedAt: mountedAt.current,
+    });
     if (events.length === 0) return;
     const fresh = events.map((event) => ({
       id: nextId.current++,
@@ -165,6 +197,21 @@ export function FriendsTray() {
   const dismiss = (id: number) =>
     setToasts((current) => current.filter((t) => t.id !== id));
 
+  const activateToast = ({ id, event }: Pick<Toast, "id" | "event">) => {
+    dismiss(id);
+    if (
+      event.type === "message" &&
+      snapshot.me &&
+      snapshot.account.kind === "signed-in"
+    )
+      commands.open({
+        kind: "im",
+        accountId: snapshot.me.publicId,
+        buddyId: event.buddy.publicId,
+        name: event.buddy.name,
+      });
+    else openFriends();
+  };
   const signedIn = snapshot.account.kind === "signed-in";
   const online = snapshot.buddies.filter((b) => b.status !== "offline").length;
   const label = signedIn
@@ -210,21 +257,7 @@ export function FriendsTray() {
                   type="button"
                   className="flat min-w-0 flex-1 text-left"
                   style={{ minWidth: 0, boxShadow: "none", padding: 0 }}
-                  onClick={() => {
-                    dismiss(id);
-                    if (
-                      event.type === "message" &&
-                      snapshot.me &&
-                      snapshot.account.kind === "signed-in"
-                    )
-                      commands.open({
-                        kind: "im",
-                        accountId: snapshot.me.publicId,
-                        buddyId: event.buddy.publicId,
-                        name: event.buddy.name,
-                      });
-                    else openFriends();
-                  }}
+                  onClick={() => activateToast({ id, event })}
                 >
                   {toastText(event, gameName)}
                 </button>

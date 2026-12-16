@@ -13,7 +13,12 @@ import { useWindowCommands } from "../windows/useWindowCommands";
 
 import { ToolbarIcon } from "./messengerArt";
 import "./messenger.css";
-import { STATUS_LABEL } from "./presenceService";
+import {
+  STATUS_LABEL,
+  type Buddy,
+  type PlayerCard,
+  type BuddyRoom,
+} from "./presenceService";
 import { useConversation } from "./useConversation";
 import { useFriendsViewModel } from "./useFriendsViewModel";
 import { MessengerReadContext } from "./messengerRead";
@@ -38,6 +43,198 @@ function when(at: number): { time: string; date: string } {
     }),
     date: date.toLocaleDateString(),
   };
+}
+
+type Conversation = ReturnType<typeof useConversation>;
+function chatStatus(
+  vm: ReturnType<typeof useFriendsViewModel>,
+  buddy: Buddy | undefined,
+  { buddyId, shownName }: { buddyId: string; shownName: string },
+  conversation: Conversation,
+) {
+  const { messages } = conversation;
+
+  const lastReceived = [...messages]
+    .reverse()
+    .find((message) => message.from === buddyId);
+  if (vm.snapshot.account.kind !== "signed-in")
+    return "Sign in to Fuse Messenger to chat.";
+  if (vm.snapshot.mode === "demo")
+    return "Demo buddies cannot receive messages.";
+  if (!buddy) return `${shownName} is no longer on your buddy list.`;
+  if (lastReceived) {
+    const at = when(lastReceived.at);
+    return `Last message received at ${at.time} on ${at.date}.`;
+  }
+  if ((buddy.status ?? "offline") === "offline")
+    return `${shownName} is offline; they see your messages when they sign in (kept 7 days).`;
+  return messages.length === 0 && !conversation.loading
+    ? `Say hello to ${shownName}.`
+    : "";
+}
+
+function ChatToolbar({
+  conversation,
+  playing,
+  shownName,
+  vm,
+}: {
+  conversation: Conversation;
+  playing: BuddyRoom | undefined;
+  shownName: string;
+  vm: ReturnType<typeof useFriendsViewModel>;
+}) {
+  return (
+    <div className="msn-bigbar" role="toolbar" aria-label="Conversation">
+      <button
+        type="button"
+        className="flat msn-bigbutton"
+        disabled={!conversation.currentGame || conversation.inviting}
+        title={
+          conversation.currentGame
+            ? `Invite ${shownName} to your game room`
+            : "Join a game room first, then invite"
+        }
+        onClick={() => void conversation.invite()}
+      >
+        <ToolbarIcon art="invite" />
+        <span>Invite</span>
+      </button>
+      <button
+        type="button"
+        className="flat msn-bigbutton"
+        disabled={!playing}
+        title={
+          playing
+            ? `Join ${shownName} in ${vm.gameName(playing.gameId)}`
+            : `${shownName} is not in a game`
+        }
+        onClick={() =>
+          playing ? vm.joinRoom(playing.gameId, playing.code) : undefined
+        }
+      >
+        <ToolbarIcon art="join" />
+        <span>Join</span>
+      </button>
+    </div>
+  );
+}
+
+function Transcript({
+  conversation,
+  me,
+  shownName,
+}: {
+  conversation: Conversation;
+  me: PlayerCard | undefined;
+  shownName: string;
+}) {
+  const { messages } = conversation;
+  return (
+    <>
+      {conversation.loading ? (
+        <p role="status" className="msn-transcript-note">
+          Loading conversation...
+        </p>
+      ) : null}
+      {messages.map((message) => {
+        const mine = message.from === me?.publicId;
+        return (
+          <div className="msn-message" key={`${message.from}:${message.id}`}>
+            <p
+              className={`msn-message-author${mine ? " msn-message-mine" : ""}`}
+            >
+              {mine ? me?.name : shownName} says:
+            </p>
+            <p className="msn-message-text">{message.text}</p>
+          </div>
+        );
+      })}
+    </>
+  );
+}
+
+function ChatNotices({
+  conversation,
+  submit,
+}: {
+  conversation: Conversation;
+  submit: () => Promise<void>;
+}) {
+  return (
+    <>
+      {conversation.sendError || conversation.error ? (
+        <div className="msn-chat-error" role="alert">
+          {conversation.sendError ?? conversation.error}{" "}
+          <button
+            type="button"
+            disabled={conversation.sending}
+            onClick={() => {
+              if (conversation.sendError) void submit();
+              else conversation.retry();
+            }}
+          >
+            Retry
+          </button>
+        </div>
+      ) : null}
+      {conversation.notice ? (
+        <p className="msn-chat-notice" role="status">
+          {conversation.notice}
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function chatMenus({
+  vm,
+  commands,
+  windowId,
+  conversation,
+  live,
+  playing,
+}: {
+  vm: ReturnType<typeof useFriendsViewModel>;
+  commands: ReturnType<typeof useWindowCommands>;
+  windowId: string;
+  conversation: Conversation;
+  live: boolean;
+  playing: BuddyRoom | undefined;
+}): MenuDef[] {
+  return [
+    {
+      label: "File",
+      items: [
+        {
+          label: "Invite to game",
+          disabled: !live || !conversation.currentGame || conversation.inviting,
+          onSelect: () => void conversation.invite(),
+        },
+        {
+          label: "Join game",
+          disabled: !playing,
+          onSelect: () =>
+            playing ? vm.joinRoom(playing.gameId, playing.code) : undefined,
+        },
+        { separator: true },
+        { label: "Close", onSelect: () => commands.close(windowId) },
+      ],
+    },
+    {
+      label: "Help",
+      items: [
+        {
+          label: "About Instant Messages",
+          onSelect: () =>
+            commands.showInfo(
+              "Instant Messages",
+              "Type below and press Enter or Send. Messages are plain text between accepted friends, kept for 7 days (the last 80). A friend who is offline sees them next time they open Fuse Messenger.",
+            ),
+        },
+      ],
+    },
+  ];
 }
 
 /** One buddy's Instant Message window: the To: line, "X says:" transcript, compose box and Send, like 1999. */
@@ -86,26 +283,13 @@ export function InstantMessageWindow({
     input.current?.focus({ preventScroll: true });
   }, []);
 
-  const lastReceived = [...messages]
-    .reverse()
-    .find((message) => message.from === buddyId);
   const status = buddy?.status ?? "offline";
-  const statusText = !signedIn
-    ? "Sign in to Fuse Messenger to chat."
-    : demo
-      ? "Demo buddies cannot receive messages."
-      : !buddy
-        ? `${shownName} is no longer on your buddy list.`
-        : lastReceived
-          ? (() => {
-              const at = when(lastReceived.at);
-              return `Last message received at ${at.time} on ${at.date}.`;
-            })()
-          : status === "offline"
-            ? `${shownName} is offline; they see your messages when they sign in (kept 7 days).`
-            : messages.length === 0 && !conversation.loading
-              ? `Say hello to ${shownName}.`
-              : "";
+  const statusText = chatStatus(
+    vm,
+    buddy,
+    { buddyId, shownName },
+    conversation,
+  );
 
   const submit = async () => {
     if (!draft.trim()) return;
@@ -114,39 +298,14 @@ export function InstantMessageWindow({
   };
   const playing = buddy?.status === "playing" ? buddy.room : undefined;
 
-  const menus: MenuDef[] = [
-    {
-      label: "File",
-      items: [
-        {
-          label: "Invite to game",
-          disabled: !live || !conversation.currentGame || conversation.inviting,
-          onSelect: () => void conversation.invite(),
-        },
-        {
-          label: "Join game",
-          disabled: !playing,
-          onSelect: () =>
-            playing ? vm.joinRoom(playing.gameId, playing.code) : undefined,
-        },
-        { separator: true },
-        { label: "Close", onSelect: () => commands.close(windowId) },
-      ],
-    },
-    {
-      label: "Help",
-      items: [
-        {
-          label: "About Instant Messages",
-          onSelect: () =>
-            commands.showInfo(
-              "Instant Messages",
-              "Type below and press Enter or Send. Messages are plain text between accepted friends, kept for 7 days (the last 80). A friend who is offline sees them next time they open Fuse Messenger.",
-            ),
-        },
-      ],
-    },
-  ];
+  const menus = chatMenus({
+    vm,
+    commands,
+    windowId,
+    conversation,
+    live,
+    playing,
+  });
 
   // Hide private content in the same render that rejects its owner/friendship;
   // the layout effect removes its title and taskbar entry before paint.
@@ -159,38 +318,12 @@ export function InstantMessageWindow({
       aria-label={`Conversation with ${shownName}`}
     >
       <MenuBar menus={menus} />
-      <div className="msn-bigbar" role="toolbar" aria-label="Conversation">
-        <button
-          type="button"
-          className="flat msn-bigbutton"
-          disabled={!live || !conversation.currentGame || conversation.inviting}
-          title={
-            conversation.currentGame
-              ? `Invite ${shownName} to your game room`
-              : "Join a game room first, then invite"
-          }
-          onClick={() => void conversation.invite()}
-        >
-          <ToolbarIcon art="invite" />
-          <span>Invite</span>
-        </button>
-        <button
-          type="button"
-          className="flat msn-bigbutton"
-          disabled={!playing}
-          title={
-            playing
-              ? `Join ${shownName} in ${vm.gameName(playing.gameId)}`
-              : `${shownName} is not in a game`
-          }
-          onClick={() =>
-            playing ? vm.joinRoom(playing.gameId, playing.code) : undefined
-          }
-        >
-          <ToolbarIcon art="join" />
-          <span>Join</span>
-        </button>
-      </div>
+      <ChatToolbar
+        conversation={conversation}
+        playing={playing}
+        shownName={shownName}
+        vm={vm}
+      />
       <p className="msn-to" data-testid="im-to">
         To: <b>{shownName}</b>{" "}
         <span className="msn-to-id">&lt;{buddyId}&gt;</span>
@@ -203,45 +336,9 @@ export function InstantMessageWindow({
         aria-label="Messages"
         aria-live="polite"
       >
-        {live && conversation.loading ? (
-          <p role="status" className="msn-transcript-note">
-            Loading conversation...
-          </p>
-        ) : null}
-        {messages.map((message) => {
-          const mine = message.from === me?.publicId;
-          return (
-            <div className="msn-message" key={`${message.from}:${message.id}`}>
-              <p
-                className={`msn-message-author${mine ? " msn-message-mine" : ""}`}
-              >
-                {mine ? me?.name : shownName} says:
-              </p>
-              <p className="msn-message-text">{message.text}</p>
-            </div>
-          );
-        })}
+        <Transcript conversation={conversation} me={me} shownName={shownName} />
       </div>
-      {conversation.sendError || conversation.error ? (
-        <div className="msn-chat-error" role="alert">
-          {conversation.sendError ?? conversation.error}{" "}
-          <button
-            type="button"
-            disabled={conversation.sending}
-            onClick={() => {
-              if (conversation.sendError) void submit();
-              else conversation.retry();
-            }}
-          >
-            Retry
-          </button>
-        </div>
-      ) : null}
-      {conversation.notice ? (
-        <p className="msn-chat-notice" role="status">
-          {conversation.notice}
-        </p>
-      ) : null}
+      <ChatNotices conversation={conversation} submit={submit} />
       <form
         className="msn-compose"
         onSubmit={(event) => {
