@@ -251,3 +251,41 @@ test("metadata restores a bounded seek; ended advances or delegates to a richer 
   assert.equal(custom.song?.id, ALL_SONGS[0].id);
   custom.destroy();
 });
+
+test("own playback transitions are consumed once before forwarding external events", () => {
+  const f = fixture();
+  const events: string[] = [];
+  const player = MusicPlayer(ALL_SONGS, {
+    createMedia: f.createMedia,
+    onPlay: () => events.push("play"),
+    onPause: () => events.push("pause"),
+  });
+  const { play, pause } = player;
+  play();
+  fire(f.media, "onplay");
+  pause();
+  fire(f.media, "onpause");
+  assert.deepEqual(events, []);
+  fire(f.media, "onplay");
+  fire(f.media, "onpause");
+  assert.deepEqual(events, ["play", "pause"]);
+  assert.equal(player.playing, false);
+  player.destroy();
+});
+
+test("resume keeps the playback cursor within half a second but applies longer seeks", () => {
+  const f = fixture();
+  const player = MusicPlayer(ALL_SONGS, { createMedia: f.createMedia });
+  player.play();
+  f.metadata();
+  f.media.currentTime = 17;
+  player.play(undefined, 17.5);
+  assert.equal(player.position, 17);
+  player.play(undefined, 17.51);
+  assert.equal(player.position, 17.51);
+  player.play(ALL_SONGS[1].id, 91);
+  assert.equal(player.position, 91);
+  fire(f.media, "onloadedmetadata");
+  assert.equal(player.position, 90);
+  player.destroy();
+});
