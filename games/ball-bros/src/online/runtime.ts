@@ -3,6 +3,7 @@ import {
   ballGame,
   DEFAULT_SETTINGS,
   type BallRoom,
+  type BallHistoryReceipt,
   type BallEntry,
   type Settings,
   type RoomView,
@@ -46,7 +47,7 @@ export class BallRuntime extends RoomRuntime<
   get self(): string {
     return this.id;
   }
-  historyReceipts(): readonly import("./game.js").BallHistoryReceipt[] {
+  historyReceipts(): readonly BallHistoryReceipt[] {
     return this.world?.state.history ?? [];
   }
   get canManage(): boolean {

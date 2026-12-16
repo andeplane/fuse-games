@@ -288,7 +288,8 @@ test("a flying berry bounces off a body that cannot take it, along the axis it c
   const top = loose(state, OPEN, FLOOR - 15);
   top.vy = 300;
   stepBerries(state);
-  assert.ok(top.vy < -600, `bounced up, ${top.vy}`);
+  const bounceVelocityThreshold = -600;
+  assert.ok(top.vy < bounceVelocityThreshold, `bounced up, ${top.vy}`);
   // Leaving upward already: untouched.
   const rising = top.vy;
   top.y = (FLOOR - 15) * S;
@@ -305,7 +306,11 @@ test("a flying berry bounces off a body that cannot take it, along the axis it c
   const dropped = loose(snail, OPEN, track - 16);
   dropped.vy = 300;
   stepBerries(snail);
-  assert.ok(dropped.vy < -500, `snail threw it up, ${dropped.vy}`);
+  const throwVelocityThreshold = -500;
+  assert.ok(
+    dropped.vy < throwVelocityThreshold,
+    `snail threw it up, ${dropped.vy}`,
+  );
 });
 
 test("a kicked berry that reaches an empty hole scores for that hive, whoever kicked it", () => {
