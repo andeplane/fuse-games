@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { checkRecap } from "./coverage-charts.js";
 import { launchSelected, newSmokePage } from "../../scripts/lib/browser.js";
 import { checkSinglePlayer } from "../../scripts/lib/check-single-player.js";
 import { startGameCoverage } from "../../scripts/lib/game-browser-coverage.js";
@@ -29,6 +30,7 @@ try {
     .waitFor();
   await page.keyboard.press("q");
   assert.equal(await build.getAttribute("aria-pressed"), "false");
+  await checkRecap(page);
   assert.deepEqual(errors, []);
   await finish();
 } finally {
