@@ -4,7 +4,6 @@ import type { RiderView, WorldView } from "../../engine/view.js";
 import type { Theme } from "../looks.js";
 import { laneColor, laneDeep, laneLight } from "../palette.js";
 import {
-  DECK_DEPTH,
   FOOT,
   HEAD,
   NECK,
@@ -48,6 +47,23 @@ export interface RiderActor {
   crown(out: THREE.Vector3): THREE.Vector3;
 }
 
+function riderPosition(
+  each: RiderView,
+  view: WorldView,
+  {
+    slot,
+    lanes,
+    t,
+    won,
+  }: { slot: number; lanes: number; t: number; won: boolean },
+) {
+  const settled = view.phase === "over" && !each.out;
+  const x = each.x * UNIT,
+    z = laneZ(slot, lanes);
+  const hop = won && !each.air ? Math.abs(Math.sin(t * 6.5 + slot)) * 0.14 : 0;
+  const y = settled ? 0 : each.y * UNIT;
+  return { x, y, z, hop };
+}
 export function buildRider(slot: number, theme: Theme): RiderActor {
   const style = theme.rider;
   const base = (color: string) =>
@@ -204,13 +220,71 @@ export function buildRider(slot: number, theme: Theme): RiderActor {
   const ground = new THREE.Group();
   ground.add(shade, ring);
 
-  let joints: Joints = jointsOf("idle", 0, slot);
+  const joints: Joints = jointsOf("idle", 0, slot);
   joints.hip = hipOf(joints);
   let spin = 0,
     wet = false,
     placed = false;
   const white = new THREE.Color(0xffffff);
 
+  function visibility(each: RiderView, y: number, nowMs: number) {
+    // Struck and not yet fair game again: it flickers. Struck this instant: it flashes white.
+    const blink =
+      each.safe && !each.reeling && Math.floor(nowMs / 70) % 2 === 1;
+    const under = y < PIT_Y - 0.2;
+    root.visible = !blink && !under;
+    actor.splash = each.out && under && !wet;
+    wet = each.out && under;
+    const flash = each.reeling && Math.floor(nowMs / 50) % 2 ? 1 : actor.flash;
+    tinted.forEach((material, index) => {
+      material.emissive.copy(glows[index]!).lerp(white, flash);
+      material.emissiveIntensity = Math.max(style.glow, flash);
+    });
+    spark.color.setScalar(Math.floor(nowMs / 120 + slot) % 2 ? 2.6 : 1.4);
+    spark.color.b *= 0.6;
+  }
+  function shadow(
+    each: RiderView,
+    {
+      x,
+      y,
+      z,
+      t,
+      local,
+    }: { x: number; y: number; z: number; t: number; local: boolean },
+  ) {
+    // What lies on the deck stays there.
+    const onDeck = each.x >= 0 && y >= 0 && !each.out;
+    ground.visible = onDeck;
+    ground.position.set(x, 0, z);
+    const lift = Math.min(1, Math.max(0, y) / 1.4);
+    shade.scale.setScalar(1 - 0.45 * lift);
+    (shade.material as THREE.MeshBasicMaterial).opacity = 0.32 - 0.2 * lift;
+    ring.visible = local;
+    ring.rotation.y = t * 0.8;
+    ring.scale.setScalar(1 + 0.05 * Math.sin(t * 5));
+  }
+  function poseBody(each: RiderView, dtMs: number) {
+    // Knocked off, it tumbles backwards as it drops.
+    if (each.out) spin += dtMs / 130;
+    else spin = 0;
+    const hip = joints.hip ?? hipOf(joints);
+    body.position.y = hip + TORSO / 2;
+    hips.position.y = -TORSO / 2;
+    body.rotation.z = spin;
+    const squash = actor.squash * 0.2;
+    body.scale.set(1 + squash, 1 - squash, 1 + squash);
+    // The squash keeps the feet where they are.
+    body.position.y -= (hip + TORSO / 2) * squash * (each.air ? 0 : 1);
+    torso.rotation.z = -joints.torso;
+    head.rotation.z = -joints.head;
+    armL.rotation.z = joints.armL;
+    armR.rotation.z = joints.armR;
+    legL.thigh.rotation.z = joints.thighL;
+    legL.shin.rotation.z = joints.shinL;
+    legR.thigh.rotation.z = joints.thighR;
+    legR.shin.rotation.z = joints.shinR;
+  }
   const actor: RiderActor = {
     root: new THREE.Group(),
     squash: 0,
@@ -220,7 +294,6 @@ export function buildRider(slot: number, theme: Theme): RiderActor {
     pose(each, view, nowMs, dtMs, local) {
       const t = nowMs / 1000;
       const lanes = view.riders.length;
-      const settled = view.phase === "over" && !each.out;
       const stance = stanceOf(each, view, actor.cheer > 0.5);
       actor.squash += (0 - actor.squash) * Math.min(1, dtMs / 90);
       actor.flash = Math.max(0, actor.flash - dtMs / 420);
@@ -232,57 +305,16 @@ export function buildRider(slot: number, theme: Theme): RiderActor {
         placed ? 1 - Math.exp(-dtMs / (stance === "duck" ? 22 : 55)) : 1,
       );
       placed = true;
-      const x = each.x * UNIT,
-        z = laneZ(slot, lanes);
-      const won = stance === "win";
-      const hop =
-        won && !each.air ? Math.abs(Math.sin(t * 6.5 + slot)) * 0.14 : 0;
-      const y = settled ? 0 : each.y * UNIT;
-      root.position.set(x, y + hop, z);
-      // Knocked off, it tumbles backwards as it drops.
-      if (each.out) spin += dtMs / 130;
-      else spin = 0;
-      const hip = joints.hip ?? hipOf(joints);
-      body.position.y = hip + TORSO / 2;
-      hips.position.y = -TORSO / 2;
-      body.rotation.z = spin;
-      const squash = actor.squash * 0.2;
-      body.scale.set(1 + squash, 1 - squash, 1 + squash);
-      // The squash keeps the feet where they are.
-      body.position.y -= (hip + TORSO / 2) * squash * (each.air ? 0 : 1);
-      torso.rotation.z = -joints.torso;
-      head.rotation.z = -joints.head;
-      armL.rotation.z = joints.armL;
-      armR.rotation.z = joints.armR;
-      legL.thigh.rotation.z = joints.thighL;
-      legL.shin.rotation.z = joints.shinL;
-      legR.thigh.rotation.z = joints.thighR;
-      legR.shin.rotation.z = joints.shinR;
-      // Struck and not yet fair game again: it flickers. Struck this instant: it flashes white.
-      const blink =
-        each.safe && !each.reeling && Math.floor(nowMs / 70) % 2 === 1;
-      const under = y < PIT_Y - 0.2;
-      root.visible = !blink && !under;
-      actor.splash = each.out && under && !wet;
-      wet = each.out && under;
-      const flash =
-        each.reeling && Math.floor(nowMs / 50) % 2 ? 1 : actor.flash;
-      tinted.forEach((material, index) => {
-        material.emissive.copy(glows[index]!).lerp(white, flash);
-        material.emissiveIntensity = Math.max(style.glow, flash);
+      const { x, y, z, hop } = riderPosition(each, view, {
+        slot,
+        lanes,
+        t,
+        won: stance === "win",
       });
-      spark.color.setScalar(Math.floor(nowMs / 120 + slot) % 2 ? 2.6 : 1.4);
-      spark.color.b *= 0.6;
-      // What lies on the deck stays there.
-      const onDeck = each.x >= 0 && y >= 0 && !each.out;
-      ground.visible = onDeck;
-      ground.position.set(x, 0, z);
-      const lift = Math.min(1, Math.max(0, y) / 1.4);
-      shade.scale.setScalar(1 - 0.45 * lift);
-      (shade.material as THREE.MeshBasicMaterial).opacity = 0.32 - 0.2 * lift;
-      ring.visible = local;
-      ring.rotation.y = t * 0.8;
-      ring.scale.setScalar(1 + 0.05 * Math.sin(t * 5));
+      root.position.set(x, y + hop, z);
+      poseBody(each, dtMs);
+      visibility(each, y, nowMs);
+      shadow(each, { x, y, z, t, local });
     },
     crown(out) {
       const hip = joints.hip ?? hipOf(joints);

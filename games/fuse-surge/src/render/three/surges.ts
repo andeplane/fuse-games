@@ -21,7 +21,7 @@ import {
   surface,
   tint,
 } from "./kit.js";
-import { ARCH_X, RAIL_Z } from "./set.js";
+import { RAIL_Z } from "./set.js";
 
 /**
  * What comes down the deck, as models. Every surge is the look's roller, so the three kinds differ only in where it
@@ -72,11 +72,15 @@ function stripes(
   return texture;
 }
 
+interface WheelSize {
+  radius: number;
+  length: number;
+}
+
 /** A roller of the look's kind lying across the deck, `length` long, about its own axis: what turns as it rolls. */
 function buildWheel(
   paint: Paint,
-  radius: number,
-  length: number,
+  { radius, length }: WheelSize,
   doc: Document,
 ): THREE.Group {
   const wheel = new THREE.Group();
@@ -276,22 +280,22 @@ function buildSurge(kind: number, theme: Theme, doc: Document): THREE.Group {
       accent: theme.high.accent,
       glow: theme.low.glow,
     };
-  const place = (paint: Paint, radius: number, y: number, length: number) => {
-    const wheel = buildWheel(paint, radius, length, doc);
-    wheel.position.y = y;
+  const place = (paint: Paint, position: WheelSize & { y: number }) => {
+    const wheel = buildWheel(paint, position, doc);
+    wheel.position.y = position.y;
     made.add(wheel);
   };
   if (kind === HIGH) {
     made.add(posts(theme, HIGH_Y));
-    place(high, HIGH_R, HIGH_Y, SPAN - 0.5);
+    place(high, { radius: HIGH_R, y: HIGH_Y, length: SPAN - 0.5 });
   } else if (kind === TALL) {
     made.add(posts(theme, CAP_Y));
-    place(tall, LOW_R, LOW_R, SPAN - 0.5);
-    place(tall, HIGH_R, HIGH_Y, SPAN - 0.5);
-    place(tall, CAP_R, CAP_Y, SPAN - 0.5);
+    place(tall, { radius: LOW_R, y: LOW_R, length: SPAN - 0.5 });
+    place(tall, { radius: HIGH_R, y: HIGH_Y, length: SPAN - 0.5 });
+    place(tall, { radius: CAP_R, y: CAP_Y, length: SPAN - 0.5 });
     if (theme.low.glow > 0) made.add(pool(theme.tall, doc));
   } else {
-    place(low, LOW_R, LOW_R, SPAN);
+    place(low, { radius: LOW_R, y: LOW_R, length: SPAN });
     if (theme.low.glow > 0) made.add(pool(theme.low.color, doc));
   }
   return made;
@@ -353,6 +357,39 @@ export interface SurgeCrew {
   ): void;
 }
 
+function placeActor(
+  actor: SurgeActor,
+  surge: SurgeView,
+  { lanes, live, t }: { lanes: number; live: number; t: number },
+) {
+  const x = surge.x * UNIT;
+  // Past the deck's edge it drops into the pit; fresh out of the arch it grows to full size.
+  const over = Math.max(0, -x);
+  const fall = over * over * 2.6;
+  const grown = Math.min(1, Math.max(0.2, (SPAWN_X * UNIT - x) / 0.5 + 0.2));
+  actor.root.position.set(
+    x,
+    -fall,
+    surge.lane >= 0 ? laneZ(surge.lane, lanes) : 0,
+  );
+  actor.root.rotation.z = over * 0.5;
+  const size = Math.max(0.001, live) * grown;
+  actor.root.scale.set(size, size, surge.lane >= 0 ? size : 1);
+  actor.root.visible = live > 0.02;
+  for (const wheel of actor.wheels)
+    wheel.node.rotation.z = (-x / wheel.radius) % (Math.PI * 2);
+  if (actor.halo) {
+    actor.halo.rotation.x = Math.sin(t * 2.3 + surge.id) * 0.5;
+    actor.halo.rotation.y = t * 3;
+  }
+  actor.marker.visible = surge.flips;
+  actor.marker.rotation.y = t * 4;
+  actor.marker.position.y =
+    (surge.kind === HIGH ? HIGH_Y + HIGH_R + 0.45 : 1.0) +
+    Math.sin(t * 6) * 0.06;
+
+  return { x, fall };
+}
 export function buildSurges(theme: Theme, doc: Document): SurgeCrew {
   const group = new THREE.Group();
   const actors = new Map<number, SurgeActor>();
@@ -381,6 +418,28 @@ export function buildSurges(theme: Theme, doc: Document): SurgeCrew {
     });
     return { model, wheels, halo: model.getObjectByName("halo") };
   };
+
+  function actorFor(surge: SurgeView) {
+    let actor = actors.get(surge.id);
+    const shape = shapeOf(surge);
+    if (!actor) {
+      const root = new THREE.Group();
+      const marker = mesh(flipShape, flipLamp, [0, 0, 0], "none");
+      actor = { root, shape, marker, seen: 0, ...parts(surge) };
+      root.add(actor.model, marker);
+      group.add(root);
+      actors.set(surge.id, actor);
+    } else if (actor.shape !== shape) {
+      // It flipped at the gate: the other kind takes its place.
+      actor.root.remove(actor.model);
+      release(actor.model);
+      actor.shape = shape;
+      Object.assign(actor, parts(surge));
+      actor.root.add(actor.model);
+    }
+    actor.seen = frame;
+    return actor;
+  }
   return {
     group,
     show(view, nowMs, live) {
@@ -389,52 +448,8 @@ export function buildSurges(theme: Theme, doc: Document): SurgeCrew {
       const t = nowMs / 1000;
       const lanes = view.riders.length;
       for (const surge of view.surges) {
-        let actor = actors.get(surge.id);
-        const shape = shapeOf(surge);
-        if (!actor) {
-          const root = new THREE.Group();
-          const marker = mesh(flipShape, flipLamp, [0, 0, 0], "none");
-          actor = { root, shape, marker, seen: 0, ...parts(surge) };
-          root.add(actor.model, marker);
-          group.add(root);
-          actors.set(surge.id, actor);
-        } else if (actor.shape !== shape) {
-          // It flipped at the gate: the other kind takes its place.
-          actor.root.remove(actor.model);
-          release(actor.model);
-          actor.shape = shape;
-          Object.assign(actor, parts(surge));
-          actor.root.add(actor.model);
-        }
-        actor.seen = frame;
-        const x = surge.x * UNIT;
-        // Past the deck's edge it drops into the pit; fresh out of the arch it grows to full size.
-        const over = Math.max(0, -x);
-        const fall = over * over * 2.6;
-        const grown = Math.min(
-          1,
-          Math.max(0.2, (SPAWN_X * UNIT - x) / 0.5 + 0.2),
-        );
-        actor.root.position.set(
-          x,
-          -fall,
-          surge.lane >= 0 ? laneZ(surge.lane, lanes) : 0,
-        );
-        actor.root.rotation.z = over * 0.5;
-        const size = Math.max(0.001, live) * grown;
-        actor.root.scale.set(size, size, surge.lane >= 0 ? size : 1);
-        actor.root.visible = live > 0.02;
-        for (const wheel of actor.wheels)
-          wheel.node.rotation.z = (-x / wheel.radius) % (Math.PI * 2);
-        if (actor.halo) {
-          actor.halo.rotation.x = Math.sin(t * 2.3 + surge.id) * 0.5;
-          actor.halo.rotation.y = t * 3;
-        }
-        actor.marker.visible = surge.flips;
-        actor.marker.rotation.y = t * 4;
-        actor.marker.position.y =
-          (surge.kind === HIGH ? HIGH_Y + HIGH_R + 0.45 : 1.0) +
-          Math.sin(t * 6) * 0.06;
+        const actor = actorFor(surge);
+        const { x, fall } = placeActor(actor, surge, { lanes, t, live });
         if (surge.lane < 0)
           shown.push({
             surge,
@@ -457,110 +472,4 @@ export function buildSurges(theme: Theme, doc: Document): SurgeCrew {
   };
 }
 
-// ---- the Warden ----
-export interface Warden {
-  group: THREE.Group;
-  /** Shows it (or not) and moves it by the wall clock. */
-  show(visible: boolean, nowMs: number, dtMs: number): void;
-  /** It throws a volley: the hands punch forward and the eye flares. */
-  hurl(): void;
-}
-
-/**
- * The boss over the arch: a hovering head with one eye, two horns, a ring and two loose hands. It is scenery with a
- * cue; what it "throws" is the bolts the rules send, which leave the arch below it.
- */
-export function buildWarden(theme: Theme): Warden {
-  const group = new THREE.Group();
-  const shell = surface({
-    color: theme.deck.side,
-    rough: 0.45,
-    metal: Math.max(0.2, theme.deck.metal),
-  });
-  const trim = surface({
-    color: theme.deck.trim,
-    rough: 0.4,
-    metal: theme.deck.metal,
-    glow: theme.deck.glow * 0.7,
-  });
-  const eyeLamp = lamp(theme.danger, 1.2);
-  const head = new THREE.Group();
-  const eye = mesh(
-    new THREE.SphereGeometry(0.2, 20, 14),
-    eyeLamp,
-    [-0.44, 0.02, 0],
-  );
-  eye.scale.set(0.5, 1, 1.25);
-  const brow = mesh(box(0.2, 0.09, 0.62), shell, [-0.5, 0.26, 0]);
-  brow.rotation.z = -0.25;
-  head.add(
-    mesh(new THREE.SphereGeometry(0.56, 28, 20), shell),
-    eye,
-    brow,
-    mesh(
-      new THREE.TorusGeometry(0.57, 0.05, 8, 32).rotateX(Math.PI / 2),
-      trim,
-      [0, -0.12, 0],
-    ),
-  );
-  for (const side of [-1, 1]) {
-    const horn = mesh(new THREE.ConeGeometry(0.13, 0.5, 8), trim, [
-      0.02,
-      0.62,
-      side * 0.3,
-    ]);
-    horn.rotation.x = side * 0.5;
-    head.add(horn);
-  }
-  const halo = mesh(
-    new THREE.TorusGeometry(0.86, 0.03, 6, 40).rotateX(Math.PI / 2),
-    lamp(theme.danger, 1 + theme.deck.glow * 0.6),
-    [0, 0, 0],
-    "none",
-  );
-  const hands = [-1, 1].map((side) => {
-    const hand = new THREE.Group();
-    hand.add(
-      mesh(new THREE.SphereGeometry(0.18, 16, 12), shell),
-      mesh(new THREE.TorusGeometry(0.18, 0.04, 6, 20), trim),
-    );
-    hand.position.set(-0.25, -0.5, side * 0.95);
-    return hand;
-  });
-  group.add(head, halo, ...hands);
-  group.position.set(ARCH_X - 0.45, 3.0, 0);
-  // Turned toward the camera, so its eye is on the riders and on you.
-  group.rotation.y = 0.8;
-  group.visible = false;
-  const danger = tint(theme.danger);
-  let punch = 0;
-  return {
-    group,
-    show(visible, nowMs, dtMs) {
-      group.visible = visible;
-      if (!visible) return;
-      const t = nowMs / 1000;
-      punch = Math.max(0, punch - dtMs / 380);
-      group.position.y = 3.0 + Math.sin(t * 1.7) * 0.08;
-      head.rotation.z = Math.sin(t * 0.9) * 0.05 + punch * 0.25;
-      halo.rotation.x = Math.sin(t * 0.8) * 0.35;
-      halo.rotation.y = t * 1.2;
-      eyeLamp.color
-        .copy(danger)
-        .multiplyScalar(1.1 + punch * 1.6 + 0.15 * Math.sin(t * 5));
-      eye.scale.set(0.5, 1 + punch * 0.5, 1.25 + punch * 0.4);
-      hands.forEach((hand, index) => {
-        const side = index ? 1 : -1;
-        hand.position.set(
-          -0.25 - punch * 0.75,
-          -0.5 + Math.sin(t * 2.1 + index * 2) * 0.07 + punch * 0.15,
-          side * (0.95 - punch * 0.25),
-        );
-        hand.rotation.z = t * 1.5 * side;
-      });
-    },
-    hurl() {
-      punch = 1;
-    },
-  };
-}
+export { buildWarden, type Warden } from "./warden.js";
