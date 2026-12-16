@@ -446,6 +446,79 @@ export function uniformTerrain(
 
 const CAVE_BORDER = 8;
 
+interface CaveGrid {
+  width: number;
+  height: number;
+  rows: Uint8Array[];
+}
+const depths = [0.16, 0.38, 0.61, 0.84] as const;
+const PASSAGE = { rx: 36, ry: 38, margin: 12, segment: 128, offset: 36 };
+const SHAFT = { rx: 30, ry: 28, shelfSpacing: 18 };
+const CARVE_STEP = 8;
+
+function carveEllipse(
+  { width, height, rows }: CaveGrid,
+  { cx, cy }: { cx: number; cy: number },
+  { rx, ry }: { rx: number; ry: number },
+) {
+  const left = Math.max(CAVE_BORDER, Math.floor(cx - rx));
+  const right = Math.min(width - CAVE_BORDER, cx + rx + 1);
+  const top = Math.max(CAVE_BORDER, Math.floor(cy - ry));
+  const bottom = Math.min(height - CAVE_BORDER, cy + ry + 1);
+  for (let y = top; y < bottom; y++) {
+    const row = rows[y]!;
+    const distanceY = ((y - cy) / ry) ** 2;
+    for (let x = left; x < right; x++)
+      if (((x - cx) / rx) ** 2 + distanceY <= 1) row[x] = AIR;
+  }
+}
+function cavePassages(map: CaveGrid, random: () => number) {
+  const { width, height } = map;
+  const { margin, segment, offset } = PASSAGE;
+  for (const depth of depths) {
+    let from = (random() - 0.5) * offset,
+      to = (random() - 0.5) * offset;
+    for (let x = margin; x < width - margin; x += CARVE_STEP) {
+      if ((x - margin) % segment === 0) {
+        from = to;
+        to = (random() - 0.5) * offset;
+      }
+      const bend = from + (to - from) * (((x - margin) % segment) / segment);
+      carveEllipse(map, { cx: x, cy: height * depth + bend }, PASSAGE);
+    }
+  }
+}
+function caveShafts(map: CaveGrid) {
+  const { width, height, rows } = map;
+  for (const across of [0.1, 0.3, 0.5, 0.7, 0.9]) {
+    const x = Math.round(width * across),
+      top = Math.round(height * depths[0]!),
+      bottom = Math.round(height * depths[3]);
+    for (let y = top; y <= bottom; y += CARVE_STEP)
+      carveEllipse(map, { cx: x, cy: y }, SHAFT);
+    for (
+      let y = top + SHAFT.shelfSpacing, shelf = 0;
+      y < bottom - 10;
+      y += SHAFT.shelfSpacing, shelf++
+    ) {
+      const facesRight = shelf % 2 === 1;
+      const left = Math.max(0, x + (facesRight ? 11 : -28));
+      const right = Math.max(0, Math.min(width, x + (facesRight ? 29 : -10)));
+      for (let dy = 0; dy < 3; dy++) rows[y + dy]!.fill(DIRT, left, right);
+    }
+  }
+}
+function sealBorder({ width, height, rows }: CaveGrid) {
+  for (let y = 0; y < height; y++) {
+    const row = rows[y]!;
+    if (y < CAVE_BORDER || y >= height - CAVE_BORDER) row.fill(ROCK);
+    else {
+      row.fill(ROCK, 0, CAVE_BORDER);
+      row.fill(ROCK, Math.max(0, width - CAVE_BORDER));
+    }
+  }
+}
+
 /** Seeded map design is cosmetic content; physical masks/collisions remain the original pixel geometry. */
 export function createTerrain(
   seed: number,
@@ -462,51 +535,10 @@ export function createTerrain(
     rng = (Math.imul(rng, 1664525) + 1013904223) >>> 0;
     return rng / 4294967296;
   };
-  const carve = (cx: number, cy: number, rx: number, ry: number) => {
-    const left = Math.max(CAVE_BORDER, Math.floor(cx - rx));
-    const right = Math.min(width - CAVE_BORDER, cx + rx + 1);
-    const top = Math.max(CAVE_BORDER, Math.floor(cy - ry));
-    const bottom = Math.min(height - CAVE_BORDER, cy + ry + 1);
-    for (let y = top; y < bottom; y++) {
-      const row = rows[y]!;
-      const distanceY = ((y - cy) / ry) ** 2;
-      for (let x = left; x < right; x++)
-        if (((x - cx) / rx) ** 2 + distanceY <= 1) row[x] = AIR;
-    }
-  };
-  const depths = [0.16, 0.38, 0.61, 0.84];
-  for (const depth of depths) {
-    let from = (random() - 0.5) * 36,
-      to = (random() - 0.5) * 36;
-    for (let x = 12; x < width - 12; x += 8) {
-      if ((x - 12) % 128 === 0) {
-        from = to;
-        to = (random() - 0.5) * 36;
-      }
-      const bend = from + (to - from) * (((x - 12) % 128) / 128);
-      carve(x, height * depth + bend, 36, 38);
-    }
-  }
-  for (const across of [0.1, 0.3, 0.5, 0.7, 0.9]) {
-    const x = Math.round(width * across),
-      top = Math.round(height * depths[0]!),
-      bottom = Math.round(height * depths[3]!);
-    for (let y = top; y <= bottom; y += 8) carve(x, y, 30, 28);
-    for (let y = top + 18, shelf = 0; y < bottom - 10; y += 18, shelf++) {
-      const facesRight = shelf % 2 === 1;
-      const left = Math.max(0, x + (facesRight ? 11 : -28));
-      const right = Math.max(0, Math.min(width, x + (facesRight ? 29 : -10)));
-      for (let dy = 0; dy < 3; dy++) rows[y + dy]!.fill(DIRT, left, right);
-    }
-  }
-  for (let y = 0; y < height; y++) {
-    const row = rows[y]!;
-    if (y < CAVE_BORDER || y >= height - CAVE_BORDER) row.fill(ROCK);
-    else {
-      row.fill(ROCK, 0, CAVE_BORDER);
-      row.fill(ROCK, Math.max(0, width - CAVE_BORDER));
-    }
-  }
+  const map = { width, height, rows };
+  cavePassages(map, random);
+  caveShafts(map);
+  sealBorder(map);
   return { width, height, rows: rows.map(encodeTerrainRow) };
 }
 

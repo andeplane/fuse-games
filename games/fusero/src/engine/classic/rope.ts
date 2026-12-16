@@ -62,12 +62,9 @@ export function stepClassicRope(
 ): void {
   const rope = owner.rope;
   if (!rope) return;
-  let fy = f(
-      rope.state === "shooting"
-        ? config.ropeGravity
-        : config.ropeFallingGravity,
-    ),
-    fx = 0;
+  const fy = f(
+    rope.state === "shooting" ? config.ropeGravity : config.ropeFallingGravity,
+  );
   const futureVY = add(rope.vy, mul(fy, dt));
   if (
     mul(mul(mul(length2(rope.vx, futureVY), dt), dt), config.ropePrecision) > 5
@@ -76,6 +73,20 @@ export function stepClassicRope(
     stepClassicRope(owner, worms, terrain, f(dt / 2), config);
     return;
   }
+  moveHook(owner, rope, config, { dt, fy });
+  attachToTerrain(rope, terrain, config);
+  attachToWorm(rope, owner, worms, config);
+}
+
+type Hook = NonNullable<PhysicsWorm["rope"]>;
+type RopeConfig = Readonly<ClassicPhysicsConfig>;
+function moveHook(
+  owner: PhysicsWorm,
+  rope: Hook,
+  config: RopeConfig,
+  { dt, fy }: { dt: number; fy: number },
+) {
+  let fx = 0;
   if (rope.state === "shooting") {
     rope.vy = add(rope.vy, mul(fy, dt));
     rope.x = add(rope.x, mul(rope.vx, dt));
@@ -102,6 +113,13 @@ export function stepClassicRope(
     rope.x = add(rope.x, mul(rope.vx, dt));
     rope.y = add(rope.y, mul(rope.vy, dt));
   }
+}
+
+function attachToTerrain(
+  rope: Hook,
+  terrain: PhysicsTerrainPort,
+  config: RopeConfig,
+) {
   let outside = false;
   if (
     rope.attachedId === null &&
@@ -136,6 +154,14 @@ export function stepClassicRope(
       }
     }
   }
+}
+
+function attachToWorm(
+  rope: Hook,
+  owner: PhysicsWorm,
+  worms: readonly PhysicsWorm[],
+  config: RopeConfig,
+) {
   if (
     config.ropeCanAttachWorm &&
     rope.state !== "terrain" &&

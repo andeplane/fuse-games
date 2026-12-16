@@ -23,6 +23,7 @@ export const LEFT = 1,
   SELECT_MOD = 32768,
   STRAFE = 65536,
   INPUT_MASK = 131071;
+export const SLOT_KEYS = [SLOT1, SLOT2, SLOT3, SLOT4, SLOT5] as const;
 export type Facing = 1 | -1;
 export interface ClassicRope {
   x: number;
