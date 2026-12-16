@@ -9,7 +9,7 @@ await mkdir(output, { recursive: true });
 const browser = await chromium.launch({ headless: true });
 const pages: Page[] = [],
   errors: string[] = [];
-try {
+async function exerciseRecovery() {
   for (let i = 0; i < 3; i++) {
     const page = await browser.newPage({
       viewport: { width: 1200, height: 900 },
@@ -18,50 +18,56 @@ try {
     pages.push(page);
   }
   const [creator, successor, survivor] = pages as [Page, Page, Page];
-  let releaseCreate!: () => void;
-  const createPending = new Promise<void>((resolve) => {
-    releaseCreate = resolve;
-  });
-  await creator.route(
-    "**/api/rooms?gameId=fuse-birds",
-    async (route) => {
-      await createPending;
-      await route.fulfill({
-        status: 503,
-        contentType: "application/json",
-        body: JSON.stringify({ error: "Room service temporarily unavailable" }),
-      });
-    },
-    { times: 1 },
-  );
-  await creator.goto(`${base}/fuse-birds/?mute`);
-  await openPlayOptions(creator);
-  await creator.getByRole("button", { name: "Host room" }).click();
-  assert.equal(
-    await creator
-      .getByRole("button", { name: "Join room", exact: true })
-      .isDisabled(),
-    true,
-  );
-  assert.equal(
-    await creator
-      .getByRole("button", { name: "Single player", exact: true })
-      .isDisabled(),
-    true,
-  );
-  releaseCreate();
-  await creator.getByRole("alert").filter({ hasText: "Try again" }).waitFor();
-  assert.equal(
-    await creator.getByRole("button", { name: "Host room" }).isEnabled(),
-    true,
-  );
-  await creator.screenshot({ path: `${output}/create-retry.png` });
-  assert.equal(
-    await creator
-      .getByRole("button", { name: "Join room", exact: true })
-      .isEnabled(),
-    true,
-  );
+  async function checkFailedCreate() {
+    let releaseCreate!: () => void;
+    const createPending = new Promise<void>((resolve) => {
+      releaseCreate = resolve;
+    });
+    await creator.route(
+      "**/api/rooms?gameId=fuse-birds",
+      async (route) => {
+        await createPending;
+        await route.fulfill({
+          status: 503,
+          contentType: "application/json",
+          body: JSON.stringify({
+            error: "Room service temporarily unavailable",
+          }),
+        });
+      },
+      { times: 1 },
+    );
+    await creator.goto(`${base}/fuse-birds/?mute`);
+    await openPlayOptions(creator);
+    await creator.getByRole("button", { name: "Host room" }).click();
+    assert.equal(
+      await creator
+        .getByRole("button", { name: "Join room", exact: true })
+        .isDisabled(),
+      true,
+    );
+    assert.equal(
+      await creator
+        .getByRole("button", { name: "Single player", exact: true })
+        .isDisabled(),
+      true,
+    );
+    releaseCreate();
+    await creator.getByRole("alert").filter({ hasText: "Try again" }).waitFor();
+    assert.equal(
+      await creator.getByRole("button", { name: "Host room" }).isEnabled(),
+      true,
+    );
+    await creator.screenshot({ path: `${output}/create-retry.png` });
+    assert.equal(
+      await creator
+        .getByRole("button", { name: "Join room", exact: true })
+        .isEnabled(),
+      true,
+    );
+  }
+  await checkFailedCreate();
+
   await openPlayOptions(creator);
   await creator.getByRole("button", { name: "Host room" }).click();
   await takeHostSeat(creator, "SKYE");
@@ -76,56 +82,72 @@ try {
   }
   async function leave(page: Page) {
     await page.getByRole("button", { name: "Open game menu" }).click();
-    await page.getByRole("button", { name: /^Leave (room|battle)$/i }).click();
+    await page.getByRole("button", { name: "MAIN MENU", exact: true }).click();
     await openPlayOptions(page);
     await page.getByRole("button", { name: "Host room" }).waitFor();
   }
-  await join(successor, "EMBER");
-  await creator
-    .locator(".birds-lobby .fui-room-players")
-    .getByText("EMBER", { exact: true })
-    .waitFor();
-  await leave(creator);
-  await successor
-    .getByRole("button", { name: "START BATTLE" })
-    .waitFor({ timeout: 30_000 });
-  assert.equal(
-    await successor.getByRole("button", { name: "START BATTLE" }).isDisabled(),
-    true,
-  );
-  await join(survivor, "FERN");
-  await successor.getByRole("button", { name: "START BATTLE" }).click();
-  for (const page of [successor, survivor])
-    await page
-      .locator('canvas[data-ready="true"]')
-      .waitFor({ timeout: 60_000 });
-  await successor
-    .locator(".birds-turn")
-    .filter({ hasText: "YOUR TURN" })
-    .waitFor();
-  await successor.getByRole("button", { name: "PASS", exact: true }).click();
-  await survivor
-    .locator(".birds-turn")
-    .filter({ hasText: "YOUR TURN" })
-    .waitFor();
-  await leave(successor);
-  const turn = await survivor.locator(".birds-room").getAttribute("data-turn");
-  await survivor.getByRole("button", { name: "PASS", exact: true }).click();
-  await survivor.waitForFunction(
-    (previous) =>
-      document.querySelector<HTMLElement>(".birds-room")?.dataset.turn !==
-      previous,
-    turn,
-  );
-  await survivor.screenshot({ path: `${output}/surviving-room.png` });
-  assert.equal(
-    await survivor.locator(".birds-room").getAttribute("data-phase"),
-    "aiming",
-  );
+  async function checkLobbySuccession() {
+    await join(successor, "EMBER");
+    await creator
+      .locator(".birds-lobby .fui-room-players")
+      .getByText("EMBER", { exact: true })
+      .waitFor();
+    await leave(creator);
+    await successor
+      .getByRole("button", { name: "START BATTLE" })
+      .waitFor({ timeout: 30_000 });
+    assert.equal(
+      await successor
+        .getByRole("button", { name: "START BATTLE" })
+        .isDisabled(),
+      true,
+    );
+    await join(survivor, "FERN");
+  }
+  await checkLobbySuccession();
+
+  async function checkGameSuccession() {
+    await successor.getByRole("button", { name: "START BATTLE" }).click();
+    for (const page of [successor, survivor])
+      await page
+        .locator('canvas[data-ready="true"]')
+        .waitFor({ timeout: 60_000 });
+    await successor
+      .locator(".birds-turn")
+      .filter({ hasText: "YOUR TURN" })
+      .waitFor();
+    await successor.getByRole("button", { name: "PASS", exact: true }).click();
+    await survivor
+      .locator(".birds-turn")
+      .filter({ hasText: "YOUR TURN" })
+      .waitFor();
+    await leave(successor);
+    const turn = await survivor
+      .locator(".birds-room")
+      .getAttribute("data-turn");
+    await survivor.getByRole("button", { name: "PASS", exact: true }).click();
+    await survivor.waitForFunction(
+      (previous) =>
+        document.querySelector<HTMLElement>(".birds-room")?.dataset.turn !==
+        previous,
+      turn,
+    );
+    await survivor.screenshot({ path: `${output}/surviving-room.png` });
+    assert.equal(
+      await survivor.locator(".birds-room").getAttribute("data-phase"),
+      "aiming",
+    );
+  }
+  await checkGameSuccession();
+
   assert.deepEqual(errors, []);
   console.log(
     `Room ${code}: failed room creation showed retry and recovered; lobby ownership survived creator leave; successor admitted a new player and started; after the successor left mid-match, the remaining peer applied an ordinary turn action. ${output}`,
   );
+}
+
+try {
+  await exerciseRecovery();
 } catch (error) {
   for (const [index, page] of pages.entries()) {
     console.error(await page.locator("body").innerText());

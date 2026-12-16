@@ -22,32 +22,53 @@ const browser = await chromium.launch({ headless: true });
 const pages: Page[] = [];
 const errors: string[] = [];
 let observed: Match | undefined;
-try {
-  for (let i = 0; i < 2; i++) {
-    const page = await browser.newPage({
-      viewport: { width: 1400, height: 900 },
-    });
-    page.on("pageerror", (error) => errors.push(error.message));
-    pages.push(page);
+function collectsCrate(
+  state: Match,
+  player: Match["players"][number],
+  vector: Vector,
+) {
+  const copy = decodeState(encodeState(state))!;
+  let facts = advance(copy, [
+    {
+      type: "launch",
+      actor: player.id,
+      round: copy.round,
+      turn: copy.turn,
+      ordinal: player.ordinal + 1,
+      weapon: "pebble",
+      ...vector,
+    },
+  ]);
+  for (let tick = 0; tick < 220; tick++) {
+    if (
+      facts.some(
+        (fact) =>
+          fact.type === "pickup" &&
+          fact.actor === player.id &&
+          fact.amount === 1,
+      )
+    ) {
+      return true;
+    }
+    if (copy.turn !== state.turn || copy.phase === "over") break;
+    facts = advance(copy);
   }
-  const [first, second] = pages as [Page, Page];
-  await wireProbe(second, output, "inventory", (room) => {
-    if (room.match) observed = room.match;
-  });
-  await first.goto(`${base}/fuse-birds/?mute`);
-  await openPlayOptions(first);
-  await first.getByRole("button", { name: "Host room" }).click();
-  await takeHostSeat(first, "SKYE");
-  const code = new URL(first.url()).searchParams.get("room")!;
-  await second.goto(`${base}/fuse-birds/?room=${code}&mute`);
-  await takeHostSeat(second, "EMBER");
-  await first.locator(".fui-room-players").getByText("EMBER").waitFor();
-  await first.getByRole("button", { name: "START BATTLE" }).click();
-  for (const page of pages)
-    await page
-      .locator('canvas[data-ready="true"]')
-      .waitFor({ timeout: 60_000 });
-
+  return false;
+}
+function refillShot(state: Match, player: Match["players"][number]) {
+  let shot: Vector | undefined;
+  for (const crate of state.crates.filter(
+    (crate) => crate.grounded && player.ammo === 0 && player.name === "SKYE",
+  )) {
+    for (let index = 0; index < 201 && !shot; index++) {
+      const vector = candidateVector(player, crate, state.wind, index);
+      if (!vector) continue;
+      if (collectsCrate(state, player, vector)) shot = vector;
+    }
+  }
+  return shot;
+}
+function inventoryControls(first: Page, second: Page) {
   async function checkpoint(): Promise<Match> {
     observed = undefined;
     await second.reload();
@@ -111,98 +132,22 @@ try {
     await page.mouse.up();
     await turnChanged(first, state.turn);
   }
-  // Exercise an actual damaging pointer shot, then inspect the recovered peer state.
-  const opening = await checkpoint(),
-    shooter = opening.players[opening.active]!,
-    target = opening.players.find((player) => player.id !== shooter.id)!,
-    openingShot = opening.preparation.witnesses.find(
-      (shot) =>
-        shot.from === shooter.id &&
-        shot.to === target.id &&
-        shot.wind === opening.wind,
-    );
-  assert.ok(openingShot);
-  const positions = opening.players.map(({ id, x, y }) => ({ id, x, y }));
-  await fire(first, opening, "pebble", openingShot);
-  const damaged = await checkpoint();
-  assert.deepEqual(
-    damaged.players.map(({ id, x, y }) => ({ id, x, y })),
-    positions,
-    "a real hit and destroyed support must not move stationary birds",
-  );
-  assert.ok(
-    damaged.players.find((player) => player.id === target.id)!.hp < target.hp,
-  );
-  assert.ok(damaged.terrain.version > opening.terrain.version);
-  await first.screenshot({ path: `${output}/stationary-impact.png` });
-  await second.getByRole("button", { name: "PASS", exact: true }).click();
-  await turnChanged(first, damaged.turn);
-  // Spend only normal Scatter launches directed away from the island, preserving targets for the refill test.
-  for (let ammo = 3; ammo > 0; ammo--) {
-    const state = await checkpoint();
-    assert.equal(state.players[state.active]!.name, "SKYE");
-    assert.equal(state.players[state.active]!.ammo, ammo);
-    await fire(first, state, "scatter", { vx: -MAX_VX, vy: -MAX_VY });
-    const turn = Number(
-      await first.locator(".birds-room").getAttribute("data-turn"),
-    );
-    await second.getByRole("button", { name: "PASS", exact: true }).click();
-    await turnChanged(first, turn);
-  }
-  const empty = first.getByRole("button", {
-    name: "Scatter Bomb, 0 shots remaining",
-  });
-  await empty.waitFor();
-  assert.equal(await empty.isDisabled(), true);
-  assert.equal(
-    await first
-      .getByRole("button", { name: "Pebble, unlimited ammunition" })
-      .getAttribute("aria-pressed"),
-    "true",
-  );
-  await first.screenshot({ path: `${output}/empty-ammo.png` });
+  return { checkpoint, turnChanged, fire };
+}
+async function checkAmmoPickup(
+  first: Page,
+  second: Page,
+  controls: ReturnType<typeof inventoryControls>,
+) {
+  const { checkpoint, turnChanged, fire } = controls;
   // The checkpoint is observed from real transport. Search a copied library state, then submit only a mouse shot.
   let collected = false;
-  for (let attempt = 0; attempt < 12 && !collected; attempt++) {
+  async function attemptRefill() {
     const state = await checkpoint(),
       player = state.players[state.active]!;
     const page = player.name === "SKYE" ? first : second;
-    let shot: Vector | undefined;
-    for (const crate of state.crates.filter(
-      (crate) => crate.grounded && player.ammo === 0 && player.name === "SKYE",
-    )) {
-      for (let index = 0; index < 201 && !shot; index++) {
-        const vector = candidateVector(player, crate, state.wind, index);
-        if (!vector) continue;
-        const copy = decodeState(encodeState(state))!;
-        let facts = advance(copy, [
-          {
-            type: "launch",
-            actor: player.id,
-            round: copy.round,
-            turn: copy.turn,
-            ordinal: player.ordinal + 1,
-            weapon: "pebble",
-            ...vector,
-          },
-        ]);
-        for (let tick = 0; tick < 220; tick++) {
-          if (
-            facts.some(
-              (fact) =>
-                fact.type === "pickup" &&
-                fact.actor === player.id &&
-                fact.amount === 1,
-            )
-          ) {
-            shot = vector;
-            break;
-          }
-          if (copy.turn !== state.turn || copy.phase === "over") break;
-          facts = advance(copy);
-        }
-      }
-    }
+    const shot = refillShot(state, player);
+
     if (shot) {
       assert.equal(player.ammo, 0, "the exhausted bird collects the refill");
       await fire(page, state, "pebble", shot);
@@ -226,20 +171,118 @@ try {
         })
         .waitFor();
       await page.screenshot({ path: `${output}/collected-refill.png` });
-      collected = true;
+      return true;
     } else {
       await page.getByRole("button", { name: "PASS", exact: true }).click();
       await turnChanged(first, state.turn);
     }
+    return false;
+  }
+  for (let attempt = 0; attempt < 12 && !collected; attempt++) {
+    collected = await attemptRefill();
   }
   assert.ok(
     collected,
     "a normal Pebble shot collected a naturally spawned ammo crate",
   );
+}
+async function exerciseInventory() {
+  for (let i = 0; i < 2; i++) {
+    const page = await browser.newPage({
+      viewport: { width: 1400, height: 900 },
+    });
+    page.on("pageerror", (error) => errors.push(error.message));
+    pages.push(page);
+  }
+  const [first, second] = pages as [Page, Page];
+  await wireProbe(second, output, "inventory", (room) => {
+    if (room.match) observed = room.match;
+  });
+  await first.goto(`${base}/fuse-birds/?mute`);
+  await openPlayOptions(first);
+  await first.getByRole("button", { name: "Host room" }).click();
+  await takeHostSeat(first, "SKYE");
+  const code = new URL(first.url()).searchParams.get("room")!;
+  await second.goto(`${base}/fuse-birds/?room=${code}&mute`);
+  await takeHostSeat(second, "EMBER");
+  await first.locator(".fui-room-players").getByText("EMBER").waitFor();
+  await first.getByRole("button", { name: "START BATTLE" }).click();
+  for (const page of pages)
+    await page
+      .locator('canvas[data-ready="true"]')
+      .waitFor({ timeout: 60_000 });
+
+  const controls = inventoryControls(first, second);
+  const { checkpoint, turnChanged, fire } = controls;
+
+  async function checkStationaryImpact() {
+    // Exercise an actual damaging pointer shot, then inspect the recovered peer state.
+    const opening = await checkpoint(),
+      shooter = opening.players[opening.active]!,
+      target = opening.players.find((player) => player.id !== shooter.id)!,
+      openingShot = opening.preparation.witnesses.find(
+        (shot) =>
+          shot.from === shooter.id &&
+          shot.to === target.id &&
+          shot.wind === opening.wind,
+      );
+    assert.ok(openingShot);
+    const positions = opening.players.map(({ id, x, y }) => ({ id, x, y }));
+    await fire(first, opening, "pebble", openingShot);
+    const damaged = await checkpoint();
+    assert.deepEqual(
+      damaged.players.map(({ id, x, y }) => ({ id, x, y })),
+      positions,
+      "a real hit and destroyed support must not move stationary birds",
+    );
+    assert.ok(
+      damaged.players.find((player) => player.id === target.id)!.hp < target.hp,
+    );
+    assert.ok(damaged.terrain.version > opening.terrain.version);
+    await first.screenshot({ path: `${output}/stationary-impact.png` });
+    await second.getByRole("button", { name: "PASS", exact: true }).click();
+    await turnChanged(first, damaged.turn);
+  }
+  await checkStationaryImpact();
+
+  async function exhaustScatter() {
+    // Spend only normal Scatter launches directed away from the island, preserving targets for the refill test.
+    for (let ammo = 3; ammo > 0; ammo--) {
+      const state = await checkpoint();
+      assert.equal(state.players[state.active]!.name, "SKYE");
+      assert.equal(state.players[state.active]!.ammo, ammo);
+      await fire(first, state, "scatter", { vx: -MAX_VX, vy: -MAX_VY });
+      const turn = Number(
+        await first.locator(".birds-room").getAttribute("data-turn"),
+      );
+      await second.getByRole("button", { name: "PASS", exact: true }).click();
+      await turnChanged(first, turn);
+    }
+    const empty = first.getByRole("button", {
+      name: "Scatter Bomb, 0 shots remaining",
+    });
+    await empty.waitFor();
+    assert.equal(await empty.isDisabled(), true);
+    assert.equal(
+      await first
+        .getByRole("button", { name: "Pebble, unlimited ammunition" })
+        .getAttribute("aria-pressed"),
+      "true",
+    );
+    await first.screenshot({ path: `${output}/empty-ammo.png` });
+  }
+  await exhaustScatter();
+
+  await checkAmmoPickup(first, second, controls);
+
   assert.deepEqual(errors, []);
   console.log(
     `Room ${code}: three Scatter shots exhaust inventory; zero disables Scatter and selects Pebble; an ordinary Pebble collects a naturally dropped refill, confirmed through peer recovery. ${output}`,
   );
+}
+
+try {
+  await exerciseInventory();
 } catch (error) {
   for (const [index, page] of pages.entries()) {
     console.error(await page.locator("body").innerText());
