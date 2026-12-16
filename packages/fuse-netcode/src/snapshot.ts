@@ -1,4 +1,4 @@
-import type { LogEntry, RollbackGame, RoomClock } from "./game.js";
+import type { EntryRules, LogEntry, RollbackGame, RoomClock } from "./game.js";
 import { packMessage, unpackMessage } from "./packet.js";
 import type { World } from "./rollback.js";
 import { StreamLog, PACKET_ENTRIES } from "./stream.js";
@@ -172,9 +172,8 @@ export class SnapshotAssembler {
     this.tick = -1;
     this.total = 0;
   }
-  accept(raw: unknown): { tick: number; bytes: Uint8Array } | undefined {
-    const message = raw as SnapshotChunk;
-    if (
+  private malformed(message: SnapshotChunk): boolean {
+    return (
       !message ||
       typeof message !== "object" ||
       message.type !== "snapshot" ||
@@ -187,7 +186,11 @@ export class SnapshotAssembler {
       message.chunk >= message.total ||
       typeof message.data !== "string" ||
       message.data.length > SNAPSHOT_CHUNK_BYTES * 2
-    ) {
+    );
+  }
+  accept(raw: unknown): { tick: number; bytes: Uint8Array } | undefined {
+    const message = raw as SnapshotChunk;
+    if (this.malformed(message)) {
       this.reset();
       return;
     }
@@ -259,40 +262,28 @@ export function decodeSnapshot<
     tick,
   );
   if (!state || state.tick !== tick || game.hash(state) !== hash) return;
-  const streams: SnapshotStream<Entry>[] = [],
-    seen = new Set<string>();
+  const streams = decodeStreams(game, rawStreams, tick);
+  if (!streams) return;
+  return { state, streams };
+}
+
+function decodeStreams<Entry extends LogEntry>(
+  game: EntryRules<Entry> & { readonly tickMs?: number },
+  rawStreams: readonly unknown[],
+  tick: number,
+) {
+  const streams: SnapshotStream<Entry>[] = [];
+  const generations = new Map<string, number>();
+  const seen = new Set<string>();
   for (const raw of rawStreams) {
-    if (!Array.isArray(raw) || raw.length !== 5) return;
-    const [id, generation, seq, ordinal, entries] = raw;
-    // One stream per member and generation; a member's retired generations precede its current one.
-    if (
-      !memberId(id) ||
-      !uint32(generation) ||
-      seen.has(`${id}:${generation}`) ||
-      !uint32(seq) ||
-      !uint32(ordinal) ||
-      !Array.isArray(entries) ||
-      entries.length > MAX_SNAPSHOT_ENTRIES
-    )
-      return;
-    let previous = seq;
-    for (const entry of entries) {
-      if (!game.isEntry(entry) || entry[0] <= previous) return;
-      previous = entry[0];
-    }
-    let previousGeneration: number | undefined;
-    for (const stream of streams)
-      if (stream.id === id) previousGeneration = stream.generation;
+    const stream = decodeStream(game, raw, seen);
+    if (!stream) return;
+    const { id, generation } = stream;
+    const previousGeneration = generations.get(id);
     if (previousGeneration !== undefined && previousGeneration >= generation)
       return;
+    generations.set(id, generation);
     seen.add(`${id}:${generation}`);
-    const stream = {
-      id,
-      generation,
-      seq,
-      ordinal,
-      entries: entries as Entry[],
-    };
     if (
       !restoreSnapshotStream(
         game,
@@ -306,5 +297,31 @@ export function decodeSnapshot<
       return;
     streams.push(stream);
   }
-  return { state, streams };
+  return streams;
+}
+
+function decodeStream<Entry extends LogEntry>(
+  game: EntryRules<Entry>,
+  raw: unknown,
+  seen: ReadonlySet<string>,
+): SnapshotStream<Entry> | undefined {
+  if (!Array.isArray(raw) || raw.length !== 5) return;
+  const [id, generation, seq, ordinal, entries] = raw;
+  // One stream per member and generation; a member's retired generations precede its current one.
+  if (
+    !memberId(id) ||
+    !uint32(generation) ||
+    seen.has(`${id}:${generation}`) ||
+    !uint32(seq) ||
+    !uint32(ordinal) ||
+    !Array.isArray(entries) ||
+    entries.length > MAX_SNAPSHOT_ENTRIES
+  )
+    return;
+  let previous = seq;
+  for (const entry of entries) {
+    if (!game.isEntry(entry) || entry[0] <= previous) return;
+    previous = entry[0];
+  }
+  return { id, generation, seq, ordinal, entries: entries as Entry[] };
 }

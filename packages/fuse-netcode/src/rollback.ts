@@ -1,10 +1,4 @@
-import type {
-  LogEntry,
-  RollbackGame,
-  RoomClock,
-  StreamEntries,
-  Ticker,
-} from "./game.js";
+import type { LogEntry, RollbackGame, RoomClock, Ticker } from "./game.js";
 import {
   disconnects,
   permitted,
@@ -18,6 +12,8 @@ import {
   type StreamBase,
 } from "./stream.js";
 import { logTiming, type LogTiming } from "./timing.js";
+
+import { WorldStreams } from "./world-streams.js";
 
 export const SNAPSHOT_INTERVAL = 4,
   SNAPSHOTS_RETAINED = 12,
@@ -67,9 +63,8 @@ export class World<
   Event,
   Settings = unknown,
 > {
-  readonly streams = new Map<string, StreamLog<Entry>>();
-  /** Streams a newer generation replaced: their entries still apply to folds of their generation when a rollback replays those ticks. */
-  private retired = new Map<string, StreamLog<Entry>[]>();
+  private readonly history = new WorldStreams<Entry>();
+  readonly streams = this.history.current;
   private snapshots = new Map<number, Room>();
   /** The game's clock after each log tick still replayable, so a log tick can be told in game time (`confirmedGameTick`). */
   private gameTicks = new Map<number, number>();
@@ -158,19 +153,8 @@ export class World<
       base ?? { seq: 0, tick: 0 },
       this.timing,
     );
-    this.adoptStream(id, stream);
+    this.history.adopt(id, stream);
     return stream;
-  }
-  private adoptStream(id: string, stream: StreamLog<Entry>): void {
-    const existing = this.streams.get(id);
-    if (existing)
-      this.retired.set(id, [
-        ...(this.retired.get(id) ?? []).filter(
-          (old) => old.generation !== stream.generation,
-        ),
-        existing,
-      ]);
-    this.streams.set(id, stream);
   }
   private frame(state: Room): Frame<View> {
     return {
@@ -180,27 +164,9 @@ export class World<
       managerId: roomManager(this.game.members(state), this.creatorId),
     };
   }
-  /** Each member's entries at `tick` from its current stream and from any retired generation still replayable; the reducer picks by fold generation. */
-  private entriesAt(tick: number): Map<string, StreamEntries<Entry>> {
-    const streams = new Map<string, StreamEntries<Entry>>();
-    for (const [id, current] of this.streams) {
-      const retired = (this.retired.get(id) ?? []).map((old) => ({
-        generation: old.generation,
-        entries: old.entriesAt(tick),
-      }));
-      streams.set(id, {
-        generation: current.generation,
-        entries: current.entriesAt(tick),
-        ...(retired.length ? { retired } : {}),
-      });
-    }
-    return streams;
-  }
   /** Retired streams, oldest generation first, that a snapshot must carry so a joiner can replay the ticks before their replacement. */
   retiredStreams(): { id: string; stream: StreamLog<Entry> }[] {
-    return [...this.retired].flatMap(([id, olds]) =>
-      olds.map((stream) => ({ id, stream })),
-    );
+    return this.history.retiredStreams();
   }
   /**
    * Entries in the applicable log that disconnect `id` after the current tick: the stall rule may not wait past them.
@@ -318,7 +284,7 @@ export class World<
     );
     if (result.status === "invalid")
       return { ...result, events: [], rollbackTicks: 0 };
-    if (replacing) this.adoptStream(id, stream);
+    if (replacing) this.history.adopt(id, stream);
     if (result.status !== "accepted" || result.rollbackTo === undefined)
       return { ...result, events: [], rollbackTicks: 0 };
     const events: WorldEvent<Event>[] = [],
@@ -404,7 +370,11 @@ export class World<
     const tick = state.tick + 1,
       { matchId, round } = this.game.scope(state),
       before = this.game.clock(state);
-    const produced = this.ticker(state, this.creatorId, this.entriesAt(tick)),
+    const produced = this.ticker(
+        state,
+        this.creatorId,
+        this.history.entriesAt(tick),
+      ),
       after = this.game.clock(state);
     this.spent += after - before;
     this.steps += after - before;
@@ -439,13 +409,7 @@ export class World<
     while (ticks.length > SNAPSHOTS_RETAINED)
       this.snapshots.delete(ticks.shift()!);
     const oldest = ticks[0] ?? this.tick;
-    for (const stream of this.streams.values()) stream.prune(oldest);
-    // A retired stream is history once nothing it holds can be replayed again.
-    for (const [id, olds] of this.retired) {
-      const kept = olds.filter((old) => old.latestTick() > oldest);
-      if (kept.length) this.retired.set(id, kept);
-      else this.retired.delete(id);
-    }
+    this.history.prune(oldest);
     for (const key of this.emitted)
       if (Number(key.split(":").at(-2)) <= oldest) this.emitted.delete(key);
     for (const tick of this.gameTicks.keys())
@@ -552,7 +516,6 @@ export class World<
     this.replayFrames = [];
     this.replayEvents = [];
     this.emitted.clear();
-    this.streams.clear();
-    this.retired.clear();
+    this.history.clear();
   }
 }

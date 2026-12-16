@@ -47,6 +47,15 @@ function validSeatPlacement(
 
 const optionalTrue = (value: unknown) => value === undefined || value === true;
 
+function seatFields(raw: unknown): raw is Record<string, unknown> {
+  return (
+    raw !== null &&
+    typeof raw === "object" &&
+    !Array.isArray(raw) &&
+    !Object.keys(raw).some((key) => !SEAT_KEYS.includes(key))
+  );
+}
+
 /** Decode one object seat from a checkpoint, leaving game-specific values to the caller. */
 export function createSeatDecoder({
   capacity,
@@ -56,8 +65,7 @@ export function createSeatDecoder({
 }: SeatDecoderOptions): (raw: unknown) => SeatRecord | undefined {
   const placement = { capacity, validAvatar };
   return function decodeSeat(raw) {
-    if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return;
-    if (Object.keys(raw).some((key) => !SEAT_KEYS.includes(key))) return;
+    if (!seatFields(raw)) return;
     const {
       id,
       name,
@@ -68,7 +76,7 @@ export function createSeatDecoder({
       watcher,
       generation,
       away,
-    } = raw as Record<string, unknown>;
+    } = raw;
     if (
       !playerKey(id) ||
       !validName(name) ||

@@ -13,6 +13,26 @@ import {
 import { PACKET_ENTRIES } from "../src/stream.js";
 import { ADD, MARK, counterGame } from "./fixtures/counter-game.js";
 import { FakeMesh } from "./fixtures/fake-mesh.js";
+test("snapshot generations advance separately for each member, including after an interleaved retirement", () => {
+  const wire = checkpoint(0);
+  const streams = wire[3 + counterGame.checkpoint.leading] as StreamWire[];
+  streams.push(["b", 1, 0, 0, []], ["a", 3, 0, 0, []]);
+  assert.deepEqual(
+    decodeSnapshot(counterGame, packMessage(wire), 42)?.streams.map(
+      ({ id, generation }) => [id, generation],
+    ),
+    [
+      ["a", 1],
+      ["b", 1],
+      ["a", 3],
+    ],
+  );
+  for (const generation of [1, 2, 3]) {
+    streams.push(["a", generation, 0, 0, []]);
+    assert.equal(decodeSnapshot(counterGame, packMessage(wire), 42), undefined);
+    streams.pop();
+  }
+});
 
 type StreamWire = [string, number, number, number, number[][]];
 function checkpoint(futureMarks = 2): unknown[] {
