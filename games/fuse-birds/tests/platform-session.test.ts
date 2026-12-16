@@ -50,6 +50,17 @@ test("platform validates one-round results and stored account totals", () => {
   );
   assert.equal(birdsRegistration.isBot("bird"), false);
 });
+test("public activity reports remaining health without exposing the player record", () => {
+  for (const health of [0, 37, 100]) {
+    const result = parseBirdStats({ ...player, matchScoreUnits: health }, 1);
+    assert.ok(result);
+    assert.deepEqual(birdsRegistration.activityPlayer?.(result), {
+      label: "Health remaining",
+      stats: { health },
+    });
+  }
+});
+
 test("private room credentials never enter public links and display tokens do not take a player's identity", () => {
   const store = safeStore(() => {
     throw new Error("Storage disabled");
