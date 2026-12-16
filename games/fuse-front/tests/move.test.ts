@@ -1,31 +1,34 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  DIRS,
-  FLOW_CACHE_SIZE,
-  HOLD_RADIUS,
-  STRAIGHT,
-  UNITS,
-  UNREACHABLE,
-  buildFlowField,
-  cachedFlowFields,
-  centreOf,
-  clearFlowCache,
   createWorld,
-  flowField,
-  hashWorld,
   isqrt,
   loadMap,
-  openTile,
   step,
   stepTick,
   teamSectors,
-  tileOf,
   type Command,
   type GameMap,
-  type UnitKind,
   type World,
 } from "../src/engine/index.js";
+import { centreOf, tileOf } from "../src/engine/move.js";
+import { hashWorld } from "../src/engine/codec.js";
+import {
+  DIRS,
+  FLOW_CACHE_SIZE,
+  UNREACHABLE,
+  buildFlowField,
+  cachedFlowFields,
+  clearFlowCache,
+  flowField,
+  openTile,
+} from "../src/engine/flow.js";
+import {
+  HOLD_RADIUS,
+  STRAIGHT,
+  UNITS,
+  type UnitKind,
+} from "../src/engine/tuning.js";
 import { benchHeroes } from "./fixtures/heroes.js";
 import { dustBasin, tiny } from "./fixtures/maps.js";
 

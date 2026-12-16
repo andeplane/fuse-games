@@ -1,14 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  createWorld,
+  div,
+  openTile,
+  step,
+  type World,
+} from "../src/engine/index.js";
+import { centreOf } from "../src/engine/move.js";
+import { hashWorld } from "../src/engine/codec.js";
+import {
   COMEBACK_MAX,
   COMEBACK_XP,
   HERO,
   HERO_KINDS,
-  KITS,
   LEVEL_XP,
   MAX_LEVEL,
-  MAX_XP,
   RANK_TWO,
   STEPS_PER_SECOND,
   STRUCTURE_XP,
@@ -16,24 +23,20 @@ import {
   ULTIMATE_LEVEL,
   XP_GROUP,
   XP_RADIUS,
+  type HeroKind,
+} from "../src/engine/tuning.js";
+import { KITS, rankedCooldown } from "../src/engine/spells.js";
+import {
+  MAX_XP,
   award,
-  centreOf,
   comebackOf,
-  createWorld,
-  div,
-  hashWorld,
   heroShot,
   levelOf,
   levelXp,
   maxEnergy,
   maxHp,
-  openTile,
-  rankedCooldown,
   respawnSteps,
-  step,
-  type HeroKind,
-  type World,
-} from "../src/engine/index.js";
+} from "../src/engine/hero.js";
 import { tiny } from "./fixtures/maps.js";
 import { arena, benchHeroes, fire } from "./fixtures/heroes.js";
 import { mapById } from "../src/online/maps.js";

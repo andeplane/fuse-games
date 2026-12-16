@@ -1,30 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  BUILDING_HP,
   createWorld,
-  decodeWorld,
-  encodeWorld,
   fell,
-  hashWorld,
-  FLARE,
-  KITS,
-  SENTRY_DECAY,
-  UNITS,
-  centreOf,
-  clockRate,
-  hideOf,
   isqrt,
   productionRate,
   step,
   teamSectors,
-  tileOf,
   unitCap,
   type World,
 } from "../src/engine/index.js";
+import { decodeWorld, encodeWorld, hashWorld } from "../src/engine/codec.js";
+import { FLARE, centreOf, tileOf } from "../src/engine/move.js";
+import {
+  BUILDING_HP,
+  SENTRY_DECAY,
+  UNITS,
+  clockRate,
+} from "../src/engine/tuning.js";
+import { KITS, hideOf } from "../src/engine/spells.js";
 import { addUnit, arena, fire } from "./fixtures/heroes.js";
 import { TINY, tiny } from "./fixtures/maps.js";
 
+type Tile = readonly [x: number, y: number];
 const map = tiny();
 const [REPAIR, , FORTIFY, OVERCLOCK] = KITS.rivet as [
   (typeof KITS.rivet)[0],
@@ -36,13 +34,15 @@ const [, FLARE_SPELL] = KITS.tally;
 
 test("REPAIR BEAM heals the hurt friend nearest the aim up to its most, and Rivet too", () => {
   const world = arena("rivet");
-  const grunt = addUnit(world, 0, "grunt", 5, 6, 30);
-  const tank = addUnit(world, 0, "lightTank", 6, 6, 50);
+  const gruntTile: Tile = [5, 6],
+    tankTile: Tile = [6, 6];
+  const grunt = addUnit(world, 0, "grunt", ...gruntTile, 30);
+  const tank = addUnit(world, 0, "lightTank", ...tankTile, 50);
   addUnit(world, 1, "grunt", 6, 7, 10); // an enemy is never healed
-  const healed = (tx: number, ty: number, id: number) =>
+  const healed = ([tx, ty]: Tile, id: number) =>
     fire(world, 0, tx, ty)[1].units.find((u) => u.id === id)!.hp;
-  assert.equal(healed(5, 6, grunt.id), UNITS.grunt.hp);
-  assert.equal(healed(6, 6, tank.id), 50 + REPAIR!.power);
+  assert.equal(healed(gruntTile, grunt.id), UNITS.grunt.hp);
+  assert.equal(healed(tankTile, tank.id), 50 + REPAIR!.power);
   world.heroes[0]!.hp = 100;
   assert.equal(fire(world, 0)[1].heroes[0]!.hp, 100 + REPAIR!.power);
   assert.equal(fire(arena("rivet"), 0)[0], false, "nothing hurt");
@@ -126,16 +126,16 @@ test("OVERCLOCK doubles the team's production clock for exactly its duration", (
 });
 
 test("DASH bounds to an aim within four tiles, along its facing when aimed at itself, and stops at a wall", () => {
-  const dash = (tx: number, ty: number, from = 4) => {
+  const dash = ([tx, ty]: Tile, from = 4) => {
     const world = arena("tally");
     world.heroes[0]!.x = centreOf(from);
     return fire(world, 0, tx, ty)[1].heroes[0]!;
   };
-  assert.equal(dash(7, 6).x, centreOf(7));
-  assert.equal(dash(8, 6).x, centreOf(8));
+  assert.equal(dash([7, 6]).x, centreOf(7));
+  assert.equal(dash([8, 6]).x, centreOf(8));
   assert.equal(fire(arena("tally"), 0, 12, 6)[0], false, "out of reach");
-  assert.equal(dash(4, 6).x, centreOf(8), "east, its facing");
-  assert.equal(tileOf(dash(0, 6, 2).x), 1, "the wall");
+  assert.equal(dash([4, 6]).x, centreOf(8), "east, its facing");
+  assert.equal(tileOf(dash([0, 6], 2).x), 1, "the wall");
 });
 
 test("DASH reports its destination as the caster and its start as the effect origin", () => {
@@ -193,7 +193,10 @@ test("SPOTTER makes enemies near Tally take ten percent more, on top of Iron Hid
 });
 
 test("BLITZ quickens the owner's robots in Tally's sector by half, and no others", () => {
-  const walked = (blitz: number, tx: number, ty: number): number => {
+  const origin: Tile = [4, 6],
+    near: Tile = [5, 6],
+    far: Tile = [10, 2];
+  const walked = (blitz: number, [tx, ty]: Tile): number => {
     let world: World = arena("tally");
     world.heroes[0]!.blitz = blitz;
     const grunt = addUnit(world, 0, "grunt", tx, ty);
@@ -202,14 +205,14 @@ test("BLITZ quickens the owner's robots in Tally's sector by half, and no others
     const [dx, dy] = [moved.x - grunt.x, moved.y - grunt.y];
     return isqrt(dx * dx + dy * dy);
   };
-  const sector = (tx: number, ty: number) => map.sectorOf[ty * map.width + tx];
-  assert.equal(sector(4, 6), sector(5, 6));
-  const [plain, quick] = [walked(0, 5, 6), walked(50, 5, 6)];
+  const sector = ([tx, ty]: Tile) => map.sectorOf[ty * map.width + tx];
+  assert.equal(sector(origin), sector(near));
+  const [plain, quick] = [walked(0, near), walked(50, near)];
   // Whole sub-pixels on a diagonal: half again as far, give or take the rounding.
   assert.ok(plain >= UNITS.grunt.speed - 1 && plain <= UNITS.grunt.speed);
   assert.ok(Math.abs(2 * quick - 3 * plain) <= 3, `${quick} v ${plain}`);
-  assert.notEqual(sector(4, 6), sector(10, 2));
-  assert.equal(walked(50, 10, 2), walked(0, 10, 2));
+  assert.notEqual(sector(origin), sector(far));
+  assert.equal(walked(50, far), walked(0, far));
 });
 
 test("a FLARE goes out with Tally, and every world Rivet and Tally step through decodes to itself", () => {

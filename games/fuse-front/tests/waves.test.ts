@@ -1,9 +1,18 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  FOLLOW_HERO,
   NEUTRAL,
   NO_WINNER,
+  createWorld,
+  step,
+  traceLine,
+  type GameMap,
+  type Unit,
+  type World,
+} from "../src/engine/index.js";
+import { FOLLOW_HERO, centreOf, tileOf } from "../src/engine/move.js";
+import { decodeWorld, encodeWorld, hashWorld } from "../src/engine/codec.js";
+import {
   STEPS_PER_SECOND,
   SURGE_AFTER,
   SURGE_GRADES,
@@ -13,28 +22,19 @@ import {
   WAVE_EVERY,
   WAVE_FIRST,
   WAVE_GROWTH_MAX,
+} from "../src/engine/tuning.js";
+import {
   aheadOf,
-  centreOf,
-  createWorld,
-  decodeWorld,
-  encodeWorld,
-  hashWorld,
   laneGoal,
   laneOwner,
   seatLane,
   spawnWaves,
-  step,
   surgeAt,
-  tileOf,
-  traceLine,
   waveAt,
   waveGrowth,
   waveHp,
   waypoints,
-  type GameMap,
-  type Unit,
-  type World,
-} from "../src/engine/index.js";
+} from "../src/engine/waves.js";
 import { mapById } from "../src/online/maps.js";
 import { benchHeroes } from "./fixtures/heroes.js";
 import { dustBasin } from "./fixtures/maps.js";
