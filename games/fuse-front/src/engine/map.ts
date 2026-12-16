@@ -5,155 +5,54 @@
  * distance (no corner cutting), ties going to the lower flag index. The loaded map is frozen and holds no state, so a
  * peer rebuilds it identically and it stays out of the checkpoint.
  */
-import { buildFlowField, canEnterTile, DIRS, UNREACHABLE } from "./flow.js";
-import { clamp } from "./math.js";
+import { canEnterTile, DIRS } from "./flow.js";
 import { BUILDING_KINDS, MAX_SEATS, type BuildingKind } from "./tuning.js";
-
-export const TERRAIN = {
-  ".": "open",
-  "#": "rock",
-  "~": "water",
-  "=": "bridge",
-  "^": "cliff",
-} as const;
-export type Terrain = (typeof TERRAIN)[keyof typeof TERRAIN];
-
-export interface Tile {
-  x: number;
-  y: number;
-}
-
-/** The file format. Coordinates are tiles, (0, 0) at the top left; `terrain` is one string per row. */
-export interface MapFile {
-  name: string;
-  width: number;
-  height: number;
-  terrain: string[];
-  flags: Tile[];
-  buildings: { kind: Exclude<BuildingKind, "fort">; x: number; y: number }[];
-  forts: { seat: number; x: number; y: number }[];
-  /** How the ground looks; the rules never read it. Desert when absent. */
-  biome?: Biome;
-  /** A lane map's lanes (see `Lane`). Optional until the wave rules (v3 M2) require them. */
-  lanes?: Lane[];
-  /** A lane map's neutral camp slots: exactly one in every jungle sector. */
-  camps?: Tile[];
-  /** The symmetry the map promises between seat 2k's ground and seat 2k + 1's, which `loadMap` then checks. */
-  symmetry?: Symmetry;
-}
-
-export const LANE_NAMES = ["top", "mid", "bot"] as const;
-export type LaneName = (typeof LANE_NAMES)[number];
-export type Symmetry = "mirror" | "rotate";
-
-/** One team's structure slots on a lane: `towers` front line first (outer, inner), then the `gate` turret by its base. */
-export interface LaneSide {
-  towers: Tile[];
-  gate: Tile;
-}
-
-/**
- * A lane: `path` runs from team 0's base to team 1's, straight lines between waypoints that walk without cutting a
- * corner (`traceLine`); `sides` holds team 0's slots, then team 1's. Lane ground carries no flag: the sectors off it
- * are the jungle.
- */
-export interface Lane {
-  name: LaneName;
-  path: Tile[];
-  sides: LaneSide[];
-}
-
-/** How a sector plays: a fort's home, jungle (a lane map's sectors off the lanes) or open ground (older maps). */
-export type SectorKind = "home" | "jungle" | "open";
-
-export const BIOMES = ["desert", "arctic", "jungle", "volcanic"] as const;
-export type Biome = (typeof BIOMES)[number];
-
-export interface Site {
-  /** Its index in `GameMap.sites`, and the id of the building standing on it. */
-  id: number;
-  kind: BuildingKind;
-  x: number;
-  y: number;
-  sector: number;
-  /** The fort's seat; -1 for every other building. */
-  seat: number;
-  /** The tile a factory's units step out onto, below the building. */
-  door: Tile;
-  /**
-   * A lane structure's lane index, its tier on its side (0 the outer tower, 1 the inner, 2 the gate) and its team;
-   * -1 for every other site. Each stands as a turret on its lane slot (`LaneSide`), after the map's own sites.
-   */
-  lane: number;
-  tier: number;
-  team: number;
-}
-
-export interface GameMap {
-  readonly name: string;
-  readonly biome: Biome;
-  readonly width: number;
-  readonly height: number;
-  readonly terrain: readonly string[];
-  /** Per tile (`y * width + x`): the sector's flag index, or -1 for a tile nothing walks on. */
-  readonly sectorOf: readonly number[];
-  readonly flags: readonly Readonly<Tile>[];
-  readonly sites: readonly Readonly<Site>[];
-  /** By sector. */
-  readonly sectorKinds: readonly SectorKind[];
-  /** Empty on a map without lanes. */
-  readonly lanes: readonly Readonly<Lane>[];
-  readonly camps: readonly Readonly<Tile>[];
-}
-
-export const MAP_MIN = 8;
-export const MAP_MAX = 256;
-export const MAX_FLAGS = 64;
-export const MAX_SITES = 128;
-export const MAX_WAYPOINTS = 32;
-export const TOWERS_PER_SIDE = 2;
-/** A lane's first and last waypoints lie this near (in tiles, either axis) a fort of the team whose base it leaves. */
-export const LANE_BASE_REACH = 16;
-/** A tower or gate slot lies this near its lane's path. */
-export const LANE_SLOT_REACH = 4;
-/** No jungle flag lies this near a lane's path: that ground is the lane's. */
-export const LANE_CLEAR = 3;
-
-const abs = (value: number) => (value < 0 ? -value : value);
-const sign = (value: number) => (value > 0 ? 1 : value < 0 ? -1 : 0);
-
-/**
- * The tiles of the straight line from `a` to `b` (Bresenham, 8 directions), handed to `visit` with the step taken to
- * reach each one ([0, 0] for `a`); stops early, returning false, as soon as `visit` does.
- */
-export function traceLine(
-  a: Tile,
-  b: Tile,
-  visit: (x: number, y: number, dx: number, dy: number) => boolean,
-): boolean {
-  const dx = abs(b.x - a.x),
-    dy = -abs(b.y - a.y);
-  const sx = sign(b.x - a.x),
-    sy = sign(b.y - a.y);
-  let [x, y, err] = [a.x, a.y, dx + dy];
-  if (!visit(x, y, 0, 0)) return false;
-  while (x !== b.x || y !== b.y) {
-    const twice = 2 * err;
-    let [mx, my] = [0, 0];
-    if (twice >= dy) [err, x, mx] = [err + dy, x + sx, sx];
-    if (twice <= dx) [err, y, my] = [err + dx, y + sy, sy];
-    if (!visit(x, y, mx, my)) return false;
-  }
-  return true;
-}
-
-export class MapError extends Error {}
-
-export const terrainAt = (map: GameMap, x: number, y: number): Terrain =>
-  TERRAIN[map.terrain[y]![x] as keyof typeof TERRAIN];
-
-export const walkable = (terrain: Terrain): boolean =>
-  terrain === "open" || terrain === "bridge";
+import {
+  TERRAIN,
+  type Terrain,
+  type Tile,
+  type Lane,
+  BIOMES,
+  type Biome,
+  type Site,
+  type GameMap,
+  MAP_MIN,
+  MAP_MAX,
+  MAX_FLAGS,
+  MAX_SITES,
+  walkable,
+} from "./map-schema.js";
+import { isInt, isRecord, fail, type Claims, tileClaims } from "./map-input.js";
+import { readLanes, checkSymmetry } from "./map-lanes.js";
+export {
+  TERRAIN,
+  type Terrain,
+  type Tile,
+  type MapFile,
+  LANE_NAMES,
+  type LaneName,
+  type Symmetry,
+  type LaneSide,
+  type Lane,
+  type SectorKind,
+  BIOMES,
+  type Biome,
+  type Site,
+  type GameMap,
+  MAP_MIN,
+  MAP_MAX,
+  MAX_FLAGS,
+  MAX_SITES,
+  MAX_WAYPOINTS,
+  TOWERS_PER_SIDE,
+  LANE_BASE_REACH,
+  LANE_SLOT_REACH,
+  LANE_CLEAR,
+  traceLine,
+  MapError,
+  terrainAt,
+  walkable,
+} from "./map-schema.js";
 
 /**
  * Each tile's nearest flag by walking distance. Seed the FIFO in flag order. Each distance layer then visits
@@ -191,30 +90,8 @@ function assignSectors(
   }
   return Array.from(owner);
 }
-
-const isInt = (value: unknown, low: number, high: number): value is number =>
-  typeof value === "number" &&
-  Number.isInteger(value) &&
-  value >= low &&
-  value <= high;
-
-const isList = (
-  value: unknown,
-  low: number,
-  high: number,
-): value is unknown[] =>
-  Array.isArray(value) && value.length >= low && value.length <= high;
-
-const isRecord = (value: unknown): value is Record<string, unknown> =>
-  typeof value === "object" && value !== null && !Array.isArray(value);
-
-/** Validates a parsed map file and derives its sectors and sites, or throws a `MapError` naming the first fault. */
-export function loadMap(raw: unknown): GameMap {
-  const fail = (message: string): never => {
-    throw new MapError(message);
-  };
-  if (!isRecord(raw)) return fail("a map is a JSON object");
-  const { name, width, height, terrain, flags, buildings, forts } = raw;
+function readGround(raw: Record<string, unknown>) {
+  const { name, width, height, terrain } = raw;
   if (typeof name !== "string" || name.length < 1 || name.length > 40)
     fail("name: 1 to 40 characters");
   const biome = raw.biome ?? "desert";
@@ -224,6 +101,25 @@ export function loadMap(raw: unknown): GameMap {
     return fail(`width and height: whole numbers ${MAP_MIN} to ${MAP_MAX}`);
   if (!Array.isArray(terrain) || terrain.length !== height)
     return fail(`terrain: ${height} rows`);
+  const rows = readRows(terrain, width);
+  const at = (x: number, y: number): Terrain =>
+    TERRAIN[rows[y]![x] as keyof typeof TERRAIN];
+  const open = new Uint8Array(width * height);
+  for (const [y, row] of rows.entries())
+    for (let x = 0; x < width; x++)
+      open[y * width + x] = row[x] === "." || row[x] === "=" ? 1 : 0;
+  return {
+    name: name as string,
+    biome: biome as Biome,
+    width,
+    height,
+    rows,
+    open,
+    at,
+  };
+}
+
+function readRows(terrain: unknown[], width: number) {
   for (const [y, row] of terrain.entries()) {
     if (typeof row !== "string" || row.length !== width)
       fail(`terrain row ${y}: ${width} characters`);
@@ -231,29 +127,14 @@ export function loadMap(raw: unknown): GameMap {
       if (!(char in TERRAIN))
         fail(`terrain row ${y}: unknown terrain '${char}'`);
   }
-  const rows = terrain as string[];
-  const at = (x: number, y: number): Terrain =>
-    TERRAIN[rows[y]![x] as keyof typeof TERRAIN];
-  const open = new Uint8Array(width * height);
-  for (const [y, row] of rows.entries())
-    for (let x = 0; x < width; x++)
-      open[y * width + x] = row[x] === "." || row[x] === "=" ? 1 : 0;
-  const taken = new Map<number, string>();
-  const tile = (value: unknown, label: string): Tile => {
-    if (!isRecord(value)) return fail(`${label}: an object with x and y`);
-    const { x, y } = value;
-    if (!isInt(x, 0, width - 1) || !isInt(y, 0, height - 1))
-      return fail(`${label}: (${String(x)}, ${String(y)}) is off the map`);
-    return { x, y };
-  };
-  const claim = (spot: Tile, label: string): void => {
-    const key = spot.y * width + spot.x;
-    const other = taken.get(key);
-    if (other !== undefined)
-      fail(`${label}: (${spot.x}, ${spot.y}) is already ${other}`);
-    taken.set(key, label);
-  };
+  return terrain as string[];
+}
 
+type Ground = ReturnType<typeof readGround>;
+
+function readFlags(flags: unknown, ground: Ground, claims: Claims) {
+  const { width, height, at, open } = ground;
+  const { tile, claim } = claims;
   if (!Array.isArray(flags) || flags.length < 1 || flags.length > MAX_FLAGS)
     return fail(`flags: 1 to ${MAX_FLAGS}`);
   const flagTiles = flags.map((value: unknown, index) => {
@@ -269,11 +150,16 @@ export function loadMap(raw: unknown): GameMap {
       fail(
         `terrain: (${index % width}, ${(index - (index % width)) / width}) is walkable but no flag reaches it`,
       );
+  return { flagTiles, sectorOf };
+}
 
-  if (!Array.isArray(buildings) || !Array.isArray(forts))
-    return fail("buildings and forts: arrays");
-  if (buildings.length + forts.length > MAX_SITES)
-    fail(`buildings and forts: at most ${MAX_SITES}`);
+function sitePlacer(
+  ground: Ground,
+  claims: Claims,
+  sectorOf: readonly number[],
+) {
+  const { width, height, at } = ground;
+  const { tile, claim } = claims;
   const sites: Site[] = [];
   const place = (
     value: unknown,
@@ -303,23 +189,20 @@ export function loadMap(raw: unknown): GameMap {
       team: -1,
     });
   };
-  for (const [index, value] of buildings.entries()) {
-    const kind = isRecord(value) ? value.kind : undefined;
-    if (
-      typeof kind !== "string" ||
-      kind === "fort" ||
-      !(BUILDING_KINDS as readonly string[]).includes(kind)
-    )
-      fail(`building ${index}: unknown kind ${String(kind)}`);
-    place(value, kind as BuildingKind, -1, `building ${index}`);
-  }
+  return { sites, place };
+}
+
+function fortSeat(value: unknown) {
+  return isRecord(value) && isInt(value.seat, 0, MAX_SEATS)
+    ? value.seat
+    : MAX_SEATS;
+}
+
+function placeForts(forts: unknown[], builder: ReturnType<typeof sitePlacer>) {
+  const { sites, place } = builder;
   const seats = new Set<number>();
   const homes = new Map<number, number>();
-  const ordered = [...(forts as unknown[])].sort(
-    (a, b) =>
-      (isRecord(a) && isInt(a.seat, 0, MAX_SEATS) ? a.seat : MAX_SEATS) -
-      (isRecord(b) && isInt(b.seat, 0, MAX_SEATS) ? b.seat : MAX_SEATS),
-  );
+  const ordered = [...forts].sort((a, b) => fortSeat(a) - fortSeat(b));
   for (const value of ordered) {
     const seat = isRecord(value) ? value.seat : undefined;
     if (!isInt(seat, 0, MAX_SEATS - 1))
@@ -335,6 +218,35 @@ export function loadMap(raw: unknown): GameMap {
   }
   if (!seats.has(0) || !seats.has(1))
     fail("forts: seats 0 and 1 need one each, so a duel can be played");
+  return homes;
+}
+
+function readSites(
+  raw: Record<string, unknown>,
+  ground: Ground,
+  claims: Claims,
+  sectorOf: readonly number[],
+) {
+  const { buildings, forts } = raw;
+  const { width } = ground,
+    { taken } = claims;
+  if (!Array.isArray(buildings) || !Array.isArray(forts))
+    return fail("buildings and forts: arrays");
+  if (buildings.length + forts.length > MAX_SITES)
+    fail(`buildings and forts: at most ${MAX_SITES}`);
+  const builder = sitePlacer(ground, claims, sectorOf);
+  const { sites, place } = builder;
+  for (const [index, value] of buildings.entries()) {
+    const kind = isRecord(value) ? value.kind : undefined;
+    if (
+      typeof kind !== "string" ||
+      kind === "fort" ||
+      !(BUILDING_KINDS as readonly string[]).includes(kind)
+    )
+      fail(`building ${index}: unknown kind ${String(kind)}`);
+    place(value, kind as BuildingKind, -1, `building ${index}`);
+  }
+  const homes = placeForts(forts, builder);
   // Doors last, once every site is placed: no door may open into another building.
   for (const site of sites)
     if (site.kind === "robotFactory" || site.kind === "vehicleFactory") {
@@ -342,25 +254,11 @@ export function loadMap(raw: unknown): GameMap {
       if (other !== undefined && !other.startsWith("flag"))
         fail(`${site.kind} at (${site.x}, ${site.y}): its door is ${other}`);
     }
+  return { sites, homes };
+}
 
-  const map: GameMap & { lanes: Lane[]; camps: Tile[] } = {
-    name: name as string,
-    biome: biome as Biome,
-    width,
-    height,
-    terrain: [...rows],
-    sectorOf,
-    flags: flagTiles,
-    sites,
-    sectorKinds: flagTiles.map((_, sector) =>
-      homes.has(sector) ? "home" : raw.lanes === undefined ? "open" : "jungle",
-    ),
-    lanes: [],
-    camps: [],
-  };
-  if (raw.lanes !== undefined) readLanes(map, raw, open, tile, claim, fail);
-  else if (raw.camps !== undefined) fail("camps: only on a map with lanes");
-  if (raw.symmetry !== undefined) checkSymmetry(map, raw.symmetry, fail);
+function addTowers(map: GameMap, sites: Site[]) {
+  const { width, sectorOf } = map;
   // The lanes' structures, lane by lane and team by team, front line first: turrets of their team (`world.ts`).
   for (const [lane, each] of map.lanes.entries())
     for (const [team, side] of each.sides.entries())
@@ -377,242 +275,44 @@ export function loadMap(raw: unknown): GameMap {
           tier,
           team,
         });
+}
 
-  const deepFreeze = <T>(value: T): T => {
-    if (typeof value === "object" && value !== null) {
-      for (const each of Object.values(value)) deepFreeze(each);
-      Object.freeze(value);
-    }
-    return value;
+const deepFreeze = <T>(value: T): T => {
+  if (typeof value === "object" && value !== null) {
+    for (const each of Object.values(value)) deepFreeze(each);
+    Object.freeze(value);
+  }
+  return value;
+};
+
+/** Validates a parsed map file and derives its sectors and sites, or throws a `MapError` naming the first fault. */
+export function loadMap(raw: unknown): GameMap {
+  if (!isRecord(raw)) return fail("a map is a JSON object");
+  const ground = readGround(raw);
+  const { width, height, rows, open, name, biome } = ground;
+  const claims = tileClaims(ground);
+  const { flagTiles, sectorOf } = readFlags(raw.flags, ground, claims);
+  const { sites, homes } = readSites(raw, ground, claims, sectorOf);
+  const map: GameMap & { lanes: Lane[]; camps: Tile[] } = {
+    name,
+    biome,
+    width,
+    height,
+    terrain: [...rows],
+    sectorOf,
+    flags: flagTiles,
+    sites,
+    sectorKinds: flagTiles.map((_, sector) =>
+      homes.has(sector) ? "home" : raw.lanes === undefined ? "open" : "jungle",
+    ),
+    lanes: [],
+    camps: [],
   };
+  if (raw.lanes !== undefined) readLanes(map, raw, open, claims);
+  else if (raw.camps !== undefined) fail("camps: only on a map with lanes");
+  if (raw.symmetry !== undefined) checkSymmetry(map, raw.symmetry);
+  addTowers(map, sites);
   return deepFreeze(map);
-}
-
-/** Whether any tile of `mask` lies within `reach` tiles (either axis) of `spot`. */
-function within(map: GameMap, mask: Uint8Array, spot: Tile, reach: number) {
-  const top = clamp(spot.y - reach, 0, map.height - 1),
-    bottom = clamp(spot.y + reach, 0, map.height - 1);
-  const left = clamp(spot.x - reach, 0, map.width - 1),
-    right = clamp(spot.x + reach, 0, map.width - 1);
-  for (let y = top; y <= bottom; y++)
-    for (let x = left; x <= right; x++)
-      if (mask[y * map.width + x]) return true;
-  return false;
-}
-
-/**
- * Validates a lane map's lanes and camps into `map` (see `Lane`). Order is measured with the engine's own flow fields
- * from the forts of seats 0 and 1: along a path each waypoint is further from team 0's fort and nearer team 1's, and a
- * side's slots run from the front line to its base, all nearer its own fort than the enemy's.
- */
-function readLanes(
-  map: GameMap & { lanes: Lane[]; camps: Tile[] },
-  raw: Record<string, unknown>,
-  open: Uint8Array,
-  tile: (value: unknown, label: string) => Tile,
-  claim: (spot: Tile, label: string) => void,
-  fail: (message: string) => never,
-): void {
-  const { width } = map;
-  const index = (spot: Tile) => spot.y * width + spot.x;
-  const isOpen = (spot: Tile) => map.terrain[spot.y]![spot.x] === ".";
-  const isWalkable = (x: number, y: number) => open[y * width + x] === 1;
-  const fields = [0, 1].map((seat) => {
-    const fort = map.sites.find((s) => s.kind === "fort" && s.seat === seat)!;
-    return buildFlowField(map, index(fort));
-  });
-  const cost = (team: number, spot: Tile) => fields[team]!.cost(index(spot));
-  const nearBase = (spot: Tile, team: number) =>
-    map.sites.some(
-      (s) =>
-        s.kind === "fort" &&
-        s.seat % 2 === team &&
-        abs(s.x - spot.x) <= LANE_BASE_REACH &&
-        abs(s.y - spot.y) <= LANE_BASE_REACH,
-    );
-  const onLanes = new Uint8Array(open.length);
-  // No slot or camp may stand on a factory's door.
-  const doors = new Set(
-    map.sites
-      .filter((s) => s.kind.endsWith("Factory"))
-      .map((s) => index(s.door)),
-  );
-  const blocksDoor = (spot: Tile, at: string) =>
-    doors.has(index(spot)) &&
-    fail(`${at}: (${spot.x}, ${spot.y}) is a factory's door`);
-  const lanes = raw.lanes;
-  if (!isList(lanes, 1, LANE_NAMES.length))
-    return fail(`lanes: 1 to ${LANE_NAMES.length}`);
-  for (const [number, value] of lanes.entries()) {
-    const label = `lane ${number}`;
-    if (
-      !isRecord(value) ||
-      !(LANE_NAMES as readonly unknown[]).includes(value.name)
-    )
-      return fail(`${label}: named ${LANE_NAMES.join(", ")}`);
-    const name = value.name as LaneName;
-    if (map.lanes.some((lane) => lane.name === name))
-      fail(`${label}: a second ${name} lane`);
-    if (!isList(value.path, 2, MAX_WAYPOINTS))
-      return fail(`${label}: 2 to ${MAX_WAYPOINTS} waypoints`);
-    const path = value.path.map((each, i) =>
-      tile(each, `${label} waypoint ${i}`),
-    );
-    const mine = new Uint8Array(open.length);
-    for (const [i, point] of path.entries()) {
-      const at = `${label} waypoint ${i}`;
-      if (!open[index(point)])
-        fail(`${at}: (${point.x}, ${point.y}) is not walkable`);
-      if (cost(0, point) === UNREACHABLE) fail(`${at}: no fort walks to it`);
-      if (i === 0) continue;
-      const from = path[i - 1]!;
-      const walks = traceLine(from, point, (x, y, dx, dy) => {
-        mine[y * width + x] = 1;
-        return canEnterTile(isWalkable, x, y, dx, dy);
-      });
-      if (!walks)
-        fail(`${at}: the straight way from waypoint ${i - 1} is blocked`);
-      if (cost(0, point) <= cost(0, from) || cost(1, point) >= cost(1, from))
-        fail(
-          `${at}: not further from team 0's fort and nearer team 1's than waypoint ${i - 1}`,
-        );
-    }
-    if (!nearBase(path[0]!, 0) || !nearBase(path[path.length - 1]!, 1))
-      fail(
-        `${label}: runs from a team 0 fort to a team 1 fort, ${LANE_BASE_REACH} tiles from each`,
-      );
-    if (!isList(value.sides, 2, 2)) return fail(`${label}: a side per team`);
-    const sides = value.sides.map((side, team): LaneSide => {
-      const of = `${label} team ${team}`;
-      if (
-        !isRecord(side) ||
-        !isList(side.towers, TOWERS_PER_SIDE, TOWERS_PER_SIDE)
-      )
-        return fail(`${of}: ${TOWERS_PER_SIDE} towers and a gate`);
-      let before = UNREACHABLE;
-      const slots = [...side.towers, side.gate].map((each, i) => {
-        const at = i < TOWERS_PER_SIDE ? `${of} tower ${i}` : `${of} gate`;
-        const spot = tile(each, at);
-        if (!isOpen(spot))
-          fail(`${at}: (${spot.x}, ${spot.y}) is not open ground`);
-        if (!within(map, mine, spot, LANE_SLOT_REACH))
-          fail(`${at}: more than ${LANE_SLOT_REACH} tiles from its lane`);
-        if (cost(team, spot) >= cost(1 - team, spot))
-          fail(`${at}: on the other team's side`);
-        if (cost(team, spot) >= before)
-          fail(`${at}: not nearer its base than the slot before`);
-        if (i === TOWERS_PER_SIDE && !nearBase(spot, team))
-          fail(
-            `${at}: more than ${LANE_BASE_REACH} tiles from its team's forts`,
-          );
-        before = cost(team, spot);
-        blocksDoor(spot, at);
-        claim(spot, at);
-        return spot;
-      });
-      return {
-        towers: slots.slice(0, TOWERS_PER_SIDE),
-        gate: slots[TOWERS_PER_SIDE]!,
-      };
-    });
-    for (let at = 0; at < mine.length; at++) onLanes[at]! |= mine[at]!;
-    map.lanes.push({ name, path, sides });
-  }
-  for (const [i, flag] of map.flags.entries())
-    if (
-      map.sectorKinds[i] === "jungle" &&
-      within(map, onLanes, flag, LANE_CLEAR)
-    )
-      fail(`flag ${i}: (${flag.x}, ${flag.y}) is on lane ground`);
-  if (!isList(raw.camps, 0, MAX_FLAGS))
-    return fail(`camps: a list of at most ${MAX_FLAGS}`);
-  const camps = new Array<number>(map.flags.length).fill(0);
-  const factories = [...camps];
-  for (const [i, value] of raw.camps.entries()) {
-    const spot = tile(value, `camp ${i}`);
-    if (!isOpen(spot))
-      fail(`camp ${i}: (${spot.x}, ${spot.y}) is not open ground`);
-    if (within(map, onLanes, spot, LANE_CLEAR))
-      fail(`camp ${i}: (${spot.x}, ${spot.y}) is on lane ground`);
-    blocksDoor(spot, `camp ${i}`);
-    claim(spot, `camp ${i}`);
-    const sector = map.sectorOf[index(spot)]!;
-    if (map.sectorKinds[sector] !== "jungle")
-      fail(`camp ${i}: not in a jungle sector`);
-    camps[sector]!++;
-    map.camps.push(spot);
-  }
-  for (const site of map.sites)
-    if (site.kind === "robotFactory" || site.kind === "vehicleFactory")
-      factories[site.sector]!++;
-  for (const [sector, kind] of map.sectorKinds.entries())
-    if (kind === "jungle" && (camps[sector] !== 1 || factories[sector] === 0))
-      fail(`sector ${sector}: a jungle sector holds one camp and a factory`);
-}
-
-/** Checks the map is its own image under `symmetry`, seat 2k's fort and side matching seat 2k + 1's. */
-function checkSymmetry(
-  map: GameMap,
-  symmetry: unknown,
-  fail: (message: string) => never,
-): void {
-  if (symmetry !== "mirror" && symmetry !== "rotate")
-    return fail("symmetry: mirror or rotate");
-  const { width, height } = map;
-  const image = (t: Tile): Tile =>
-    symmetry === "mirror"
-      ? { x: width - 1 - t.x, y: t.y }
-      : { x: width - 1 - t.x, y: height - 1 - t.y };
-  const key = (t: Tile) => t.y * width + t.x;
-  const where = (t: Tile) => `(${t.x}, ${t.y})`;
-  for (let y = 0; y < height; y++)
-    for (let x = 0; x < width; x++) {
-      const to = image({ x, y });
-      if (map.terrain[y]![x] !== map.terrain[to.y]![to.x])
-        fail(`symmetry: terrain at ${where({ x, y })} differs from its image`);
-    }
-  for (const [label, list] of [
-    ["flag", map.flags],
-    ["camp", map.camps],
-  ] as const) {
-    const keys = new Set(list.map(key));
-    for (const t of list)
-      if (!keys.has(key(image(t))))
-        fail(`symmetry: the ${label} at ${where(t)} has no image`);
-  }
-  const sites = new Map(map.sites.map((s) => [key(s), s]));
-  for (const site of map.sites) {
-    const other = sites.get(key(image(site)));
-    if (
-      other?.kind !== site.kind ||
-      (site.kind === "fort" && other.seat !== (site.seat ^ 1))
-    )
-      fail(`symmetry: the ${site.kind} at ${where(site)} has no image`);
-  }
-  const keysOf = (tiles: readonly Tile[]) => tiles.map(key).join();
-  const slots = (side: LaneSide | undefined, turn: boolean) =>
-    side === undefined
-      ? ""
-      : keysOf([...side.towers, side.gate].map(turn ? image : (t) => t));
-  for (const lane of map.lanes) {
-    const path = keysOf(lane.path.map(image).reverse());
-    // A half turn swaps top and bot; a mirror keeps each lane's name.
-    const name =
-      symmetry === "mirror" || lane.name === "mid"
-        ? lane.name
-        : lane.name === "top"
-          ? "bot"
-          : "top";
-    const twin = map.lanes.find((other) => keysOf(other.path) === path);
-    if (
-      twin?.name !== name ||
-      [0, 1].some(
-        (team) =>
-          slots(lane.sides[team], true) !== slots(twin.sides[1 - team], false),
-      )
-    )
-      fail(`symmetry: the ${lane.name} lane has no image`);
-  }
 }
 
 /** The sector of a tile, or -1 off the map or on a tile nothing walks on. */

@@ -12,11 +12,9 @@ import {
   STRAIGHT,
   TILE,
   UNITS,
-  DIRS,
   buildFlowField,
   MapError,
   loadMap,
-  traceLine,
   type Biome,
   type GameMap,
   type Lane,
@@ -24,7 +22,17 @@ import {
   type MapFile,
   type Tile,
 } from "../../src/engine/index.js";
-import { Rand, connectivityFault, imageOf } from "./generate.js";
+import { connectivityFault } from "./generate.js";
+import { Rand, nearbyTile, clearAround } from "./placement.js";
+import {
+  laneTerrain,
+  at,
+  INSET,
+  BASE,
+  HALF_WIDTH,
+  type Layout,
+  type Distances,
+} from "./lane-terrain.js";
 
 export interface LaneTemplate {
   name: string;
@@ -41,155 +49,9 @@ export interface LaneTemplate {
   /** Percent of the jungle factories that build vehicles. */
   vehicles: number;
 }
-
-/** A base corner's distance from the map's edges, and the half-size of the open square about it. */
-const INSET = 12;
-const BASE = 11;
-/** A lane is carved this many tiles either side of its path: five tiles wide. */
-const HALF_WIDTH = 2;
 /** Where a side's outer tower, inner tower and gate stand, as a fraction of its lane's length from its own base. */
 const SLOTS = [0.4, 0.22, 0] as const;
-
-/**
- * Turns the walkable ground (`.` and `=`) that tile `from` cannot walk to (8 directions, no corner cutting) into rock,
- * returning per tile whether it was reached. The grid's border must be rock.
- */
-function keepReachable(
-  grid: string[],
-  width: number,
-  from: number,
-): Uint8Array {
-  const walk = (at: number) => grid[at] === "." || grid[at] === "=";
-  const reached = new Uint8Array(grid.length);
-  const queue = [from];
-  reached[from] = 1;
-  while (queue.length > 0) {
-    const at = queue.pop()!;
-    for (const [dx, dy] of DIRS) {
-      const to = at + dy * width + dx;
-      if (reached[to] || !walk(to)) continue;
-      if (dx !== 0 && dy !== 0 && (!walk(at + dx) || !walk(at + dy * width)))
-        continue;
-      reached[to] = 1;
-      queue.push(to);
-    }
-  }
-  for (let at = 0; at < grid.length; at++)
-    if (!reached[at] && walk(at)) grid[at] = "#";
-  return reached;
-}
-
-/** One attempt; undefined when the draw cannot place everything. */
-function attempt(t: LaneTemplate, rand: Rand): MapFile | undefined {
-  const N = t.size;
-  const shape = { width: N, height: N, symmetry: "rotate" as const };
-  const image = (p: Tile) => imageOf(shape, p.x, p.y);
-  const grid = new Array<string>(N * N).fill(".");
-  const get = (x: number, y: number) =>
-    x < 1 || y < 1 || x >= N - 1 || y >= N - 1 ? "#" : grid[y * N + x]!;
-  /** Sets a tile and its image; the border stays rock. */
-  const set = (x: number, y: number, c: string) => {
-    if (x < 1 || y < 1 || x >= N - 1 || y >= N - 1) return;
-    const to = image({ x, y });
-    grid[y * N + x] = grid[to.y * N + to.x] = c;
-  };
-  const c0 = { x: INSET, y: N - 1 - INSET },
-    c1 = image(c0);
-  const at = (p: Tile, dx: number, dy: number) => ({
-    x: p.x + dx,
-    y: p.y + dy,
-  });
-  // The forts stand in a row across the base corner, each with its home flag at (+2, -2).
-  const count = t.players / 2;
-  const homes = Array.from({ length: count }, (_, k) => {
-    const d = ((2 * k - count + 1) * (count === 2 ? 6 : 5)) / 2;
-    return at(c0, d - 3, d + 3);
-  });
-  const mid = [at(c0, 8, -8), image(at(c0, 8, -8))];
-  const top = [
-    at(c0, 0, -12),
-    { x: INSET, y: INSET + 12 },
-    { x: INSET + 12, y: INSET },
-    at(c1, -12, 0),
-  ];
-  const paths: [Lane["name"], Tile[]][] =
-    t.lanes === 1
-      ? [["mid", mid]]
-      : [
-          ["top", top],
-          ["mid", mid],
-          ["bot", top.map(image).reverse()],
-        ];
-  /** Each lane's traced tiles from team 0's base, and every tile's distance (either axis) to the nearest, up to 9. */
-  const traced = paths.map(([, path]) => {
-    const tiles: Tile[] = [];
-    for (let i = 1; i < path.length; i++)
-      // Each leg after the first starts on the tile the one before ended on.
-      traceLine(path[i - 1]!, path[i]!, (x, y, dx, dy) =>
-        i > 1 && dx === 0 && dy === 0 ? true : tiles.push({ x, y }) > 0,
-      );
-    return tiles;
-  });
-  const distance = new Uint8Array(N * N).fill(9);
-  for (const p of traced.flat())
-    for (let dy = -8; dy <= 8; dy++)
-      for (let dx = -8; dx <= 8; dx++) {
-        const [x, y] = [p.x + dx, p.y + dy];
-        if (x >= 0 && y >= 0 && x < N && y < N)
-          distance[y * N + x] = Math.min(
-            distance[y * N + x]!,
-            Math.max(Math.abs(dx), Math.abs(dy)),
-          );
-      }
-  const laneNear = (p: Tile, reach: number) =>
-    distance[p.y * N + p.x]! <= reach;
-  const nearBase = (p: Tile, reach: number) =>
-    [c0, c1].some(
-      (c) => Math.max(Math.abs(c.x - p.x), Math.abs(c.y - p.y)) <= reach,
-    );
-
-  // The river along the other diagonal, then jungle rocks clear of the lanes, the bases and the river's fords.
-  for (let y = 0; y < N; y++)
-    for (let x = 0; x < N; x++) if (Math.abs(x - y) <= 2) set(x, y, "~");
-  const ford = Math.round(N * 0.3);
-  const clumps: Tile[] = [];
-  for (let tries = 0; tries < 900; tries++) {
-    const p = { x: rand.range(2, N / 2 - 1), y: rand.range(2, N - 3) };
-    const far = (o: Tile) => (o.x - p.x) ** 2 + (o.y - p.y) ** 2 >= 49;
-    if (!clumps.every(far) || !clumps.map(image).every(far)) continue;
-    if (laneNear(p, HALF_WIDTH + 4) || nearBase(p, BASE + 4)) continue;
-    clumps.push(p);
-    const [rx, ry] = [rand.range(1, 3), rand.range(1, 3)];
-    for (let y = p.y - ry; y <= p.y + ry; y++)
-      for (let x = p.x - rx; x <= p.x + rx; x++) {
-        const d =
-          ((x - p.x) ** 2 * 100) / (rx * rx) +
-          ((y - p.y) ** 2 * 100) / (ry * ry);
-        if (
-          d <= 70 + rand.int(50) &&
-          get(x, y) === "." &&
-          !laneNear({ x, y }, HALF_WIDTH + 1)
-        )
-          set(x, y, "#");
-      }
-  }
-  for (let y = ford - 2; y <= ford + 2; y++)
-    for (let x = ford - 2; x <= ford + 2; x++) set(x, y, ".");
-  for (const [index, [name]] of paths.entries())
-    for (const p of traced[index]!)
-      for (let y = p.y - HALF_WIDTH; y <= p.y + HALF_WIDTH; y++)
-        for (let x = p.x - HALF_WIDTH; x <= p.x + HALF_WIDTH; x++)
-          // Top and bot bridge the river (each other's image, so a bridge already laid stays one); mid fords it.
-          set(x, y, "~=".includes(get(x, y)) && name !== "mid" ? "=" : ".");
-  for (let y = c0.y - BASE; y <= c0.y + BASE; y++)
-    for (let x = c0.x - BASE; x <= c0.x + BASE; x++) set(x, y, ".");
-  for (let i = 0; i < N; i++)
-    grid[i] = grid[(N - 1) * N + i] = grid[i * N] = grid[i * N + N - 1] = "#";
-
-  // Keep only the ground the first fort walks to; the other base must be on it.
-  if (!keepReachable(grid, N, homes[0]!.y * N + homes[0]!.x)[c1.y * N + c1.x])
-    return;
-
+function placement({ N, get, image }: Layout, rand: Rand) {
   // Placement: a tile is free when it and its image are open and unclaimed (and their doors, for a factory).
   const claimed = new Set<number>();
   const open = (x: number, y: number) =>
@@ -208,35 +70,37 @@ function attempt(t: LaneTemplate, rand: Rand): MapFile | undefined {
       if (door) claimed.add((q.y + 1) * N + q.x);
     }
   };
-  /** The first free tile within `radius` of `p`, nearest rings first, each ring from a drawn offset. */
-  const near = (p: Tile, radius: number, door: boolean): Tile | undefined => {
-    for (let r = 1; r <= radius; r++) {
-      const ring: Tile[] = [];
-      for (let dy = -r; dy <= r; dy++)
-        for (let dx = -r; dx <= r; dx++)
-          if (Math.max(Math.abs(dx), Math.abs(dy)) === r)
-            ring.push(at(p, dx, dy));
-      const from = rand.int(ring.length);
-      for (let i = 0; i < ring.length; i++) {
-        const q = ring[(from + i) % ring.length]!;
-        if (free(q, door)) return q;
-      }
-    }
-    return undefined;
-  };
+  const near = (p: Tile, radius: number, door: boolean) =>
+    nearbyTile(p, radius, rand, (q) => free(q, door));
   const flags: Tile[] = [],
     camps: Tile[] = [];
   const buildings: MapFile["buildings"] = [];
   const forts: MapFile["forts"] = [];
+  return { flags, camps, buildings, forts, free, claim, near };
+}
+type Placement = ReturnType<typeof placement>;
+
+function placeHomes(
+  { homes, image }: Layout,
+  { forts, flags, free, claim }: Placement,
+) {
   for (const [k, fort] of homes.entries()) {
     const home = at(fort, 2, -2);
-    if (!free(fort, false) || !free(home, false)) return;
+    if (!free(fort, false) || !free(home, false)) return false;
     claim(fort, false);
     claim(home, false);
     forts.push({ seat: 2 * k, ...fort }, { seat: 2 * k + 1, ...image(fort) });
     flags.push(home, image(home));
   }
-  // Each lane side's slots: team 0's drawn beside its lane, team 1's the image of team 0's on the image lane.
+  return true;
+}
+
+// Each lane side's slots: team 0's drawn beside its lane, team 1's the image of team 0's on the image lane.
+function placeTowers(
+  { paths, image }: Layout,
+  { traced }: Distances,
+  { claim, near }: Placement,
+) {
   const sides = traced.map((tiles, lane) =>
     SLOTS.map((fraction, i) => {
       const index = Math.round(fraction * (tiles.length - 1));
@@ -267,14 +131,17 @@ function attempt(t: LaneTemplate, rand: Rand): MapFile | undefined {
       sides: [sideOf(sides[lane] as Tile[]), sideOf(twin.map(image))],
     };
   });
+  return lanes;
+}
 
-  // Jungle flags: darts with a shrinking spacing (Poisson-disc) inside the lane ring, clear of lanes, bases, rocks and water.
-  const clearAround = (p: Tile) => {
-    for (let dy = -2; dy <= 2; dy++)
-      for (let dx = -2; dx <= 2; dx++)
-        if (get(p.x + dx, p.y + dy) !== ".") return false;
-    return true;
-  };
+// Jungle flags: darts with a shrinking spacing (Poisson-disc) inside the lane ring, clear of lanes, bases, rocks and water.
+function jungleFlags(
+  t: LaneTemplate,
+  rand: Rand,
+  { N, image, get }: Layout,
+  { laneNear, nearBase }: Distances,
+  { free, claim }: Placement,
+) {
   const want = t.jungle / 2;
   let spacing = Math.floor(Math.sqrt((N * N) / 2 / want));
   const jungle: Tile[] = [];
@@ -288,7 +155,7 @@ function attempt(t: LaneTemplate, rand: Rand): MapFile | undefined {
       (o.x - p.x) ** 2 + (o.y - p.y) ** 2 >= spacing * spacing;
     if (
       !free(p, false) ||
-      !clearAround(p) ||
+      !clearAround(get, p) ||
       laneNear(p, HALF_WIDTH + 4) ||
       nearBase(p, BASE + 8)
     )
@@ -299,18 +166,44 @@ function attempt(t: LaneTemplate, rand: Rand): MapFile | undefined {
     jungle.push(p);
   }
   if (jungle.length < want) return;
+  return jungle;
+}
+
+function placeCamps(
+  t: LaneTemplate,
+  rand: Rand,
+  { image }: Layout,
+  { near, claim, flags, buildings, camps }: Placement,
+  jungle: Tile[],
+) {
   for (const flag of jungle) {
     const kind = rand.int(100) < t.vehicles ? "vehicleFactory" : "robotFactory";
     const factory = near(flag, 3, true);
-    if (factory === undefined) return;
+    if (factory === undefined) return false;
     claim(factory, true);
     const camp = near(flag, 4, false);
-    if (camp === undefined) return;
+    if (camp === undefined) return false;
     claim(camp, false);
     flags.push(flag, image(flag));
     buildings.push({ kind, ...factory }, { kind, ...image(factory) });
     camps.push(camp, image(camp));
   }
+  return true;
+}
+
+/** One attempt; undefined when the draw cannot place everything. */
+function attempt(t: LaneTemplate, rand: Rand): MapFile | undefined {
+  const terrainPlan = laneTerrain(t, rand);
+  if (!terrainPlan) return;
+  const { layout, distances } = terrainPlan;
+  const { grid, N } = layout;
+  const sites = placement(layout, rand);
+  if (!placeHomes(layout, sites)) return;
+  const lanes = placeTowers(layout, distances, sites);
+  if (!lanes) return;
+  const jungle = jungleFlags(t, rand, layout, distances, sites);
+  if (!jungle || !placeCamps(t, rand, layout, sites, jungle)) return;
+  const { flags, buildings, forts, camps } = sites;
   return {
     name: t.name,
     width: N,
