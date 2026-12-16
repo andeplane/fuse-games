@@ -35,13 +35,10 @@ import {
   validMatchId,
   validName,
 } from "./names.js";
-import { decodeWorld } from "../engine/codec.js";
 import { toView, type WorldView } from "../engine/view.js";
-import {
-  completeShift,
-  parseShiftCompletion,
-  type ShiftCompletion,
-} from "./result.js";
+import { completeShift, type ShiftCompletion } from "./result.js";
+import { restoreRound } from "./checkpoint.js";
+
 export const PLAY = 0,
   READY = 1,
   CANCEL = 2;
@@ -137,16 +134,38 @@ const hooks: LifecycleHooks<Room, Settings> = {
     r.completion = null;
   },
 };
-export function foldTick(
+
+type TickStreams = ReadonlyMap<string, StreamEntries<Entry>>;
+type TickState = { tick: number; pulseTaps: Set<string> };
+
+function readSeatInput(
   r: Room,
-  creator: string,
-  streams: ReadonlyMap<string, StreamEntries<Entry>>,
-): never[] {
-  const tick = r.tick + 1;
-  const generations = new Map(
-    seats(r).map((s) => [s.id, `${s.generation}:${s.connected}`]),
-  );
-  applyManagementTick(r, tick, creator, streams, hooks);
+  s: SeatRecord,
+  streams: TickStreams,
+  { tick, pulseTaps }: TickState,
+) {
+  const stream = streams.get(s.id);
+  const entries = entriesForGeneration(stream, s.generation);
+  for (const e of [...entries].sort((a, b) => a[0] - b[0])) {
+    if (e[1] !== tick || e[3] !== r.matchId) continue;
+    if (e[2] === PLAY && e[4] === r.round && r.stage === "running") {
+      r.held[s.id] = e[5];
+      if (e[5] & PULSE) pulseTaps.add(s.id);
+    }
+    if (e[2] === CANCEL && e[4] === r.round) {
+      r.held[s.id] = 0;
+      pulseTaps.delete(s.id);
+    }
+    if (e[2] === READY && r.stage !== "running") r.ready[s.id] = e[4];
+  }
+}
+
+function updateMembership(
+  r: Room,
+  streams: TickStreams,
+  generations: Map<string, string>,
+  state: TickState,
+) {
   // Membership changes invalidate the whole vote, and removed seats leave no record keys behind.
   if (
     seats(r).length !== generations.size ||
@@ -156,28 +175,17 @@ export function foldTick(
   )
     r.ready = {};
   for (const id of Object.keys(r.held)) if (!r.seats.has(id)) delete r.held[id];
-  const pulseTaps = new Set<string>();
   for (const s of seats(r)) {
     if (generations.get(s.id) !== `${s.generation}:${s.connected}`) {
       delete r.held[s.id];
       delete r.ready[s.id];
     }
     if (!s.connected || s.bot || s.watcher) continue;
-    const stream = streams.get(s.id);
-    const entries = entriesForGeneration(stream, s.generation);
-    for (const e of [...entries].sort((a, b) => a[0] - b[0])) {
-      if (e[1] !== tick || e[3] !== r.matchId) continue;
-      if (e[2] === PLAY && e[4] === r.round && r.stage === "running") {
-        r.held[s.id] = e[5];
-        if (e[5] & PULSE) pulseTaps.add(s.id);
-      }
-      if (e[2] === CANCEL && e[4] === r.round) {
-        r.held[s.id] = 0;
-        pulseTaps.delete(s.id);
-      }
-      if (e[2] === READY && r.stage !== "running") r.ready[s.id] = e[4];
-    }
+    readSeatInput(r, s, streams, state);
   }
+}
+
+function checkReady(r: Room, tick: number) {
   const active = seats(r).filter((s) => !s.watcher && (s.connected || s.bot));
   if (
     r.stage !== "running" &&
@@ -186,6 +194,9 @@ export function foldTick(
     active.every((s) => s.bot || r.ready[s.id])
   )
     start(r, `${r.matchId.slice(0, 45)}:${tick}`);
+}
+
+function advance(r: Room, { tick, pulseTaps }: TickState) {
   if (r.stage === "running" && r.world) {
     const inputs = new Map(
       r.world.hunters.map((h) => {
@@ -210,6 +221,22 @@ export function foldTick(
       r.held = {};
     }
   }
+}
+
+export function foldTick(
+  r: Room,
+  creator: string,
+  streams: ReadonlyMap<string, StreamEntries<Entry>>,
+): never[] {
+  const tick = r.tick + 1;
+  const generations = new Map(
+    seats(r).map((s) => [s.id, `${s.generation}:${s.connected}`]),
+  );
+  applyManagementTick(r, tick, creator, streams, hooks);
+  const state = { tick, pulseTaps: new Set<string>() };
+  updateMembership(r, streams, generations, state);
+  checkReady(r, tick);
+  advance(r, state);
   r.tick = tick;
   return [];
 }
@@ -251,123 +278,7 @@ export function decode(a: readonly unknown[], tick: number): Room | undefined {
   r.stage = a[2];
   r.round = a[1] as number;
   if (r.round !== (r.stage === "lobby" ? 0 : 1)) return;
-  const slots = new Set<number>();
-  for (const raw of a[4]) {
-    if (
-      !plain(raw) ||
-      Object.keys(raw).some(
-        (k) =>
-          ![
-            "id",
-            "name",
-            "slot",
-            "avatarId",
-            "connected",
-            "bot",
-            "watcher",
-            "generation",
-            "away",
-          ].includes(k),
-      )
-    )
-      return;
-    const {
-      id,
-      name,
-      slot,
-      avatarId,
-      connected,
-      bot,
-      watcher,
-      generation,
-      away,
-    } = raw;
-    if (
-      !playerKey(id) ||
-      !validName(name) ||
-      typeof connected !== "boolean" ||
-      typeof bot !== "boolean" ||
-      (watcher !== undefined && watcher !== true) ||
-      (away !== undefined && away !== true) ||
-      (away === true && connected) ||
-      r.seats.has(id) ||
-      (watcher ? slot !== -1 : !uint32(slot) || slot >= 5 || slots.has(slot)) ||
-      (watcher ? avatarId !== "" : !isAvatar(avatarId)) ||
-      (bot ? generation !== undefined || watcher === true : !uint32(generation))
-    )
-      return;
-    if (!watcher) slots.add(slot as number);
-    r.seats.set(id, {
-      id,
-      name,
-      slot: slot as number,
-      avatarId: avatarId as string,
-      connected,
-      bot,
-      ...(watcher ? { watcher: true } : {}),
-      ...(away ? { away: true } : {}),
-      ...(generation !== undefined ? { generation: generation as number } : {}),
-    });
-  }
-  if ([...r.seats.values()].filter((s) => s.watcher).length > 5) return;
-  for (const [id, b] of Object.entries(a[5])) {
-    if (!r.seats.has(id) || !isInput(b)) return;
-    r.held[id] = b;
-  }
-  for (const [id, b] of Object.entries(a[6])) {
-    if (!r.seats.has(id) || typeof b !== "boolean") return;
-    r.ready[id] = b;
-  }
-  if (a[7] !== null) {
-    const w = decodeWorld(a[7]);
-    if (
-      !w ||
-      w.tick > tick ||
-      (r.stage === "running" &&
-        w.hunters.some((h) => r.seats.get(h.id)?.slot !== h.slot)) ||
-      r.stage === "lobby" ||
-      (r.stage === "over") !== (w.tick === DURATION)
-    )
-      return;
-    r.world = w;
-  } else if (r.stage !== "lobby") return;
-  if (r.stage === "over") {
-    const completion = parseShiftCompletion(a[8]);
-    if (
-      !completion ||
-      completion.clock > tick ||
-      completion.result.matchId !== r.matchId ||
-      completion.result.players.length !== r.world!.hunters.length ||
-      completion.result.players.some((player) => {
-        const hunter = r.world!.hunters.find(
-          (hunter) => hunter.id === player.playerId,
-        );
-        return (
-          !hunter ||
-          hunter.slot !== player.slot ||
-          hunter.score !== player.matchScoreUnits
-        );
-      })
-    )
-      return;
-    r.completion = completion;
-  } else if (a[8] !== null) return;
-  if (!Array.isArray(a[9]) || a[9].length > 8) return;
-  for (const raw of a[9]) {
-    const completion = parseShiftCompletion(raw);
-    if (
-      !completion ||
-      completion.clock > tick ||
-      (r.completions.at(-1)?.clock ?? 0) >= completion.clock
-    )
-      return;
-    r.completions.push(completion);
-  }
-  if (
-    r.completion &&
-    JSON.stringify(r.completion) !== JSON.stringify(r.completions.at(-1))
-  )
-    return;
+  if (!restoreRound(r, a, tick)) return;
   return r;
 }
 export function hash(r: Room): string {
