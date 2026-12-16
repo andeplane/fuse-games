@@ -66,8 +66,7 @@ export interface PlayMenu {
   dispose(): void;
 }
 
-export function createPlayMenu(options: PlayMenuOptions): PlayMenu {
-  const doc = options.document;
+function buildMenu(doc: Document) {
   const el = (tag: string, text = "", className = "") => {
     const node = doc.createElement(tag);
     if (text) node.textContent = text;
@@ -103,7 +102,36 @@ export function createPlayMenu(options: PlayMenuOptions): PlayMenu {
   actions.append(resume, restart, select, speedRow, leave);
   root.append(title, song, state, count, actions, hint);
   root.hidden = count.hidden = true;
+  return {
+    root,
+    title,
+    song,
+    state,
+    count,
+    actions,
+    resume,
+    restart,
+    select,
+    speedRow,
+    slower,
+    speedText,
+    faster,
+    leave,
+    hint,
+  };
+}
 
+type MenuElements = ReturnType<typeof buildMenu>;
+function speedDirection(key: string) {
+  if (key === "ArrowLeft") return -1;
+  if (key === "ArrowRight") return 1;
+  return 0;
+}
+
+function configureSpeed(
+  options: PlayMenuOptions,
+  { slower, faster, speedText, speedRow }: MenuElements,
+) {
   let current = 1;
   const showSpeed = (value: number) => {
     current = value;
@@ -115,26 +143,66 @@ export function createPlayMenu(options: PlayMenuOptions): PlayMenu {
     const next = stepSpeed(current, direction);
     if (next === current) return;
     // The end of the range turns its button off: the focus moves to the one that still works.
-    const focused = doc.activeElement === (direction === 1 ? faster : slower);
+    const pressed = direction === 1 ? faster : slower;
+    const focused = options.document.activeElement === pressed;
     options.onSpeed(next);
     showSpeed(next);
-    if (focused && (direction === 1 ? faster : slower).disabled)
-      (direction === 1 ? slower : faster).focus();
+    if (focused && pressed.disabled)
+      (pressed === faster ? slower : faster).focus();
   };
-  resume.onclick = () => options.onResume();
-  restart.onclick = () => options.onRestart();
-  select.onclick = () => options.onSelect();
-  leave.onclick = () => options.onLeave();
   slower.onclick = () => change(-1);
   faster.onclick = () => change(1);
   // On the speed row Left and Right are the speed itself; Up and Down still walk the menu.
   speedRow.addEventListener("keydown", (event) => {
-    const direction =
-      event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
+    const direction = speedDirection(event.key);
     if (!direction) return;
     event.preventDefault();
     change(direction);
   });
+  return showSpeed;
+}
+
+function showActions(menu: MenuElements, next: PlayMenuState) {
+  const { root, title, song, state, restart, select, leave, hint } = menu;
+  const room = next.kind !== "solo";
+  root.classList.toggle("fm-pause-room", room);
+  title.textContent = room ? "MENU" : "PAUSED";
+  root.setAttribute("aria-label", room ? "Menu" : "Paused");
+  song.textContent = next.title;
+  state.textContent =
+    next.kind === "host"
+      ? "The song keeps playing. Restart and Song select take everyone along."
+      : next.kind === "guest"
+        ? "The song keeps playing. Only the host can restart it or change the song."
+        : "";
+  state.hidden = !room;
+  restart.hidden = select.hidden = next.kind === "guest";
+  restart.textContent = room ? "RESTART FOR EVERYONE" : "RESTART";
+  select.textContent = room ? "SONG SELECT FOR EVERYONE" : "SONG SELECT";
+  leave.hidden = !room;
+  hint.textContent = room ? "ESC CLOSES" : "ESC RESUMES";
+}
+
+export function createPlayMenu(options: PlayMenuOptions): PlayMenu {
+  const doc = options.document;
+  const menu = buildMenu(doc);
+  const {
+    root,
+    count,
+    actions,
+    resume,
+    restart,
+    select,
+    slower,
+    faster,
+    leave,
+    hint,
+  } = menu;
+  resume.onclick = () => options.onResume();
+  restart.onclick = () => options.onRestart();
+  select.onclick = () => options.onSelect();
+  leave.onclick = () => options.onLeave();
+  const showSpeed = configureSpeed(options, menu);
   // Arrows walk the buttons, Enter presses the one in focus. The speed row is one stop: the side last used.
   const stopKeys = menuKeys(actions, {
     document: doc,
@@ -152,23 +220,7 @@ export function createPlayMenu(options: PlayMenuOptions): PlayMenu {
       return !root.hidden;
     },
     open(next) {
-      const room = next.kind !== "solo";
-      root.classList.toggle("fm-pause-room", room);
-      title.textContent = room ? "MENU" : "PAUSED";
-      root.setAttribute("aria-label", room ? "Menu" : "Paused");
-      song.textContent = next.title;
-      state.textContent =
-        next.kind === "host"
-          ? "The song keeps playing. Restart and Song select take everyone along."
-          : next.kind === "guest"
-            ? "The song keeps playing. Only the host can restart it or change the song."
-            : "";
-      state.hidden = !room;
-      restart.hidden = select.hidden = next.kind === "guest";
-      restart.textContent = room ? "RESTART FOR EVERYONE" : "RESTART";
-      select.textContent = room ? "SONG SELECT FOR EVERYONE" : "SONG SELECT";
-      leave.hidden = !room;
-      hint.textContent = room ? "ESC CLOSES" : "ESC RESUMES";
+      showActions(menu, next);
       showSpeed(next.speed);
       count.hidden = true;
       actions.hidden = hint.hidden = false;
