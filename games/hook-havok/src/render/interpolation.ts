@@ -1,5 +1,28 @@
 import type { WorldView } from "../engine/view.js";
 
+const MAX_INTERPOLATION_DISTANCE = 80;
+function blendTarget(
+  older: WorldView,
+  newer: WorldView,
+  lerp: (a: number, b: number) => number,
+) {
+  const before = older.combat.target,
+    after = newer.combat.target;
+  return before &&
+    after &&
+    !before.respawn &&
+    !after.respawn &&
+    older.combat.falls === newer.combat.falls &&
+    Math.hypot(after.x - before.x, after.feet - before.feet) <
+      MAX_INTERPOLATION_DISTANCE
+    ? {
+        ...after,
+        x: lerp(before.x, after.x),
+        feet: lerp(before.feet, after.feet),
+      }
+    : after;
+}
+
 /** Presentation only. Never blend a new trial, a split child or a respawning body. */
 export function interpolate(
   older: WorldView | undefined,
@@ -12,8 +35,8 @@ export function interpolate(
     older.experiment !== newer.experiment ||
     newer.combat.hits < older.combat.hits ||
     newer.deaths !== older.deaths ||
-    Math.abs(newer.x - older.x) > 80 ||
-    Math.abs(newer.feet - older.feet) > 80
+    Math.abs(newer.x - older.x) > MAX_INTERPOLATION_DISTANCE ||
+    Math.abs(newer.feet - older.feet) > MAX_INTERPOLATION_DISTANCE
   )
     return newer;
   const t = Math.max(
@@ -21,28 +44,14 @@ export function interpolate(
     Math.min(1, (tick - older.tick) / Math.max(1, newer.tick - older.tick)),
   );
   const lerp = (a: number, b: number) => a + (b - a) * t;
-  const before = older.combat.target,
-    after = newer.combat.target;
-  const target =
-    before &&
-    after &&
-    !before.respawn &&
-    !after.respawn &&
-    older.combat.falls === newer.combat.falls &&
-    Math.hypot(after.x - before.x, after.feet - before.feet) < 80
-      ? {
-          ...after,
-          x: lerp(before.x, after.x),
-          feet: lerp(before.feet, after.feet),
-        }
-      : after;
   return {
     ...newer,
     // Usually no bombs are out: keep the array rather than copy it every frame.
     bombs: newer.bombs.length
       ? newer.bombs.map((b) => {
           const a = older.bombs.find((a) => a.id === b.id);
-          return a && Math.hypot(b.x - a.x, b.y - a.y) < 80
+          return a &&
+            Math.hypot(b.x - a.x, b.y - a.y) < MAX_INTERPOLATION_DISTANCE
             ? { ...b, x: lerp(a.x, b.x), y: lerp(a.y, b.y) }
             : b;
         })
@@ -62,11 +71,12 @@ export function interpolate(
       : null,
     combat: {
       ...newer.combat,
-      target,
+      target: blendTarget(older, newer, lerp),
       balls: newer.combat.balls.length
         ? newer.combat.balls.map((b) => {
             const a = older.combat.balls.find((a) => a.id === b.id);
-            return a && Math.hypot(b.x - a.x, b.y - a.y) < 80
+            return a &&
+              Math.hypot(b.x - a.x, b.y - a.y) < MAX_INTERPOLATION_DISTANCE
               ? { ...b, x: lerp(a.x, b.x), y: lerp(a.y, b.y) }
               : b;
           })
