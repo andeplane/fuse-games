@@ -189,17 +189,45 @@ interface Trail {
   draw: number;
 }
 
-export function createHud<Image>(
-  make: MakeSurface<Image>,
-  baker: SpriteBaker<Image>,
-): Hud<Image> {
-  const lettering = createLettering(make);
+function createTrails() {
   const trails = new Map<number, Trail>();
-  const names = new Map<string, string>();
-  const greys = new WeakMap<Sprite, Map<Palette | undefined, Palette>>();
-  const lives: string[] = [];
   let draws = 0;
+  /** The trail's end for a bar `width` wide now: held a moment after each hit, then drained, and gone on a heal. */
+  const trailOf = ({
+    id,
+    width,
+    frame,
+  }: {
+    id: number;
+    width: number;
+    frame: number;
+  }) => {
+    let t = trails.get(id);
+    if (!t)
+      trails.set(id, (t = { end: width, width, frame, hitAt: frame, draw: 0 }));
+    t.draw = draws;
+    if (width < t.width) t.hitAt = frame;
+    const from = Math.max(t.frame, t.hitAt + TRAIL_HOLD);
+    t.end = Math.max(width, t.end - Math.max(0, frame - from) * TRAIL_DRAIN);
+    t.width = width;
+    t.frame = frame;
+    return Math.round(t.end);
+  };
+  return {
+    trailOf,
+    begin() {
+      draws++;
+    },
+    end() {
+      // A hero gone from the world takes its trail with it.
+      for (const [id, trail] of trails)
+        if (trail.draw !== draws) trails.delete(id);
+    },
+  };
+}
 
+function createPortraitPalette() {
+  const greys = new WeakMap<Sprite, Map<Palette | undefined, Palette>>();
   /** The portrait in its look, or that look gone grey: one palette per portrait and look, so each bakes once. */
   const greyed = (sprite: Sprite, swap: Palette | undefined) => {
     let bySwap = greys.get(sprite);
@@ -214,6 +242,13 @@ export function createHud<Image>(
     }
     return palette;
   };
+  return greyed;
+}
+
+function createSeatLabels<Image>(make: MakeSurface<Image>) {
+  const lettering = createLettering(make);
+  const names = new Map<string, string>();
+  const lives: string[] = [];
   /** A seat's name as the font writes it, worked out once per name. */
   const nameOf = (raw: string) => {
     let name = names.get(raw);
@@ -227,72 +262,82 @@ export function createHud<Image>(
     const count = Math.min(99, Math.max(0, Math.floor(n)));
     return (lives[count] ??= `×${count}`);
   };
-  /** The trail's end for a bar `width` wide now: held a moment after each hit, then drained, and gone on a heal. */
-  const trailOf = (id: number, width: number, frame: number) => {
-    let t = trails.get(id);
-    if (!t)
-      trails.set(id, (t = { end: width, width, frame, hitAt: frame, draw: 0 }));
-    t.draw = draws;
-    if (width < t.width) t.hitAt = frame;
-    const from = Math.max(t.frame, t.hitAt + TRAIL_HOLD);
-    t.end = Math.max(width, t.end - Math.max(0, frame - from) * TRAIL_DRAIN);
-    t.width = width;
-    t.frame = frame;
-    return Math.round(t.end);
-  };
   const write = (
     pen: Pen<Image>,
-    text: string,
-    color: string,
-    x: number,
-    y: number,
+    {
+      text,
+      color,
+      x,
+      y,
+    }: { text: string; color: string; x: number; y: number },
   ) => {
     const label = lettering.label(text, color);
     blit(pen, label.image, label.w, label.h, x, y);
   };
-  const frameBox = (pen: Pen<Image>, x0: number, color: string) => {
-    pen.fillStyle = color;
-    fill(pen, x0 + FRAME.x, FRAME.y, FRAME.size, FRAME.size);
-    pen.fillStyle = HUD_COLORS.plate;
-    fill(pen, x0 + FRAME.x + 1, FRAME.y + 1, FRAME.size - 2, FRAME.size - 2);
-  };
+  return { nameOf, livesText, write };
+}
 
-  const emptyPanel = (
-    pen: Pen<Image>,
-    x0: number,
-    seat: number,
-    raw: string | null,
-    frame: number,
-    open: boolean,
-  ) => {
-    const c = HUD_COLORS;
-    frameBox(pen, x0, c.empty);
-    const tag = TAGS[seat]!;
-    const inner = FRAME.size - 2;
-    const tx = x0 + FRAME.x + 1 + ((inner - textWidth(tag)) >> 1);
-    const ty = FRAME.y + 1 + ((inner - GLYPH_H) >> 1);
-    write(pen, tag, c.empty, tx, ty);
-    // A player the font cannot write (all emoji, say) still holds the seat: shown by its tag, as a hero's panel does.
-    const name = raw === null ? "" : nameOf(raw) || tag;
-    if (name) {
-      // A player seated mid-run plays from the next one.
-      write(pen, name, c.dim, x0 + NAME.x, NAME.y);
-      write(pen, "NEXT RUN", c.empty, x0 + NAME.x, BAR.y);
-    } else if (open && Math.floor(frame / JOIN_FRAMES) % 2 === 0)
-      write(pen, "JOIN", c.dim, x0 + NAME.x, ty);
-  };
+interface Panel {
+  x0: number;
+  raw: string | null;
+  frame: number;
+}
+interface HeroPanel extends Panel {
+  hero: HeroView;
+  accent: string;
+  out: boolean;
+}
+function frameBox<Image>(pen: Pen<Image>, x0: number, color: string) {
+  pen.fillStyle = color;
+  fill(pen, x0 + FRAME.x, FRAME.y, FRAME.size, FRAME.size);
+  pen.fillStyle = HUD_COLORS.plate;
+  fill(pen, x0 + FRAME.x + 1, FRAME.y + 1, FRAME.size - 2, FRAME.size - 2);
+}
 
-  const heroPanel = (
+function healthBar<Image>(
+  pen: Pen<Image>,
+  { x0, hero, frame }: HeroPanel,
+  trails: ReturnType<typeof createTrails>,
+) {
+  const c = HUD_COLORS;
+  // The health bar, its lost part trailing white, notched into segments.
+  const bx = x0 + BAR.x,
+    by = BAR.y;
+  pen.fillStyle = c.ink;
+  fill(pen, bx - 1, by - 1, BAR.w + 2, BAR.h + 2);
+  pen.fillStyle = c.track;
+  fill(pen, bx, by, BAR.w, BAR.h);
+  const width = barWidth(hero.hp, hero.maxHp);
+  const trail = trails.trailOf({ id: hero.id, width, frame });
+  if (width > 0) {
+    const tone = healthTone(hero.hp / hero.maxHp);
+    pen.fillStyle = tone.color;
+    fill(pen, bx, by, width, BAR.h);
+    pen.fillStyle = tone.light;
+    fill(pen, bx, by, width, 1);
+  }
+  if (trail > width) {
+    pen.fillStyle = c.trail;
+    fill(pen, bx + width, by, trail - width, BAR.h);
+  }
+  pen.fillStyle = c.ink;
+  for (let x = SEGMENT - 1; x < BAR.w; x += SEGMENT)
+    fill(pen, bx + x, by, 1, BAR.h);
+}
+function createHeroPanel<Image>(
+  baker: SpriteBaker<Image>,
+  labels: ReturnType<typeof createSeatLabels<Image>>,
+  trails: ReturnType<typeof createTrails>,
+) {
+  const { nameOf, livesText, write } = labels;
+
+  const greyed = createPortraitPalette();
+  const c = HUD_COLORS;
+  function portraitFrame(
     pen: Pen<Image>,
-    x0: number,
-    hero: HeroView,
-    raw: string | null,
-    frame: number,
+    { x0, hero, frame, out, accent }: HeroPanel,
     looks: Looks,
-  ) => {
-    const c = HUD_COLORS;
-    const accent = SEAT_COLORS[hero.seat % SEAT_COLORS.length]!;
-    const out = hero.anim === "out" || hero.lives <= 0;
+  ) {
     frameBox(pen, x0, out ? c.outFrame : accent);
     const blinking =
       !out &&
@@ -304,40 +349,43 @@ export function createHud<Image>(
       const b = baker.bake(portrait, { swap });
       blit(pen, b.image, b.w, b.h, x0 + FRAME.x + 1, FRAME.y + 1);
     }
-
+  }
+  function nameAndLives(
+    pen: Pen<Image>,
+    { x0, hero, raw, out, accent }: HeroPanel,
+  ) {
     // The name, cut to what fits before the lives at the right.
     const left = livesText(hero.lives);
     const livesX = x0 + PANEL_W - 1 - textWidth(left);
     const room = Math.floor((livesX - 2 - (x0 + NAME.x) + 1) / ADVANCE);
     let name = (raw === null ? "" : nameOf(raw)) || TAGS[hero.seat % CAPACITY]!;
     if (name.length > room) name = name.slice(0, room).trimEnd();
-    write(pen, name, out ? c.outText : accent, x0 + NAME.x, NAME.y);
-    write(pen, left, out ? c.outText : c.text, livesX, NAME.y);
-
-    // The health bar, its lost part trailing white, notched into segments.
-    const bx = x0 + BAR.x,
-      by = BAR.y;
-    pen.fillStyle = c.ink;
-    fill(pen, bx - 1, by - 1, BAR.w + 2, BAR.h + 2);
-    pen.fillStyle = c.track;
-    fill(pen, bx, by, BAR.w, BAR.h);
-    const width = barWidth(hero.hp, hero.maxHp);
-    const trail = trailOf(hero.id, width, frame);
-    if (width > 0) {
-      const tone = healthTone(hero.hp / hero.maxHp);
-      pen.fillStyle = tone.color;
-      fill(pen, bx, by, width, BAR.h);
-      pen.fillStyle = tone.light;
-      fill(pen, bx, by, width, 1);
-    }
-    if (trail > width) {
-      pen.fillStyle = c.trail;
-      fill(pen, bx + width, by, trail - width, BAR.h);
-    }
-    pen.fillStyle = c.ink;
-    for (let x = SEGMENT - 1; x < BAR.w; x += SEGMENT)
-      fill(pen, bx + x, by, 1, BAR.h);
-
+    write(pen, {
+      text: name,
+      color: out ? c.outText : accent,
+      x: x0 + NAME.x,
+      y: NAME.y,
+    });
+    write(pen, {
+      text: left,
+      color: out ? c.outText : c.text,
+      x: livesX,
+      y: NAME.y,
+    });
+  }
+  function heroPanel(
+    pen: Pen<Image>,
+    panel: Panel,
+    hero: HeroView,
+    looks: Looks,
+  ) {
+    const { x0, frame } = panel;
+    const accent = SEAT_COLORS[hero.seat % SEAT_COLORS.length]!;
+    const out = hero.anim === "out" || hero.lives <= 0;
+    const details = { ...panel, hero, accent, out };
+    portraitFrame(pen, details, looks);
+    nameAndLives(pen, details);
+    healthBar(pen, details, trails);
     drawPots(
       pen,
       x0 + POTS.x,
@@ -345,13 +393,50 @@ export function createHud<Image>(
       { held: hero.pots, max: hero.maxPots, charged: out ? 0 : hero.charge },
       frame,
     );
+  }
+
+  return heroPanel;
+}
+export function createHud<Image>(
+  make: MakeSurface<Image>,
+  baker: SpriteBaker<Image>,
+): Hud<Image> {
+  const labels = createSeatLabels(make);
+  const { nameOf, write } = labels;
+  const trails = createTrails();
+  const heroPanel = createHeroPanel(baker, labels, trails);
+  const c = HUD_COLORS;
+  const emptyPanel = (
+    pen: Pen<Image>,
+    { x0, frame, raw }: Panel,
+    seat: number,
+    open: boolean,
+  ) => {
+    frameBox(pen, x0, c.empty);
+    const tag = TAGS[seat]!;
+    const inner = FRAME.size - 2;
+    const tx = x0 + FRAME.x + 1 + ((inner - textWidth(tag)) >> 1);
+    const ty = FRAME.y + 1 + ((inner - GLYPH_H) >> 1);
+    write(pen, { text: tag, color: c.empty, x: tx, y: ty });
+    // A player the font cannot write (all emoji, say) still holds the seat: shown by its tag, as a hero's panel does.
+    const name = raw === null ? "" : nameOf(raw) || tag;
+    if (name) {
+      // A player seated mid-run plays from the next one.
+      write(pen, { text: name, color: c.dim, x: x0 + NAME.x, y: NAME.y });
+      write(pen, {
+        text: "NEXT RUN",
+        color: c.empty,
+        x: x0 + NAME.x,
+        y: BAR.y,
+      });
+    } else if (open && Math.floor(frame / JOIN_FRAMES) % 2 === 0)
+      write(pen, { text: "JOIN", color: c.dim, x: x0 + NAME.x, y: ty });
   };
 
   const bossBar = (pen: Pen<Image>, boss: BossView) => {
-    const c = HUD_COLORS,
-      name = bossName(boss.kind),
+    const name = bossName(boss.kind),
       { x, y, h, gap } = BOSS_BAR;
-    write(pen, name, c.text, x, y);
+    write(pen, { text: name, color: c.text, x: x, y: y });
     const bx = x + textWidth(name) + gap,
       by = y + ((GLYPH_H - h) >> 1),
       w = VIEW_W - x - bx;
@@ -365,30 +450,27 @@ export function createHud<Image>(
 
   return {
     draw(pen, view, frame, looks, seats) {
-      const c = HUD_COLORS;
       pen.fillStyle = c.strip;
       fill(pen, 0, 0, VIEW_W, HUD_H - 2);
       pen.fillStyle = c.rule;
       fill(pen, 0, HUD_H - 2, VIEW_W, 1);
       pen.fillStyle = c.ink;
       fill(pen, 0, HUD_H - 1, VIEW_W, 1);
-      draws++;
+      trails.begin();
       for (let seat = 0; seat < CAPACITY; seat++) {
         const x0 = seat * PANEL_W;
         const raw = seats?.names[seat] ?? null;
-        let hero: HeroView | undefined;
-        for (const h of view.heroes) if (h.seat === seat) hero ??= h;
+        const hero = view.heroes.find((h) => h.seat === seat);
         if (seats?.you === seat) {
           pen.fillStyle = SEAT_COLORS[seat % SEAT_COLORS.length]!;
           fill(pen, x0, HUD_H - 2, PANEL_W, 1);
         }
-        if (hero) heroPanel(pen, x0, hero, raw, frame, looks);
-        else emptyPanel(pen, x0, seat, raw, frame, seats?.open !== false);
+        const panel = { x0, raw, frame };
+        if (hero) heroPanel(pen, panel, hero, looks);
+        else emptyPanel(pen, panel, seat, seats?.open !== false);
       }
       if (view.boss) bossBar(pen, view.boss);
-      // A hero gone from the world takes its trail with it.
-      for (const [id, trail] of trails)
-        if (trail.draw !== draws) trails.delete(id);
+      trails.end();
     },
   };
 }

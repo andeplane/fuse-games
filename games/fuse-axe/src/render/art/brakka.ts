@@ -34,7 +34,7 @@ import {
   type HeroPose,
 } from "../pixel/head.js";
 import { rampSwap, type Palette } from "../pixel/palette.js";
-import { Rig, type Point } from "../pixel/rig.js";
+import { Rig } from "../pixel/rig.js";
 import type { Sprite } from "../pixel/sprite.js";
 
 /** Brakka the barbarian: a broadsword, a blond mane, a red loincloth. */
@@ -610,12 +610,17 @@ export function paintBrakkaPortrait(): Sprite {
   });
 }
 
-const hair = (light: string, base: string, shadow: string): Palette => ({
+interface ColorRamp {
+  light: string;
+  base: string;
+  shadow: string;
+}
+const hair = ({ light, base, shadow }: ColorRamp): Palette => ({
   H: light,
   h: base,
   3: shadow,
 });
-const skin = (light: string, base: string, shadow: string): Palette => ({
+const skin = ({ light, base, shadow }: ColorRamp): Palette => ({
   S: light,
   s: base,
   1: shadow,
@@ -628,13 +633,13 @@ const skin = (light: string, base: string, shadow: string): Palette => ({
 const SWAPS: Readonly<Record<string, Palette>> = {
   second: {
     ...rampSwap("Cc0", "Uu@"),
-    ...hair("#b58a6a", "#5e3a36", "#2c1828"),
-    ...skin("#eeb184", "#b86d45", "#723a3a"),
+    ...hair({ light: "#b58a6a", base: "#5e3a36", shadow: "#2c1828" }),
+    ...skin({ light: "#eeb184", base: "#b86d45", shadow: "#723a3a" }),
   },
   third: {
     ...rampSwap("Cc0", "Vv!"),
     ...rampSwap("Hh3", "Ee4"),
-    ...skin("#ffe0bc", "#eaa77a", "#a85e52"),
+    ...skin({ light: "#ffe0bc", base: "#eaa77a", shadow: "#a85e52" }),
   },
   fourth: {
     ...rampSwap("Cc0", "Qq^"),
@@ -642,8 +647,8 @@ const SWAPS: Readonly<Record<string, Palette>> = {
   },
   fifth: {
     ...rampSwap("Cc0", "Yy&"),
-    ...hair("#6c5e78", "#3a2e48", "#1e1628"),
-    ...skin("#d8946a", "#9c5a3c", "#5a2e30"),
+    ...hair({ light: "#6c5e78", base: "#3a2e48", shadow: "#1e1628" }),
+    ...skin({ light: "#d8946a", base: "#9c5a3c", shadow: "#5a2e30" }),
   },
 };
 

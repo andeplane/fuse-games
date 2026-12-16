@@ -26,15 +26,7 @@ import {
   type MakeSurface,
 } from "../src/render/pixel/surface.js";
 
-const canvas = (width: number, height: number) => {
-  const image = document.createElement("canvas");
-  image.width = width;
-  image.height = height;
-  const paint = image.getContext("2d");
-  if (!paint) throw new Error("This browser has no 2D canvas");
-  paint.imageSmoothingEnabled = false;
-  return { image, paint };
-};
+import { canvas } from "./canvas.js";
 const makeSurface: MakeSurface<HTMLCanvasElement> = canvas;
 const baker = createSpriteBaker(makeSurface);
 const PAD = 3;
@@ -174,10 +166,9 @@ function playOut(spec: string, pace: Paces) {
 }
 
 const players: ((step: number) => void)[] = [];
-for (const kind of HERO_KINDS) {
+type HeroKind = keyof typeof HEROES;
+function paletteRow(section: HTMLElement, kind: HeroKind) {
   const { figure, portrait } = HEROES[kind];
-  const sprites = figure.frames.map((frame) => figure.sprite(frame));
-  const section = add(main, "section");
   add(section, "h2", `${kind} · palettes, damage flash, flip and portrait`);
   const palettes = add(section, "div", "", "row");
   const idle = cellFor([figure.sprite("idle0")], 3);
@@ -198,6 +189,13 @@ for (const kind of HERO_KINDS) {
       face(portrait, options).image,
     );
   }
+}
+function motionRow(
+  section: HTMLElement,
+  kind: HeroKind,
+  sprites: readonly Sprite[],
+) {
+  const { figure } = HEROES[kind];
   add(section, "h2", `${kind} · a reel per anim at game speed`);
   const motion = add(section, "div", "", "row");
   for (const [label, spec] of Object.entries(reels(HERO_TIMING[kind]))) {
@@ -223,6 +221,13 @@ for (const kind of HERO_KINDS) {
       draw(figure.sprite(frame), {}, [x - left, z], view);
     });
   }
+}
+for (const kind of HERO_KINDS) {
+  const { figure } = HEROES[kind];
+  const sprites = figure.frames.map((frame) => figure.sprite(frame));
+  const section = add(main, "section");
+  paletteRow(section, kind);
+  motionRow(section, kind, sprites);
 }
 
 // `?step=N` freezes the reels at a whole step; anything else plays them.
