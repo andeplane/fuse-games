@@ -91,6 +91,39 @@ function ownedByPage(
   );
 }
 
+function keyboardMap(primary: boolean) {
+  const bindings: readonly KeyCluster[] = primary
+    ? KEY_BINDINGS.map((binding) =>
+        binding.device === "key:WASD"
+          ? {
+              ...binding,
+              keys: {
+                ...binding.keys,
+                ArrowUp: UP,
+                ArrowDown: DOWN,
+                ArrowLeft: LEFT,
+                ArrowRight: RIGHT,
+              },
+            }
+          : binding.device === "key:ARROWS"
+            ? { ...binding, keys: { Slash: FIRE } }
+            : binding,
+      )
+    : KEY_BINDINGS;
+  return new Map(
+    bindings.flatMap((cluster) =>
+      Object.keys(cluster.keys).map((code) => [code, cluster] as const),
+    ),
+  );
+}
+
+function heldBits(cluster: KeyCluster, held: ReadonlySet<string>): number {
+  let bits = 0;
+  for (const [code, bit] of Object.entries(cluster.keys))
+    if (held.has(code)) bits |= bit;
+  return bits;
+}
+
 /**
  * Report each cluster's held bits (`hold`, the hub's `setHeld`) whenever a bound key goes down or up. Auto-repeat is
  * ignored. Shortcuts with Ctrl, Cmd or Alt are left to the browser, and so are keys the page owns (`ownedByPage`).
@@ -105,38 +138,10 @@ export function attachKeyboard(
   options: { arrowsPrimary?: () => boolean; blocked?: () => boolean } = {},
 ): InputSource {
   let primary = options.arrowsPrimary?.() ?? false;
-  const bindings = (): readonly KeyCluster[] =>
-    primary
-      ? KEY_BINDINGS.map((binding) =>
-          binding.device === "key:WASD"
-            ? {
-                ...binding,
-                keys: {
-                  ...binding.keys,
-                  ArrowUp: UP,
-                  ArrowDown: DOWN,
-                  ArrowLeft: LEFT,
-                  ArrowRight: RIGHT,
-                },
-              }
-            : binding.device === "key:ARROWS"
-              ? { ...binding, keys: { Slash: FIRE } }
-              : binding,
-        )
-      : KEY_BINDINGS;
-  const mapping = () =>
-    new Map(
-      bindings().flatMap((cluster) =>
-        Object.keys(cluster.keys).map((code) => [code, cluster] as const),
-      ),
-    );
-  let clusterOf = mapping();
+  let clusterOf = keyboardMap(primary);
   const held = new Set<string>();
   const report = (cluster: KeyCluster): void => {
-    let bits = 0;
-    for (const [code, bit] of Object.entries(cluster.keys))
-      if (held.has(code)) bits |= bit;
-    hold(cluster.device, bits);
+    hold(cluster.device, heldBits(cluster, held));
   };
   const releaseAll = (): void => {
     const clusters = new Set([...held].map((code) => clusterOf.get(code)));
@@ -149,7 +154,7 @@ export function attachKeyboard(
     if (primary === next) return;
     releaseAll();
     primary = next;
-    clusterOf = mapping();
+    clusterOf = keyboardMap(primary);
   };
 
   const onKeyDown = (event: KeyEventLike): void => {

@@ -1,217 +1,78 @@
 import {
   orderedSeats,
   applyManagementTick,
-  createSeatListDecoder,
   defaultText,
   hashPlain,
-  hasLogPosition,
-  isManagementEntry,
-  uint32,
   type LifecycleHooks,
-  type ManagedRoom,
-  type ManagementEntry,
   type RollbackGame,
   type SeatRecord,
-  type Stage,
   type StreamEntries,
-  entriesForGeneration,
 } from "fuse-netcode";
 import {
-  BOT_DIFFICULTIES,
-  DOWN,
-  FIRE,
-  LEFT,
-  MAX_PLAYERS,
   MIN_PLAYERS,
-  RIGHT,
-  ROUND_REASONS,
   RULES,
-  UP,
   createRound,
-  decodeRound,
-  encodeRound,
   step,
   view as roundView,
-  type BotDifficulty,
-  type RoundResult,
   type RoundState,
   type RoundView,
   type TickEvent,
 } from "../engine/index.js";
 import type { PlayerResult } from "fuse-platform";
-import { parseHistoryPlayer } from "fuse-platform/history-api";
+import { currentHistoryReceipts, retainPastMatches } from "./history.js";
 import {
-  currentHistoryReceipts,
-  parsePastMatches,
-  retainPastMatches,
-} from "./history.js";
-import type { HistoryReceipt } from "fuse-ui/results-history";
+  type Settings,
+  parseSettings,
+  type Entry,
+  STEPS_PER_TICK,
+  CAPACITY,
+  MAX_WATCHERS,
+  COUNTDOWN_TICKS,
+  OUTRO_TICKS,
+  BETWEEN_TICKS,
+  type Room,
+  isEntry,
+  createRoom,
+  entrant,
+  roundSeed,
+  PRESS,
+  verdict,
+  type MatchFormat,
+} from "./room-model.js";
+import { inputs } from "./room-input.js";
+import { encode, decode } from "./room-checkpoint.js";
 import * as names from "./names.js";
 
-/**
- * Fuse Bombers behind the netcode's `RollbackGame`, shaped like Fuse Choppers. The room keeps the seats, the match
- * (crowns and round results) and the current round; one log tick of 50 ms folds the management entries and each
- * seat's controls, then runs `STEPS_PER_TICK` 60 Hz engine steps (the engine plays the bot seats itself).
- */
-export interface Settings {
-  /** Round wins that take the match, 1 to `MAX_WINS`. */
-  wins: number;
-  /** How the room's bots play. */
-  difficulty: BotDifficulty;
-  /** One shared screen, with phones as controllers. */
-  display: boolean;
-}
-export const MAX_WINS = 9;
-export const DEFAULT_SETTINGS: Settings = {
-  wins: 3,
-  difficulty: "normal",
-  display: false,
-};
-const SETTING_KEYS = ["difficulty", "display", "wins"];
-/** The settings a log entry carries, exactly (these three own keys and no other); anything else is refused. */
-export function parseSettings(raw: unknown): Settings | undefined {
-  if (raw === null || typeof raw !== "object") return;
-  // Key by key: a joined string cannot tell two keys from one that holds a comma.
-  const keys = Object.keys(raw);
-  if (keys.length !== SETTING_KEYS.length) return;
-  if (!SETTING_KEYS.every((key) => keys.includes(key))) return;
-  const { wins, difficulty, display } = raw as Record<string, unknown>;
-  const level = BOT_DIFFICULTIES.find((d) => d === difficulty);
-  if (uint32(wins) && wins >= 1 && wins <= MAX_WINS && level)
-    if (typeof display === "boolean")
-      return { wins, difficulty: level, display };
-}
+export {
+  type Settings,
+  MAX_WINS,
+  DEFAULT_SETTINGS,
+  parseSettings,
+  PLAY,
+  type PlayEntry,
+  type PressEntry,
+  type Entry,
+  STEPS_PER_TICK,
+  CAPACITY,
+  MAX_WATCHERS,
+  COUNTDOWN_TICKS,
+  OUTRO_TICKS,
+  BETWEEN_TICKS,
+  type RoundRecord,
+  type Room,
+  maxRounds,
+  isEntry,
+  createRoom,
+  entrant,
+  roundSeed,
+  PRESS,
+} from "./room-model.js";
+export { aheadOf, tickInputs, TICKS_AHEAD, type Ahead } from "./room-input.js";
+export { encode, decode } from "./room-checkpoint.js";
 
-export const PLAY = 0,
-  PRESS = 1;
-/** A control entry starts `[seq, tick, kind, matchId, round]`: it counts only in the match and round it names. */
-type Control<Kind> = [number, number, Kind, string, number];
-/** `[…, PLAY, matchId, round, bits]`: a seat's held `UP | DOWN | LEFT | RIGHT` from this tick on. */
-export type PlayEntry = [...Control<typeof PLAY>, number];
-/**
- * `[…, PRESS, matchId, round, ordinal, offset]`: one fire press, its gesture ordinal (rising along the stream)
- * and the step of the log tick (0 to `STEPS_PER_TICK - 1`) it was pressed on.
- */
-export type PressEntry = [...Control<typeof PRESS>, number, number];
-export type Entry = ManagementEntry<Settings> | PlayEntry | PressEntry;
-
-export const STEPS_PER_TICK = 3;
-export const CAPACITY = MAX_PLAYERS;
-export const MAX_WATCHERS = 5;
-/** Log ticks (of 50 ms) a round shows its gunships before its first step; then the aftermath, then the scoreboard. */
-export const COUNTDOWN_TICKS = 60;
-export const OUTRO_TICKS = 40;
-export const BETWEEN_TICKS = 100;
-const DIRECTIONS = UP | DOWN | LEFT | RIGHT;
-
-export interface RoundRecord {
-  round: number;
-  tick: number;
-  players: PlayerResult[];
-  finishers: string[];
-  /** The round's winner, or "" for a draw. */
-  winner: string;
-  reason: RoundResult["reason"];
-}
-export interface Room extends ManagedRoom<Settings> {
-  tick: number;
-  matchId: string;
-  round: number;
-  stage: Stage;
-  /** The settings the current match plays with, fixed at its start. */
-  play: Settings;
-  /** Crowns this match, by member id. */
-  wins: Record<string, number>;
-  results: RoundRecord[];
-  pastMatches: HistoryReceipt[][];
-  /** The match winner once `stage` is "over" ("" when nobody won a round). */
-  winner: string;
-  /** The log tick the round's first step runs on: its countdown ends there. */
-  startAt: number;
-  /** The log tick the decided round's aftermath ends on; 0 while it is undecided. */
-  endAt: number;
-  /** The log tick the next round starts on, while `between`. */
-  resumeAt: number;
-  /** Who flies each gunship of the round: member ids by castle index. */
-  ships: string[];
-  roster: { id: string; name: string; slot: number; bot: boolean }[];
-  /** Each seat's held direction bits, from the latest entry it logged this round. */
-  held: Record<string, number>;
-  world: RoundState | null;
-}
-
-type MatchFormat = "match" | "cup";
-/** The most rounds a match plays: past it the leader wins. */
-export const maxRounds = (
-  settings: Settings,
-  format: MatchFormat = "match",
-): number => (format === "cup" ? 1 : settings.wins * CAPACITY + 3);
-
-const payloads = {
-  name: names.validName,
-  avatar: names.isAvatar,
-  settings: (value: unknown) => parseSettings(value) !== undefined,
-  memberKey: names.playerKey,
-  matchKey: names.validMatchId,
-  capacity: CAPACITY,
-};
-export function isEntry(raw: unknown): raw is Entry {
-  if (isManagementEntry(raw, payloads)) return true;
-  if (!hasLogPosition(raw)) return false;
-  const [, , kind, matchId, round, value, offset] = raw;
-  const positive = (v: unknown): v is number => uint32(v) && v > 0;
-  const scoped = names.validMatchId(matchId) && uint32(round) && uint32(value);
-  if (kind === PLAY) return scoped && raw.length === 6 && value <= DIRECTIONS;
-  return (
-    kind === PRESS &&
-    scoped &&
-    raw.length === 7 &&
-    positive(value) &&
-    uint32(offset) &&
-    offset < STEPS_PER_TICK
-  );
-}
-
-export function createRoom(matchId: string, settings: Settings): Room {
-  // Only what `parseSettings` takes: a stray or out-of-range field would make every checkpoint of the room refused.
-  const { wins, difficulty, display } = settings,
-    valid = parseSettings({ wins, difficulty, display }) ?? DEFAULT_SETTINGS;
-  return {
-    tick: 0,
-    matchId,
-    round: 0,
-    stage: "lobby",
-    seats: new Map(),
-    settings: { ...valid },
-    play: { ...valid },
-    wins: {},
-    results: [],
-    pastMatches: [],
-    winner: "",
-    startAt: 0,
-    endAt: 0,
-    resumeAt: 0,
-    ships: [],
-    roster: [],
-    held: {},
-    world: null,
-  };
-}
-
-/** Whether a seat flies a new round: it is here, stepped away, or a bot (an offline rider is skipped). */
-export const entrant = (seat: SeatRecord): boolean =>
-  !seat.watcher && (seat.connected || seat.away || seat.bot);
 /** Who flies a new round, in slot order. */
 const entrants = (room: Room) =>
   orderedSeats(room.seats.values()).filter(entrant);
-
-/** A round's seed: FNV-1a over its match id and number. */
-export function roundSeed(matchId: string, round: number): number {
-  let h = 0x811c9dc5;
-  for (const c of `${matchId}:${round}`)
-    h = Math.imul(h ^ c.charCodeAt(0), 0x01000193);
-  return h >>> 0;
-}
 
 function startRound(room: Room): void {
   const seats = entrants(room);
@@ -272,150 +133,6 @@ export const lifecycle: LifecycleHooks<Room, Settings> = {
   },
   lobby: resetMatch,
 };
-
-/**
- * Every gunship's input bits for each of the tick's steps, from its seat's entries for this tick, match and round (in
- * the stream generation the seat follows), and the directions each seat holds after it. Directions are held (`before`,
- * what each seat held going into the tick) from the latest `PLAY` on (a tap shorter than the tick still counts, on its
- * first step). Each `PRESS` sets `FIRE` on exactly the step it names, once per gesture (ordinals rise along a stream,
- * so a repeat in the tick is ignored): a press shorter than the tick fires on the step it was made, and a held button
- * fires nothing more. A bot or an absent seat holds nothing. Nothing is changed: the fold stores `held`, and the
- * screen's forward run reads the same answer for the ticks not yet folded.
- */
-export function tickInputs(
-  room: Pick<Room, "seats" | "ships" | "matchId" | "round">,
-  before: Readonly<Record<string, number>>,
-  streams: ReadonlyMap<string, StreamEntries<Entry>>,
-  tick: number,
-): { steps: number[][]; held: Record<string, number> } {
-  const steps: number[][] = [[], [], []],
-    after = { ...before };
-  room.ships.forEach((id, ship) => {
-    const seat = room.seats.get(id),
-      stream = streams.get(id),
-      fire = [0, 0, 0];
-    let bits = 0,
-      tapped = 0,
-      ordinal = 0;
-    if (seat?.connected && !seat.bot) {
-      bits = after[id] ?? 0;
-      const entries = entriesForGeneration(stream, seat.generation);
-      const mine = (e: Entry): e is PlayEntry | PressEntry =>
-        e[2] <= PRESS &&
-        e[1] === tick &&
-        e[3] === room.matchId &&
-        e[4] === room.round;
-      for (const entry of entries.filter(mine).sort((a, b) => a[0] - b[0]))
-        if (entry[2] === PLAY) {
-          tapped |= entry[5];
-          bits = entry[5];
-        } else if (entry[5] > ordinal) {
-          ordinal = entry[5];
-          fire[entry[6]] = FIRE;
-        }
-    }
-    if (bits) after[id] = bits;
-    else delete after[id];
-    steps.forEach((held, k) => {
-      held[ship] = bits | fire[k]! | (k === 0 ? tapped : 0);
-    });
-  });
-  return { steps, held: after };
-}
-function inputs(
-  room: Room,
-  streams: ReadonlyMap<string, StreamEntries<Entry>>,
-  tick: number,
-): number[][] {
-  const { steps, held } = tickInputs(room, room.held, streams, tick);
-  room.held = held;
-  return steps;
-}
-
-/** How many log ticks past the newest folded one the screen may play forward. */
-export const TICKS_AHEAD = 2;
-/**
- * What the screen needs to draw at the clock rather than a tick behind it (`app/forward.ts`): the newest folded
- * round and, for each of the next `TICKS_AHEAD` log ticks, the bits the fold would run its steps on as the log stands
- * now. This device's own entries are in the log the moment they are made, so its controls are live; everyone else
- * holds what they last logged, plus whatever of theirs has already arrived for those ticks.
- */
-export interface Ahead {
-  /** The room's own round at `tick`: to be copied, never stepped. */
-  world: RoundState;
-  /** The newest folded log tick. */
-  tick: number;
-  /** Tells one round from the next. */
-  game: string;
-  /** Per log tick ahead, its steps' input bits by gunship; empty for a tick that runs no step (the countdown). */
-  ticks: number[][][];
-  /**
-   * Per gunship, what its seat's entries alone say for a tick (the three steps' bits, with nothing held going in):
-   * `folded` for the newest folded tick, `next[i]` for the ticks ahead. A gunship's mark for a tick changing between
-   * the frame that drew it ahead and the fold means the forward run had that pilot wrong.
-   */
-  folded: number[];
-  next: number[][];
-}
-export function aheadOf(
-  room: Room,
-  streamsAt: (tick: number) => ReadonlyMap<string, StreamEntries<Entry>>,
-): Ahead | undefined {
-  const world = room.world;
-  if (room.stage !== "running" || !world) return;
-  const mark = (tick: number): number[] => {
-    const { steps } = tickInputs(room, {}, streamsAt(tick), tick);
-    return room.ships.map((_, ship) =>
-      steps.reduce((sum, step, k) => sum | ((step[ship] ?? 0) << (5 * k)), 0),
-    );
-  };
-  const ticks: number[][][] = [],
-    next: number[][] = [];
-  let held: Readonly<Record<string, number>> = room.held;
-  for (let i = 1; i <= TICKS_AHEAD; i++) {
-    const tick = room.tick + i,
-      result = tickInputs(room, held, streamsAt(tick), tick);
-    held = result.held;
-    // The fold steps a decided round through its aftermath, up to and on the tick that ends it.
-    ticks.push(
-      tick >= room.startAt && (!room.endAt || tick <= room.endAt)
-        ? result.steps
-        : [],
-    );
-    next.push(mark(tick));
-  }
-  return {
-    world,
-    tick: room.tick,
-    game: `${room.matchId}:${room.round}`,
-    ticks,
-    folded: mark(room.tick),
-    next,
-  };
-}
-
-/** The match winner once its latest round decides it ("" when nobody won a round); undefined while it plays on. */
-function verdict(
-  {
-    wins,
-    results,
-    round,
-    play,
-  }: Pick<Room, "wins" | "results" | "round" | "play">,
-  format: MatchFormat,
-): string | undefined {
-  const winner = results.at(-1)?.winner ?? "";
-  const crowned = winner !== "" && wins[winner]! >= play.wins;
-  if (!crowned && round < maxRounds(play, format)) return;
-  // Past the round limit: most crowns, then the latest round won (two crowned members never share one), then the id,
-  // so the leader never depends on the order the crowns were recorded in.
-  const last = (id: string) => results.map((r) => r.winner).lastIndexOf(id);
-  const leader = Object.keys(wins).sort(
-    (a, b) =>
-      wins[b]! - wins[a]! || last(b) - last(a) || (a < b ? -1 : a > b ? 1 : 0),
-  )[0];
-  return crowned ? winner : (leader ?? "");
-}
 
 function endRound(room: Room, tick: number, format: MatchFormat): void {
   const result = room.world!.result!,
@@ -494,246 +211,6 @@ export const hash = (room: Room): string =>
     ...room,
     world: room.world && { ...room.world, events: undefined },
   });
-
-// ---- checkpoint ----
-const STAGES: readonly Stage[] = ["lobby", "running", "between", "over"];
-/** An array of at most `max` items without holes (MessagePack makes none, but `decode` can be handed a value from anywhere). */
-const list = (raw: unknown, max: number): raw is unknown[] =>
-  Array.isArray(raw) &&
-  raw.length <= max &&
-  Object.keys(raw).length === raw.length;
-
-/**
- * The room as checkpoint fields: `[matchId, round, stage, settings, play]` before the netcode's streams and hash, then
- * `[seats, results, startAt, ships, held, world]`, the world by `encodeRound`. The crowns, the match winner and the
- * aftermath and scoreboard ticks are not sent: `decode` derives them from the results and the round.
- */
-export function encode(room: Room): unknown[] {
-  return [
-    room.matchId,
-    room.round,
-    room.stage,
-    { ...room.settings },
-    { ...room.play },
-    [...room.seats.values()].map((seat) => ({ ...seat })),
-    room.results.map((r) => [
-      r.round,
-      r.winner,
-      r.reason,
-      r.tick,
-      r.players.map((p) => ({ ...p })),
-      [...r.finishers],
-    ]),
-    room.startAt,
-    [...room.ships],
-    Object.entries(room.held),
-    room.world && encodeRound(room.world),
-    room.roster.map((p) => ({ ...p })),
-    structuredClone(room.pastMatches),
-  ];
-}
-
-const decodeSeats = createSeatListDecoder({
-  capacity: CAPACITY,
-  maxWatchers: MAX_WATCHERS,
-  playerKey: names.playerKey,
-  validName: names.validName,
-  validAvatar: names.isAvatar,
-});
-
-/**
- * The room `encode` wrote at log tick `tick`, or undefined: every field checked, and the parts against each other —
- * the stage against the round, the results and the world, the world's seed, seats and bots against the match, and its
- * step count against the countdown and the aftermath. Never a partial room, and never a throw.
- */
-export function decode(
-  fields: readonly unknown[],
-  tick: number,
-  format: MatchFormat = "match",
-): Room | undefined {
-  if (fields.length !== 13 || !uint32(tick)) return;
-  // prettier-ignore
-  const [matchId, round, stage, rawSettings, rawPlay, rawSeats, rawResults, startAt, ships, rawHeld, rawWorld, rawRoster, rawPastMatches] = fields;
-  const settings = parseSettings(rawSettings),
-    play = parseSettings(rawPlay);
-  const pastMatches = parsePastMatches(rawPastMatches, tick);
-  if (!pastMatches) return;
-  if (
-    !names.validMatchId(matchId) ||
-    !uint32(round) ||
-    !STAGES.includes(stage as Stage) ||
-    !settings ||
-    !play ||
-    round > maxRounds(play, format) ||
-    !uint32(startAt) ||
-    !list(rawSeats, CAPACITY + MAX_WATCHERS) ||
-    !list(rawResults, round) ||
-    !list(ships, CAPACITY) ||
-    !ships.every(names.playerKey) ||
-    new Set(ships).size !== ships.length ||
-    !list(rawHeld, ships.length)
-  )
-    return;
-  const seats = decodeSeats(rawSeats);
-  if (!seats) return;
-  // Round by round from the first; the crowns are counted from them. A decided match plays no further round, so only
-  // the latest result of a match that is over or between rounds may decide it (the checks below say which).
-  const results: RoundRecord[] = [],
-    wins: Record<string, number> = {};
-  for (const [i, raw] of rawResults.entries()) {
-    if (!list(raw, 6) || raw.length !== 6) return;
-    const [number, winner, reason, at, rawPlayers, rawFinishers] = raw;
-    const kind = ROUND_REASONS.find((r) => r === reason);
-    if (number !== i + 1 || !kind || typeof winner !== "string") return;
-    if (winner !== "" && !names.playerKey(winner)) return;
-    if (
-      !uint32(at) ||
-      at > tick ||
-      !list(rawPlayers, CAPACITY) ||
-      !list(rawFinishers, CAPACITY)
-    )
-      return;
-    const players = rawPlayers.map((p) => parseHistoryPlayer(p, 1));
-    if (
-      !players.length ||
-      players.some(
-        (p) =>
-          !p ||
-          !names.playerKey(p.playerId) ||
-          !names.validName(p.name) ||
-          p.slot >= CAPACITY,
-      ) ||
-      new Set(players.map((p) => p!.playerId)).size !== players.length ||
-      new Set(players.map((p) => p!.slot)).size !== players.length ||
-      new Set(rawFinishers).size !== rawFinishers.length ||
-      !rawFinishers.every(
-        (id) =>
-          typeof id === "string" &&
-          players.some((p) => p?.playerId === id) &&
-          !id.startsWith(names.BOT_PREFIX),
-      )
-    )
-      return;
-    if (winner !== "" && !players.some((p) => p?.playerId === winner)) return;
-    if (
-      players.some(
-        (p) =>
-          p!.roundsPlayed !== 1 ||
-          p!.roundWins !== Number(p!.playerId === winner) ||
-          p!.matchScoreUnits !== Number(p!.playerId === winner) ||
-          p!.matchPlacement !== (!winner || p!.playerId === winner ? 1 : 2) ||
-          p!.earlyExits !==
-            Number(
-              !p!.playerId.startsWith(names.BOT_PREFIX) &&
-                !rawFinishers.includes(p!.playerId),
-            ),
-      )
-    )
-      return;
-    results.push({
-      round: i + 1,
-      tick: at,
-      players: players as PlayerResult[],
-      finishers: [...rawFinishers] as string[],
-      winner,
-      reason: kind,
-    });
-    if (winner) wins[winner] = (wins[winner] ?? 0) + 1;
-    const latest = i === rawResults.length - 1 && stage !== "running";
-    if (
-      !latest &&
-      verdict({ wins, results, round: i + 1, play }, format) !== undefined
-    )
-      return;
-  }
-  // Only the round's gunships hold directions, and only while they hold some.
-  const held: Record<string, number> = {};
-  for (const pair of rawHeld) {
-    if (!list(pair, 2) || pair.length !== 2) return;
-    const [id, bits] = pair;
-    if (typeof id !== "string" || !ships.includes(id)) return;
-    if (Object.hasOwn(held, id) || !uint32(bits) || !bits) return;
-    if (bits > DIRECTIONS) return;
-    held[id] = bits;
-  }
-  const world = rawWorld === null ? null : decodeRound(rawWorld);
-  if (world === undefined) return;
-  const result = world?.result,
-    running = stage === "running";
-  // The aftermath ends `OUTRO_TICKS` after the log tick whose steps decided the round; the scoreboard follows it.
-  const endAt = result
-    ? startAt + Math.floor(result.tick / STEPS_PER_TICK) + OUTRO_TICKS
-    : 0;
-  const resumeAt = stage === "between" ? endAt + BETWEEN_TICKS : 0;
-  if (!list(rawRoster, CAPACITY) || rawRoster.length !== ships.length) return;
-  const roster: Room["roster"] = [];
-  for (const [i, raw] of rawRoster.entries()) {
-    if (
-      !raw ||
-      typeof raw !== "object" ||
-      Array.isArray(raw) ||
-      Object.keys(raw).length !== 4
-    )
-      return;
-    const { id, name, slot, bot } = raw as Record<string, unknown>;
-    if (
-      id !== ships[i] ||
-      !names.playerKey(id) ||
-      !names.validName(name) ||
-      !uint32(slot) ||
-      slot >= CAPACITY ||
-      typeof bot !== "boolean" ||
-      bot !== id.startsWith(names.BOT_PREFIX)
-    )
-      return;
-    roster.push({ id, name, slot, bot });
-  }
-  if (new Set(roster.map((p) => p.slot)).size !== roster.length) return;
-  // prettier-ignore
-  const room: Room = { tick, matchId, round, stage: stage as Stage, seats, settings, play, wins, results, winner: "",
-    startAt, endAt, resumeAt, ships: [...ships], roster, held, world, pastMatches };
-  if (stage === "lobby")
-    return round === 0 && startAt === 0 && !world && !ships.length
-      ? room
-      : undefined;
-  const config = world?.config;
-  if (!world || !config?.bots) return;
-  // The round's seed is the match's; its bots play at the match's level, in the seats that are bots.
-  const bots = new Set(config.bots.map((b) => b.id));
-  const last = results.at(-1),
-    decided = running ? undefined : verdict(room, format);
-  // A round folds three steps a log tick from `startAt` until its aftermath ends (or now, while it runs).
-  const stepped = Math.max(0, (running ? tick : endAt) - startAt + 1);
-  if (
-    round === 0 ||
-    world.tick !== stepped * STEPS_PER_TICK ||
-    config.seed !== roundSeed(matchId, round) ||
-    config.playerCount !== ships.length ||
-    config.bots.some((b) => b.difficulty !== play.difficulty) ||
-    ships.some((id, i) => seats.has(id) && seats.get(id)!.bot !== bots.has(i))
-  )
-    return;
-  // prettier-ignore
-  if (running) // in its countdown, or in play until its aftermath ends
-    return results.length === round - 1 && startAt <= tick + COUNTDOWN_TICKS && (!result || endAt > tick)
-      ? room : undefined;
-  // Between rounds and after the match: the latest result is the world's, and the match goes on, or is won.
-  const winner = !result || result.winner === null ? "" : ships[result.winner];
-  if (
-    !result ||
-    results.length !== round ||
-    !last ||
-    last.winner !== winner ||
-    last.reason !== result.reason ||
-    endAt > tick ||
-    (stage === "between"
-      ? decided !== undefined || tick >= room.resumeAt
-      : decided === undefined)
-  )
-    return;
-  room.winner = decided ?? "";
-  return room;
-}
 
 const checkpoint = { leading: 5, encode, decode };
 

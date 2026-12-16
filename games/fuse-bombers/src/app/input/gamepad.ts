@@ -79,6 +79,56 @@ interface PadState {
   menu: Set<number>;
 }
 
+type CommandSink = (device: DeviceId, command: Command) => void;
+type HoldSink = (device: DeviceId, bits: number) => void;
+function reportFire(
+  state: PadState,
+  bits: number,
+  time: number,
+  device: DeviceId,
+  command: CommandSink,
+) {
+  if (!(bits & FIRE)) state.since = undefined;
+  else if (state.since === undefined) {
+    state.since = time;
+    state.held = false;
+  } else if (!state.held && time - state.since >= HOLD_MS) {
+    state.held = true;
+    command(device, "hold");
+  }
+}
+function reportMenu(
+  pad: GamepadLike,
+  state: PadState,
+  device: DeviceId,
+  command: CommandSink,
+) {
+  if (pad.mapping !== "standard") return;
+  for (const [button, name] of MENU_BUTTONS) {
+    const down = isDown(pad.buttons[button]);
+    if (down && !state.menu.has(button)) command(device, name);
+    if (down) state.menu.add(button);
+    else state.menu.delete(button);
+  }
+}
+function waitForRelease(
+  pad: GamepadLike,
+  state: PadState,
+  bits: number,
+  device: DeviceId,
+  hold: HoldSink,
+) {
+  state.latched = bits !== 0 || pad.buttons.some(isDown);
+  state.since = undefined;
+  state.held = false;
+  hold(device, 0);
+  // Keep the menu buttons current without acting on them, so one let
+  // go while latched does not swallow its next press.
+  for (const [button] of MENU_BUTTONS)
+    if (isDown(pad.buttons[button])) state.menu.add(button);
+    else state.menu.delete(button);
+}
+
 /**
  * Gamepad N is the device `pad:N`. The Gamepad API has no button events, so this polls and reports each pad's held
  * bits (`hold`, the hub's `setHeld`) every poll. Hot-plugging needs no events either: a pad is simply present or
@@ -90,12 +140,34 @@ interface PadState {
  */
 export function attachGamepads(
   getGamepads: GetGamepads,
-  hold: (device: DeviceId, bits: number) => void,
-  command: (device: DeviceId, command: Command) => void = () => undefined,
+  hold: HoldSink,
+  command: CommandSink = () => undefined,
   now: () => number = () => performance.now(),
   blocked: () => boolean = () => false,
 ): InputSource {
   const pads = new Map<number, PadState>();
+  const sample = (pad: GamepadLike, time: number) => {
+    const device: DeviceId = `pad:${pad.index}`;
+    let state = pads.get(pad.index);
+    if (!state) {
+      state = {
+        since: undefined,
+        held: false,
+        menu: new Set(),
+        latched: blocked(),
+      };
+      pads.set(pad.index, state);
+    }
+    const bits = padBits(pad);
+    if (blocked()) state.latched = true;
+    if (state.latched) {
+      return waitForRelease(pad, state, bits, device, hold);
+    }
+    hold(device, bits);
+    reportFire(state, bits, time, device, command);
+    reportMenu(pad, state, device, command);
+  };
+
   return {
     cancel: () => {
       for (const [index, state] of pads) {
@@ -111,47 +183,7 @@ export function attachGamepads(
       for (const pad of getGamepads()) {
         if (!pad?.connected) continue;
         present.add(pad.index);
-        const device: DeviceId = `pad:${pad.index}`;
-        let state = pads.get(pad.index);
-        if (!state) {
-          state = {
-            since: undefined,
-            held: false,
-            menu: new Set(),
-            latched: blocked(),
-          };
-          pads.set(pad.index, state);
-        }
-        const bits = padBits(pad);
-        if (blocked()) state.latched = true;
-        if (state.latched) {
-          state.latched = bits !== 0 || pad.buttons.some(isDown);
-          state.since = undefined;
-          state.held = false;
-          hold(device, 0);
-          // Keep the menu buttons current without acting on them, so one let
-          // go while latched does not swallow its next press.
-          for (const [button] of MENU_BUTTONS)
-            if (isDown(pad.buttons[button])) state.menu.add(button);
-            else state.menu.delete(button);
-          continue;
-        }
-        hold(device, bits);
-        if (!(bits & FIRE)) state.since = undefined;
-        else if (state.since === undefined) {
-          state.since = time;
-          state.held = false;
-        } else if (!state.held && time - state.since >= HOLD_MS) {
-          state.held = true;
-          command(device, "hold");
-        }
-        if (pad.mapping !== "standard") continue;
-        for (const [button, name] of MENU_BUTTONS) {
-          const down = isDown(pad.buttons[button]);
-          if (down && !state.menu.has(button)) command(device, name);
-          if (down) state.menu.add(button);
-          else state.menu.delete(button);
-        }
+        sample(pad, time);
       }
       for (const index of pads.keys())
         if (!present.has(index)) {

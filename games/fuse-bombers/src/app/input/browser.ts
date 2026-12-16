@@ -45,6 +45,85 @@ const ARROWS: readonly [cell: number, glyph: string, bit: number][] = [
   [7, "▼", DOWN],
 ];
 
+function createTouchLayer(doc: Document) {
+  const layer = doc.createElement("div");
+  layer.dataset.input = "touch-pads";
+  const inset = (side: string) => `env(safe-area-inset-${side}, 0px)`;
+  Object.assign(layer.style, {
+    position: "fixed",
+    inset: ["top", "right", "bottom", "left"].map(inset).join(" "), // Clear of notches and the home bar.
+    pointerEvents: "none", // Only the pads take touches; they bubble up to the layer's listeners.
+    zIndex: "var(--fui-z-bar)",
+  });
+  layer.addEventListener("contextmenu", (event) => event.preventDefault()); // No long-press menu.
+  doc.body.append(layer);
+  const control = (round: boolean): HTMLElement => {
+    const element = doc.createElement("div");
+    Object.assign(element.style, {
+      position: "absolute",
+      boxSizing: "border-box",
+      display: "none",
+      placeItems: "center",
+      pointerEvents: "auto",
+      borderRadius: round ? "50%" : "var(--fui-radius)",
+      background: "color-mix(in srgb, var(--fui-panel) 55%, transparent)",
+      font: "0.75rem var(--fui-font-pixel)",
+      touchAction: "none",
+      webkitUserSelect: "none",
+      userSelect: "none",
+    });
+    layer.append(element);
+    return element;
+  };
+  // Each side's elements live as long as the layer, restyled in place, so a held finger never loses its capture.
+  const pads = Array.from({ length: TOUCH_SIDES }, () => {
+    const dpad = control(false);
+    dpad.style.gridTemplate = "repeat(3, 1fr) / repeat(3, 1fr)";
+    const cells = Array.from({ length: 9 }, () => doc.createElement("span"));
+    for (const [cell, glyph] of ARROWS)
+      if (cells[cell]) cells[cell].textContent = glyph;
+    dpad.append(...cells);
+    return { dpad, cells, fire: control(true) };
+  });
+
+  return { layer, pads };
+}
+/** Update the live pad in place so painting never interrupts pointer capture. */
+function paintSide(
+  side: number,
+  pads: ReturnType<typeof createTouchLayer>["pads"],
+  styles: readonly (TouchPadStyle | undefined)[],
+  hub: InputHub,
+) {
+  const pad = pads[side];
+  if (!pad) return;
+  const bits = hub.heldBy(`touch:${side}`);
+  const color = styles[side]?.color ?? "var(--fui-cyan)";
+  const lit = (on: boolean, glow: string) => ({
+    color: on ? "var(--fui-text)" : color,
+    textShadow: on ? `0 0 8px ${color}` : "none",
+    boxShadow: on ? glow : "none",
+  });
+  for (const [cell, , bit] of ARROWS)
+    Object.assign(pad.cells[cell]?.style ?? {}, {
+      ...lit((bits & bit) !== 0, "none"),
+      opacity: bits & bit ? "1" : "0.5",
+    });
+  const glow = `0 0 16px ${color}, inset 0 0 24px ${color}`;
+  Object.assign(pad.fire.style, lit((bits & FIRE) !== 0, glow));
+}
+const place = (element: HTMLElement, rect: Rect | undefined, color: string) =>
+  Object.assign(element.style, {
+    display: rect ? "grid" : "none",
+    left: `${rect?.x ?? 0}px`,
+    top: `${rect?.y ?? 0}px`,
+    width: `${rect?.width ?? 0}px`,
+    height: `${rect?.height ?? 0}px`,
+    fontSize: `${Math.max(12, (rect?.width ?? 0) / 14)}px`, // a phone controller's big pads, big glyphs
+    border: `var(--fui-stroke) solid ${color}`,
+    color,
+  });
+
 /**
  * The one place that touches browser globals: wires the keyboard to `win`, gamepads to `navigator.getGamepads`,
  * and (on touch devices) a DOM overlay of touch pads above the game canvas. `hub.dispose()` undoes all of it.
@@ -95,79 +174,9 @@ export function createBrowserInput(
   if (!touchEnabled)
     return { hub, touchEnabled, setTouchPads: () => undefined };
 
-  const doc = win.document;
-  const layer = doc.createElement("div");
-  layer.dataset.input = "touch-pads";
-  const inset = (side: string) => `env(safe-area-inset-${side}, 0px)`;
-  Object.assign(layer.style, {
-    position: "fixed",
-    inset: ["top", "right", "bottom", "left"].map(inset).join(" "), // Clear of notches and the home bar.
-    pointerEvents: "none", // Only the pads take touches; they bubble up to the layer's listeners.
-    zIndex: "var(--fui-z-bar)",
-  });
-  layer.addEventListener("contextmenu", (event) => event.preventDefault()); // No long-press menu.
-  doc.body.append(layer);
+  const { layer, pads } = createTouchLayer(win.document);
   let styles: readonly (TouchPadStyle | undefined)[] = [];
-
-  const control = (round: boolean): HTMLElement => {
-    const element = doc.createElement("div");
-    Object.assign(element.style, {
-      position: "absolute",
-      boxSizing: "border-box",
-      display: "none",
-      placeItems: "center",
-      pointerEvents: "auto",
-      borderRadius: round ? "50%" : "var(--fui-radius)",
-      background: "color-mix(in srgb, var(--fui-panel) 55%, transparent)",
-      font: "0.75rem var(--fui-font-pixel)",
-      touchAction: "none",
-      webkitUserSelect: "none",
-      userSelect: "none",
-    });
-    layer.append(element);
-    return element;
-  };
-  // Each side's elements live as long as the layer, restyled in place, so a held finger never loses its capture.
-  const pads = Array.from({ length: TOUCH_SIDES }, () => {
-    const dpad = control(false);
-    dpad.style.gridTemplate = "repeat(3, 1fr) / repeat(3, 1fr)";
-    const cells = Array.from({ length: 9 }, () => doc.createElement("span"));
-    for (const [cell, glyph] of ARROWS)
-      if (cells[cell]) cells[cell].textContent = glyph;
-    dpad.append(...cells);
-    return { dpad, cells, fire: control(true) };
-  });
-
-  /** Light up what `side` holds now. */
-  const paint = (side: number): void => {
-    const pad = pads[side];
-    if (!pad) return;
-    const bits = hub.heldBy(`touch:${side}`);
-    const color = styles[side]?.color ?? "var(--fui-cyan)";
-    const lit = (on: boolean, glow: string) => ({
-      color: on ? "var(--fui-text)" : color,
-      textShadow: on ? `0 0 8px ${color}` : "none",
-      boxShadow: on ? glow : "none",
-    });
-    for (const [cell, , bit] of ARROWS)
-      Object.assign(pad.cells[cell]?.style ?? {}, {
-        ...lit((bits & bit) !== 0, "none"),
-        opacity: bits & bit ? "1" : "0.5",
-      });
-    const glow = `0 0 16px ${color}, inset 0 0 24px ${color}`;
-    Object.assign(pad.fire.style, lit((bits & FIRE) !== 0, glow));
-  };
-  const place = (element: HTMLElement, rect: Rect | undefined, color: string) =>
-    Object.assign(element.style, {
-      display: rect ? "grid" : "none",
-      left: `${rect?.x ?? 0}px`,
-      top: `${rect?.y ?? 0}px`,
-      width: `${rect?.width ?? 0}px`,
-      height: `${rect?.height ?? 0}px`,
-      fontSize: `${Math.max(12, (rect?.width ?? 0) / 14)}px`, // a phone controller's big pads, big glyphs
-      border: `var(--fui-stroke) solid ${color}`,
-      color,
-    });
+  const paint = (side: number) => paintSide(side, pads, styles, hub);
   const touch = attachTouch(
     layer,
     (device, bits) => {
