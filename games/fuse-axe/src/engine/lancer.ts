@@ -45,35 +45,46 @@ import {
 export const isLancer = (enemy: Enemy): boolean =>
   enemy.kind === "lancer" || enemy.kind === "captain";
 
+function waitForHero(world: World, lancer: Enemy, target: Hero | undefined) {
+  const towards = target ?? nearestHero(world, lancer);
+  if (towards) face(lancer, towards.x);
+  // A hero who walks up into its reach is met at once, as a ravager meets one.
+  if (
+    (world.step >= lancer.thinkAt ||
+      (towards &&
+        inReach(lancer, towards) &&
+        !FLOORED.includes(towards.state))) &&
+    !mountUp(world, lancer)
+  )
+    decide(world, lancer, walk);
+}
 /** One step of a lancer that thinks (`thinks`), in place of a ravager's `act`. */
 export function lancerAct(world: World, lancer: Enemy): void {
   const target = world.heroes.find((hero) => hero.id === lancer.target);
   if (lancer.target && !(target && present(target))) lancer.target = 0;
-  if (lancer.state === "idle") {
-    const towards = target ?? nearestHero(world, lancer);
-    if (towards) face(lancer, towards.x);
-    // A hero who walks up into its reach is met at once, as a ravager meets one.
-    if (
-      (world.step >= lancer.thinkAt ||
-        (towards &&
-          inReach(lancer, towards) &&
-          !FLOORED.includes(towards.state))) &&
-      !mountUp(world, lancer)
-    )
-      decide(world, lancer, walk);
-  } else if (lancer.state === "walk") walk(world, lancer);
-  else if (lancer.state === "stagger") {
-    if (lancer.timer >= T.STAGGER_STEPS) rest(world, lancer);
-  } else if (lancer.state === "windup") {
-    if (lancer.timer >= fighter(lancer).windup) {
-      setState(lancer, "thrust");
-      strike(world, lancer);
-    }
-  } else if (lancer.state === "thrust") {
-    if (lancer.timer >= T.THRUST_STEPS) setState(lancer, "recover");
-  } else if (lancer.state === "plunge") {
-    if (lancer.timer >= T.PLUNGE_STEPS) rest(world, lancer);
-  } else if (lancer.timer >= T.LANCE_RECOVER) rest(world, lancer);
+  switch (lancer.state) {
+    case "idle":
+      return waitForHero(world, lancer, target);
+    case "walk":
+      return walk(world, lancer);
+    case "stagger":
+      if (lancer.timer >= T.STAGGER_STEPS) rest(world, lancer);
+      return;
+    case "windup":
+      if (lancer.timer >= fighter(lancer).windup) {
+        setState(lancer, "thrust");
+        strike(world, lancer);
+      }
+      return;
+    case "thrust":
+      if (lancer.timer >= T.THRUST_STEPS) setState(lancer, "recover");
+      return;
+    case "plunge":
+      if (lancer.timer >= T.PLUNGE_STEPS) rest(world, lancer);
+      return;
+    default:
+      if (lancer.timer >= T.LANCE_RECOVER) rest(world, lancer);
+  }
 }
 
 /** A hero within the lancer's thrusting distance along the road and in its lane. */

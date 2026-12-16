@@ -47,8 +47,6 @@ export function vorhalAct(world: World, vorhal: Enemy): void {
     vorhal.target = 0;
     return setState(vorhal, "roar");
   }
-  const { windup, damage } = fighter(vorhal);
-  const after = (steps: number) => vorhal.timer >= steps;
   switch (vorhal.state) {
     case "idle": {
       if (world.step >= vorhal.thinkAt) return decide(world, vorhal);
@@ -59,6 +57,18 @@ export function vorhalAct(world: World, vorhal: Enemy): void {
     case "walk":
       return stride(world, vorhal);
     case "windup":
+    case "cut1":
+    case "cut2":
+      return advanceCut(world, vorhal);
+    default:
+      return advanceSpecial(world, vorhal);
+  }
+}
+function advanceCut(world: World, vorhal: Enemy) {
+  const { windup, damage } = fighter(vorhal);
+  const after = (steps: number) => vorhal.timer >= steps;
+  switch (vorhal.state) {
+    case "windup":
       if (after(windup)) cut(world, vorhal, "cut1", damage, false);
       return;
     case "cut1":
@@ -68,6 +78,11 @@ export function vorhalAct(world: World, vorhal: Enemy): void {
     case "cut2":
       if (after(T.CUT_STEPS)) setState(vorhal, "recover");
       return;
+  }
+}
+function advanceSpecial(world: World, vorhal: Enemy) {
+  const after = (steps: number) => vorhal.timer >= steps;
+  switch (vorhal.state) {
     case "cast":
       if (vorhal.timer === T.CAST_MARK) mark(world, vorhal);
       else if (after(T.CAST_STEPS)) rest(world, vorhal);
