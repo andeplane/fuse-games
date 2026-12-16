@@ -91,15 +91,28 @@ function restoreTnt(world: World, level: Level) {
 }
 
 function collectPickup(world: World, level: Level, p: Player, pickup: Pickup) {
-  if (pickup.type === 11 || pickup.type === 13) {
-    p.power = pickup.type;
-    p.powerTicks = level.gemDuration;
-  } else if (pickup.type === 12) slowPests(world);
-  else if (pickup.type === 14) addScore(p, 5000);
-  else if (pickup.type === 15) p.lives = Math.min(99, p.lives + 1);
-  else if (pickup.type === 16 && level.tiles.includes(50)) {
-    restoreTnt(world, level);
-  } else if (pickup.type === 17) p.invincible = 302;
+  switch (pickup.type) {
+    case 11:
+    case 13:
+      p.power = pickup.type;
+      p.powerTicks = level.gemDuration;
+      break;
+    case 12:
+      slowPests(world);
+      break;
+    case 14:
+      addScore(p, 5000);
+      break;
+    case 15:
+      p.lives = Math.min(99, p.lives + 1);
+      break;
+    case 16:
+      if (level.tiles.includes(50)) restoreTnt(world, level);
+      break;
+    case 17:
+      p.invincible = 302;
+      break;
+  }
 }
 
 export function stepPickups(world: World, level: Level) {

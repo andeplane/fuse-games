@@ -234,6 +234,23 @@ export function canActBattle(
       return canResearchPath(c, a.path);
   }
 }
+function jobSeconds(action: BattleAction) {
+  switch (action.type) {
+    case "upgrade":
+      return 0.5;
+    case "research":
+      return 20;
+    case "build":
+      return 3;
+    case "tower":
+      return 5;
+    case "path":
+      return pathSpecs[action.path][1];
+    case "nuke":
+      return 300;
+  }
+}
+
 export function actBattle(
   s: BattleState,
   seat: number,
@@ -252,18 +269,7 @@ export function actBattle(
     c.nukeReadyTick = s.tick + 600 * 20;
     return true;
   }
-  const seconds =
-    a.type === "upgrade"
-      ? 0.5
-      : a.type === "research"
-        ? 20
-        : a.type === "build"
-          ? 3
-          : a.type === "tower"
-            ? 5
-            : a.type === "path"
-              ? pathSpecs[a.path][1]
-              : 300;
+  const seconds = jobSeconds(a);
   c.jobs.push({ action: { ...a }, ready: s.tick + seconds * 20 });
   return true;
 }
@@ -320,16 +326,18 @@ function territory(s: BattleState) {
     if ((mask & (mask - 1)) === 0) s.ownership[i] = Math.log2(mask);
   }
 }
+function tryBotTower(s: BattleState, seat: number) {
+  const tower = random(s) < 0.5 ? "laser" : "weakness";
+  if (!s.cores[seat]!.research[tower])
+    return actBattle(s, seat, { type: "research", tower });
+  for (let site = 0; site < s.sites.length; site++)
+    if (actBattle(s, seat, { type: "build", tower, site })) return true;
+  return false;
+}
+
 function botAction(s: BattleState, seat: number) {
   const c = s.cores[seat]!;
-  if (c.gold >= 60 && random(s) < 0.16) {
-    const tower = random(s) < 0.5 ? "laser" : "weakness";
-    if (!c.research[tower]) {
-      if (actBattle(s, seat, { type: "research", tower })) return;
-    } else
-      for (let site = 0; site < s.sites.length; site++)
-        if (actBattle(s, seat, { type: "build", tower, site })) return;
-  }
+  if (c.gold >= 60 && random(s) < 0.16 && tryBotTower(s, seat)) return;
   const candidates = UPGRADES.map(
     (upgrade) => ({ type: "upgrade", upgrade }) as const,
   ).filter((a) => canActBattle(s, seat, a));

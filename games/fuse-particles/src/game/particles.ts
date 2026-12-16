@@ -88,6 +88,10 @@ function move(s: BattleState, p: Particle, slow: number) {
     p.vy = -p.vy;
     drift(s, p, 10 / PIXELS);
   } else p.y = ny;
+  deflectAtHome(s, p);
+}
+
+function deflectAtHome(s: BattleState, p: Particle) {
   const c = s.cores[p.owner]!;
   if (s.cores.length <= 2) {
     if (Math.abs(p.x - c.x) < 2.3125)
