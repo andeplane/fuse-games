@@ -15,13 +15,13 @@ import {
 } from "../__mocks__/disk";
 import { FakePaintFileDeps } from "../__mocks__/paintFiles";
 import { renderWithProviders } from "../__mocks__/renderWithProviders";
-import type { FakeSoundService } from "../__mocks__/soundService";
 import { Desktop } from "../desktop/Desktop";
-import type { StartMenuRegistration } from "../desktop/startMenuRegistry";
 import {
-  START_MENU_REGISTRATIONS,
-  StartMenuRegistryContext,
-} from "../desktop/startMenuRegistry";
+  driveSounds,
+  windowsOf,
+  explorerAt,
+  renderWithShellShortcuts,
+} from "../__mocks__/explorer";
 import { DRIVE_A, DRIVE_C, MY_COMPUTER } from "../disk/diskPath";
 import {
   CLIPPY_PORN_HELP,
@@ -29,7 +29,6 @@ import {
   RICKROLL_NAME,
   RICKROLL_TITLE,
 } from "../disk/floppy";
-import type { AppState, WindowState } from "../state/appState";
 
 import { MODIFIED_LABEL } from "./IconView";
 import { CONNECTING_STATUS, GRANTED_STATUS } from "./NetworkPasswordDialog";
@@ -44,16 +43,6 @@ import {
   deleteDeniedMessage,
 } from "./useExplorerViewModel";
 import { WINZIP_STEP_MS } from "./WinZipDialog";
-
-const explorerAt = (location: string) =>
-  ({ kind: "explorer", location }) as const;
-
-/** What the drives were heard doing; the start-up chime the desktop plays on mount is not theirs. */
-function driveSounds(sounds: FakeSoundService): string[] {
-  return sounds.plays
-    .map((play) => play.event)
-    .filter((event) => event === "floppy" || event === "seek");
-}
 
 function contents() {
   return within(screen.getByLabelText("Folder contents"));
@@ -85,10 +74,6 @@ async function openMenu(menu: string, item: string) {
   const user = userEvent.setup();
   await user.click(screen.getByRole("menuitem", { name: menu }));
   await user.click(screen.getByRole("menuitemcheckbox", { name: item }));
-}
-
-function windowsOf(store: { load: () => AppState }): WindowState[] {
-  return store.load().windows;
 }
 
 describe("Explorer", () => {
@@ -364,24 +349,6 @@ describe("Explorer", () => {
   it("shows Network Neighborhood and the Recycle Bin on the Desktop once their programs are installed", async () => {
     const user = userEvent.setup();
     const opened: string[] = [];
-    const installed: StartMenuRegistration[] = [
-      {
-        slot: "programs",
-        id: "network-neighborhood",
-        label: "Network Neighborhood",
-        icon: "network",
-        open: () => opened.push("network"),
-      },
-      {
-        slot: "programs",
-        id: "recycle-bin",
-        label: "Recycle Bin",
-        icon: "recycle",
-        open: () => opened.push("recycle"),
-      },
-      // Registered but not in this build: no folder for it.
-      { slot: "programs", id: "network", label: "Network", icon: "network" },
-    ];
     const { unmount } = renderWithProviders(<Desktop />, {
       initialOpen: [explorerAt(DESKTOP)],
     });
@@ -389,20 +356,7 @@ describe("Explorer", () => {
       tree().queryByRole("treeitem", { name: "Recycle Bin" }),
     ).not.toBeInTheDocument();
     unmount();
-    renderWithProviders(
-      <StartMenuRegistryContext.Provider
-        value={[
-          // This build's own Network Neighborhood gives way to the recording one.
-          ...START_MENU_REGISTRATIONS.filter(
-            (entry) => entry.id !== "network-neighborhood",
-          ),
-          ...installed,
-        ]}
-      >
-        <Desktop />
-      </StartMenuRegistryContext.Provider>,
-      { initialOpen: [explorerAt(DESKTOP)] },
-    );
+    renderWithShellShortcuts(opened, DESKTOP);
     expect(
       contents()
         .getAllByRole("option")

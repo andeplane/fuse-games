@@ -56,27 +56,11 @@ export type NotepadViewModel = {
   close: () => void;
 };
 
-export function useNotepadViewModel(
-  windowId: string,
-  paths: readonly string[],
-  requestedActive: string | undefined,
-): NotepadViewModel {
+function useOpenFiles(paths: readonly string[]) {
   const deps = useDiskDeps();
   const { dispatch: appDispatch } = useAppState();
   const commands = useWindowCommands();
   const [files, dispatch] = useReducer(notepadReducer, EMPTY_NOTEPAD_STATE);
-  const [wordWrap, setWordWrap] = useState(false);
-  const [cursor, setCursor] = useState<CursorPosition>({ line: 1, column: 1 });
-  const [pendingClose, setPendingClose] = useState<PendingClose | undefined>(
-    undefined,
-  );
-  const editors = useRef(new Map<string, EditorHandle>());
-
-  const activePath =
-    requestedActive !== undefined && paths.includes(requestedActive)
-      ? requestedActive
-      : paths[paths.length - 1];
-
   // Load every tab the window lists that we have not read yet.
   useEffect(() => {
     for (const path of paths) {
@@ -110,6 +94,59 @@ export function useNotepadViewModel(
     [deps.overlay],
   );
 
+  return { deps, appDispatch, commands, files, dispatch };
+}
+type OpenFiles = ReturnType<typeof useOpenFiles>;
+function useFileActions(
+  paths: readonly string[],
+  activePath: string | undefined,
+  { files, dispatch, deps, commands }: OpenFiles,
+) {
+  const saveFile = useCallback(
+    (path: string) => {
+      const file = files[path];
+      if (file?.status !== "ready") return;
+      const text = file.draft;
+      void deps.overlay
+        .write(path, text)
+        .then(() => dispatch({ type: "saved", path, text }))
+        .catch((error: unknown) =>
+          commands.showError(
+            "Notepad++",
+            `${path} could not be saved: ${error instanceof Error ? error.message : "storage error"}`,
+          ),
+        );
+    },
+    [files, deps.overlay, commands, dispatch],
+  );
+
+  const save = useCallback(() => {
+    if (activePath !== undefined) saveFile(activePath);
+  }, [activePath, saveFile]);
+
+  const saveAll = useCallback(() => {
+    for (const path of paths) if (isDirty(files[path])) saveFile(path);
+  }, [paths, files, saveFile]);
+
+  const revert = useCallback(() => {
+    if (activePath === undefined || !isModified(files[activePath])) return;
+    const path = activePath;
+    void deps.overlay
+      .remove(path)
+      .then(() => dispatch({ type: "reverted", path }));
+  }, [activePath, files, deps.overlay, dispatch]);
+
+  return { saveFile, save, saveAll, revert };
+}
+function useNotepadTabs(
+  windowId: string,
+  paths: readonly string[],
+  { files, dispatch, commands, appDispatch }: OpenFiles,
+  saveFile: (path: string) => void,
+) {
+  const [pendingClose, setPendingClose] = useState<PendingClose | undefined>(
+    undefined,
+  );
   const patchWindow = useCallback(
     (
       update: (window: { paths: string[]; activePath?: string }) => {
@@ -134,40 +171,6 @@ export function useNotepadViewModel(
     [patchWindow],
   );
 
-  const saveFile = useCallback(
-    (path: string) => {
-      const file = files[path];
-      if (file?.status !== "ready") return;
-      const text = file.draft;
-      void deps.overlay
-        .write(path, text)
-        .then(() => dispatch({ type: "saved", path, text }))
-        .catch((error: unknown) =>
-          commands.showError(
-            "Notepad++",
-            `${path} could not be saved: ${error instanceof Error ? error.message : "storage error"}`,
-          ),
-        );
-    },
-    [files, deps.overlay, commands],
-  );
-
-  const save = useCallback(() => {
-    if (activePath !== undefined) saveFile(activePath);
-  }, [activePath, saveFile]);
-
-  const saveAll = useCallback(() => {
-    for (const path of paths) if (isDirty(files[path])) saveFile(path);
-  }, [paths, files, saveFile]);
-
-  const revert = useCallback(() => {
-    if (activePath === undefined || !isModified(files[activePath])) return;
-    const path = activePath;
-    void deps.overlay
-      .remove(path)
-      .then(() => dispatch({ type: "reverted", path }));
-  }, [activePath, files, deps.overlay]);
-
   const removeTab = useCallback(
     (path: string) => {
       const remaining = paths.filter((other) => other !== path);
@@ -184,7 +187,7 @@ export function useNotepadViewModel(
             : window.activePath,
       }));
     },
-    [paths, commands, windowId, patchWindow],
+    [paths, commands, windowId, patchWindow, dispatch],
   );
 
   const closeTab = useCallback(
@@ -207,6 +210,35 @@ export function useNotepadViewModel(
     [pendingClose, saveFile, removeTab],
   );
 
+  return { activate, closeTab, pendingClose, resolveClose };
+}
+export function useNotepadViewModel(
+  windowId: string,
+  paths: readonly string[],
+  requestedActive: string | undefined,
+): NotepadViewModel {
+  const opened = useOpenFiles(paths);
+  const { files, commands, dispatch } = opened;
+  const [wordWrap, setWordWrap] = useState(false);
+  const [cursor, setCursor] = useState<CursorPosition>({ line: 1, column: 1 });
+  const editors = useRef(new Map<string, EditorHandle>());
+
+  const activePath =
+    requestedActive !== undefined && paths.includes(requestedActive)
+      ? requestedActive
+      : paths[paths.length - 1];
+
+  const { saveFile, save, saveAll, revert } = useFileActions(
+    paths,
+    activePath,
+    opened,
+  );
+  const { activate, closeTab, pendingClose, resolveClose } = useNotepadTabs(
+    windowId,
+    paths,
+    opened,
+    saveFile,
+  );
   const registerEditor = useCallback(
     (path: string, handle: EditorHandle | null) => {
       if (handle) editors.current.set(path, handle);
