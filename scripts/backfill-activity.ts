@@ -10,7 +10,13 @@
  * Legacy records keep unknown mode and separate singleton groups; missing round relationships are not reconstructed.
  */
 import { pathToFileURL } from "node:url";
-import { FieldPath, Firestore, Timestamp } from "@google-cloud/firestore";
+import {
+  FieldPath,
+  Firestore,
+  Timestamp,
+  type DocumentReference,
+  type QueryDocumentSnapshot,
+} from "@google-cloud/firestore";
 import {
   activityOf,
   parseMatchRecord,
@@ -25,36 +31,42 @@ export interface ActivityBackfillOptions {
   maxPages?: number;
 }
 
+function setPageLimit(argument: string, options: ActivityBackfillOptions) {
+  const [name, raw, extra] = argument.split("=");
+  const value = Number(raw);
+  if (
+    extra !== undefined ||
+    !/^\d+$/.test(raw ?? "") ||
+    !Number.isSafeInteger(value) ||
+    value < 1
+  )
+    throw new Error(`${name} must be a positive integer`);
+  if (name === "--page-size") {
+    if (value > 400) throw new Error("--page-size must be at most 400");
+    options.pageSize = value;
+  } else options.maxPages = value;
+}
+
+function applyArgument(argument: string, options: ActivityBackfillOptions) {
+  if (argument === "--write") options.write = true;
+  else if (argument.startsWith("--after=")) {
+    const value = argument.slice("--after=".length);
+    if (!/^[a-f0-9]{40}$/.test(value))
+      throw new Error("--after must be a match document ID");
+    options.after = value;
+  } else if (
+    argument.startsWith("--page-size=") ||
+    argument.startsWith("--max-pages=")
+  ) {
+    setPageLimit(argument, options);
+  } else throw new Error(`Unknown argument: ${argument}`);
+}
+
 export function activityBackfillOptions(
   args: readonly string[],
 ): ActivityBackfillOptions {
   const options: ActivityBackfillOptions = { write: false, pageSize: 200 };
-  for (const argument of args) {
-    if (argument === "--write") options.write = true;
-    else if (argument.startsWith("--after=")) {
-      const value = argument.slice("--after=".length);
-      if (!/^[a-f0-9]{40}$/.test(value))
-        throw new Error("--after must be a match document ID");
-      options.after = value;
-    } else if (
-      argument.startsWith("--page-size=") ||
-      argument.startsWith("--max-pages=")
-    ) {
-      const [name, raw, extra] = argument.split("=");
-      const value = Number(raw);
-      if (
-        extra !== undefined ||
-        !/^\d+$/.test(raw ?? "") ||
-        !Number.isSafeInteger(value) ||
-        value < 1
-      )
-        throw new Error(`${name} must be a positive integer`);
-      if (name === "--page-size") {
-        if (value > 400) throw new Error("--page-size must be at most 400");
-        options.pageSize = value;
-      } else options.maxPages = value;
-    } else throw new Error(`Unknown argument: ${argument}`);
-  }
+  for (const argument of args) applyArgument(argument, options);
   return options;
 }
 
@@ -80,14 +92,7 @@ export function activityBackfillCandidate(
   }
 }
 
-export async function backfillActivity(
-  firestore: Firestore,
-  platform: Platform,
-  prefix: string,
-  options: ActivityBackfillOptions,
-): Promise<void> {
-  const matches = firestore.collection(`${prefix}-matches`);
-  const activity = firestore.collection(`${prefix}-telemetry-activity`);
+function initialCounts() {
   const counts = {
     scanned: 0,
     candidates: 0,
@@ -98,6 +103,121 @@ export async function backfillActivity(
     ineligible: 0,
     changed: 0,
   };
+  return counts;
+}
+
+function pageCandidates(
+  docs: readonly QueryDocumentSnapshot[],
+  platform: Platform,
+  counts: ReturnType<typeof initialCounts>,
+) {
+  const candidates = docs.flatMap((doc) => {
+    counts.scanned++;
+    const planned = activityBackfillCandidate(
+      platform,
+      { id: doc.id, data: doc.data() },
+      Date.now(),
+    );
+    if (planned.status !== "candidate") {
+      counts[planned.status]++;
+      return [];
+    }
+    counts.candidates++;
+    return [{ source: doc.ref, event: planned.event }];
+  });
+  return candidates;
+}
+
+function insertMissing(
+  firestore: Firestore,
+  platform: Platform,
+  activity: ReturnType<Firestore["collection"]>,
+  source: DocumentReference,
+) {
+  return firestore.runTransaction(async (transaction) => {
+    // A live settlement may link accounts or update metadata while this page is being processed.
+    const fresh = await transaction.get(source);
+    const planned = activityBackfillCandidate(
+      platform,
+      { id: fresh.id, data: fresh.data() },
+      Date.now(),
+    );
+    if (planned.status !== "candidate") return "changed" as const;
+    const target = activity.doc(planned.event.id);
+    if ((await transaction.get(target)).exists) return "existing" as const;
+    transaction.create(target, {
+      ...planned.event,
+      ...(planned.event.expiresAt === undefined
+        ? {}
+        : { cleanupAt: Timestamp.fromMillis(planned.event.expiresAt) }),
+    });
+    return "written" as const;
+  });
+}
+
+async function projectPage(
+  docs: readonly QueryDocumentSnapshot[],
+  resources: ProjectionResources,
+  counts: ReturnType<typeof initialCounts>,
+) {
+  const { firestore, platform, activity, options } = resources;
+  const candidates = pageCandidates(docs, platform, counts);
+  if (!options.write && candidates.length) {
+    const projections = await firestore.getAll(
+      ...candidates.map(({ event }) => activity.doc(event.id)),
+    );
+    counts.existing += projections.filter((doc) => doc.exists).length;
+  }
+  if (options.write) {
+    for (const candidate of candidates) {
+      const outcome = await insertMissing(
+        firestore,
+        platform,
+        activity,
+        candidate.source,
+      );
+      counts[outcome]++;
+    }
+  }
+}
+
+interface ProjectionResources {
+  firestore: Firestore;
+  platform: Platform;
+  activity: ReturnType<Firestore["collection"]>;
+  options: ActivityBackfillOptions;
+}
+
+function printSummary(
+  counts: ReturnType<typeof initialCounts>,
+  options: ActivityBackfillOptions,
+  progress: { complete: boolean; after: string | undefined },
+) {
+  const { complete, after } = progress;
+  console.log(
+    JSON.stringify({
+      complete,
+      mode: options.write ? "write" : "dry-run",
+      ...counts,
+      ...(options.write
+        ? {}
+        : { missing: counts.candidates - counts.existing }),
+      ...(after === undefined ? {} : { after }),
+      ...(!complete && after ? { resume: `--after=${after}` } : {}),
+    }),
+  );
+}
+
+export async function backfillActivity(
+  firestore: Firestore,
+  platform: Platform,
+  prefix: string,
+  options: ActivityBackfillOptions,
+): Promise<void> {
+  const matches = firestore.collection(`${prefix}-matches`);
+  const activity = firestore.collection(`${prefix}-telemetry-activity`);
+  const counts = initialCounts();
+  const resources = { firestore, platform, activity, options };
   let after = options.after;
   let pages = 0;
   let complete = false;
@@ -109,51 +229,7 @@ export async function backfillActivity(
       complete = true;
       break;
     }
-    const candidates = page.docs.flatMap((doc) => {
-      counts.scanned++;
-      const planned = activityBackfillCandidate(
-        platform,
-        { id: doc.id, data: doc.data() },
-        Date.now(),
-      );
-      if (planned.status !== "candidate") {
-        counts[planned.status]++;
-        return [];
-      }
-      counts.candidates++;
-      return [{ source: doc.ref, event: planned.event }];
-    });
-    if (!options.write && candidates.length) {
-      const projections = await firestore.getAll(
-        ...candidates.map(({ event }) => activity.doc(event.id)),
-      );
-      counts.existing += projections.filter((doc) => doc.exists).length;
-    }
-    if (options.write) {
-      for (const candidate of candidates) {
-        const outcome = await firestore.runTransaction(async (transaction) => {
-          // A live settlement may link accounts or update metadata while this page is being processed.
-          const fresh = await transaction.get(candidate.source);
-          const planned = activityBackfillCandidate(
-            platform,
-            { id: fresh.id, data: fresh.data() },
-            Date.now(),
-          );
-          if (planned.status !== "candidate") return "changed" as const;
-          const target = activity.doc(planned.event.id);
-          if ((await transaction.get(target)).exists)
-            return "existing" as const;
-          transaction.create(target, {
-            ...planned.event,
-            ...(planned.event.expiresAt === undefined
-              ? {}
-              : { cleanupAt: Timestamp.fromMillis(planned.event.expiresAt) }),
-          });
-          return "written" as const;
-        });
-        counts[outcome]++;
-      }
-    }
+    await projectPage(page.docs, resources, counts);
     pages++;
     after = page.docs.at(-1)!.id;
     console.log(
@@ -169,18 +245,7 @@ export async function backfillActivity(
       break;
     }
   }
-  console.log(
-    JSON.stringify({
-      complete,
-      mode: options.write ? "write" : "dry-run",
-      ...counts,
-      ...(options.write
-        ? {}
-        : { missing: counts.candidates - counts.existing }),
-      ...(after === undefined ? {} : { after }),
-      ...(!complete && after ? { resume: `--after=${after}` } : {}),
-    }),
-  );
+  printSummary(counts, options, { complete, after });
 }
 
 async function main(): Promise<void> {

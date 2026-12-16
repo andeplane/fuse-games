@@ -83,13 +83,7 @@ const same = (a: unknown, b: unknown) =>
   JSON.stringify(ordered(a)) === JSON.stringify(ordered(b));
 const stringSet = (values: string[]) => [...values].sort();
 
-/** Only this game's existing resources may be changed; source files are validated before cloud access. */
-export function desiredConfiguration(
-  raw: unknown,
-  firestore: unknown,
-  indexes: unknown,
-  rules: string,
-): Desired {
+function resourceConfig(raw: unknown) {
   const c = object(raw);
   exact(c, [
     "projectId",
@@ -111,6 +105,10 @@ export function desiredConfiguration(
     c.apiKeyId !== "06d6ec38-6348-4b7b-865d-1ea58a9b7d91"
   )
     throw new Error("Configuration is outside the Fuse Riders resource scope");
+  return c;
+}
+
+function authConfig(c: Record<string, unknown>) {
   if (
     typeof c.authDomain !== "string" ||
     !/^[a-z0-9.-]+$/.test(c.authDomain) ||
@@ -137,6 +135,10 @@ export function desiredConfiguration(
     ])
   )
     throw new Error("Auth domains and key restrictions disagree");
+  return config;
+}
+
+function checkDatabase(firestore: unknown, config: Configuration) {
   const dbs = array(object(firestore).firestore);
   if (
     dbs.length !== 1 ||
@@ -149,67 +151,82 @@ export function desiredConfiguration(
     throw new Error(
       "firebase.json must target only the named Fuse Riders database",
     );
+}
+
+const collection = (v: unknown) => {
+  if (typeof v !== "string" || !/^fuse-production-[a-z-]+$/.test(v))
+    throw new Error("Index outside the production namespace");
+  return v;
+};
+const fieldPath = (v: unknown) => {
+  if (typeof v !== "string" || !/^[a-zA-Z][a-zA-Z0-9_.]*$/.test(v))
+    throw new Error("Invalid field path");
+  return v;
+};
+const mode = (v: Record<string, unknown>) => {
+  if (
+    (v.order === undefined) === (v.arrayConfig === undefined) ||
+    (v.order !== undefined &&
+      !["ASCENDING", "DESCENDING"].includes(String(v.order))) ||
+    (v.arrayConfig !== undefined && v.arrayConfig !== "CONTAINS")
+  )
+    throw new Error("Invalid index mode");
+  return v.order === undefined
+    ? { arrayConfig: "CONTAINS" }
+    : { order: String(v.order) };
+};
+
+function compositeIndex(v: unknown) {
+  const i = object(v);
+  exact(i, ["collectionGroup", "queryScope", "fields"]);
+  if (i.queryScope !== "COLLECTION") throw new Error("Unsupported index scope");
+  const fields = array(i.fields).map((f) => {
+    const row = object(f);
+    exact(row, ["fieldPath", "order", "arrayConfig"]);
+    return { fieldPath: fieldPath(row.fieldPath), ...mode(row) };
+  });
+  if (fields.length < 2 || fields.length > 100)
+    throw new Error("Invalid composite index");
+  return {
+    collectionGroup: collection(i.collectionGroup),
+    queryScope: "COLLECTION",
+    fields,
+  };
+}
+
+function fieldOverride(v: unknown) {
+  const f = object(v);
+  exact(f, ["collectionGroup", "fieldPath", "ttl", "indexes"]);
+  if (f.ttl !== undefined && typeof f.ttl !== "boolean")
+    throw new Error("Invalid TTL policy");
+  const indexes = array(f.indexes).map((v) => {
+    const i = object(v);
+    exact(i, ["order", "arrayConfig", "queryScope"]);
+    if (i.queryScope !== "COLLECTION")
+      throw new Error("Unsupported field index scope");
+    return { queryScope: "COLLECTION", ...mode(i) };
+  });
+  return {
+    collectionGroup: collection(f.collectionGroup),
+    fieldPath: fieldPath(f.fieldPath),
+    ...(f.ttl === undefined ? {} : { ttl: f.ttl as boolean }),
+    indexes,
+  };
+}
+
+/** Only this game's existing resources may be changed; source files are validated before cloud access. */
+export function desiredConfiguration(
+  raw: unknown,
+  firestore: unknown,
+  indexes: unknown,
+  rules: string,
+): Desired {
+  const config = authConfig(resourceConfig(raw));
+  checkDatabase(firestore, config);
   const source = object(indexes);
   exact(source, ["indexes", "fieldOverrides"]);
-  const collection = (v: unknown) => {
-    if (typeof v !== "string" || !/^fuse-production-[a-z-]+$/.test(v))
-      throw new Error("Index outside the production namespace");
-    return v;
-  };
-  const fieldPath = (v: unknown) => {
-    if (typeof v !== "string" || !/^[a-zA-Z][a-zA-Z0-9_.]*$/.test(v))
-      throw new Error("Invalid field path");
-    return v;
-  };
-  const mode = (v: Record<string, unknown>) => {
-    if (
-      (v.order === undefined) === (v.arrayConfig === undefined) ||
-      (v.order !== undefined &&
-        !["ASCENDING", "DESCENDING"].includes(String(v.order))) ||
-      (v.arrayConfig !== undefined && v.arrayConfig !== "CONTAINS")
-    )
-      throw new Error("Invalid index mode");
-    return v.order === undefined
-      ? { arrayConfig: "CONTAINS" }
-      : { order: String(v.order) };
-  };
-  const parsedIndexes = array(source.indexes).map((v) => {
-    const i = object(v);
-    exact(i, ["collectionGroup", "queryScope", "fields"]);
-    if (i.queryScope !== "COLLECTION")
-      throw new Error("Unsupported index scope");
-    const fields = array(i.fields).map((f) => {
-      const row = object(f);
-      exact(row, ["fieldPath", "order", "arrayConfig"]);
-      return { fieldPath: fieldPath(row.fieldPath), ...mode(row) };
-    });
-    if (fields.length < 2 || fields.length > 100)
-      throw new Error("Invalid composite index");
-    return {
-      collectionGroup: collection(i.collectionGroup),
-      queryScope: "COLLECTION",
-      fields,
-    };
-  });
-  const parsedFields = array(source.fieldOverrides).map((v) => {
-    const f = object(v);
-    exact(f, ["collectionGroup", "fieldPath", "ttl", "indexes"]);
-    if (f.ttl !== undefined && typeof f.ttl !== "boolean")
-      throw new Error("Invalid TTL policy");
-    const indexes = array(f.indexes).map((v) => {
-      const i = object(v);
-      exact(i, ["order", "arrayConfig", "queryScope"]);
-      if (i.queryScope !== "COLLECTION")
-        throw new Error("Unsupported field index scope");
-      return { queryScope: "COLLECTION", ...mode(i) };
-    });
-    return {
-      collectionGroup: collection(f.collectionGroup),
-      fieldPath: fieldPath(f.fieldPath),
-      ...(f.ttl === undefined ? {} : { ttl: f.ttl as boolean }),
-      indexes,
-    };
-  });
+  const parsedIndexes = array(source.indexes).map(compositeIndex);
+  const parsedFields = array(source.fieldOverrides).map(fieldOverride);
   if (
     !rules.trim() ||
     rules.length > 100_000 ||
@@ -267,6 +284,101 @@ const normalizeIndex = (value: unknown) => {
 const listKey = (values: unknown[]) =>
   values.map((v) => JSON.stringify(ordered(v))).sort();
 
+function projectAuth(auth: Record<string, unknown>) {
+  const signIn = optionalObject(auth.signIn);
+  const projectedAuth = {
+    authorizedDomains: stringSet(strings(auth.authorizedDomains)),
+    signIn: Object.fromEntries(
+      ["email", "anonymous", "phoneNumber"].map((k) => [
+        k,
+        { enabled: optionalObject(signIn[k]).enabled === true },
+      ]),
+    ),
+    emailPrivacyConfig: {
+      enableImprovedEmailPrivacy:
+        optionalObject(auth.emailPrivacyConfig).enableImprovedEmailPrivacy ===
+        true,
+    },
+  };
+  return projectedAuth;
+}
+
+function projectKey(key: Record<string, unknown>) {
+  const restrictions = optionalObject(key.restrictions),
+    browser = optionalObject(restrictions.browserKeyRestrictions);
+  const projectedKey = {
+    ...restrictions,
+    browserKeyRestrictions: {
+      ...browser,
+      allowedReferrers: stringSet(strings(browser.allowedReferrers ?? [])),
+    },
+    apiTargets: array(restrictions.apiTargets ?? [])
+      .map(object)
+      .sort((a, b) => String(a.service).localeCompare(String(b.service))),
+  };
+  return projectedKey;
+}
+
+async function listIndexes(db: string, cloud: Cloud) {
+  let token = "",
+    indexes: unknown[] = [];
+  for (let page = 0; page < 20; page++) {
+    const response = object(
+      await cloud.get(
+        `${db}/collectionGroups/-/indexes${token ? `?pageToken=${encodeURIComponent(token)}` : ""}`,
+      ),
+    );
+    indexes.push(...array(response.indexes ?? []));
+    token =
+      typeof response.nextPageToken === "string" ? response.nextPageToken : "";
+    if (!token) break;
+  }
+  if (token) throw new Error("Index listing exceeds page limit");
+  return indexes;
+}
+
+function checkIndexes(desired: Desired, plan: Plan, indexes: unknown[]) {
+  for (const index of desired.indexes) {
+    const match = indexes.map(object).find(
+      (i) =>
+        typeof i.name === "string" &&
+        i.name.includes(
+          `/collectionGroups/${index.collectionGroup}/indexes/`,
+        ) &&
+        same(normalizeIndex(i), {
+          queryScope: index.queryScope,
+          fields: index.fields,
+        }),
+    );
+    if (!match || match.state !== "READY")
+      plan.firestore.push(`index:${index.collectionGroup}`);
+  }
+}
+
+function checkField(field: Field, plan: Plan, live: Record<string, unknown>) {
+  const indexes = array(optionalObject(live.indexConfig).indexes ?? []).map(
+    object,
+  );
+  const modes = indexes.map((i) => {
+    const f = object(array(i.fields)[0]);
+    return {
+      queryScope: i.queryScope,
+      ...(f.order ? { order: f.order } : { arrayConfig: f.arrayConfig }),
+    };
+  });
+  if (
+    !same(listKey(modes), listKey(field.indexes)) ||
+    indexes.some((i) => i.state !== "READY")
+  )
+    plan.firestore.push(`field:${field.collectionGroup}/${field.fieldPath}`);
+  const ttl = optionalObject(live.ttlConfig).state;
+  if (
+    field.ttl !== undefined &&
+    (field.ttl ? ttl !== "ACTIVE" : ttl !== undefined)
+  )
+    plan.firestore.push(`ttl:${field.collectionGroup}/${field.fieldPath}`);
+}
+
 /** Read only, with field masks that exclude password-hash material and OAuth secrets. */
 export async function planConfiguration(
   desired: Desired,
@@ -303,33 +415,8 @@ export async function planConfiguration(
     );
   if (verifyBootstrap)
     await cloud.checkRedirect(c.googleClientId, c.authDomain);
-  const signIn = optionalObject(auth!.signIn);
-  const projectedAuth = {
-    authorizedDomains: stringSet(strings(auth!.authorizedDomains)),
-    signIn: Object.fromEntries(
-      ["email", "anonymous", "phoneNumber"].map((k) => [
-        k,
-        { enabled: optionalObject(signIn[k]).enabled === true },
-      ]),
-    ),
-    emailPrivacyConfig: {
-      enableImprovedEmailPrivacy:
-        optionalObject(auth!.emailPrivacyConfig).enableImprovedEmailPrivacy ===
-        true,
-    },
-  };
-  const restrictions = optionalObject(key!.restrictions),
-    browser = optionalObject(restrictions.browserKeyRestrictions);
-  const projectedKey = {
-    ...restrictions,
-    browserKeyRestrictions: {
-      ...browser,
-      allowedReferrers: stringSet(strings(browser.allowedReferrers ?? [])),
-    },
-    apiTargets: array(restrictions.apiTargets ?? [])
-      .map(object)
-      .sort((a, b) => String(a.service).localeCompare(String(b.service))),
-  };
+  const projectedAuth = projectAuth(auth!);
+  const projectedKey = projectKey(key!);
   const plan: Plan = {
     firestore: [],
     auth: !same(projectedAuth, desiredAuth(c)),
@@ -350,62 +437,15 @@ export async function planConfiguration(
   const files = array(object(ruleset.source).files).map(object);
   if (files.length !== 1 || files[0]!.content !== desired.rules)
     plan.firestore.push("rules");
-  let token = "",
-    indexes: unknown[] = [];
-  for (let page = 0; page < 20; page++) {
-    const response = object(
-      await cloud.get(
-        `${p.db}/collectionGroups/-/indexes${token ? `?pageToken=${encodeURIComponent(token)}` : ""}`,
-      ),
-    );
-    indexes.push(...array(response.indexes ?? []));
-    token =
-      typeof response.nextPageToken === "string" ? response.nextPageToken : "";
-    if (!token) break;
-  }
-  if (token) throw new Error("Index listing exceeds page limit");
-  for (const index of desired.indexes) {
-    const match = indexes.map(object).find(
-      (i) =>
-        typeof i.name === "string" &&
-        i.name.includes(
-          `/collectionGroups/${index.collectionGroup}/indexes/`,
-        ) &&
-        same(normalizeIndex(i), {
-          queryScope: index.queryScope,
-          fields: index.fields,
-        }),
-    );
-    if (!match || match.state !== "READY")
-      plan.firestore.push(`index:${index.collectionGroup}`);
-  }
+  const indexes = await listIndexes(p.db, cloud);
+  checkIndexes(desired, plan, indexes);
   for (const field of desired.fields) {
     const live = object(
       await cloud.get(
         `${p.db}/collectionGroups/${field.collectionGroup}/fields/${encodeURIComponent(field.fieldPath)}`,
       ),
     );
-    const indexes = array(optionalObject(live.indexConfig).indexes ?? []).map(
-      object,
-    );
-    const modes = indexes.map((i) => {
-      const f = object(array(i.fields)[0]);
-      return {
-        queryScope: i.queryScope,
-        ...(f.order ? { order: f.order } : { arrayConfig: f.arrayConfig }),
-      };
-    });
-    if (
-      !same(listKey(modes), listKey(field.indexes)) ||
-      indexes.some((i) => i.state !== "READY")
-    )
-      plan.firestore.push(`field:${field.collectionGroup}/${field.fieldPath}`);
-    const ttl = optionalObject(live.ttlConfig).state;
-    if (
-      field.ttl !== undefined &&
-      (field.ttl ? ttl !== "ACTIVE" : ttl !== undefined)
-    )
-      plan.firestore.push(`ttl:${field.collectionGroup}/${field.fieldPath}`);
+    checkField(field, plan, live);
   }
   return plan;
 }
