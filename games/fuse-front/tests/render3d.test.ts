@@ -50,7 +50,8 @@ test("the height field has a vertex grid of width·res + 1 by height·res + 1", 
 test("cliffs rise, rivers sink and sand stays near zero", () => {
   const field = heightField(MAP);
   assert.ok(heightAt(field, 2.5, 0.5) > 1, "cliff top");
-  assert.ok(heightAt(field, 2.5, 1.5) < -0.5, "riverbed");
+  const riverbedCeiling = -0.5;
+  assert.ok(heightAt(field, 2.5, 1.5) < riverbedCeiling, "riverbed");
   assert.ok(Math.abs(heightAt(field, 0.5, 1.5)) < 0.25, "sand");
   // A cliff face climbs within one tile: the edge vertex sits halfway.
   const edge = heightAt(field, 2, 0.5);
@@ -151,11 +152,11 @@ test("the rig looks down at 55°, clamps to the map and zooms within bounds", ()
     Math.abs(Math.atan2(at.y, at.z - r.z) - (55 * Math.PI) / 180) < 1e-9,
   );
   rig.panRig(r, -10000, 10000, 600);
-  rig.clampRig(r, 96, 56);
+  rig.clampRig(r, { width: 96, height: 56 });
   // Pushed past the south-west corner, it stops where the view's edges meet the map's.
   assert.deepEqual([r.x, r.z], [12, 56 - 5]);
   // A map smaller than the view keeps the camera on its centre.
-  rig.clampRig(r, 8, 6);
+  rig.clampRig(r, { width: 8, height: 6 });
   assert.deepEqual([r.x, r.z], [4, 3]);
   rig.zoomRig(r, 100);
   assert.equal(r.distance, rig.NEAR);
@@ -167,33 +168,40 @@ test("an upright phone's narrow view keeps a hero by the map's west edge in the 
   // Neon Duel's west fort stands 9 tiles in; the opening zoom on a 348×762 board is about 23 tiles out.
   const [x, aspect] = [9, 348 / 762];
   const desk: rig.Rig = { x, z: 166, distance: 23 };
-  rig.clampRig(desk, 176, 176);
+  rig.clampRig(desk, { width: 176, height: 176 });
   assert.ok(
     desk.x > 13,
     "a 5:3 view keeps over half the distance from the edge",
   );
   const phone: rig.Rig = { x, z: 166, distance: 23 };
-  rig.clampRig(phone, 176, 176, aspect);
+  rig.clampRig(phone, { width: 176, height: 176 }, aspect);
   assert.equal(phone.x, x, "the phone's target stays on the hero");
   // Further in than its half-width, it still stops where the view's edge meets the map's.
   const edge: rig.Rig = { x: 0, z: 166, distance: 23 };
-  rig.clampRig(edge, 176, 176, aspect);
+  rig.clampRig(edge, { width: 176, height: 176 }, aspect);
   const half = 23 * Math.tan((rig.FOV * Math.PI) / 360) * aspect;
   assert.ok(Math.abs(edge.x - half) < 1e-9);
   // A pinch about the middle of the phone's view keeps the same clamp: the hero doesn't jump off the edge.
   const pinch: rig.Rig = { x, z: 166, distance: 23 };
-  rig.zoomRigAt(pinch, 1.1, 0, 0, aspect, 176, 176);
+  rig.zoomRigAt(pinch, 1.1, { x: 0, y: 0 }, aspect, {
+    width: 176,
+    height: 176,
+  });
   assert.ok(Math.abs(pinch.x - x) < 1e-9, `${pinch.x}`);
 });
 
 test("the zoom-out limit grows with the map until a big map fits the 4:3 board", () => {
-  assert.equal(rig.farFor(64, 40), rig.FAR, "a small map keeps the old limit");
+  assert.equal(
+    rig.farFor({ width: 64, height: 40 }),
+    rig.FAR,
+    "a small map keeps the old limit",
+  );
   for (const id of ["rust-canyon", "glass-lakes", "iron-delta"]) {
     const map = mapById(id);
-    const far = rig.farFor(map.width, map.height);
+    const far = rig.farFor(map);
     assert.ok(far > rig.FAR, id);
     const r: rig.Rig = { x: 0, z: 0, distance: 1e6 };
-    rig.clampRig(r, map.width, map.height);
+    rig.clampRig(r, map);
     assert.equal(r.distance, far, `${id} clamps to its own limit`);
     rig.zoomRig(r, 1e-6, far);
     assert.equal(r.distance, far);
@@ -236,8 +244,8 @@ test("a match opens on a close tactical zoom: some 34 tiles across a desktop boa
     const d = rig.startFor(cssH),
       aspect = cssW / cssH;
     return (
-      rig.groundOffset(d, 1, 0, aspect)!.x -
-      rig.groundOffset(d, -1, 0, aspect)!.x
+      rig.groundOffset(d, { x: 1, y: 0 }, aspect)!.x -
+      rig.groundOffset(d, { x: -1, y: 0 }, aspect)!.x
     );
   };
   for (const [w, h] of [
@@ -289,7 +297,7 @@ test("the rig's ground offset is the point three.js picks under the cursor, at a
       for (const h of [0, 0.6]) {
         const r: rig.Rig = { x: 50, z: 40, distance };
         const want = picked(r, nx, ny, 16 / 9, h);
-        const got = rig.groundOffset(distance, nx, ny, 16 / 9, h)!;
+        const got = rig.groundOffset(distance, { x: nx, y: ny }, 16 / 9, h)!;
         const at = `${distance} ${nx},${ny} h${h}`;
         assert.ok(Math.abs(r.x + got.x - want.x) < 1e-6, at);
         assert.ok(Math.abs(r.z + got.z - want.z) < 1e-6, at);
@@ -308,7 +316,14 @@ test("a zoom at the cursor keeps the ground under it there, across the tilt; the
       ] as const) {
         const r: rig.Rig = { x: 2000, z: 1500, distance: start };
         const before = picked(r, nx, ny, aspect, 0.4);
-        rig.zoomRigAt(r, factor, nx, ny, aspect, W, H, 0.4);
+        rig.zoomRigAt(
+          r,
+          factor,
+          { x: nx, y: ny },
+          aspect,
+          { width: W, height: H },
+          0.4,
+        );
         const after = picked(r, nx, ny, aspect, 0.4);
         const at = `${start} ×${factor} at ${nx},${ny}`;
         assert.notEqual(r.distance, start, at);
@@ -320,24 +335,30 @@ test("a zoom at the cursor keeps the ground under it there, across the tilt; the
   // At the zoom limits the distance stops and the point holds anyway.
   const near: rig.Rig = { x: 2000, z: 1500, distance: rig.NEAR };
   const was = picked(near, 0.7, 0.7, aspect);
-  rig.zoomRigAt(near, 4, 0.7, 0.7, aspect, W, H);
+  rig.zoomRigAt(near, 4, { x: 0.7, y: 0.7 }, aspect, { width: W, height: H });
   assert.equal(near.distance, rig.NEAR);
   assert.ok(was.distanceTo(picked(near, 0.7, 0.7, aspect)) < 1e-9);
   // In a 400 × 300 map's north-west corner, the screen's top-left shows ground off the map. Zooming out from there
   // moves the view inward, which the clamp allows, so that point holds exactly.
   const [w, h] = [400, 300];
   const edge: rig.Rig = { x: 0, z: 0, distance: 30 };
-  rig.clampRig(edge, w, h);
+  rig.clampRig(edge, { width: w, height: h });
   const corner = picked(edge, -0.95, 0.95, aspect);
   assert.ok(corner.x < 0 && corner.z < 0, "off the map");
-  rig.zoomRigAt(edge, 0.5, -0.95, 0.95, aspect, w, h);
+  rig.zoomRigAt(edge, 0.5, { x: -0.95, y: 0.95 }, aspect, {
+    width: w,
+    height: h,
+  });
   assert.equal(edge.distance, 60);
   assert.ok(corner.distanceTo(picked(edge, -0.95, 0.95, aspect)) < 1e-6);
   // Zooming in toward it would take the view off the map: the clamp wins and holds the view against the corner.
   const from = { ...edge };
-  rig.clampRig(from, w, h);
+  rig.clampRig(from, { width: w, height: h });
   assert.deepEqual(from, edge, "the zoom left the view on the map");
-  rig.zoomRigAt(edge, 4, -0.95, 0.95, aspect, w, h);
+  rig.zoomRigAt(edge, 4, { x: -0.95, y: 0.95 }, aspect, {
+    width: w,
+    height: h,
+  });
   assert.equal(edge.distance, 15);
   assert.deepEqual(
     [edge.x, edge.z],

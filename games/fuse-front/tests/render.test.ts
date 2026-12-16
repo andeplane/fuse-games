@@ -14,49 +14,81 @@ import { rgba, type Colour, type Img } from "../src/render/pixel/image.js";
 import { BIOME } from "../src/render/pixel/palette.js";
 import * as art from "../src/render/sprites.js";
 
+const GRID = { width: 96, height: 56 };
 const VIEW = { w: 480, h: 320, scale: 2 };
 
 test("the viewport keeps a whole scale and never shows past the map", () => {
-  assert.deepEqual(cam.fitViewport(960, 640, 1, 768, 448), VIEW);
+  assert.deepEqual(
+    cam.fitViewport({ cssW: 960, cssH: 640, dpr: 1 }, GRID),
+    VIEW,
+  );
   // A high-density screen gets more device pixels per art pixel, not a blurrier picture.
-  assert.equal(cam.fitViewport(960, 640, 2, 768, 448).scale, 4);
-  assert.deepEqual(cam.fitViewport(200, 100, 1, 768, 448), {
+  assert.equal(
+    cam.fitViewport({ cssW: 960, cssH: 640, dpr: 2 }, GRID).scale,
+    4,
+  );
+  assert.deepEqual(cam.fitViewport({ cssW: 200, cssH: 100, dpr: 1 }, GRID), {
     w: 200,
     h: 100,
     scale: 1,
   });
-  assert.equal(cam.fitViewport(4000, 1200, 1, 768, 448).w, 768);
+  assert.equal(
+    cam.fitViewport({ cssW: 4000, cssH: 1200, dpr: 1 }, GRID).w,
+    768,
+  );
 });
 
 test("the pixel battlefield zooms by rows within bounds, stepping its whole scale", () => {
   assert.equal(cam.zoomRows(cam.TARGET_ROWS, 100), cam.MIN_ROWS);
   assert.equal(cam.zoomRows(cam.TARGET_ROWS, 0.01), cam.MAX_ROWS);
   // On a 900-pixel-tall view: 3× by default, 1× zoomed fully out.
-  assert.equal(cam.fitViewport(1600, 900, 1, 4096, 4096).scale, 3);
-  const out = cam.fitViewport(1600, 900, 1, 4096, 4096, cam.MAX_ROWS);
+  assert.equal(
+    cam.fitViewport(
+      { cssW: 1600, cssH: 900, dpr: 1 },
+      { width: 512, height: 512 },
+    ).scale,
+    3,
+  );
+  const out = cam.fitViewport(
+    { cssW: 1600, cssH: 900, dpr: 1 },
+    { width: 512, height: 512 },
+    cam.MAX_ROWS,
+  );
   assert.equal(out.scale, 1);
 });
 
 test("the camera clamps to the map and maps a pointer to its tile", () => {
-  assert.deepEqual(cam.clampCamera(-50, -1, VIEW, 768, 448), { x: 0, y: 0 });
-  assert.deepEqual(cam.clampCamera(999, 999, VIEW, 768, 448), {
+  assert.deepEqual(cam.clampCamera(-50, -1, VIEW, GRID), { x: 0, y: 0 });
+  assert.deepEqual(cam.clampCamera(999, 999, VIEW, GRID), {
     x: 288,
     y: 128,
   });
-  assert.deepEqual(cam.clampCamera(160, 40, VIEW, 768, 448), { x: 160, y: 40 });
+  assert.deepEqual(cam.clampCamera(160, 40, VIEW, GRID), { x: 160, y: 40 });
   const full = { w: 768, h: 448, scale: 1 };
-  assert.deepEqual(cam.clampCamera(30, 30, full, 768, 448), { x: 0, y: 0 });
+  assert.deepEqual(cam.clampCamera(30, 30, full, GRID), { x: 0, y: 0 });
   const camera = { x: 160, y: 40 };
   // An art pixel is 2 device pixels: 1 CSS pixel at dpr 1, half of one at dpr 2.
   assert.deepEqual(cam.screenToArt(17, 9, camera, VIEW, 1), { x: 168, y: 44 });
   assert.deepEqual(cam.screenToArt(8, 4, camera, VIEW, 2), { x: 168, y: 44 });
-  assert.deepEqual(cam.artToTile(168, 44, TILE_PX, 96, 56), { x: 21, y: 5 });
-  assert.equal(cam.artToTile(-1, 0, TILE_PX, 96, 56), undefined);
-  assert.equal(cam.artToTile(96 * TILE_PX, 0, TILE_PX, 96, 56), undefined);
-  assert.deepEqual(cam.edgePan(5, 200, 800, 600), { x: -1, y: 0 });
-  assert.deepEqual(cam.edgePan(795, 595, 800, 600), { x: 1, y: 1 });
-  assert.deepEqual(cam.edgePan(400, 300, 800, 600), { x: 0, y: 0 });
-  assert.deepEqual(cam.edgePan(-5, 300, 800, 600), { x: 0, y: 0 });
+  assert.deepEqual(cam.artToTile({ x: 168, y: 44 }, GRID), { x: 21, y: 5 });
+  assert.equal(cam.artToTile({ x: -1, y: 0 }, GRID), undefined);
+  assert.equal(cam.artToTile({ x: 96 * TILE_PX, y: 0 }, GRID), undefined);
+  assert.deepEqual(cam.edgePan({ x: 5, y: 200 }, { width: 800, height: 600 }), {
+    x: -1,
+    y: 0,
+  });
+  assert.deepEqual(
+    cam.edgePan({ x: 795, y: 595 }, { width: 800, height: 600 }),
+    { x: 1, y: 1 },
+  );
+  assert.deepEqual(
+    cam.edgePan({ x: 400, y: 300 }, { width: 800, height: 600 }),
+    { x: 0, y: 0 },
+  );
+  assert.deepEqual(
+    cam.edgePan({ x: -5, y: 300 }, { width: 800, height: 600 }),
+    { x: 0, y: 0 },
+  );
 });
 
 const shot = (step: number, id = 1) => ({

@@ -48,6 +48,18 @@ test("blit composites non-transparent pixels and clips at the edges", () => {
   assert.deepEqual(pixel(dst, 0, 0), [0, 0, 255, 255]);
 });
 
+test("a clipped blit samples all four channels at the source offset", () => {
+  const source = new Img(3, 2);
+  source.px(0, 1, "#884422");
+  source.px(1, 1, [70, 130, 200, 128]);
+  source.px(2, 1, [255, 255, 255, 0]);
+  const target = new Img(2, 1);
+  target.rect(0, 0, 2, 1, "#000000");
+  target.blit(source, -0.25, -0.75);
+  assert.deepEqual(pixel(target, 0, 0), [35, 65, 100, 255]);
+  assert.deepEqual(pixel(target, 1, 0), [0, 0, 0, 255]);
+});
+
 test("string-row sprites skip dots and unknown characters and can mirror", () => {
   const img = new Img(3, 1);
   img.sprite(0, 0, ["a.?"], { a: "#ff0000" }, false);

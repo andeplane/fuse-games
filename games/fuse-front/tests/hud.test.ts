@@ -117,10 +117,11 @@ test("keys map to casts, recentre and close; spells aim at the hero's tile", () 
 
 test("a minimap click centres the camera, clamped, and the camera box is in map fractions", () => {
   const view = { w: 200, h: 100, scale: 2 };
-  assert.deepEqual(centreOn(0.5, 0.5, view, 800, 400), { x: 300, y: 150 });
-  assert.deepEqual(centreOn(0, 0, view, 800, 400), { x: 0, y: 0 });
-  assert.deepEqual(centreOn(1, 1, view, 800, 400), { x: 600, y: 300 });
-  const box = cameraBox({ x: 400, y: 100 }, view, 800, 400);
+  const grid = { width: 100, height: 50 };
+  assert.deepEqual(centreOn(0.5, 0.5, view, grid), { x: 300, y: 150 });
+  assert.deepEqual(centreOn(0, 0, view, grid), { x: 0, y: 0 });
+  assert.deepEqual(centreOn(1, 1, view, grid), { x: 600, y: 300 });
+  const box = cameraBox({ x: 400, y: 100 }, view, grid);
   assert.deepEqual(box, { x: 0.5, y: 0.25, w: 0.25, h: 0.25 });
 });
 
