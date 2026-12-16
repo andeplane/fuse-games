@@ -236,6 +236,44 @@ test("diagonal flight is exactly as fast as straight flight; opposite keys cance
   assert.deepEqual(sideways, down);
 });
 
+function checkHeading({
+  name,
+  world,
+  rule,
+  side,
+  tuning,
+  degrees,
+  ticks,
+}: {
+  name: string;
+  world: FlightWorld;
+  rule: CellRule;
+  side: (b: FlightBody) => boolean;
+  tuning: FlightTuning;
+  degrees: number;
+  ticks: number;
+}): void {
+  const a = (degrees * Math.PI) / 180;
+  const cos = Math.cos(a),
+    sin = Math.sin(a);
+  const b = body(
+    name === "floor" ? 400 : 250,
+    name === "floor" ? 250 : name === "staircase" ? 550 : 400,
+    tuning.topSpeed * cos,
+    tuning.topSpeed * sin,
+  );
+  const bits =
+    (cos > 0.3 ? RIGHT : cos < -0.3 ? LEFT : 0) |
+    (sin > 0.3 ? DOWN : sin < -0.3 ? UP : 0);
+  const label = `${name}, ${tuning.topSpeed} px/s at ${degrees}°`;
+  // The ghost's tuning is flown through rock here on purpose: only the shape matters for tunnelling.
+  for (let i = 0; i < ticks; i++) {
+    flyStep(b, bits, tuning, world);
+    assert.ok(side(b), `${label}: crossed at ${b.x}, ${b.y}`);
+    assert.ok(penetration(b, tuning.shape.radius, rule) <= 0, label);
+  }
+}
+
 test("no tunnelling through one-cell rock at any heading, even far above top speed", () => {
   // 70 px a tick: more than the ship is wide, so only sub-steps stop it jumping a wall.
   const rocket: FlightTuning = {
@@ -254,25 +292,15 @@ test("no tunnelling through one-cell rock at any heading, even far above top spe
     for (const [name, rule, side] of shapes) {
       const world = field(800, 800, rule);
       for (let degrees = 0; degrees < 360; degrees += 15) {
-        const a = (degrees * Math.PI) / 180;
-        const cos = Math.cos(a),
-          sin = Math.sin(a);
-        const b = body(
-          name === "floor" ? 400 : 250,
-          name === "floor" ? 250 : name === "staircase" ? 550 : 400,
-          tuning.topSpeed * cos,
-          tuning.topSpeed * sin,
-        );
-        const bits =
-          (cos > 0.3 ? RIGHT : cos < -0.3 ? LEFT : 0) |
-          (sin > 0.3 ? DOWN : sin < -0.3 ? UP : 0);
-        const label = `${name}, ${tuning.topSpeed} px/s at ${degrees}°`;
-        // The ghost's tuning is flown through rock here on purpose: only the shape matters for tunnelling.
-        for (let i = 0; i < (tuning === rocket ? 60 : 240); i++) {
-          flyStep(b, bits, tuning, world);
-          assert.ok(side(b), `${label}: crossed at ${b.x}, ${b.y}`);
-          assert.ok(penetration(b, tuning.shape.radius, rule) <= 0, label);
-        }
+        checkHeading({
+          name,
+          world,
+          rule,
+          side,
+          tuning,
+          degrees,
+          ticks: tuning === rocket ? 60 : 240,
+        });
       }
     }
 });
@@ -433,6 +461,39 @@ test("corners: a ship settles into an inside corner, stops at a face and rolls o
   );
 });
 
+function checkBounce(
+  world: FlightWorld,
+  { bits, axis, sign }: { bits: number; axis: "x" | "y"; sign: number },
+): void {
+  const b = body(600, 400);
+  const v = axis === "x" ? "vx" : "vy";
+  for (let i = 0; i < 300; i++) flyStep(b, bits, GUNSHIP_FLIGHT, world);
+  // Let go just before the edge at full speed: the bounce sends it back at `bounce` of the impact speed.
+  const fresh = body(
+    axis === "x" ? 600 + sign * (600 - R - 5) : 600,
+    axis === "y" ? 400 + sign * (400 - R - 5) : 400,
+  );
+  fresh[v] = sign * GUNSHIP_FLIGHT.topSpeed;
+  let impact = 0;
+  for (let i = 0; i < 3 && impact === 0; i++)
+    impact = flyStep(fresh, 0, GUNSHIP_FLIGHT, world);
+  assert.ok(impact > 150, `${axis} ${sign}: impact ${impact}`);
+  assert.ok(
+    Math.abs(fresh[v] + sign * impact * GUNSHIP_FLIGHT.bounce) < 1e-9,
+    `${axis} ${sign}: ${fresh[v]}`,
+  );
+  for (const s of [b, fresh]) {
+    assert.ok(s.x >= R && s.x <= world.width - R);
+    assert.ok(s.y >= R && s.y <= world.height - R);
+  }
+  assert.ok(
+    Math.abs(
+      (axis === "x" ? b.x : b.y) -
+        (sign > 0 ? (axis === "x" ? 1200 : 800) - R : R),
+    ) < GAP,
+  );
+}
+
 test("the world edge is a soft wall: the ship bounces back and never leaves", () => {
   const world = openSky(1200, 800);
   for (const [bits, axis, sign] of [
@@ -441,33 +502,7 @@ test("the world edge is a soft wall: the ship bounces back and never leaves", ()
     [DOWN, "y", 1],
     [UP, "y", -1],
   ] as const) {
-    const b = body(600, 400);
-    const v = axis === "x" ? "vx" : "vy";
-    for (let i = 0; i < 300; i++) flyStep(b, bits, GUNSHIP_FLIGHT, world);
-    // Let go just before the edge at full speed: the bounce sends it back at `bounce` of the impact speed.
-    const fresh = body(
-      axis === "x" ? 600 + sign * (600 - R - 5) : 600,
-      axis === "y" ? 400 + sign * (400 - R - 5) : 400,
-    );
-    fresh[v] = sign * GUNSHIP_FLIGHT.topSpeed;
-    let impact = 0;
-    for (let i = 0; i < 3 && impact === 0; i++)
-      impact = flyStep(fresh, 0, GUNSHIP_FLIGHT, world);
-    assert.ok(impact > 150, `${axis} ${sign}: impact ${impact}`);
-    assert.ok(
-      Math.abs(fresh[v] + sign * impact * GUNSHIP_FLIGHT.bounce) < 1e-9,
-      `${axis} ${sign}: ${fresh[v]}`,
-    );
-    for (const s of [b, fresh]) {
-      assert.ok(s.x >= R && s.x <= world.width - R);
-      assert.ok(s.y >= R && s.y <= world.height - R);
-    }
-    assert.ok(
-      Math.abs(
-        (axis === "x" ? b.x : b.y) -
-          (sign > 0 ? (axis === "x" ? 1200 : 800) - R : R),
-      ) < GAP,
-    );
+    checkBounce(world, { bits, axis, sign });
   }
   // A body placed outside the world is put back inside before it moves.
   const outside = body(-50, 900);

@@ -374,44 +374,52 @@ test("a rocket passing a gate splits into `multiplier` rockets, once per gate pe
   assert.equal(s.rockets.length, 5);
 });
 
+function verifySky(
+  s: RoundState,
+  { seed, n }: { seed: number; n: number },
+  totals: { gatesSpawned: number; cratesSpawned: number },
+) {
+  const t = s.tuning;
+  const gates = s.gates.map(gateBox);
+  const boxes = [...gates, ...s.crates.map(crateBox)];
+  const spawned = s.events.filter(
+    (e) => e.type === "gate-spawned" || e.type === "crate-spawned",
+  );
+  for (const e of spawned)
+    if (e.type === "gate-spawned") totals.gatesSpawned++;
+    else totals.cratesSpawned++;
+  const where = `seed ${seed}, ${n}p, tick ${s.tick}`;
+  for (const [i, a] of boxes.entries()) {
+    assert.ok(
+      skyZones.some((z) => inside(a, z)),
+      `${where}: no zone`,
+    );
+    if (spawned.length > 0)
+      assert.equal(rockIn(s.terrain, a), false, `${where}: in rock`);
+    for (const [j, b] of boxes.entries()) {
+      if (j <= i) continue;
+      const gap = j < gates.length ? t.gateSpacing : 0;
+      assert.equal(overlap(a, b, gap - 1e-6), false, `${where}: overlap`);
+    }
+  }
+  for (const g of s.gates) {
+    assert.ok(g.minX <= g.x && g.x <= g.maxX);
+    assert.ok(Math.abs(g.y - g.baseY) <= g.bobAmp + 1e-9);
+  }
+  if (s.tick === 1)
+    assert.equal(s.gates.length, t.gateCounts[n], "gates at the start");
+}
+
 test("gates and crates float inside the sky zones, clear of rock and of each other", () => {
-  let gatesSpawned = 0;
-  let cratesSpawned = 0;
+  const totals = { gatesSpawned: 0, cratesSpawned: 0 };
   for (let n = 2; n <= 6; n++) {
     for (let seed = 1; seed <= 3; seed++) {
       playOut({ seed: 36_000 + seed, playerCount: n }, spamInputs, (s) => {
-        const t = s.tuning;
-        const gates = s.gates.map(gateBox);
-        const boxes = [...gates, ...s.crates.map(crateBox)];
-        const spawned = s.events.filter(
-          (e) => e.type === "gate-spawned" || e.type === "crate-spawned",
-        );
-        for (const e of spawned)
-          if (e.type === "gate-spawned") gatesSpawned++;
-          else cratesSpawned++;
-        const where = `seed ${seed}, ${n}p, tick ${s.tick}`;
-        for (const [i, a] of boxes.entries()) {
-          assert.ok(
-            skyZones.some((z) => inside(a, z)),
-            `${where}: no zone`,
-          );
-          if (spawned.length > 0)
-            assert.equal(rockIn(s.terrain, a), false, `${where}: in rock`);
-          for (const [j, b] of boxes.entries()) {
-            if (j <= i) continue;
-            const gap = j < gates.length ? t.gateSpacing : 0;
-            assert.equal(overlap(a, b, gap - 1e-6), false, `${where}: overlap`);
-          }
-        }
-        for (const g of s.gates) {
-          assert.ok(g.minX <= g.x && g.x <= g.maxX);
-          assert.ok(Math.abs(g.y - g.baseY) <= g.bobAmp + 1e-9);
-        }
-        if (s.tick === 1)
-          assert.equal(s.gates.length, t.gateCounts[n], "gates at the start");
+        verifySky(s, { seed, n }, totals);
       });
     }
   }
+  const { gatesSpawned, cratesSpawned } = totals;
   assert.ok(gatesSpawned > 100, `only ${gatesSpawned} gates`);
   assert.ok(cratesSpawned > 50, `only ${cratesSpawned} crates`);
 });
