@@ -38,10 +38,10 @@ Until a TV is open the host is told to open one, and mid-match the phones say "W
 is `presenter.ts` (`present`, `buzz`), unit-tested in `tests/app-online.test.ts`.
 
 ```sh
-node games/fuse-bombers/preview/smoke.mjs http://localhost:8787/ path/to/screenshots
+pnpm exec tsx games/fuse-bombers/preview/smoke.mjs http://localhost:8787/ path/to/screenshots
 ```
 
-The smoke runs by hand, not in CI, against `pnpm build` and `service/dev.ts`. It plays a two-browser room (join by
+Run the smoke against `pnpm build` and `service/dev.ts`. The release coverage suite runs it against Vite. It plays a two-browser room (join by
 code, fly and fire, the same round winner on both) and a shared TV with a phone controller that steers and fires, lets
 go on a lost focus and keeps its header clear of the pads turned on its side.
 
