@@ -7,6 +7,7 @@ import {
   WORLD_WIDTH,
   type RoundView,
   type TickEvent,
+  type Vec2,
 } from "../../engine/index.js";
 import { css, gateColor, playerColor, THEMES } from "../palette.js";
 import {
@@ -18,15 +19,14 @@ import {
   type Frame,
 } from "../round-scene.js";
 import { CHUNK_FOOT, restingPlace } from "./landing.js";
-import { addHit, driftY, TALLY_RISE, type TallyState } from "./tally.js";
+import { VisualPool, type Fx } from "./visual-pool.js";
+import { addHit, TALLY_RISE, type TallyState } from "./tally.js";
 import { addFxTextures } from "./textures.js";
 
 type Emitter = Phaser.GameObjects.Particles.ParticleEmitter;
 type Particle = Phaser.GameObjects.Particles.Particle;
 /** A debris particle that has come to rest on the ground. */
 type Chunk = Particle & { landed?: boolean };
-type Visual = Phaser.GameObjects.Image | Phaser.GameObjects.Text;
-
 /** Particle budgets: the most alive at once per emitter, whatever the rocket count. */
 const BUDGET = { smoke: 2000, fire: 700, debris: 500 } as const;
 /** Mean smoke puff life (ms); with the budget it sets how many puffs a frame may add. */
@@ -45,22 +45,10 @@ const HULL = [0x4a5160, 0x8a93a3, 0x2f343f, 0x9aa2b3];
 const WOOD = [0xb5773a, 0x8a5424, 0xd9a05b];
 const SHIELD = [0x9ff3ff, 0xffffff, 0x5fd8ff];
 
-/** A pooled image or text animated by hand: scale eases from s0 to s1, then it fades, drifts or flies. */
-interface Fx {
-  obj: Visual;
-  age: number;
-  life: number;
-  s0: number;
-  s1: number;
-  /** ms the scale takes to go from s0 to s1. */
-  grow: number;
-  a0: number;
-  /** Fraction of the life before the fade starts. */
-  hold: number;
-  vy: number;
-  /** Where the drift starts: the object sits at `y0 + vy * age`, so resetting `age` puts it back. */
-  y0: number;
-  fly?: { x0: number; y0: number; x1: number; y1: number };
+type EffectEvent<T extends TickEvent["type"]> = Extract<TickEvent, { type: T }>;
+interface Emission extends Vec2 {
+  speed: number;
+  count: number;
 }
 
 interface Burst {
@@ -110,9 +98,7 @@ export class Effects {
   private readonly smoke: Emitter;
   private readonly fire: Emitter;
   private readonly debris: Emitter;
-  private readonly active: Fx[] = [];
-  private readonly freeImages: Phaser.GameObjects.Image[] = [];
-  private readonly freeTexts: Phaser.GameObjects.Text[] = [];
+  private readonly pool: VisualPool;
   private readonly tallies = new Map<number, Tally>();
   private readonly gateTimes = new Map<number, number>();
   private readonly shieldTimes = new Map<number, number>();
@@ -145,6 +131,7 @@ export class Effects {
       options.calm ??
       (query.has("calm") ||
         window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+    this.pool = new VisualPool(scene, this.framing, this.calm, INK);
     addFxTextures(scene);
     const add = scene.add;
     this.smoke = add
@@ -221,18 +208,13 @@ export class Effects {
         (c) => Phaser.Display.Color.HexStringToColor(c).color,
       );
     for (const e of [this.smoke, this.fire, this.debris]) e.killAll();
-    while (this.active.length) this.release(this.active.pop()!);
+    this.pool.clear();
     this.tallies.clear();
     this.gateTimes.clear();
     this.shieldTimes.clear();
     this.trauma = 0;
     const { zoom, x, y } = this.framing();
     this.scene.cameras.main?.setZoom(zoom).centerOn(x, y);
-  }
-
-  /** Text grows by this so damage numbers keep their screen size however far the world is zoomed out. */
-  private get textScale(): number {
-    return 1 / this.framing().zoom;
   }
 
   private frame(events: readonly TickEvent[], view: RoundView): void {
@@ -278,36 +260,44 @@ export class Effects {
           break;
         }
         case "fired":
-          this.muzzle(view, e.castleId, e.angle, e.mega);
+          this.muzzle(view, e);
           break;
         case "gate-split":
-          this.gateSplit(view, e.gateId, e.multiplier, e.x, e.y);
+          this.gateSplit(view, e);
           break;
         case "shield-popped":
           this.shieldPop(view, e.castleId);
           break;
         case "crate-taken":
-          this.crateTaken(view, e.castleId, e.card, e.x, e.y);
+          this.crateTaken(view, e);
           break;
         case "crate-spawned":
-          this.ring(e.x, e.y, 0xffffff, 0.3, 1.1, 260, 0.8);
+          this.pool.ring(e.x, e.y, 0xffffff, 0.3, 1.1, 260, 0.8);
           break;
         case "castle-destroyed":
-          this.castleDestroyed(e.castleId, e.x, e.y);
+          this.castleDestroyed(e);
           break;
         case "ghost-spawned":
-          this.ghostSpawned(e.owner, e.x, e.y);
+          this.ghostSpawned(e);
           break;
         case "ghost-bomb-dropped":
           this.puffSize = 0.5;
           this.smoke.emitParticleAt(e.x, e.y + 30, 3);
-          this.ring(e.x, e.y + 30, playerColor(e.owner), 0.2, 0.9, 260, 0.9);
+          this.pool.ring(
+            e.x,
+            e.y + 30,
+            playerColor(e.owner),
+            0.2,
+            0.9,
+            260,
+            0.9,
+          );
           break;
         case "ghost-bomb-hit":
-          this.ring(e.x, e.y, playerColor(e.owner), 0.4, 2.2, 380, 0.9);
+          this.pool.ring(e.x, e.y, playerColor(e.owner), 0.4, 2.2, 380, 0.9);
           break;
         case "sudden-death-started":
-          this.flash(0xff4a3a, 0.3);
+          this.pool.flash(0xff4a3a, 0.3);
           this.shake(0.5);
           break;
         default:
@@ -318,7 +308,7 @@ export class Effects {
     for (const b of craters.values()) if (bursts++ < MAX_BURSTS) this.crater(b);
     for (const [id, h] of hits) this.hit(view, id, h);
     this.land(view, dt);
-    this.animate(dt);
+    this.pool.animate(dt);
   }
 
   /**
@@ -382,39 +372,54 @@ export class Effects {
     this.cursor = (this.cursor + k) % n;
   }
 
-  private muzzle(view: RoundView, id: number, angle: number, mega: boolean) {
+  private muzzle(
+    view: RoundView,
+    { castleId: id, angle, mega }: EffectEvent<"fired">,
+  ): void {
     const c = view.castles[id];
     if (!c) return;
     const p = launcherPivot(c, view.tuning);
     const [x, y] = [p.x + Math.cos(angle) * 34, p.y - Math.sin(angle) * 34];
     this.puffSize = mega ? 0.9 : 0.6;
     this.smoke.emitParticleAt(x, y, mega ? 8 : 4);
-    this.boom(x, y, mega ? 0.8 : 0.5, 60, mega ? 8 : 4);
+    this.boom({ x, y, size: mega ? 0.8 : 0.5, speed: 60, count: mega ? 8 : 4 });
   }
 
   /** Fireball puffs flying out from (x, y). */
-  private boom(x: number, y: number, size: number, speed: number, n: number) {
+  private boom({ x, y, size, speed, count }: Emission & { size: number }) {
     this.fireSize = size;
     this.fireSpeed = speed;
-    this.fire.emitParticleAt(x, y, n);
+    this.fire.emitParticleAt(x, y, count);
   }
 
-  private chunks(
-    x: number,
-    y: number,
-    tints: readonly number[],
-    speed: number,
-    n: number,
-  ): void {
+  private chunks({
+    x,
+    y,
+    tints,
+    speed,
+    count,
+  }: Emission & { tints: readonly number[] }): void {
     this.debrisTints = tints;
     this.debrisSpeed = speed;
-    this.debris.emitParticleAt(x, y, n);
+    this.debris.emitParticleAt(x, y, count);
   }
 
   private crater(b: Burst): void {
     const k = Math.min(2.2, (b.size / 11) * (1 + 0.12 * (b.count - 1)));
-    this.boom(b.x, b.y - 4, 0.9 * k, 120 * k, Math.min(8, 3 + b.count));
-    this.chunks(b.x, b.y, this.dirt, 260 + 60 * k, Math.min(6, 2 + b.count));
+    this.boom({
+      x: b.x,
+      y: b.y - 4,
+      size: 0.9 * k,
+      speed: 120 * k,
+      count: Math.min(8, 3 + b.count),
+    });
+    this.chunks({
+      x: b.x,
+      y: b.y,
+      tints: this.dirt,
+      speed: 260 + 60 * k,
+      count: Math.min(6, 2 + b.count),
+    });
     this.puffSize = 0.8 * k;
     this.smoke.emitParticleAt(b.x, b.y - 6, 2);
     this.shake(Math.min(0.12, 0.02 * b.count * k) + (b.bomb ? 0.1 : 0));
@@ -426,9 +431,21 @@ export class Effects {
     const [x, y] = [h.x / h.n, h.y / h.n];
     const k = Math.min(1.8, 1 + 0.1 * h.n);
     if (h.hull > 0) {
-      this.boom(x, y, 1.2 * k, 170 * k, Math.min(10, 4 + h.n));
+      this.boom({
+        x,
+        y,
+        size: 1.2 * k,
+        speed: 170 * k,
+        count: Math.min(10, 4 + h.n),
+      });
       const roof = playerColor(id);
-      this.chunks(x, y, [...HULL, roof, roof], 380, Math.min(10, 4 + h.n));
+      this.chunks({
+        x,
+        y,
+        tints: [...HULL, roof, roof],
+        speed: 380,
+        count: Math.min(10, 4 + h.n),
+      });
     }
     if (h.shield > 0 && c) {
       const last = this.shieldTimes.get(id) ?? -1e9;
@@ -436,35 +453,35 @@ export class Effects {
         this.shieldTimes.set(id, this.now);
         const o = castleCenter(c);
         const s = (2 * view.tuning.shieldRadius) / 64;
-        this.ring(o.x, o.y, 0x9ff3ff, s * 0.92, s * 1.12, 260, 0.9);
+        this.pool.ring(o.x, o.y, 0x9ff3ff, s * 0.92, s * 1.12, 260, 0.9);
       }
-      this.chunks(x, y, SHIELD, 200, Math.min(8, 2 + h.n));
+      this.chunks({
+        x,
+        y,
+        tints: SHIELD,
+        speed: 200,
+        count: Math.min(8, 2 + h.n),
+      });
     }
     this.shake(Math.min(0.35, (h.hull + h.shield * 0.5) / 80));
     if (!c) return;
     const pivot = launcherPivot(c, view.tuning);
-    this.tally(id, pivot.x, pivot.y, h.hull + h.shield, h.hull === 0);
+    this.tally(id, pivot, h.hull + h.shield, h.hull === 0);
   }
 
-  private tally(
-    id: number,
-    x: number,
-    y: number,
-    damage: number,
-    shield: boolean,
-  ) {
+  private tally(id: number, { x, y }: Vec2, damage: number, shield: boolean) {
     const prev = this.tallies.get(id);
     const hit = addHit(prev, this.now, damage);
     let t = prev;
     // Over the health bar above the launcher pivot (x, y), the same screen distance at any zoom.
-    const top = y - 56 * this.textScale;
+    const top = y - 56 * this.pool.textScale;
     const left = Phaser.Math.Clamp(x, 110, WORLD_WIDTH - 110);
     if (!t || hit.fresh) {
-      const fx = this.show(this.text(), left, top, {
+      const fx = this.pool.show(this.pool.text(), left, top, {
         life: 1100,
         grow: 140,
         hold: 0.55,
-        vy: -TALLY_RISE * this.textScale,
+        vy: -TALLY_RISE * this.pool.textScale,
       });
       (fx.obj as Phaser.GameObjects.Text).setColor("#9ff3ff");
       this.tallies.set(id, (t = Object.assign(hit.tally, { fx })));
@@ -481,18 +498,15 @@ export class Effects {
 
   private gateSplit(
     view: RoundView,
-    id: number,
-    mult: number,
-    x: number,
-    y: number,
-  ) {
+    { gateId: id, multiplier: mult, x, y }: EffectEvent<"gate-split">,
+  ): void {
     const last = this.gateTimes.get(id) ?? -1e9;
     const gate = view.gates.find((g) => g.id === id);
     const color = gateColor(mult);
-    this.boom(x, y, 0.5, 60, 1);
+    this.boom({ x, y, size: 0.5, speed: 60, count: 1 });
     if (!gate || this.now - last < 140) return;
     this.gateTimes.set(id, this.now);
-    const panel = this.show(this.image("fx-px"), gate.x, gate.y, {
+    const panel = this.pool.show(this.pool.image("fx-px"), gate.x, gate.y, {
       life: 220,
       a0: 0.75,
       hold: 0,
@@ -503,14 +517,14 @@ export class Effects {
       .setBlendMode(Phaser.BlendModes.ADD);
     if (this.now - last < 420) return;
     // The gate's "×N" label pulses outwards.
-    const top = gate.y - gate.height / 2 - 26 * this.textScale;
-    const pop = this.show(this.text(), gate.x, top, {
+    const top = gate.y - gate.height / 2 - 26 * this.pool.textScale;
+    const pop = this.pool.show(this.pool.text(), gate.x, top, {
       life: 450,
       s0: 0.9,
       s1: 2,
       grow: 450,
       hold: 0,
-      vy: -40 * this.textScale,
+      vy: -40 * this.pool.textScale,
     });
     (pop.obj as Phaser.GameObjects.Text)
       .setText(`×${mult}`)
@@ -522,173 +536,58 @@ export class Effects {
     if (!c) return;
     const o = castleCenter(c);
     const s = (2 * view.tuning.shieldRadius) / 64;
-    this.ring(o.x, o.y, 0x9ff3ff, s, s * 2.2, 380, 1);
-    this.chunks(o.x, o.y - 20, SHIELD, 420, 20);
+    this.pool.ring(o.x, o.y, 0x9ff3ff, s, s * 2.2, 380, 1);
+    this.chunks({ x: o.x, y: o.y - 20, tints: SHIELD, speed: 420, count: 20 });
     this.shake(0.3);
   }
 
   private crateTaken(
     view: RoundView,
-    id: number,
-    card: string,
-    x: number,
-    y: number,
-  ) {
-    this.chunks(x, y, WOOD, 320, 14);
-    this.boom(x, y, 0.8, 90, 6);
+    { castleId: id, card, x, y }: EffectEvent<"crate-taken">,
+  ): void {
+    this.chunks({ x, y, tints: WOOD, speed: 320, count: 14 });
+    this.boom({ x, y, size: 0.8, speed: 90, count: 6 });
     const c = view.castles[id];
     if (!c) return;
     const key = this.scene.textures.exists(`card-${card}`)
       ? `card-${card}`
       : "crate";
     const home = launcherPivot(c, view.tuning);
-    const fx = this.show(this.image(key), x, y, { life: 750, hold: 0.85 });
+    const fx = this.pool.show(this.pool.image(key), x, y, {
+      life: 750,
+      hold: 0.85,
+    });
     fx.fly = { x0: x, y0: y, x1: home.x, y1: home.y - 30 };
     fx.obj.setScale(36 / fx.obj.width);
   }
 
-  private castleDestroyed(id: number, x: number, cy: number): void {
-    this.boom(x, cy, 2.4, 380, 45);
+  private castleDestroyed({
+    castleId: id,
+    x,
+    y: cy,
+  }: EffectEvent<"castle-destroyed">): void {
+    this.boom({ x, y: cy, size: 2.4, speed: 380, count: 45 });
     const roof = playerColor(id);
-    this.chunks(x, cy, [...HULL, roof, roof, INK], 650, 40);
+    this.chunks({
+      x,
+      y: cy,
+      tints: [...HULL, roof, roof, INK],
+      speed: 650,
+      count: 40,
+    });
     this.puffSize = 2;
     this.smoke.emitParticleAt(x, cy, 14);
-    this.ring(x, cy, 0xfff0a0, 0.5, 7, 450, 1);
-    this.flash(0xffffff, 0.3);
+    this.pool.ring(x, cy, 0xfff0a0, 0.5, 7, 450, 1);
+    this.pool.flash(0xffffff, 0.3);
     this.shake(1);
   }
 
   /** The ghost blimp puffs into view in its owner's colour above the wreck. */
-  private ghostSpawned(owner: number, x: number, y: number): void {
+  private ghostSpawned({ owner, x, y }: EffectEvent<"ghost-spawned">): void {
     this.puffSize = 1.2;
     this.smoke.emitParticleAt(x, y, 8);
-    this.ring(x, y, playerColor(owner), 0.4, 3, 520, 1);
-    this.ring(x, y, 0xffffff, 0.3, 1.8, 380, 0.7);
-  }
-
-  private ring(
-    x: number,
-    y: number,
-    tint: number,
-    s0: number,
-    s1: number,
-    life: number,
-    a0: number,
-  ): void {
-    const fx = this.show(this.image("fx-ring"), x, y, {
-      life,
-      s0,
-      s1,
-      grow: life,
-      a0,
-      hold: 0,
-    });
-    (fx.obj as Phaser.GameObjects.Image).setTint(tint);
-  }
-
-  private flash(tint: number, alpha: number): void {
-    // Full-screen flashes count as motion: `?calm` and reduced motion skip them.
-    if (this.calm) return;
-    const { x, y, zoom } = this.framing();
-    const fx = this.show(this.image("fx-px"), x, y, {
-      life: 320,
-      a0: alpha,
-      hold: 0,
-    });
-    const img = fx.obj as Phaser.GameObjects.Image;
-    img
-      .setDisplaySize((VIEW_WIDTH + 80) / zoom, (VIEW_HEIGHT + 80) / zoom)
-      .setTint(tint);
-    img.setDepth(DEPTH.banner - 1);
-  }
-
-  private image(key: string): Phaser.GameObjects.Image {
-    const img = this.freeImages.pop() ?? this.scene.add.image(0, 0, key);
-    return img
-      .setTexture(key)
-      .setTint(0xffffff)
-      .setBlendMode(Phaser.BlendModes.NORMAL)
-      .setDepth(DEPTH.rockets + 3);
-  }
-
-  private text(): Phaser.GameObjects.Text {
-    return (
-      this.freeTexts.pop() ??
-      this.scene.add
-        .text(0, 0, "", {
-          fontFamily: '"Press Start 2P", monospace',
-          fontSize: "22px",
-          stroke: css(INK),
-          strokeThickness: 6,
-        })
-        .setOrigin(0.5)
-        .setDepth(DEPTH.hud + 5)
-    );
-  }
-
-  private show(obj: Visual, x: number, y: number, o: Partial<Fx>): Fx {
-    const fx: Fx = {
-      obj,
-      age: 0,
-      life: 500,
-      s0: 1,
-      s1: 1,
-      grow: 1,
-      a0: 1,
-      hold: 0.5,
-      vy: 0,
-      y0: y,
-      ...o,
-    };
-    obj
-      .setPosition(x, y)
-      .setVisible(true)
-      .setAlpha(fx.a0)
-      .setScale(fx.s0 * this.scaleOf(obj));
-    this.active.push(fx);
-    return fx;
-  }
-
-  private release(fx: Fx): void {
-    fx.obj.setVisible(false);
-    if (fx.obj instanceof Phaser.GameObjects.Text) this.freeTexts.push(fx.obj);
-    else this.freeImages.push(fx.obj);
-  }
-
-  private animate(dt: number): void {
-    const list = this.active;
-    for (let i = list.length - 1; i >= 0; i--) {
-      const fx = list[i]!;
-      fx.age += dt;
-      if (fx.age >= fx.life) {
-        list[i] = list[list.length - 1]!;
-        list.pop();
-        this.release(fx);
-        continue;
-      }
-      const t = fx.age / fx.life;
-      const g = Math.min(1, fx.age / fx.grow);
-      const fade = t < fx.hold ? 1 : 1 - (t - fx.hold) / (1 - fx.hold);
-      const obj = fx.obj;
-      obj.setAlpha(fx.a0 * fade);
-      // Text follows the zoom as it changes (`scaleOf`), even at a steady scale.
-      if (fx.s0 !== fx.s1 || obj instanceof Phaser.GameObjects.Text)
-        obj.setScale(
-          (fx.s0 + (fx.s1 - fx.s0) * (1 - (1 - g) ** 2)) * this.scaleOf(obj),
-        );
-      if (fx.fly) {
-        const { x0, y0, x1, y1 } = fx.fly;
-        const e = Math.min(1, t / fx.hold) ** 2;
-        obj.setPosition(
-          x0 + (x1 - x0) * e,
-          y0 + (y1 - y0) * e - Math.sin(Math.PI * e) * 140,
-        );
-      } else if (fx.vy) obj.y = driftY(fx.y0, fx.vy, fx.age);
-    }
-  }
-
-  private scaleOf(obj: Visual): number {
-    return obj instanceof Phaser.GameObjects.Text ? this.textScale : 1;
+    this.pool.ring(x, y, playerColor(owner), 0.4, 3, 520, 1);
+    this.pool.ring(x, y, 0xffffff, 0.3, 1.8, 380, 0.7);
   }
 
   private shake(amount: number): void {
