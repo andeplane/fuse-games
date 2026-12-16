@@ -179,6 +179,45 @@ export function statusLines(state: NapsterState): [string, string] {
   }
 }
 
+function activePane(
+  tab: NapsterTabId,
+  vm: ReturnType<typeof useNapsterViewModel>,
+  form: SearchForm,
+  setForm: (value: SearchForm) => void,
+) {
+  const { state, session } = vm;
+  switch (tab) {
+    case "search":
+      return (
+        <SearchTab
+          state={state}
+          session={session}
+          form={form}
+          onFormChange={setForm}
+        />
+      );
+    case "transfer":
+      return (
+        <TransferPane
+          state={state}
+          session={session}
+          onPlay={(file) => vm.play([file])}
+        />
+      );
+    case "library":
+      return <LibraryPane state={state} vm={vm} />;
+    case "hotlist":
+      return <HotListPane state={state} session={session} />;
+    case "chat":
+      return <ChatPane state={state} session={session} />;
+    case "discover":
+      return <DiscoverPane state={state} />;
+    case "help":
+      return <HelpPane />;
+    default:
+      return <HomePane state={state} />;
+  }
+}
 /** Napster v2.0 BETA 7 on the FuseOS desktop: grey Win98 chrome, black chat, nothing real behind it. */
 export function NapsterWindow({ windowId }: { windowId: string }) {
   const vm = useNapsterViewModel(windowId);
@@ -259,32 +298,7 @@ export function NapsterWindow({ windowId }: { windowId: string }) {
         role="tabpanel"
         aria-label={TABS.find((item) => item.id === tab)?.label}
       >
-        {tab === "search" ? (
-          <SearchTab
-            state={state}
-            session={session}
-            form={form}
-            onFormChange={setForm}
-          />
-        ) : tab === "transfer" ? (
-          <TransferPane
-            state={state}
-            session={session}
-            onPlay={(file) => vm.play([file])}
-          />
-        ) : tab === "library" ? (
-          <LibraryPane state={state} vm={vm} />
-        ) : tab === "hotlist" ? (
-          <HotListPane state={state} session={session} />
-        ) : tab === "chat" ? (
-          <ChatPane state={state} session={session} />
-        ) : tab === "discover" ? (
-          <DiscoverPane state={state} />
-        ) : tab === "help" ? (
-          <HelpPane />
-        ) : (
-          <HomePane state={state} />
-        )}
+        {activePane(tab, vm, form, setForm)}
       </div>
       <div className="napster-status">
         <div className="napster-status-pane" data-testid="napster-status-left">

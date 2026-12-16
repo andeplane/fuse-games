@@ -149,6 +149,284 @@ export interface NapsterSession {
   dispose(): void;
 }
 
+type SessionActions = {
+  state: () => NapsterState;
+  deps: NapsterDeps;
+  update: (patch: (state: NapsterState) => NapsterState) => void;
+  after: (ms: number, callback: () => void) => void;
+  online: () => boolean;
+};
+function transferActions(
+  { state, deps, update, after, online }: SessionActions,
+  nextTransferId: () => number,
+): Pick<
+  NapsterSession,
+  "search" | "clearResults" | "download" | "cancel" | "clearFinished"
+> {
+  return {
+    search(query) {
+      if (!online() || isBlankQuery(query)) return;
+      const title = [query.artist.trim(), query.title.trim()]
+        .filter((part) => part.length > 0)
+        .join(" - ");
+      update((current) => ({
+        ...current,
+        search: { status: "searching", title, results: [] },
+      }));
+      after(SEARCH_MS + Math.floor(deps.random() * 900), () => {
+        const results = searchNetwork(query, deps.random);
+        update((current) => ({
+          ...current,
+          search: { status: "done", title, results },
+        }));
+      });
+    },
+    clearResults() {
+      update((current) => ({
+        ...current,
+        search: { status: "idle", title: "", results: [] },
+      }));
+    },
+    download(results) {
+      if (!online() || results.length === 0) return;
+      const active = new Set(
+        state()
+          .downloads.filter((transfer) => !isFinished(transfer))
+          .map((transfer) => `${transfer.user}|${transfer.filename}`),
+      );
+      const started = results.flatMap((item) => {
+        const key = `${item.user}|${item.filename}`;
+        if (active.has(key)) return [];
+        active.add(key);
+        const transferCount = nextTransferId();
+        return [startTransfer(`d${transferCount}`, item, deps.random)];
+      });
+      update((current) => ({
+        ...current,
+        downloads: [...current.downloads, ...started],
+      }));
+    },
+    cancel(transferId) {
+      update((current) => ({
+        ...current,
+        downloads: current.downloads.map((transfer) =>
+          transfer.id === transferId ? cancelTransfer(transfer) : transfer,
+        ),
+        uploads: current.uploads.map((transfer) =>
+          transfer.id === transferId ? cancelTransfer(transfer) : transfer,
+        ),
+      }));
+    },
+    clearFinished() {
+      update((current) => ({
+        ...current,
+        downloads: current.downloads.filter(
+          (transfer) => !isFinished(transfer),
+        ),
+        uploads: current.uploads.filter((transfer) => !isFinished(transfer)),
+      }));
+    },
+  };
+}
+function contactActions({
+  state,
+  deps,
+  update,
+  online,
+}: SessionActions): Pick<
+  NapsterSession,
+  "addToHotList" | "removeFromHotList" | "browse"
+> {
+  return {
+    addToHotList(user) {
+      if (state().hotList.some((entry) => entry.user === user)) return;
+      update((current) => ({
+        ...current,
+        hotList: [...current.hotList, { user, online: online() }],
+      }));
+    },
+    removeFromHotList(user) {
+      update((current) => ({
+        ...current,
+        hotList: current.hotList.filter((entry) => entry.user !== user),
+        browsing:
+          current.browsing?.user === user ? undefined : current.browsing,
+      }));
+    },
+    browse(user) {
+      const entry = state().hotList.find((item) => item.user === user);
+      update((current) => ({
+        ...current,
+        browsing: {
+          user,
+          results:
+            online() && entry?.online ? browseUser(user, deps.random) : [],
+        },
+      }));
+    },
+  };
+}
+function chatActions(
+  { state, deps, update, after, online }: SessionActions,
+  nextLineId: () => number,
+  activate: (name: string) => void,
+): Pick<NapsterSession, "joinRoom" | "leaveRoom" | "setActiveRoom" | "say"> {
+  return {
+    joinRoom(name) {
+      if (!online()) return;
+      if (state().rooms.some((room) => room.name === name)) {
+        activate(name);
+        return;
+      }
+      const room = joinRoom(name, state().username, deps.random, nextLineId);
+      update((current) => ({
+        ...current,
+        rooms: [...current.rooms, room],
+        activeRoom: name,
+      }));
+    },
+    leaveRoom(name) {
+      update((current) => {
+        const rooms = current.rooms.filter((room) => room.name !== name);
+        return {
+          ...current,
+          rooms,
+          activeRoom:
+            current.activeRoom === name
+              ? rooms[rooms.length - 1]?.name
+              : current.activeRoom,
+        };
+      });
+    },
+    setActiveRoom(name) {
+      update((current) => ({ ...current, activeRoom: name }));
+    },
+    say(text) {
+      const trimmed = text.trim();
+      const name = state().activeRoom;
+      if (!online() || !name || trimmed.length === 0) return;
+      update((current) => ({
+        ...current,
+        rooms: current.rooms.map((room) =>
+          room.name === name
+            ? appendLine(room, {
+                id: nextLineId(),
+                kind: "message",
+                user: current.username,
+                text: trimmed.slice(0, 300),
+                own: true,
+              })
+            : room,
+        ),
+      }));
+      after(800 + Math.floor(deps.random() * 2400), () => {
+        update((current) => ({
+          ...current,
+          rooms: current.rooms.map((room) => {
+            if (room.name !== name) return room;
+            const reply = replyTo(
+              room,
+              current.username,
+              deps.random,
+              nextLineId(),
+            );
+            return reply ? appendLine(room, reply) : room;
+          }),
+        }));
+      });
+    },
+  };
+}
+function advancePresence(
+  next: NapsterState,
+  random: NapsterDeps["random"],
+  session: () => NapsterState,
+  nextLineId: () => number,
+) {
+  // Chat rooms carry on whether or not anyone is looking.
+  next = {
+    ...next,
+    rooms: next.rooms.map((room) => {
+      const roll = random();
+      if (roll < 0.3)
+        return appendLine(
+          room,
+          strangerLine(room, session().username, random, nextLineId()),
+        );
+      if (roll < 0.36)
+        return comingAndGoing(room, session().username, random, nextLineId());
+      return room;
+    }),
+  };
+  // Hot List friends dial in and hang up.
+  if (random() < 0.05 && next.hotList.length > 0) {
+    const index = Math.floor(random() * next.hotList.length);
+    next = {
+      ...next,
+      hotList: next.hotList.map((entry, at) =>
+        at === index ? { ...entry, online: !entry.online } : entry,
+      ),
+    };
+  }
+  return next;
+}
+function newlyDelivered(
+  next: NapsterState,
+  finishedBefore: ReadonlySet<string>,
+) {
+  const delivered: LibraryFile[] = [];
+  next.downloads.forEach((transfer) => {
+    if (
+      transfer.phase !== "complete" ||
+      finishedBefore.has(transfer.id) ||
+      transfer.fate.kind !== "complete"
+    )
+      return;
+    delivered.push({
+      id: `dl:${transfer.id}`,
+      filename: `${MUSIC_FOLDER}${baseName(transfer.filename)}`,
+      filesize: transfer.filesize,
+      bitrate: transfer.bitrate,
+      frequency: transfer.frequency,
+      length: transfer.length,
+      delivery: transfer.fate.delivery,
+      shared: false,
+    });
+  });
+  return delivered;
+}
+function queueUpload(
+  next: NapsterState,
+  random: NapsterDeps["random"],
+  nextTransferId: () => number,
+) {
+  // Someone out there wants your Fuse soundtrack now and then.
+  if (random() < 0.04 && next.uploads.length < 6) {
+    const file = pick(
+      next.library.filter((item) => item.shared),
+      random,
+    );
+    const transferCount = nextTransferId();
+    const upload = startTransfer(
+      `u${transferCount}`,
+      {
+        id: file.id,
+        filename: file.filename,
+        filesize: file.filesize,
+        bitrate: file.bitrate,
+        frequency: file.frequency,
+        length: file.length,
+        user: pick(FAKE_USERS, random),
+        lineSpeed: "56K",
+        ping: undefined,
+        source: { kind: "fuse", trackId: file.id },
+      },
+      random,
+    );
+    next = { ...next, uploads: [...next.uploads, upload] };
+  }
+  return next;
+}
 export function createNapsterSession(deps: NapsterDeps): NapsterSession {
   let state = initialNapsterState();
   const listeners = new Set<() => void>();
@@ -159,7 +437,7 @@ export function createNapsterSession(deps: NapsterDeps): NapsterSession {
   let transferCount = 0;
   let lineCount = 0;
   const nextLineId = () => (lineCount += 1);
-
+  const nextTransferId = () => (transferCount += 1);
   const set = (next: NapsterState) => {
     state = next;
     [...listeners].forEach((listener) => listener());
@@ -177,7 +455,7 @@ export function createNapsterSession(deps: NapsterDeps): NapsterSession {
   };
 
   const online = () => state.connection === "online";
-
+  const actions = { state: () => state, deps, update, after, online };
   function stopTicker() {
     ticker?.();
     ticker = undefined;
@@ -228,75 +506,9 @@ export function createNapsterSession(deps: NapsterDeps): NapsterSession {
         advanceTransfer(transfer, TICK_MS, random),
       ),
     };
-    // Someone out there wants your Fuse soundtrack now and then.
-    if (random() < 0.04 && next.uploads.length < 6) {
-      const file = pick(
-        next.library.filter((item) => item.shared),
-        random,
-      );
-      transferCount += 1;
-      const upload = startTransfer(
-        `u${transferCount}`,
-        {
-          id: file.id,
-          filename: file.filename,
-          filesize: file.filesize,
-          bitrate: file.bitrate,
-          frequency: file.frequency,
-          length: file.length,
-          user: pick(FAKE_USERS, random),
-          lineSpeed: "56K",
-          ping: undefined,
-          source: { kind: "fuse", trackId: file.id },
-        },
-        random,
-      );
-      next = { ...next, uploads: [...next.uploads, upload] };
-    }
-    // Chat rooms carry on whether or not anyone is looking.
-    next = {
-      ...next,
-      rooms: next.rooms.map((room) => {
-        const roll = random();
-        if (roll < 0.3)
-          return appendLine(
-            room,
-            strangerLine(room, state.username, random, nextLineId()),
-          );
-        if (roll < 0.36)
-          return comingAndGoing(room, state.username, random, nextLineId());
-        return room;
-      }),
-    };
-    // Hot List friends dial in and hang up.
-    if (random() < 0.05 && next.hotList.length > 0) {
-      const index = Math.floor(random() * next.hotList.length);
-      next = {
-        ...next,
-        hotList: next.hotList.map((entry, at) =>
-          at === index ? { ...entry, online: !entry.online } : entry,
-        ),
-      };
-    }
-    const delivered: LibraryFile[] = [];
-    next.downloads.forEach((transfer) => {
-      if (
-        transfer.phase !== "complete" ||
-        finishedBefore.has(transfer.id) ||
-        transfer.fate.kind !== "complete"
-      )
-        return;
-      delivered.push({
-        id: `dl:${transfer.id}`,
-        filename: `${MUSIC_FOLDER}${baseName(transfer.filename)}`,
-        filesize: transfer.filesize,
-        bitrate: transfer.bitrate,
-        frequency: transfer.frequency,
-        length: transfer.length,
-        delivery: transfer.fate.delivery,
-        shared: false,
-      });
-    });
+    next = queueUpload(next, random, nextTransferId);
+    next = advancePresence(next, random, actions.state, nextLineId);
+    const delivered = newlyDelivered(next, finishedBefore);
     if (delivered.length > 0)
       next = { ...next, library: [...next.library, ...delivered] };
     set(next);
@@ -341,157 +553,9 @@ export function createNapsterSession(deps: NapsterDeps): NapsterSession {
     setTab(tab) {
       update((current) => ({ ...current, tab }));
     },
-    search(query) {
-      if (!online() || isBlankQuery(query)) return;
-      const title = [query.artist.trim(), query.title.trim()]
-        .filter((part) => part.length > 0)
-        .join(" - ");
-      update((current) => ({
-        ...current,
-        search: { status: "searching", title, results: [] },
-      }));
-      after(SEARCH_MS + Math.floor(deps.random() * 900), () => {
-        const results = searchNetwork(query, deps.random);
-        update((current) => ({
-          ...current,
-          search: { status: "done", title, results },
-        }));
-      });
-    },
-    clearResults() {
-      update((current) => ({
-        ...current,
-        search: { status: "idle", title: "", results: [] },
-      }));
-    },
-    download(results) {
-      if (!online() || results.length === 0) return;
-      const active = new Set(
-        state.downloads
-          .filter((transfer) => !isFinished(transfer))
-          .map((transfer) => `${transfer.user}|${transfer.filename}`),
-      );
-      const started = results.flatMap((item) => {
-        const key = `${item.user}|${item.filename}`;
-        if (active.has(key)) return [];
-        active.add(key);
-        transferCount += 1;
-        return [startTransfer(`d${transferCount}`, item, deps.random)];
-      });
-      update((current) => ({
-        ...current,
-        downloads: [...current.downloads, ...started],
-      }));
-    },
-    cancel(transferId) {
-      update((current) => ({
-        ...current,
-        downloads: current.downloads.map((transfer) =>
-          transfer.id === transferId ? cancelTransfer(transfer) : transfer,
-        ),
-        uploads: current.uploads.map((transfer) =>
-          transfer.id === transferId ? cancelTransfer(transfer) : transfer,
-        ),
-      }));
-    },
-    clearFinished() {
-      update((current) => ({
-        ...current,
-        downloads: current.downloads.filter(
-          (transfer) => !isFinished(transfer),
-        ),
-        uploads: current.uploads.filter((transfer) => !isFinished(transfer)),
-      }));
-    },
-    addToHotList(user) {
-      if (state.hotList.some((entry) => entry.user === user)) return;
-      update((current) => ({
-        ...current,
-        hotList: [...current.hotList, { user, online: online() }],
-      }));
-    },
-    removeFromHotList(user) {
-      update((current) => ({
-        ...current,
-        hotList: current.hotList.filter((entry) => entry.user !== user),
-        browsing:
-          current.browsing?.user === user ? undefined : current.browsing,
-      }));
-    },
-    browse(user) {
-      const entry = state.hotList.find((item) => item.user === user);
-      update((current) => ({
-        ...current,
-        browsing: {
-          user,
-          results:
-            online() && entry?.online ? browseUser(user, deps.random) : [],
-        },
-      }));
-    },
-    joinRoom(name) {
-      if (!online()) return;
-      if (state.rooms.some((room) => room.name === name)) {
-        session.setActiveRoom(name);
-        return;
-      }
-      const room = joinRoom(name, state.username, deps.random, nextLineId);
-      update((current) => ({
-        ...current,
-        rooms: [...current.rooms, room],
-        activeRoom: name,
-      }));
-    },
-    leaveRoom(name) {
-      update((current) => {
-        const rooms = current.rooms.filter((room) => room.name !== name);
-        return {
-          ...current,
-          rooms,
-          activeRoom:
-            current.activeRoom === name
-              ? rooms[rooms.length - 1]?.name
-              : current.activeRoom,
-        };
-      });
-    },
-    setActiveRoom(name) {
-      update((current) => ({ ...current, activeRoom: name }));
-    },
-    say(text) {
-      const trimmed = text.trim();
-      const name = state.activeRoom;
-      if (!online() || !name || trimmed.length === 0) return;
-      update((current) => ({
-        ...current,
-        rooms: current.rooms.map((room) =>
-          room.name === name
-            ? appendLine(room, {
-                id: nextLineId(),
-                kind: "message",
-                user: current.username,
-                text: trimmed.slice(0, 300),
-                own: true,
-              })
-            : room,
-        ),
-      }));
-      after(800 + Math.floor(deps.random() * 2400), () => {
-        update((current) => ({
-          ...current,
-          rooms: current.rooms.map((room) => {
-            if (room.name !== name) return room;
-            const reply = replyTo(
-              room,
-              current.username,
-              deps.random,
-              nextLineId(),
-            );
-            return reply ? appendLine(room, reply) : room;
-          }),
-        }));
-      });
-    },
+    ...transferActions(actions, nextTransferId),
+    ...contactActions(actions),
+    ...chatActions(actions, nextLineId, (name) => session.setActiveRoom(name)),
     dispose() {
       disposed = true;
       stopTicker();

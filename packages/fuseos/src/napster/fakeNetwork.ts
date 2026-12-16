@@ -189,16 +189,21 @@ export function fuseFilename(track: FuseTrack, random: Random): string {
   return `${pick(FOLDERS, random)}${pick(variants, random)}`;
 }
 
-function bytesFor(bitrate: number, seconds: number, random: Random): number {
+function bytesFor(
+  { bitrate, length: seconds }: Pick<SearchResult, "bitrate" | "length">,
+  random: Random,
+) {
   // A little ID3 and padding noise so equal songs do not share a size.
   return Math.round((bitrate * 1000 * seconds) / 8) + between(0, 4096, random);
 }
 
 function result(
-  id: string,
-  filename: string,
-  length: number,
-  source: ResultSource,
+  {
+    id,
+    filename,
+    length,
+    source,
+  }: Pick<SearchResult, "id" | "filename" | "length" | "source">,
   random: Random,
 ): SearchResult {
   const bitrate = pick(BITRATES, random);
@@ -206,7 +211,7 @@ function result(
   return {
     id,
     filename,
-    filesize: bytesFor(bitrate, length, random),
+    filesize: bytesFor({ bitrate, length }, random),
     bitrate,
     frequency: pick(SAMPLE_RATES, random),
     length,
@@ -265,6 +270,62 @@ export function isBlankQuery(query: Pick<SearchQuery, "artist" | "title">) {
   return words(query.artist).length === 0 && words(query.title).length === 0;
 }
 
+function matchingSoundtrack(
+  artistWords: readonly string[],
+  titleWords: readonly string[],
+) {
+  const fuseWords = [...artistWords, ...titleWords].filter(
+    (word) => word !== "fuse",
+  );
+  const namesFuse = artistWords.includes("fuse") || titleWords.includes("fuse");
+  return FUSE_TRACKS.filter(
+    (track) =>
+      (namesFuse || fuseWords.length > 0) &&
+      matches(`${fuseTrackArtist(track)} ${track.title}`, fuseWords),
+  );
+}
+function fallbackResults(
+  query: SearchQuery,
+  nextId: () => string,
+  random: Random,
+) {
+  const results: SearchResult[] = [];
+  const song: CatalogSong = {
+    artist: query.artist.trim() || "Unknown Artist",
+    title: query.title.trim() || "Track 1",
+    length: between(150, 330, random),
+  };
+  const copies = between(4, 18, random);
+  for (let copy = 0; copy < copies; copy += 1)
+    results.push(
+      result(
+        {
+          id: nextId(),
+          filename: chaoticFilename(song, random),
+          length: song.length + between(-3, 3, random),
+          source: { kind: "song", song },
+        },
+        random,
+      ),
+    );
+  return results;
+}
+function orderResults(
+  results: SearchResult[],
+  query: SearchQuery,
+  random: Random,
+) {
+  // Hosts answer in their own time: shuffle, but keep the decoy where people kept clicking it.
+  const [first, ...rest] = results;
+  const shuffled = shuffle(rest, random);
+  const ordered =
+    first?.source.kind === "decoy"
+      ? [first, ...shuffled]
+      : shuffle(results, random);
+  return ordered
+    .filter((item) => passesFilters(item, query.filters))
+    .slice(0, Math.max(1, query.maxResults));
+}
 /**
  * A search across "the network": each matching catalogue song shared by several imaginary users under its
  * many names, the Fuse soundtrack for anything that names it (or "fuse"), and, for Metallica, the decoy near
@@ -289,10 +350,12 @@ export function searchNetwork(
   if (artistWords.includes("metallica"))
     results.push(
       result(
-        nextId(),
-        METALLICA_DECOY.filename,
-        between(240, 330, random),
-        { kind: "decoy" },
+        {
+          id: nextId(),
+          filename: METALLICA_DECOY.filename,
+          length: between(240, 330, random),
+          source: { kind: "decoy" },
+        },
         random,
       ),
     );
@@ -306,67 +369,37 @@ export function searchNetwork(
     for (let copy = 0; copy < copies; copy += 1)
       results.push(
         result(
-          nextId(),
-          chaoticFilename(song, random),
-          song.length + between(-2, 2, random),
-          { kind: "song", song },
+          {
+            id: nextId(),
+            filename: chaoticFilename(song, random),
+            length: song.length + between(-2, 2, random),
+            source: { kind: "song", song },
+          },
           random,
         ),
       );
   }
 
-  const fuseWords = [...artistWords, ...titleWords].filter(
-    (word) => word !== "fuse",
-  );
-  const namesFuse = artistWords.includes("fuse") || titleWords.includes("fuse");
-  const fuseTracks = FUSE_TRACKS.filter(
-    (track) =>
-      (namesFuse || fuseWords.length > 0) &&
-      matches(`${fuseTrackArtist(track)} ${track.title}`, fuseWords),
-  );
+  const fuseTracks = matchingSoundtrack(artistWords, titleWords);
   for (const track of fuseTracks) {
     const copies = between(2, 6, random);
     for (let copy = 0; copy < copies; copy += 1)
       results.push(
         result(
-          nextId(),
-          fuseFilename(track, random),
-          Math.round(track.duration),
-          { kind: "fuse", trackId: track.id },
+          {
+            id: nextId(),
+            filename: fuseFilename(track, random),
+            length: Math.round(track.duration),
+            source: { kind: "fuse", trackId: track.id },
+          },
           random,
         ),
       );
   }
 
-  if (results.length === 0) {
-    const song: CatalogSong = {
-      artist: query.artist.trim() || "Unknown Artist",
-      title: query.title.trim() || "Track 1",
-      length: between(150, 330, random),
-    };
-    const copies = between(4, 18, random);
-    for (let copy = 0; copy < copies; copy += 1)
-      results.push(
-        result(
-          nextId(),
-          chaoticFilename(song, random),
-          song.length + between(-3, 3, random),
-          { kind: "song", song },
-          random,
-        ),
-      );
-  }
-
-  // Hosts answer in their own time: shuffle, but keep the decoy where people kept clicking it.
-  const [first, ...rest] = results;
-  const shuffled = shuffle(rest, random);
-  const ordered =
-    first?.source.kind === "decoy"
-      ? [first, ...shuffled]
-      : shuffle(results, random);
-  return ordered
-    .filter((item) => passesFilters(item, query.filters))
-    .slice(0, Math.max(1, query.maxResults));
+  if (results.length === 0)
+    results.push(...fallbackResults(query, nextId, random));
+  return orderResults(results, query, random);
 }
 
 export function shuffle<T>(items: readonly T[], random: Random): T[] {
@@ -388,10 +421,12 @@ export function browseUser(user: string, random: Random): SearchResult[] {
   const songs = shuffle(CATALOG, random).slice(0, count);
   return songs.map((song, index) => ({
     ...result(
-      `${user}:${index}`,
-      chaoticFilename(song, random),
-      song.length,
-      { kind: "song", song },
+      {
+        id: `${user}:${index}`,
+        filename: chaoticFilename(song, random),
+        length: song.length,
+        source: { kind: "song", song },
+      },
       random,
     ),
     user,

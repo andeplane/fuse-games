@@ -8,7 +8,7 @@ import {
 } from "react";
 
 import type { DesktopIconArt } from "../desktop/DesktopIcon";
-import type { FuseGame } from "../fusegames/registry";
+import type { FuseGame, FuseGameRegistry } from "../fusegames/registry";
 import { FuseGamesContext } from "../fusegames/registry";
 import { useWindowCommands } from "../windows/useWindowCommands";
 
@@ -112,25 +112,8 @@ function recentItem(
   };
 }
 
-export function useNetworkViewModel(windowId: string): NetworkViewModel {
-  const commands = useWindowCommands();
-  const registry = useContext(FuseGamesContext);
-  const recentStore = useContext(RecentRoomsStoreContext);
+function useRoomListing(location: NetworkLocation) {
   const directory = useContext(RoomDirectoryContext);
-  const launcher = useRoomLauncher();
-
-  const recentRooms = useSyncExternalStore(
-    useCallback(
-      (listener: () => void) => recentStore.subscribe(listener),
-      [recentStore],
-    ),
-    () => recentStore.list(),
-  );
-
-  const [location, setLocation] = useState<NetworkLocation>({ kind: "root" });
-  const [view, setView] = useState<NetworkView>("icons");
-  const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [joinDialog, setJoinDialog] = useState<JoinDialogState | null>(null);
   const [listing, setListing] = useState<RoomListing | "loading" | null>(null);
   const [refreshCount, setRefreshCount] = useState(0);
 
@@ -160,6 +143,169 @@ export function useNetworkViewModel(windowId: string): NetworkViewModel {
     };
   }, [workgroupId, directory, refreshCount]);
 
+  const liveStatus = useMemo((): string | null => {
+    if (location.kind !== "workgroup" || listing === null) return null;
+    if (listing === "loading") return "Looking for open rooms...";
+    switch (listing.kind) {
+      case "unsupported":
+        return listing.reason;
+      case "error":
+        return `Could not list rooms: ${listing.message}`;
+      case "rooms":
+        return listing.rooms.length === 0
+          ? "No open rooms right now."
+          : `${listing.rooms.length} open room(s).`;
+    }
+  }, [location, listing]);
+
+  return {
+    listing,
+    workgroupId,
+    liveStatus,
+    refresh: () => setRefreshCount((count) => count + 1),
+  };
+}
+type Navigation = {
+  location: NetworkLocation;
+  recentRooms: readonly RecentRoom[];
+  registry: FuseGameRegistry;
+  listing: RoomListing | "loading" | null;
+  go: (next: NetworkLocation) => void;
+  join: (room: RecentRoomTarget) => void;
+  forgetRoom: (room: RecentRoomTarget) => void;
+  openJoinDialog: (gameId?: string) => void;
+};
+function roomItems({
+  location,
+  recentRooms,
+  registry,
+  listing,
+  go,
+  join,
+  forgetRoom,
+  openJoinDialog,
+}: Navigation): NetworkItem[] {
+  const gameName = (id: string) => registry.find(id)?.name ?? id;
+  switch (location.kind) {
+    case "root":
+      return [
+        {
+          id: "entire",
+          label: ENTIRE_NETWORK_LABEL,
+          icon: "network",
+          type: "Entire Network",
+          open: () => go({ kind: "entire" }),
+        },
+        ...recentRooms.map((room) =>
+          recentItem(room, gameName(room.gameId), true, join, forgetRoom),
+        ),
+      ];
+    case "entire":
+      return registry.games.map((game) => ({
+        id: `workgroup:${game.id}`,
+        label: game.name,
+        icon: { kind: "tile", mark: game.mark, accent: game.accent },
+        type: "Workgroup",
+        open: () => go({ kind: "workgroup", gameId: game.id }),
+      }));
+    case "workgroup": {
+      const live =
+        listing !== null && listing !== "loading" && listing.kind === "rooms"
+          ? listing.rooms
+          : [];
+      const recentCodes = new Set(
+        recentRooms
+          .filter((room) => room.gameId === location.gameId)
+          .map((room) => room.code),
+      );
+      return [
+        {
+          id: "join",
+          label: JOIN_ROOM_LABEL,
+          icon: "network",
+          type: "Join a room by code",
+          open: () => openJoinDialog(location.gameId),
+        },
+        ...recentRooms
+          .filter((room) => room.gameId === location.gameId)
+          .map((room) =>
+            recentItem(room, gameName(room.gameId), false, join, forgetRoom),
+          ),
+        ...live
+          .filter((room) => !recentCodes.has(room.code))
+          .map((room): NetworkItem => ({
+            id: `live:${room.code}`,
+            label: `Room ${room.code}`,
+            icon: "computer",
+            type:
+              room.members === undefined
+                ? "Open room"
+                : `Open room, ${room.members} playing`,
+            open: () => join({ gameId: location.gameId, code: room.code }),
+          })),
+      ];
+    }
+  }
+}
+function useJoinDialog(
+  workgroupId: string | null,
+  registry: FuseGameRegistry,
+  commands: ReturnType<typeof useWindowCommands>,
+  launcher: ReturnType<typeof useRoomLauncher>,
+) {
+  const [joinDialog, setJoinDialog] = useState<JoinDialogState | null>(null);
+  const openJoinDialog = useCallback(
+    (gameId?: string) => {
+      const first = gameId ?? workgroupId ?? registry.games[0]?.id;
+      if (first === undefined) {
+        commands.showError(ROOT_LABEL, NO_GAMES_MESSAGE);
+        return;
+      }
+      setJoinDialog({ gameId: first, code: "", error: null });
+    },
+    [workgroupId, registry.games, commands],
+  );
+
+  const submitJoin = useCallback(() => {
+    if (!joinDialog) return;
+    const code = normalizeRoomCode(joinDialog.code);
+    if (!isRoomCode(code)) {
+      setJoinDialog({ ...joinDialog, code, error: INVALID_CODE_MESSAGE });
+      return;
+    }
+    const result = launcher.join({ gameId: joinDialog.gameId, code });
+    if (!result.ok) {
+      setJoinDialog({
+        ...joinDialog,
+        code,
+        error: `The game "${joinDialog.gameId}" is not installed on this FuseOS.`,
+      });
+      return;
+    }
+    setJoinDialog(null);
+  }, [joinDialog, launcher]);
+
+  return { joinDialog, openJoinDialog, submitJoin, setJoinDialog };
+}
+export function useNetworkViewModel(windowId: string): NetworkViewModel {
+  const commands = useWindowCommands();
+  const registry = useContext(FuseGamesContext);
+  const recentStore = useContext(RecentRoomsStoreContext);
+  const launcher = useRoomLauncher();
+
+  const recentRooms = useSyncExternalStore(
+    useCallback(
+      (listener: () => void) => recentStore.subscribe(listener),
+      [recentStore],
+    ),
+    () => recentStore.list(),
+  );
+
+  const [location, setLocation] = useState<NetworkLocation>({ kind: "root" });
+  const [view, setView] = useState<NetworkView>("icons");
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const { listing, workgroupId, liveStatus, refresh } =
+    useRoomListing(location);
   const go = useCallback((next: NetworkLocation) => {
     setLocation(next);
     setSelectedId(null);
@@ -182,91 +328,31 @@ export function useNetworkViewModel(windowId: string): NetworkViewModel {
     [recentStore],
   );
 
-  const openJoinDialog = useCallback(
-    (gameId?: string) => {
-      const first = gameId ?? workgroupId ?? registry.games[0]?.id;
-      if (first === undefined) {
-        commands.showError(ROOT_LABEL, NO_GAMES_MESSAGE);
-        return;
-      }
-      setJoinDialog({ gameId: first, code: "", error: null });
-    },
-    [workgroupId, registry.games, commands],
+  const { joinDialog, openJoinDialog, submitJoin, setJoinDialog } =
+    useJoinDialog(workgroupId, registry, commands, launcher);
+  const items = useMemo(
+    () =>
+      roomItems({
+        location,
+        recentRooms,
+        registry,
+        listing,
+        go,
+        join,
+        forgetRoom,
+        openJoinDialog,
+      }),
+    [
+      location,
+      recentRooms,
+      registry,
+      listing,
+      go,
+      join,
+      forgetRoom,
+      openJoinDialog,
+    ],
   );
-
-  const items = useMemo((): NetworkItem[] => {
-    const gameName = (id: string) => registry.find(id)?.name ?? id;
-    switch (location.kind) {
-      case "root":
-        return [
-          {
-            id: "entire",
-            label: ENTIRE_NETWORK_LABEL,
-            icon: "network",
-            type: "Entire Network",
-            open: () => go({ kind: "entire" }),
-          },
-          ...recentRooms.map((room) =>
-            recentItem(room, gameName(room.gameId), true, join, forgetRoom),
-          ),
-        ];
-      case "entire":
-        return registry.games.map((game) => ({
-          id: `workgroup:${game.id}`,
-          label: game.name,
-          icon: { kind: "tile", mark: game.mark, accent: game.accent },
-          type: "Workgroup",
-          open: () => go({ kind: "workgroup", gameId: game.id }),
-        }));
-      case "workgroup": {
-        const live =
-          listing !== null && listing !== "loading" && listing.kind === "rooms"
-            ? listing.rooms
-            : [];
-        const recentCodes = new Set(
-          recentRooms
-            .filter((room) => room.gameId === location.gameId)
-            .map((room) => room.code),
-        );
-        return [
-          {
-            id: "join",
-            label: JOIN_ROOM_LABEL,
-            icon: "network",
-            type: "Join a room by code",
-            open: () => openJoinDialog(location.gameId),
-          },
-          ...recentRooms
-            .filter((room) => room.gameId === location.gameId)
-            .map((room) =>
-              recentItem(room, gameName(room.gameId), false, join, forgetRoom),
-            ),
-          ...live
-            .filter((room) => !recentCodes.has(room.code))
-            .map((room): NetworkItem => ({
-              id: `live:${room.code}`,
-              label: `Room ${room.code}`,
-              icon: "computer",
-              type:
-                room.members === undefined
-                  ? "Open room"
-                  : `Open room, ${room.members} playing`,
-              open: () => join({ gameId: location.gameId, code: room.code }),
-            })),
-        ];
-      }
-    }
-  }, [
-    location,
-    recentRooms,
-    registry,
-    listing,
-    go,
-    join,
-    forgetRoom,
-    openJoinDialog,
-  ]);
-
   const path = useMemo(() => {
     switch (location.kind) {
       case "root":
@@ -281,40 +367,6 @@ export function useNetworkViewModel(windowId: string): NetworkViewModel {
         ];
     }
   }, [location, registry]);
-
-  const liveStatus = useMemo((): string | null => {
-    if (location.kind !== "workgroup" || listing === null) return null;
-    if (listing === "loading") return "Looking for open rooms...";
-    switch (listing.kind) {
-      case "unsupported":
-        return listing.reason;
-      case "error":
-        return `Could not list rooms: ${listing.message}`;
-      case "rooms":
-        return listing.rooms.length === 0
-          ? "No open rooms right now."
-          : `${listing.rooms.length} open room(s).`;
-    }
-  }, [location, listing]);
-
-  const submitJoin = useCallback(() => {
-    if (!joinDialog) return;
-    const code = normalizeRoomCode(joinDialog.code);
-    if (!isRoomCode(code)) {
-      setJoinDialog({ ...joinDialog, code, error: INVALID_CODE_MESSAGE });
-      return;
-    }
-    const result = launcher.join({ gameId: joinDialog.gameId, code });
-    if (!result.ok) {
-      setJoinDialog({
-        ...joinDialog,
-        code,
-        error: `The game "${joinDialog.gameId}" is not installed on this FuseOS.`,
-      });
-      return;
-    }
-    setJoinDialog(null);
-  }, [joinDialog, launcher]);
 
   return {
     location,
@@ -332,7 +384,7 @@ export function useNetworkViewModel(windowId: string): NetworkViewModel {
     },
     canGoUp: location.kind !== "root",
     liveStatus,
-    refresh: () => setRefreshCount((count) => count + 1),
+    refresh,
     workgroups: registry.games,
     recentRooms,
     joinDialog,
