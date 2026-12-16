@@ -10,8 +10,14 @@ const base = process.env.ONLINE_URL ?? "http://localhost:8787/";
 const home = new URL("elastofuse/?mute", base);
 const rows = (page: Page) => page.locator(".ef-level-times tbody tr");
 
-async function loadTimes(page: Page) {
+async function openHome(page: Page) {
   await page.goto(home.href);
+  await page
+    .getByRole("button", { name: "Leaderboards", exact: true })
+    .waitFor();
+}
+
+async function loadTimes(page: Page) {
   await page.getByRole("button", { name: "Leaderboards", exact: true }).click();
   await page.waitForURL(/leaderboards/);
   await rows(page).first().waitFor();
@@ -67,9 +73,13 @@ async function retryRecords(page: Page) {
     ["Ada", "Bea"],
   );
   assert.equal(await best.locator(".ef-record-time").count(), 2);
-  await best.getByRole("link").click();
+}
+
+async function playUnlocked(page: Page) {
+  await rows(page).first().getByRole("link").click();
   await page.locator('.ef-room[data-level="0"]').waitFor();
   assert.equal(new URL(page.url()).searchParams.get("solo"), "1");
+  await checkDrawing(page);
 }
 
 const browser = await launchBrowser("chrome", {
@@ -84,12 +94,13 @@ try {
   );
   const errors: string[] = [];
   page.on("pageerror", (error) => errors.push(error.message));
-  const finish = await startGameCoverage(page, { gameId: "elasto-fuse" });
-  await loadTimes(page);
-  await retryRecords(page);
-  await checkDrawing(page);
+  // Collect the active document before Chromium discards it on reload or navigation.
+  for (const visit of [openHome, loadTimes, retryRecords, playUnlocked]) {
+    const finish = await startGameCoverage(page, { gameId: "elasto-fuse" });
+    await visit(page);
+    await finish();
+  }
   assert.deepEqual(errors, []);
-  await finish();
   console.log(
     "Elasto level times paged, recovered, ranked ties and launched an unlocked level.",
   );
