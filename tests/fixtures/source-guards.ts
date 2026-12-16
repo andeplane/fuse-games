@@ -23,13 +23,13 @@ export function syntax(
 }
 
 const repoRoot = path.resolve(import.meta.dirname, "../..");
-const within = (base: string, target: string): boolean => {
+function within({ base, target }: { base: string; target: string }): boolean {
   const relative = path.relative(base, target);
   return (
     relative === "" ||
     (!relative.startsWith("..") && !path.isAbsolute(relative))
   );
-};
+}
 
 /**
  * Every game's package name (`games/<id>/package.json`), by its directory id: Fuse Riders' is `fuse-riders-game`. A
@@ -56,9 +56,7 @@ export function gamePackages(root = repoRoot): Map<string, string> {
  * path, and nothing else outside it, such as `service/`.
  */
 export function gameImportViolation(
-  game: string,
-  file: string,
-  specifier: string,
+  { game, file, specifier }: { game: string; file: string; specifier: string },
   packages: ReadonlyMap<string, string> = gamePackages(),
   root = repoRoot,
 ): string | undefined {
@@ -70,71 +68,84 @@ export function gameImportViolation(
     return other ? `${specifier} is the game ${other[0]}` : undefined;
   }
   const target = path.resolve(path.dirname(file), specifier);
-  return within(path.join(root, "games", game), target) ||
-    within(path.join(root, "packages"), target)
+  return within({ base: path.join(root, "games", game), target }) ||
+    within({ base: path.join(root, "packages"), target })
     ? undefined
     : `${specifier} leaves games/${game}/`;
 }
 
+type Member = ts.PropertyAccessExpression | ts.ElementAccessExpression;
+
+function isMember(node: ts.Node): node is Member {
+  return (
+    ts.isPropertyAccessExpression(node) || ts.isElementAccessExpression(node)
+  );
+}
+
+function keyOf(member: Member) {
+  if (ts.isPropertyAccessExpression(member)) return member.name.text;
+  return member.argumentExpression &&
+    ts.isStringLiteralLike(member.argumentExpression)
+    ? member.argumentExpression.text
+    : undefined;
+}
+
+function mathObject(node: ts.Node, file: ts.SourceFile): boolean {
+  if (ts.isIdentifier(node)) return node.text === "Math";
+  return (
+    isMember(node) &&
+    node.expression.getText(file) === "globalThis" &&
+    keyOf(node) === "Math"
+  );
+}
+
+function extractsMath(node: ts.Node, file: ts.SourceFile): boolean {
+  if (!mathObject(node, file)) return false;
+  const parent = node.parent;
+  if (isMember(parent) && parent.expression === node) return false;
+  // The Math in globalThis.Math is a property name, not a second extraction.
+  return !(
+    ts.isPropertyAccessExpression(parent) &&
+    parent.name === node &&
+    mathObject(parent, file)
+  );
+}
+
+function isPower(node: ts.Node): boolean {
+  if (!ts.isBinaryExpression(node)) return false;
+  const op = node.operatorToken.kind;
+  return (
+    op === ts.SyntaxKind.AsteriskAsteriskToken ||
+    op === ts.SyntaxKind.AsteriskAsteriskEqualsToken
+  );
+}
+
+function inspectMember(node: Member, file: ts.SourceFile, found: Set<string>) {
+  const key = keyOf(node);
+  if (key === "localeCompare") found.add(key);
+  if (!mathObject(node.expression, file)) return;
+  if (
+    key === undefined ||
+    /^(a?(sin|cos|tan)h?|atan2|hypot|pow|exp(m1)?|log\w*|cbrt|random)$/.test(
+      key,
+    )
+  )
+    found.add("Math." + (key ?? "[dynamic]"));
+}
+
 export function deterministicViolations(file: ts.SourceFile): string[] {
   const found = new Set<string>();
-  const mathObject = (node: ts.Node): boolean =>
-    (ts.isIdentifier(node) && node.text === "Math") ||
-    (ts.isPropertyAccessExpression(node) &&
-      node.expression.getText(file) === "globalThis" &&
-      node.name.text === "Math") ||
-    (ts.isElementAccessExpression(node) &&
-      node.expression.getText(file) === "globalThis" &&
-      ts.isStringLiteralLike(node.argumentExpression) &&
-      node.argumentExpression.text === "Math");
-  const visit = (node: ts.Node): void => {
-    if (mathObject(node)) {
-      const parent = node.parent;
-      const memberAccess =
-        (ts.isPropertyAccessExpression(parent) ||
-          ts.isElementAccessExpression(parent)) &&
-        parent.expression === node;
-      // The identifier in globalThis.Math is the object's name, not a second extraction.
-      const objectName =
-        ts.isPropertyAccessExpression(parent) &&
-        parent.name === node &&
-        mathObject(parent);
-      if (!memberAccess && !objectName) found.add("Math extraction");
-    }
+  function visit(node: ts.Node): void {
+    if (extractsMath(node, file)) found.add("Math extraction");
     if (
       ts.isIdentifier(node) &&
       (node.text === "Date" || node.text === "performance")
     )
       found.add(node.text);
-    if (
-      ts.isBinaryExpression(node) &&
-      (node.operatorToken.kind === ts.SyntaxKind.AsteriskAsteriskToken ||
-        node.operatorToken.kind === ts.SyntaxKind.AsteriskAsteriskEqualsToken)
-    )
-      found.add("exponentiation");
-    if (
-      ts.isPropertyAccessExpression(node) ||
-      ts.isElementAccessExpression(node)
-    ) {
-      const key = ts.isPropertyAccessExpression(node)
-        ? node.name.text
-        : node.argumentExpression &&
-            ts.isStringLiteralLike(node.argumentExpression)
-          ? node.argumentExpression.text
-          : undefined;
-      if (key === "localeCompare") found.add("localeCompare");
-      if (mathObject(node.expression)) {
-        if (
-          key === undefined ||
-          /^(a?(sin|cos|tan)h?|atan2|hypot|pow|exp(m1)?|log\w*|cbrt|random)$/.test(
-            key,
-          )
-        )
-          found.add(`Math.${key ?? "[dynamic]"}`);
-      }
-    }
+    if (isPower(node)) found.add("exponentiation");
+    if (isMember(node)) inspectMember(node, file, found);
     ts.forEachChild(node, visit);
-  };
+  }
   visit(file);
   return [...found].sort();
 }
@@ -160,67 +171,103 @@ const network = new Set([
   "room-runtime",
   "telemetry",
 ]);
+function isNetworkSource(file: string): boolean {
+  return (
+    file.startsWith("games/fuse-riders/src/net/") ||
+    (file.startsWith("games/fuse-riders/src/online/") &&
+      network.has(path.basename(file, path.extname(file)))) ||
+    file.startsWith("packages/")
+  );
+}
 /** Ownership by directory, with the files under `games/fuse-riders/src/online/` that are netcode rather than app listed by name. */
 export function layer(file: string): Layer {
   if (/^fuse-(network-(fe|be|protocol)|netcode)(\/|$)/.test(file)) return "net";
-  const base = path.basename(file, path.extname(file));
   if (file.startsWith("games/fuse-riders/src/engine/")) return "engine";
   // `games/fuse-riders/src/shared/` keeps only what is not simulation. Anything else that turns up there is held to the engine's rules
   // until it is listed above, so a simulation file cannot dodge the guards by being put in the wrong directory.
   if (file.startsWith("games/fuse-riders/src/shared/"))
-    return shared.has(base) ? "shared" : "engine";
-  if (
-    file.startsWith("games/fuse-riders/src/net/") ||
-    (file.startsWith("games/fuse-riders/src/online/") && network.has(base)) ||
-    file.startsWith("packages/")
-  )
-    return "net";
+    return shared.has(path.basename(file, path.extname(file)))
+      ? "shared"
+      : "engine";
+  if (isNetworkSource(file)) return "net";
   if (file.startsWith("games/fuse-riders/src/render/")) return "render";
   if (file.startsWith("games/fuse-riders/src/") || file.startsWith("service/"))
     return "app";
   return "external";
 }
 
+function moduleSpecifier(node: ts.Node, file: ts.SourceFile) {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
+    return node.moduleSpecifier;
+  if (
+    ts.isCallExpression(node) &&
+    (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+      node.expression.getText(file) === "require")
+  )
+    return node.arguments[0];
+  if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument))
+    return node.argument.literal;
+  return undefined;
+}
+
 export function imports(file: ts.SourceFile): string[] {
-  const found: string[] = [];
+  const found = new Set<string>();
   const visit = (node: ts.Node): void => {
-    if (
-      (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteralLike(node.moduleSpecifier)
-    )
-      found.push(node.moduleSpecifier.text);
-    if (
-      ts.isCallExpression(node) &&
-      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
-        node.expression.getText(file) === "require") &&
-      node.arguments[0] &&
-      ts.isStringLiteralLike(node.arguments[0])
-    )
-      found.push(node.arguments[0].text);
-    if (
-      ts.isImportTypeNode(node) &&
-      ts.isLiteralTypeNode(node.argument) &&
-      ts.isStringLiteralLike(node.argument.literal)
-    )
-      found.push(node.argument.literal.text);
+    const specifier = moduleSpecifier(node, file);
+    if (specifier && ts.isStringLiteralLike(specifier))
+      found.add(specifier.text);
     ts.forEachChild(node, visit);
   };
   visit(file);
-  return [...new Set(found)];
+  return [...found];
 }
 
-export function forbiddenEdge(
-  source: string,
-  specifier: string,
-): string | undefined {
-  const target = specifier.startsWith(".")
+interface ImportEdge {
+  source: string;
+  specifier: string;
+}
+
+function resolveImport({ source, specifier }: ImportEdge) {
+  return specifier.startsWith(".")
     ? path.posix
         .normalize(path.posix.join(path.posix.dirname(source), specifier))
         .replace(/\.js$/, ".ts")
     : specifier;
-  const from = layer(source),
-    to = layer(target);
+}
+
+interface Edge {
+  source: string;
+  target: string;
+}
+function allowedMathLibrary({ source, target }: Edge) {
+  return (
+    source.endsWith("/deterministic-math.ts") &&
+    /^@stdlib\/math-base-special-(sin|cos|atan2)\/lib\/main.js$/.test(target)
+  );
+}
+
+// Unlisted layers have no layer-specific restrictions. The service and package
+// boundaries still apply to every import.
+const dependencies: Partial<Record<Layer, readonly Layer[]>> = {
+  engine: ["engine"],
+  net: ["engine", "net", "external"],
+  render: ["render", "external"],
+};
+
+function allowedLayer(edge: Edge): boolean {
+  const from = layer(edge.source);
+  const allowed = dependencies[from];
+  if (!allowed || allowed.includes(layer(edge.target))) return true;
+  if (from === "engine") return allowedMathLibrary(edge);
+  return (
+    from === "render" &&
+    /^games\/fuse-riders\/src\/engine\/view(?:-kit)?\.ts$/.test(edge.target)
+  );
+}
+
+export function forbiddenEdge(edge: ImportEdge): string | undefined {
+  const { source } = edge;
+  const target = resolveImport(edge);
   if (
     source.startsWith("packages/") &&
     (target.startsWith("games/") || target.startsWith("service/"))
@@ -229,23 +276,44 @@ export function forbiddenEdge(
   // The service composes the games; a game never reaches back into it (its registration is its own `platform.ts`).
   if (source.startsWith("games/") && target.startsWith("service/"))
     return `${source} -> ${target}`;
-  const violation =
-    from === "engine"
-      ? to !== "engine" &&
-        !(
-          source.endsWith("/deterministic-math.ts") &&
-          /^@stdlib\/math-base-special-(sin|cos|atan2)\/lib\/main.js$/.test(
-            target,
-          )
-        )
-      : from === "net"
-        ? to !== "engine" && to !== "net" && to !== "external"
-        : from === "render"
-          ? to !== "render" &&
-            to !== "external" &&
-            !/^games\/fuse-riders\/src\/engine\/view(?:-kit)?\.ts$/.test(target)
-          : false;
-  return violation ? `${source} -> ${target}` : undefined;
+  return allowedLayer({ source, target })
+    ? undefined
+    : source + " -> " + target;
+}
+
+function importsTypes(clause: ts.ImportClause | undefined): boolean {
+  if (!clause) return false;
+  if (clause.isTypeOnly) return true;
+  const bindings = clause.namedBindings;
+  return (
+    !clause.name &&
+    !!bindings &&
+    ts.isNamedImports(bindings) &&
+    bindings.elements.every((e) => e.isTypeOnly)
+  );
+}
+
+function exportsTypes(node: ts.ExportDeclaration): boolean {
+  const bindings = node.exportClause;
+  return (
+    node.isTypeOnly ||
+    (!!bindings &&
+      ts.isNamedExports(bindings) &&
+      bindings.elements.every((e) => e.isTypeOnly))
+  );
+}
+
+function valueTarget(node: ts.Node) {
+  if (ts.isImportDeclaration(node))
+    return importsTypes(node.importClause) ? undefined : node.moduleSpecifier;
+  if (ts.isExportDeclaration(node))
+    return exportsTypes(node) ? undefined : node.moduleSpecifier;
+  if (
+    ts.isCallExpression(node) &&
+    node.expression.kind === ts.SyntaxKind.ImportKeyword
+  )
+    return node.arguments[0];
+  return undefined;
 }
 
 /**
@@ -256,49 +324,18 @@ export function forbiddenEdge(
 export function renderValueImportsOfView(file: ts.SourceFile): string[] {
   const source = file.fileName;
   if (!source.startsWith("games/fuse-riders/src/render/")) return [];
-  const isView = (specifier: string): boolean =>
-    specifier.startsWith(".") &&
-    path.posix
-      .normalize(path.posix.join(path.posix.dirname(source), specifier))
-      .replace(/\.js$/, ".ts") === "games/fuse-riders/src/engine/view.ts";
   const found: string[] = [];
   const visit = (node: ts.Node): void => {
+    const target = valueTarget(node);
     if (
-      ts.isImportDeclaration(node) &&
-      ts.isStringLiteralLike(node.moduleSpecifier) &&
-      isView(node.moduleSpecifier.text)
+      target &&
+      ts.isStringLiteralLike(target) &&
+      target.text.startsWith(".") &&
+      resolveImport({ source, specifier: target.text }) ===
+        "games/fuse-riders/src/engine/view.ts"
     ) {
-      const clause = node.importClause;
-      const typeOnly =
-        !!clause &&
-        (clause.isTypeOnly ||
-          (!clause.name &&
-            !!clause.namedBindings &&
-            ts.isNamedImports(clause.namedBindings) &&
-            clause.namedBindings.elements.every((e) => e.isTypeOnly)));
-      if (!typeOnly) found.push(`${source}: ${node.getText(file)}`);
+      found.push(source + ": " + node.getText(file));
     }
-    if (
-      ts.isExportDeclaration(node) &&
-      node.moduleSpecifier &&
-      ts.isStringLiteralLike(node.moduleSpecifier) &&
-      isView(node.moduleSpecifier.text)
-    ) {
-      const typeOnly =
-        node.isTypeOnly ||
-        (!!node.exportClause &&
-          ts.isNamedExports(node.exportClause) &&
-          node.exportClause.elements.every((e) => e.isTypeOnly));
-      if (!typeOnly) found.push(`${source}: ${node.getText(file)}`);
-    }
-    if (
-      ts.isCallExpression(node) &&
-      node.expression.kind === ts.SyntaxKind.ImportKeyword &&
-      node.arguments[0] &&
-      ts.isStringLiteralLike(node.arguments[0]) &&
-      isView(node.arguments[0].text)
-    )
-      found.push(`${source}: ${node.getText(file)}`);
     ts.forEachChild(node, visit);
   };
   visit(file);
@@ -316,7 +353,7 @@ export function layerViolations(): string[] {
         ...sourceFiles("packages"),
       ].flatMap((file) =>
         imports(syntax(file)).flatMap(
-          (specifier) => forbiddenEdge(file, specifier) ?? [],
+          (specifier) => forbiddenEdge({ source: file, specifier }) ?? [],
         ),
       ),
     ),

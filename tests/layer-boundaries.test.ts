@@ -56,7 +56,10 @@ test("rendering is done migrating: only the engine's view and view-kit, and no a
     "../client/safe-storage.js",
   ])
     assert.ok(
-      forbiddenEdge("games/fuse-riders/src/render/scene.ts", specifier),
+      forbiddenEdge({
+        source: "games/fuse-riders/src/render/scene.ts",
+        specifier,
+      }),
       specifier,
     );
   for (const specifier of [
@@ -66,15 +69,18 @@ test("rendering is done migrating: only the engine's view and view-kit, and no a
     "phaser",
   ])
     assert.equal(
-      forbiddenEdge("games/fuse-riders/src/render/scene.ts", specifier),
+      forbiddenEdge({
+        source: "games/fuse-riders/src/render/scene.ts",
+        specifier,
+      }),
       undefined,
       specifier,
     );
   assert.equal(
-    forbiddenEdge(
-      "games/fuse-riders/src/render/time/present.ts",
-      "../../engine/view-kit.js",
-    ),
+    forbiddenEdge({
+      source: "games/fuse-riders/src/render/time/present.ts",
+      specifier: "../../engine/view-kit.js",
+    }),
     undefined,
   );
 });
@@ -87,31 +93,48 @@ test("the boundary guard covers target directories, re-exports, type imports and
     "fuse-network-fe/room-api",
   ]) {
     assert.ok(
-      forbiddenEdge("games/fuse-riders/src/render/world.ts", specifier),
+      forbiddenEdge({
+        source: "games/fuse-riders/src/render/world.ts",
+        specifier,
+      }),
     );
-    assert.ok(forbiddenEdge("games/fuse-riders/src/engine/game.ts", specifier));
+    assert.ok(
+      forbiddenEdge({
+        source: "games/fuse-riders/src/engine/game.ts",
+        specifier,
+      }),
+    );
     assert.equal(
-      forbiddenEdge("games/fuse-riders/src/net/world.ts", specifier),
+      forbiddenEdge({
+        source: "games/fuse-riders/src/net/world.ts",
+        specifier,
+      }),
       undefined,
     );
   }
   assert.ok(
-    forbiddenEdge("games/fuse-riders/src/engine/apply-tick.ts", "fuse-netcode"),
+    forbiddenEdge({
+      source: "games/fuse-riders/src/engine/apply-tick.ts",
+      specifier: "fuse-netcode",
+    }),
   );
   assert.ok(
-    forbiddenEdge(
-      "games/fuse-riders/src/online/player-stats.ts",
-      "../../../../service/history.js",
-    ),
+    forbiddenEdge({
+      source: "games/fuse-riders/src/online/player-stats.ts",
+      specifier: "../../../../service/history.js",
+    }),
   );
   assert.ok(
-    forbiddenEdge("games/dice/src/platform.ts", "../../../service/history.js"),
+    forbiddenEdge({
+      source: "games/dice/src/platform.ts",
+      specifier: "../../../service/history.js",
+    }),
   );
   assert.ok(
-    forbiddenEdge(
-      "packages/fuse-netcode/src/rollback.ts",
-      "../../../games/fuse-riders/src/engine/apply-tick.js",
-    ),
+    forbiddenEdge({
+      source: "packages/fuse-netcode/src/rollback.ts",
+      specifier: "../../../games/fuse-riders/src/engine/apply-tick.js",
+    }),
   );
   assert.deepEqual(
     imports(
@@ -123,33 +146,48 @@ test("the boundary guard covers target directories, re-exports, type imports and
     ["../app/a.js", "./b.js", "./c.js", "./d.js"],
   );
   assert.ok(
-    forbiddenEdge("games/fuse-riders/src/engine/game.ts", "../app/ui.js"),
+    forbiddenEdge({
+      source: "games/fuse-riders/src/engine/game.ts",
+      specifier: "../app/ui.js",
+    }),
   );
   assert.ok(
-    forbiddenEdge("games/fuse-riders/src/net/world.ts", "../render/time.js"),
+    forbiddenEdge({
+      source: "games/fuse-riders/src/net/world.ts",
+      specifier: "../render/time.js",
+    }),
   );
   assert.ok(
-    forbiddenEdge("games/fuse-riders/src/render/world.ts", "../engine/game.js"),
+    forbiddenEdge({
+      source: "games/fuse-riders/src/render/world.ts",
+      specifier: "../engine/game.js",
+    }),
   );
   assert.ok(
-    forbiddenEdge(
-      "packages/fuse-network-fe/src/world.ts",
-      "../../../games/fuse-riders/src/engine/game.js",
-    ),
+    forbiddenEdge({
+      source: "packages/fuse-network-fe/src/world.ts",
+      specifier: "../../../games/fuse-riders/src/engine/game.js",
+    }),
   );
   assert.equal(
-    forbiddenEdge(
-      "games/fuse-riders/src/render/world.ts",
-      "../engine/view-kit.js",
-    ),
+    forbiddenEdge({
+      source: "games/fuse-riders/src/render/world.ts",
+      specifier: "../engine/view-kit.js",
+    }),
     undefined,
   );
   assert.equal(
-    forbiddenEdge("games/fuse-riders/src/net/world.ts", "../engine/game.js"),
+    forbiddenEdge({
+      source: "games/fuse-riders/src/net/world.ts",
+      specifier: "../engine/game.js",
+    }),
     undefined,
   );
   assert.equal(
-    forbiddenEdge("games/fuse-riders/src/app/main.ts", "../render/world.js"),
+    forbiddenEdge({
+      source: "games/fuse-riders/src/app/main.ts",
+      specifier: "../render/world.js",
+    }),
     undefined,
   );
 });

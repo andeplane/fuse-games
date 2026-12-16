@@ -1,10 +1,7 @@
+import { serveInsights } from "./fixtures/telemetry-server.js";
 import assert from "node:assert/strict";
-import test from "node:test";
-import { once } from "node:events";
-import { createServer } from "node:http";
+import test, { type TestContext } from "node:test";
 import { randomUUID } from "node:crypto";
-import { RoomError } from "fuse-network-be";
-import { composeHttp } from "fuse-platform";
 import { MemoryTelemetryDatabase } from "fuse-telemetry/metrics-memory";
 import {
   MemoryDebugDatabase,
@@ -24,7 +21,20 @@ import {
   telemetryUnavailable,
 } from "../service/telemetry.js";
 
-test("actual HTTP joins anonymous metrics/reports, admin audio, durable extraction and scoped work claims", async (t) => {
+function insightsRequest(origin: string) {
+  const request = (path: string, body?: unknown, token?: string) =>
+    fetch(origin + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: {
+        ...(body === undefined ? {} : { "content-type": "application/json" }),
+        ...(token ? { authorization: `Bearer ${token}` } : {}),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+  return request;
+}
+
+async function insightsFixture(t: TestContext) {
   const now = Date.UTC(2026, 10, 14, 12);
   const objects = new MemoryPrivateObjectStorage();
   const debugDatabase = new MemoryDebugDatabase();
@@ -35,12 +45,20 @@ test("actual HTTP joins anonymous metrics/reports, admin audio, durable extracti
     gameIds: ["dice"],
     now: () => now,
     security,
-    developer: async (token) =>
-      token === "test-admin"
-        ? { uid: "admin", email: "andersullnass@gmail.com", authTime: now }
-        : token === "test-reader"
-          ? { uid: "reader", email: "andershaf@gmail.com", authTime: now }
-          : undefined,
+    developer: async (token) => {
+      switch (token) {
+        case "test-admin":
+          return {
+            uid: "admin",
+            email: "andersullnass@gmail.com",
+            authTime: now,
+          };
+        case "test-reader":
+          return { uid: "reader", email: "andershaf@gmail.com", authTime: now };
+        default:
+          return undefined;
+      }
+    },
     identity: async (token) => (token === "test-player" ? "player" : undefined),
     metricsDatabase: new MemoryTelemetryDatabase(),
     debugDatabase,
@@ -80,50 +98,27 @@ test("actual HTTP joins anonymous metrics/reports, admin audio, durable extracti
     worker,
     async (req) => req.headers.authorization === "Bearer test-worker",
   );
-  const routes = composeHttp(
-    { handle: (req, res) => workerHttp(req, res) },
-    services.http,
-  );
-  const server = createServer((req, res) => {
-    void routes
-      .handle(req, res, "127.0.0.1")
-      .then((handled) => {
-        if (!handled) {
-          res.writeHead(404);
-          res.end();
-        }
-      })
-      .catch((error: unknown) => {
-        res.writeHead(error instanceof RoomError ? error.status : 500, {
-          "content-type": "application/json",
-        });
-        res.end(
-          JSON.stringify({
-            error: error instanceof RoomError ? error.message : "Server error",
-          }),
-        );
-      });
+  const address = await serveInsights(t, services.http, {
+    handle: (req, res) => workerHttp(req, res),
   });
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise<void>((resolve, reject) =>
-      server.close((error) => (error ? reject(error) : resolve())),
-    );
-  });
-  const address = server.address();
-  assert.ok(address && typeof address === "object");
   const origin = `http://127.0.0.1:${address.port}`;
-  const request = (path: string, body?: unknown, token?: string) =>
-    fetch(origin + path, {
-      method: body === undefined ? "GET" : "POST",
-      headers: {
-        ...(body === undefined ? {} : { "content-type": "application/json" }),
-        ...(token ? { authorization: `Bearer ${token}` } : {}),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+  const request = insightsRequest(origin);
+  return {
+    now,
+    objects,
+    services,
+    origin,
+    request,
+    debugDatabase,
+    get providerCalls() {
+      return providerCalls;
+    },
+  };
+}
+
+test("actual HTTP joins anonymous metrics/reports, admin audio, durable extraction and scoped work claims", async (t) => {
+  const fixture = await insightsFixture(t);
+  const { now, objects, services, origin, request, debugDatabase } = fixture;
   assert.equal((await request("/api/dev/me")).status, 401);
   assert.equal(
     (await request("/api/dev/me", undefined, "outsider")).status,
@@ -263,7 +258,7 @@ test("actual HTTP joins anonymous metrics/reports, admin audio, durable extracti
       .status,
     204,
   );
-  assert.equal(providerCalls, 1);
+  assert.equal(fixture.providerCalls, 1);
   const detail = await (
     await request(`/api/dev/recordings/${recordingId}`, undefined, "test-admin")
   ).json();
