@@ -1,3 +1,4 @@
+import { setPlaytestInputBlocked } from "fuse-ui/playtest-input";
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import {
@@ -1715,4 +1716,17 @@ test("the shared screen's clock: the week, the seconds left, who is done, and ev
   const corners = h.$(".fl-corners");
   assert.equal(corners.hidden, false, "the TV has no HUD, but shows everyone");
   assert.equal(corners.querySelectorAll(".fl-rival").length, 3);
+});
+
+test("A report already holding focus can cancel input when the board is created", () => {
+  setPlaytestInputBlocked(dom.document, true);
+  try {
+    const { screen, plays, canvas, render } = harness();
+    render();
+    screen.keydown(key("Enter"));
+    assert.equal(canvas.classList.contains("dragging"), false);
+    assert.deepEqual(plays, []);
+  } finally {
+    setPlaytestInputBlocked(dom.document, false);
+  }
 });

@@ -213,16 +213,7 @@ export interface MenuOptions {
 }
 export type MenuMode = "local" | "online";
 
-export function createMenu(options: MenuOptions): HTMLElement {
-  const { art, store } = options;
-  let choice = parseStoredSetup(safeGet(store, SETUP_KEY));
-  const remember = () => {
-    try {
-      store.setItem(SETUP_KEY, JSON.stringify(choice));
-    } catch {
-      /* not remembered: the menu still works */
-    }
-  };
+function menuHeader(options: MenuOptions) {
   const root = el("main", "", "fl-menu");
   const hero = el("section", "", "fl-hero");
   hero.append(
@@ -265,42 +256,159 @@ export function createMenu(options: MenuOptions): HTMLElement {
     root.append(resume);
   }
 
+  return { root, hero };
+}
+function attachModes(
+  options: MenuOptions,
+  root: HTMLElement,
+  form: HTMLElement,
+): void {
+  if (options.online) {
+    const { sheet, onMode } = options.online;
+    let mode = options.online.mode;
+    const tabs = el("div", "", "fl-segmented fl-mode-tabs");
+    tabs.setAttribute("role", "tablist");
+    const tab = (value: MenuMode, label: string) => {
+      const choice = button(label, "fl-segment");
+      choice.setAttribute("role", "tab");
+      choice.onclick = () => {
+        mode = value;
+        onMode(value);
+        drawTabs();
+      };
+      tabs.append(choice);
+      return { value, choice };
+    };
+    const all = [tab("local", "ON THIS DEVICE"), tab("online", "PLAY ONLINE")];
+    const drawTabs = () => {
+      for (const { value, choice } of all) {
+        choice.classList.toggle("on", value === mode);
+        choice.setAttribute("aria-selected", String(value === mode));
+      }
+      form.hidden = mode !== "local";
+      sheet.hidden = mode !== "online";
+    };
+    form.before(tabs);
+    root.append(sheet);
+    drawTabs();
+  }
+}
+function menuContent(
+  options: MenuOptions,
+  hero: HTMLElement,
+  root: HTMLElement,
+): HTMLElement {
+  root.querySelector(".fl-mode-tabs")?.remove();
+  if (options.online) options.online.sheet.hidden = true;
+  const onlineError =
+    options.online?.sheet.querySelector<HTMLElement>(".fl-online-error");
+  const joinField =
+    options.online?.sheet.querySelector<HTMLElement>(".fl-join")?.parentElement;
+  const menu = createMainMenu({
+    background: async (host) =>
+      (await import("./attract.js")).createAttract(host),
+    title: "FUSETOWN",
+    description:
+      "Work, study, shop and invest. First to reach all four goals wins.",
+    play: root,
+    singlePlayerContent: [root],
+    ...(joinField
+      ? { joinContent: onlineError ? [joinField, onlineError] : [joinField] }
+      : {}),
+    ...(options.online
+      ? {
+          onPlay: async () => {
+            const create =
+              options.online!.sheet.querySelector<HTMLButtonElement>(
+                ".fl-create-room",
+              )!;
+            await create.onclick?.call(create, new PointerEvent("click"));
+            if (onlineError && !onlineError.hidden)
+              throw new Error(
+                onlineError.textContent ?? "Could not create room",
+              );
+          },
+        }
+      : {}),
+    howToPlay: [
+      createHowToPlay({
+        goal: TOWN_GOAL,
+        controls: TOWN_CONTROLS,
+        keycaps: false,
+        controlsTitle: "Mouse & touch",
+      }),
+      hero,
+    ],
+  });
+  return menu.element;
+}
+function updateNames(root: HTMLElement, choice: MenuChoice): void {
+  // Values and labels only: rebuilding the rows here would pull an input out from under another's blur.
+  root.querySelectorAll<HTMLElement>(".fl-person").forEach((row, i) => {
+    const person = choice.humans[i];
+    if (!person) return;
+    const input = row.querySelector<HTMLInputElement>(".fl-person-name");
+    if (input && input.value !== person.name) input.value = person.name;
+    row
+      .querySelector(".fl-person-face")
+      ?.setAttribute("aria-label", `Change ${person.name}'s character`);
+    row
+      .querySelector(".fl-person-remove")
+      ?.setAttribute("aria-label", `Remove ${person.name}`);
+  });
+}
+function describeMatch(choice: MenuChoice): string {
+  const people_ = choice.humans.length;
+  return people_ + choice.bots === 1
+    ? "Just you against the clock: a practice run."
+    : `${people_ === 1 ? "You" : `${people_} players`}${choice.bots ? ` vs ${choice.bots} ${LEVELS[choice.level]!.toLowerCase()} AI` : ""} · about ${choice.goal <= 30 ? "20" : choice.goal <= 50 ? "25–30" : "35–40"} weeks`;
+}
+function field(title: string, hint: string, ...body: HTMLElement[]) {
+  const block = el("div", "", "fl-field");
+  block.append(el("h2", title, "fl-menu-title"));
+  if (hint) block.append(el("p", hint, "fl-hint"));
+  block.append(...body);
+  return block;
+}
+function withPlayer(choice: MenuChoice): MenuChoice {
+  return normalizeChoice({
+    ...choice,
+    humans: [
+      ...choice.humans,
+      {
+        name: PLAYER_NAMES[choice.humans.length] ?? "Player",
+        avatar:
+          AVATARS.find(
+            (avatar) => !choice.humans.some((h) => h.avatar === avatar),
+          ) ?? AVATARS[0],
+      },
+    ],
+  });
+}
+
+export function createMenu(options: MenuOptions): HTMLElement {
+  const { art, store } = options;
+  let choice = parseStoredSetup(safeGet(store, SETUP_KEY));
+  const remember = () => {
+    try {
+      store.setItem(SETUP_KEY, JSON.stringify(choice));
+    } catch {
+      /* not remembered: the menu still works */
+    }
+  };
+  const { root, hero } = menuHeader(options);
   const form = el("section", "", "fl-sheet fl-setup");
   // Players on this device.
   const people = el("div", "", "fl-people"),
     addPerson = button("+ ADD A PLAYER (PASS AND PLAY)", "fl-add-person");
   addPerson.onclick = () => {
-    choice = normalizeChoice({
-      ...choice,
-      humans: [
-        ...choice.humans,
-        {
-          name: PLAYER_NAMES[choice.humans.length] ?? "Player",
-          avatar:
-            AVATARS.find(
-              (avatar) => !choice.humans.some((h) => h.avatar === avatar),
-            ) ?? AVATARS[0],
-        },
-      ],
-    });
+    choice = withPlayer(choice);
     update(true);
   };
   /** Renames one person; names stay unique, so the other fields show what normalizing made of theirs. */
   function rename(index: number, value: string): void {
     choice = renamed(choice, index, value);
-    // Values and labels only: rebuilding the rows here would pull an input out from under another's blur.
-    root.querySelectorAll<HTMLElement>(".fl-person").forEach((row, i) => {
-      const person = choice.humans[i];
-      if (!person) return;
-      const input = row.querySelector<HTMLInputElement>(".fl-person-name");
-      if (input && input.value !== person.name) input.value = person.name;
-      row
-        .querySelector(".fl-person-face")
-        ?.setAttribute("aria-label", `Change ${person.name}'s character`);
-      row
-        .querySelector(".fl-person-remove")
-        ?.setAttribute("aria-label", `Remove ${person.name}`);
-    });
+    updateNames(root, choice);
   }
   function personRow(index: number): HTMLElement {
     const human = choice.humans[index]!;
@@ -394,13 +502,7 @@ export function createMenu(options: MenuOptions): HTMLElement {
     remember();
     options.onStart(choice);
   };
-  const field = (title: string, hint: string, ...body: HTMLElement[]) => {
-    const block = el("div", "", "fl-field");
-    block.append(el("h2", title, "fl-menu-title"));
-    if (hint) block.append(el("p", hint, "fl-hint"));
-    block.append(...body);
-    return block;
-  };
+
   levelRow.append(el("h2", "AI LEVEL", "fl-menu-title"), level.element);
   form.append(
     field(
@@ -421,36 +523,7 @@ export function createMenu(options: MenuOptions): HTMLElement {
     start,
   );
   root.append(form);
-  if (options.online) {
-    const { sheet, onMode } = options.online;
-    let mode = options.online.mode;
-    const tabs = el("div", "", "fl-segmented fl-mode-tabs");
-    tabs.setAttribute("role", "tablist");
-    const tab = (value: MenuMode, label: string) => {
-      const choice = button(label, "fl-segment");
-      choice.setAttribute("role", "tab");
-      choice.onclick = () => {
-        mode = value;
-        onMode(value);
-        drawTabs();
-      };
-      tabs.append(choice);
-      return { value, choice };
-    };
-    const all = [tab("local", "ON THIS DEVICE"), tab("online", "PLAY ONLINE")];
-    const drawTabs = () => {
-      for (const { value, choice } of all) {
-        choice.classList.toggle("on", value === mode);
-        choice.setAttribute("aria-selected", String(value === mode));
-      }
-      form.hidden = mode !== "local";
-      sheet.hidden = mode !== "online";
-    };
-    form.before(tabs);
-    root.append(sheet);
-    drawTabs();
-  }
-
+  attachModes(options, root, form);
   function update(rebuildPeople: boolean): void {
     remember();
     if (rebuildPeople)
@@ -465,57 +538,11 @@ export function createMenu(options: MenuOptions): HTMLElement {
     level.render();
     goal.render();
     week.render();
-    const people_ = choice.humans.length;
-    summary.textContent =
-      people_ + choice.bots === 1
-        ? "Just you against the clock: a practice run."
-        : `${people_ === 1 ? "You" : `${people_} players`}${choice.bots ? ` vs ${choice.bots} ${LEVELS[choice.level]!.toLowerCase()} AI` : ""} · about ${choice.goal <= 30 ? "20" : choice.goal <= 50 ? "25–30" : "35–40"} weeks`;
+    summary.textContent = describeMatch(choice);
   }
   update(true);
   form.hidden = false;
-  root.querySelector(".fl-mode-tabs")?.remove();
-  if (options.online) options.online.sheet.hidden = true;
-  const onlineError =
-    options.online?.sheet.querySelector<HTMLElement>(".fl-online-error");
-  const joinField =
-    options.online?.sheet.querySelector<HTMLElement>(".fl-join")?.parentElement;
-  const menu = createMainMenu({
-    background: async (host) =>
-      (await import("./attract.js")).createAttract(host),
-    title: "FUSETOWN",
-    description:
-      "Work, study, shop and invest. First to reach all four goals wins.",
-    play: root,
-    singlePlayerContent: [root],
-    ...(joinField
-      ? { joinContent: onlineError ? [joinField, onlineError] : [joinField] }
-      : {}),
-    ...(options.online
-      ? {
-          onPlay: async () => {
-            const create =
-              options.online!.sheet.querySelector<HTMLButtonElement>(
-                ".fl-create-room",
-              )!;
-            await create.onclick?.call(create, new PointerEvent("click"));
-            if (onlineError && !onlineError.hidden)
-              throw new Error(
-                onlineError.textContent ?? "Could not create room",
-              );
-          },
-        }
-      : {}),
-    howToPlay: [
-      createHowToPlay({
-        goal: TOWN_GOAL,
-        controls: TOWN_CONTROLS,
-        keycaps: false,
-        controlsTitle: "Mouse & touch",
-      }),
-      hero,
-    ],
-  });
-  return menu.element;
+  return menuContent(options, hero, root);
 }
 
 function safeGet(store: Store, key: string): string | null {
