@@ -176,101 +176,147 @@ export interface Model {
   invite: boolean;
 }
 
-export function present(view: View, viewer: Viewer): Model {
-  const seats = view.seats.filter((seat) => !seat.watcher);
+type Seat = View["seats"][number];
+function lobbyNote(viewer: Viewer, shared: boolean, count: number): string {
+  if (count === 0)
+    return viewer.display && shared
+      ? "Scan the code to join on your phone"
+      : "Pick a name to take a seat";
+  if (viewer.display)
+    return shared
+      ? "Join on your phone; the host starts the run"
+      : "This screen watches; everyone plays on their own device";
+  if (!viewer.host) return "Pick your hero; the host starts the run";
+  return shared
+    ? "Open the TV screen, pick your hero, then START"
+    : "Pick your hero, then START";
+}
+function playNote(
+  viewer: Viewer,
+  view: View,
+  mine: Seat | undefined,
+  inWorld: boolean,
+): string {
+  if (viewer.display) return "";
+  if (!mine) return "Pick a name to play from the next run";
+  if (mine.watcher) return "Watching";
+  if (!inWorld) return "You join the next run";
+  return view.stage === "over" ? "The run is over" : "";
+}
+function member(seat: Seat, viewer: Viewer): Member {
+  return {
+    id: seat.id,
+    slot: seat.slot,
+    name: seat.id === viewer.me ? `${seat.name} (you)` : seat.name,
+    tag: tag(seat.slot),
+    color: SEAT_COLORS[seat.slot % SEAT_COLORS.length]!,
+    hero: seat.hero,
+    status: seat.away
+      ? "AWAY"
+      : !seat.connected && !seat.bot
+        ? "OFFLINE"
+        : `${tag(seat.slot)} · ${seat.bot ? "BOT · " : ""}${seat.hero ? HEROES[seat.hero].name : ""}`,
+  };
+}
+function roomActions(viewer: Viewer, screen: Model["screen"], seats: Seat[]) {
+  const host = viewer.host && !viewer.display;
+  const lobby = host && screen === "lobby";
+  return {
+    showStart: lobby,
+    canStart: seats.length > 0,
+    canAddBot: lobby && seats.length < CAPACITY,
+    removable: lobby
+      ? seats.filter((seat) => seat.bot).map((seat) => seat.id)
+      : [],
+    canReturn: host && screen !== "lobby",
+  };
+}
+function controller(
+  screen: Model["screen"],
+  mine: Seat | undefined,
+): Controller | null {
+  return screen === "controller" && mine
+    ? {
+        title: `${tag(mine.slot)} · ${mine.name}`,
+        color: SEAT_COLORS[mine.slot % SEAT_COLORS.length]!,
+        hero: mine.hero,
+      }
+    : null;
+}
+function sharing(viewer: Viewer, screen: Model["screen"], shared: boolean) {
+  const host =
+    !viewer.solo && !viewer.display && viewer.host && screen === "lobby";
+  return {
+    shared,
+    canShare: host,
+    showTv: host && shared,
+    invite: viewer.display && screen === "play",
+  };
+}
+
+function viewerSeat(view: View, viewer: Viewer) {
   const mine = view.seats.find((seat) => seat.id === viewer.me);
   const seated = !!mine && !mine.watcher && !viewer.display;
   const inWorld =
     seated && !!view.world?.heroes.some((hero) => hero.seat === mine.slot);
-  const shared = view.settings.display,
-    room = !viewer.solo && !viewer.display;
-  const screen =
+  const participating = seated && mine.connected && !mine.away;
+  return {
+    mine,
+    seated,
+    inWorld,
+    participating,
+    hero: seated ? mine.hero : null,
+    you: seated ? mine.slot : null,
+  };
+}
+function viewMode(
+  view: View,
+  viewer: Viewer,
+  { seated, inWorld }: ReturnType<typeof viewerSeat>,
+) {
+  const shared = view.settings.display;
+  const screen: Model["screen"] =
     view.stage === "lobby" ? "lobby" : shared && seated ? "controller" : "play";
   const playing = inWorld && (view.stage === "running" || !!view.world?.camp);
   const pads = screen === "controller" || (viewer.touch && playing);
-  let note = "";
-  if (screen === "lobby")
-    note = !seats.length
-      ? viewer.display && shared
-        ? "Scan the code to join on your phone"
-        : "Pick a name to take a seat"
-      : viewer.display
-        ? shared
-          ? "Join on your phone; the host starts the run"
-          : "This screen watches; everyone plays on their own device"
-        : viewer.host
-          ? shared
-            ? "Open the TV screen, pick your hero, then START"
-            : "Pick your hero, then START"
-          : "Pick your hero; the host starts the run";
-  else if (!viewer.display)
-    note = !seated
-      ? mine
-        ? "Watching"
-        : "Pick a name to play from the next run"
-      : !inWorld
-        ? "You join the next run"
-        : view.stage === "over"
-          ? "The run is over"
-          : "";
+
+  return { shared, screen, playing, pads };
+}
+
+export function present(view: View, viewer: Viewer): Model {
+  const seats = view.seats.filter((seat) => !seat.watcher);
+  const seat = viewerSeat(view, viewer);
+  const { mine, seated, inWorld, participating, hero, you } = seat;
+  const { shared, screen, playing, pads } = viewMode(view, viewer, seat);
+  const note =
+    screen === "lobby"
+      ? lobbyNote(viewer, shared, seats.length)
+      : playNote(viewer, view, mine, inWorld);
   return {
     screen,
-    card: card(view, viewer, inWorld && mine.connected && !mine.away),
+    card: card(view, viewer, inWorld && participating),
     result: result(view, viewer),
     askName: !mine && !viewer.display && !viewer.solo,
     seated,
     playing,
-    hero: seated ? mine.hero : null,
-    canPick: seated && mine.connected && !mine.away && picksApply(view.stage),
-    members: seats.map((seat) => ({
-      id: seat.id,
-      slot: seat.slot,
-      name: seat.id === viewer.me ? `${seat.name} (you)` : seat.name,
-      tag: tag(seat.slot),
-      color: SEAT_COLORS[seat.slot % SEAT_COLORS.length]!,
-      hero: seat.hero,
-      status: seat.away
-        ? "AWAY"
-        : !seat.connected && !seat.bot
-          ? "OFFLINE"
-          : `${tag(seat.slot)} · ${seat.bot ? "BOT · " : ""}${seat.hero ? HEROES[seat.hero].name : ""}`,
-    })),
+    hero,
+    canPick: participating && picksApply(view.stage),
+    members: seats.map((seat) => member(seat, viewer)),
     watchers: view.seats.length - seats.length,
-    showStart: viewer.host && !viewer.display && screen === "lobby",
-    canStart: seats.length > 0,
-    canAddBot:
-      viewer.host &&
-      !viewer.display &&
-      screen === "lobby" &&
-      seats.length < CAPACITY,
-    removable:
-      viewer.host && !viewer.display && screen === "lobby"
-        ? seats.filter((seat) => seat.bot).map((seat) => seat.id)
-        : [],
-    canReturn: viewer.host && !viewer.display && screen !== "lobby",
+    ...roomActions(viewer, screen, seats),
     note,
     hud: {
       names: Array.from(
         { length: CAPACITY },
         (_, slot) => seats.find((seat) => seat.slot === slot)?.name ?? null,
       ),
-      you: seated ? mine.slot : null,
+      you,
       open: !viewer.solo,
     },
     pads,
     phone: pads && viewer.touch,
-    controller:
-      screen === "controller" && mine
-        ? {
-            title: `${tag(mine.slot)} · ${mine.name}`,
-            color: SEAT_COLORS[mine.slot % SEAT_COLORS.length]!,
-            hero: mine.hero,
-          }
-        : null,
-    shared,
-    canShare: room && viewer.host && screen === "lobby",
-    showTv: room && viewer.host && shared && screen === "lobby",
-    invite: viewer.display && screen === "play",
+    controller: controller(screen, mine),
+    ...sharing(viewer, screen, shared),
   };
 }
 
