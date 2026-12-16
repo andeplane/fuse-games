@@ -59,76 +59,103 @@ const lane = (): LaneGeometry => ({
   down: false,
 });
 
-test("every field and every leaderboard box is inside the canvas and above the touch buttons, for 1 to 5 riders on every screen", () => {
+function* layoutCases() {
   for (const screen of SCREENS)
     for (const inset of [0, 130])
       for (let riders = 1; riders <= 5; riders++)
         for (const local of [-1, 0, riders - 1]) {
-          const unit = screen.ratio;
-          const width = Math.round(screen.width * unit),
-            height = Math.round(screen.height * unit);
-          const layout = layoutFor(width, height, riders, local, inset, unit);
-          const where = `${screen.name}, ${riders} riders, local ${local}, inset ${inset}`;
-          const floor = height - inset * unit;
-
-          // Every rider's field, each once.
-          assert.equal(layout.fields.length, riders, where);
-          assert.deepEqual(
-            layout.fields.map((field) => field.slot).sort(),
-            Array.from({ length: riders }, (_, i) => i),
-            where,
-          );
-          for (const field of layout.fields) {
-            const box = fieldBox(field);
-            assert.ok(box.x >= 0 && box.x + box.width <= width, where);
-            assert.ok(field.top >= layout.barHeight, `${where}: under the bar`);
-            assert.ok(field.laneBottom <= floor, `${where}: above the inset`);
-            assert.equal(field.laneTop, field.top + field.headerHeight);
-            assert.ok(
-              field.laneBottom - field.laneTop >= field.col * 4.5,
-              `${where}: lanes long enough to read`,
-            );
-            assert.ok(Number.isInteger(field.x) && Number.isInteger(field.col));
-            // Both ways up, the targets are in the lanes and so above the inset.
-            for (const down of [false, true]) {
-              const geometry = laneOf(field, 1, down, lane());
-              assert.ok(
-                geometry.targetY - field.col / 2 >= field.laneTop,
-                where,
-              );
-              assert.ok(geometry.targetY + field.col / 2 <= floor, where);
-              assert.ok(geometry.length > field.col * 3.5, where);
-            }
-          }
-          for (const [i, a] of layout.fields.entries())
-            for (const b of layout.fields.slice(i + 1)) {
-              assert.ok(!overlap(fieldBox(a), fieldBox(b)), where);
-              // Left to right, with the lanes starting level.
-              assert.ok(a.x < b.x, where);
-              assert.equal(a.laneTop, b.laneTop, where);
-            }
-
-          const panel = boxes(layout);
-          assert.equal(panel.length > 0, layout.panel !== undefined);
-          if (riders === 1) assert.equal(layout.panel, undefined, where);
-          if (riders > 1 && local >= 0)
-            assert.equal(panel.length, riders, `${where}: a box per rider`);
-          for (const [i, box] of panel.entries()) {
-            assert.ok(box.x >= 0 && box.x + box.width <= width, where);
-            assert.ok(
-              box.y >= layout.barHeight && box.y + box.height <= floor,
-              where,
-            );
-            assert.ok(box.width > 40 * unit && box.height > 30 * unit, where);
-            for (const field of layout.fields)
-              assert.ok(
-                !overlap(box, fieldBox(field)),
-                `${where}: box ${i} over a field`,
-              );
-            for (const other of panel.slice(i + 1))
-              assert.ok(!overlap(box, other), `${where}: boxes overlap`);
-          }
+          yield { screen, inset, riders, local };
         }
+}
+type LayoutCase = {
+  screen: (typeof SCREENS)[number];
+  inset: number;
+  riders: number;
+  local: number;
+};
+function arrange({ screen, inset, riders, local }: LayoutCase) {
+  const unit = screen.ratio;
+  const width = Math.round(screen.width * unit),
+    height = Math.round(screen.height * unit);
+  const layout = layoutFor(width, height, riders, local, inset, unit);
+  const where = `${screen.name}, ${riders} riders, local ${local}, inset ${inset}`;
+  const floor = height - inset * unit;
+  return { layout, width, floor, where, riders, local, unit };
+}
+function checkFields({
+  layout,
+  width,
+  floor,
+  where,
+  riders,
+}: ReturnType<typeof arrange>) {
+  // Every rider's field, each once.
+  assert.equal(layout.fields.length, riders, where);
+  assert.deepEqual(
+    layout.fields.map((field) => field.slot).sort(),
+    Array.from({ length: riders }, (_, i) => i),
+    where,
+  );
+  for (const field of layout.fields) {
+    const box = fieldBox(field);
+    assert.ok(box.x >= 0 && box.x + box.width <= width, where);
+    assert.ok(field.top >= layout.barHeight, `${where}: under the bar`);
+    assert.ok(field.laneBottom <= floor, `${where}: above the inset`);
+    assert.equal(field.laneTop, field.top + field.headerHeight);
+    assert.ok(
+      field.laneBottom - field.laneTop >= field.col * 4.5,
+      `${where}: lanes long enough to read`,
+    );
+    assert.ok(Number.isInteger(field.x) && Number.isInteger(field.col));
+    // Both ways up, the targets are in the lanes and so above the inset.
+    for (const down of [false, true]) {
+      const geometry = laneOf(field, 1, down, lane());
+      assert.ok(geometry.targetY - field.col / 2 >= field.laneTop, where);
+      assert.ok(geometry.targetY + field.col / 2 <= floor, where);
+      assert.ok(geometry.length > field.col * 3.5, where);
+    }
+  }
+  for (const [i, a] of layout.fields.entries())
+    for (const b of layout.fields.slice(i + 1)) {
+      assert.ok(!overlap(fieldBox(a), fieldBox(b)), where);
+      // Left to right, with the lanes starting level.
+      assert.ok(a.x < b.x, where);
+      assert.equal(a.laneTop, b.laneTop, where);
+    }
+}
+function checkPanel({
+  layout,
+  width,
+  floor,
+  where,
+  riders,
+  local,
+  unit,
+}: ReturnType<typeof arrange>) {
+  const panel = boxes(layout);
+  assert.equal(panel.length > 0, layout.panel !== undefined);
+  if (riders === 1) assert.equal(layout.panel, undefined, where);
+  if (riders > 1 && local >= 0)
+    assert.equal(panel.length, riders, `${where}: a box per rider`);
+  for (const [i, box] of panel.entries()) {
+    assert.ok(box.x >= 0 && box.x + box.width <= width, where);
+    assert.ok(box.y >= layout.barHeight && box.y + box.height <= floor, where);
+    assert.ok(box.width > 40 * unit && box.height > 30 * unit, where);
+    for (const field of layout.fields)
+      assert.ok(
+        !overlap(box, fieldBox(field)),
+        `${where}: box ${i} over a field`,
+      );
+    for (const other of panel.slice(i + 1))
+      assert.ok(!overlap(box, other), `${where}: boxes overlap`);
+  }
+}
+test("every field and every leaderboard box is inside the canvas and above the touch buttons, for 1 to 5 riders on every screen", () => {
+  for (const example of layoutCases()) {
+    const placement = arrange(example);
+    checkFields(placement);
+    checkPanel(placement);
+  }
 });
 
 test("landscape phone controls leave room for wider solo lanes and separate multiplayer boards", () => {
@@ -280,57 +307,54 @@ test("a field's columns stop growing with a wide screen, and a lone field is cen
 });
 
 test("the race line is right below the targets, in the lanes of the rider's own field or across a shared screen's", () => {
-  for (const screen of SCREENS)
-    for (const inset of [0, 130])
-      for (let riders = 1; riders <= 5; riders++)
-        for (const local of [-1, 0, riders - 1])
-          for (const down of [false, true]) {
-            const unit = screen.ratio;
-            const width = Math.round(screen.width * unit),
-              height = Math.round(screen.height * unit);
-            const layout = layoutFor(width, height, riders, local, inset, unit);
-            const where = `${screen.name}, ${riders} riders, local ${local}, inset ${inset}, down ${down}`;
-            const race = raceBand(layout, local, down, {
-              x: 0,
-              y: 0,
-              width: 0,
-              height: 0,
-            })!;
-            assert.ok(race, where);
-            const first =
-                local < 0
-                  ? layout.fields[0]!
-                  : layout.fields.find((field) => field.slot === local)!,
-              last = local < 0 ? layout.fields[riders - 1]! : first;
-            assert.equal(race.x, first.x, where);
-            assert.equal(
-              race.x + race.width,
-              last.x + last.col * COLUMNS,
-              where,
-            );
-            // In the lanes, so inside the canvas and above the touch buttons.
-            assert.ok(race.y >= first.laneTop, where);
-            assert.ok(race.y + race.height <= first.laneBottom, where);
-            const target = laneOf(first, 1, down, lane()).targetY;
-            // Its middle is below the targets' middle: under them, or in the run-out beneath them.
-            const middle = race.y + race.height / 2;
-            assert.ok(middle > target, `${where}: below the targets`);
-            // Clear of the targets both ways up, and right under them where the arrows come up to them.
-            assert.ok(
-              race.y >= Math.floor(target + first.col / 2),
-              `${where}: clear of the targets`,
-            );
-            if (!down)
-              assert.ok(
-                race.y <= target + first.col / 2 + 4 * unit + 1,
-                `${where}: right below them`,
-              );
-            else
-              assert.ok(
-                race.height >= Math.min(26 * unit - 1, first.col * 0.4),
-                `${where}: as tall as the run-out lets it be`,
-              );
-          }
+  for (const example of layoutCases()) {
+    for (const down of [false, true]) {
+      const {
+        layout,
+        where: description,
+        riders,
+        local,
+        unit,
+      } = arrange(example);
+      const where = description + `, down ${down}`;
+      const race = raceBand(layout, local, down, {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+      })!;
+      assert.ok(race, where);
+      const first =
+          local < 0
+            ? layout.fields[0]!
+            : layout.fields.find((field) => field.slot === local)!,
+        last = local < 0 ? layout.fields[riders - 1]! : first;
+      assert.equal(race.x, first.x, where);
+      assert.equal(race.x + race.width, last.x + last.col * COLUMNS, where);
+      // In the lanes, so inside the canvas and above the touch buttons.
+      assert.ok(race.y >= first.laneTop, where);
+      assert.ok(race.y + race.height <= first.laneBottom, where);
+      const target = laneOf(first, 1, down, lane()).targetY;
+      // Its middle is below the targets' middle: under them, or in the run-out beneath them.
+      const middle = race.y + race.height / 2;
+      assert.ok(middle > target, `${where}: below the targets`);
+      // Clear of the targets both ways up, and right under them where the arrows come up to them.
+      assert.ok(
+        race.y >= Math.floor(target + first.col / 2),
+        `${where}: clear of the targets`,
+      );
+      if (!down)
+        assert.ok(
+          race.y <= target + first.col / 2 + 4 * unit + 1,
+          `${where}: right below them`,
+        );
+      else
+        assert.ok(
+          race.height >= Math.min(26 * unit - 1, first.col * 0.4),
+          `${where}: as tall as the run-out lets it be`,
+        );
+    }
+  }
   assert.equal(
     raceBand(layoutFor(800, 600, 0, -1), -1, false, {
       x: 0,

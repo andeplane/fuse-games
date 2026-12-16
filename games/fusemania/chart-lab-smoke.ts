@@ -7,6 +7,9 @@ import type { Browser, Download, Page } from "playwright";
 import { launchSelected } from "../../scripts/lib/browser.js";
 import { startGameCoverage } from "../../scripts/lib/game-browser-coverage.js";
 import { parseSimfile } from "./src/engine/simfile.js";
+import { prepareLab } from "./chart-lab-fixture.js";
+
+const EDITOR_READY_TIMEOUT = 60_000;
 
 interface LabState {
   song: string;
@@ -29,38 +32,6 @@ interface LabWindow extends Window {
   chartLab: { state(): LabState };
 }
 
-/** Eight seconds of quiet tones and evenly spaced pulses; no external music or user recording. */
-function syntheticWav(): Buffer {
-  const rate = 22_050;
-  const samples = rate * 8;
-  const wav = Buffer.alloc(44 + samples * 2);
-  wav.write("RIFF");
-  wav.writeUInt32LE(wav.length - 8, 4);
-  wav.write("WAVEfmt ", 8);
-  wav.writeUInt32LE(16, 16);
-  wav.writeUInt16LE(1, 20);
-  wav.writeUInt16LE(1, 22);
-  wav.writeUInt32LE(rate, 24);
-  wav.writeUInt32LE(rate * 2, 28);
-  wav.writeUInt16LE(2, 32);
-  wav.writeUInt16LE(16, 34);
-  wav.write("data", 36);
-  wav.writeUInt32LE(samples * 2, 40);
-  for (let i = 0; i < samples; i++) {
-    const time = i / rate;
-    const pulse = Math.exp(-(time % 0.5) * 45);
-    wav.writeInt16LE(
-      Math.round(
-        (Math.sin(time * Math.PI * 440) * 0.03 +
-          Math.sin(time * Math.PI * 1320) * pulse * 0.1) *
-          32767,
-      ),
-      44 + i * 2,
-    );
-  }
-  return wav;
-}
-
 async function state(page: Page): Promise<LabState> {
   return page.evaluate(() => (window as unknown as LabWindow).chartLab.state());
 }
@@ -70,84 +41,15 @@ async function downloadText(download: Download): Promise<string> {
   return readFile(path, "utf8");
 }
 
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((done) => {
-    resolve = done;
-  });
-  return { promise, resolve };
-}
-
-const vite = process.env.ONLINE_URL
-  ? undefined
-  : await createServer({
-      server: { host: "127.0.0.1", port: 0 },
-      logLevel: "error",
-    });
-if (vite) await vite.listen();
-const base =
-  process.env.ONLINE_URL ??
-  `http://127.0.0.1:${(vite!.httpServer!.address() as AddressInfo).port}/`;
-let browser: Browser | undefined;
-let finish: (() => Promise<void>) | undefined;
-try {
-  browser = await launchSelected("chrome", {
-    headless: true,
-    args: ["--mute-audio"],
-  });
-  const page = await browser.newPage({
-    viewport: { width: 1500, height: 1000 },
-  });
-  await page.addInitScript("window.__name = value => value");
-  // Observe native worker shutdown without replacing its execution or messaging.
-  await page.addInitScript(() => {
-    const terminate = Worker.prototype.terminate;
-    Worker.prototype.terminate = function () {
-      const node = document.documentElement;
-      node.dataset.labTerminated = String(
-        Number(node.dataset.labTerminated ?? 0) + 1,
-      );
-      terminate.call(this);
-    };
-  });
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  const wav = syntheticWav();
-  const uploads: unknown[] = [];
-  const releaseAudio = deferred<void>();
-  const rhythmScript = deferred<void>();
-  const releaseRhythm = deferred<void>();
-  let holdFirstAudio = true;
-  let holdRhythm = true;
-  await page.route("**/*", async (route) => {
-    const url = new URL(route.request().url());
-    if (/\.(mp3|m4a|ogg|wav)$/i.test(url.pathname)) {
-      if (holdFirstAudio) {
-        holdFirstAudio = false;
-        await releaseAudio.promise;
-        await route.abort().catch(() => {});
-        return;
-      }
-      await route.fulfill({ contentType: "audio/wav", body: wav });
-    } else if (holdRhythm && url.pathname.includes("rhythm-worker")) {
-      holdRhythm = false;
-      rhythmScript.resolve();
-      await releaseRhythm.promise;
-      await route.abort().catch(() => {});
-    } else if (url.pathname.endsWith("/__chart-lab/notes")) {
-      if (route.request().method() === "POST")
-        uploads.push(route.request().postDataJSON());
-      await route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify(
-          route.request().method() === "POST"
-            ? { dir: "isolated smoke storage" }
-            : { version: 1, notes: [] },
-        ),
-      });
-    } else await route.continue();
-  });
-  finish = await startGameCoverage(page, { gameId: "fusemania" });
+async function checkWorkerCancellation(
+  page: Page,
+  base: string,
+  {
+    releaseAudio,
+    rhythmScript,
+    releaseRhythm,
+  }: Awaited<ReturnType<typeof prepareLab>>,
+) {
   const firstAudio = page.waitForRequest((request) =>
     /\.(mp3|m4a|ogg|wav)$/i.test(new URL(request.url()).pathname),
   );
@@ -213,14 +115,16 @@ try {
   await page.waitForFunction(
     () => (window as unknown as LabWindow).chartLab?.state().frames > 0,
     undefined,
-    { timeout: 60_000 },
+    { timeout: EDITOR_READY_TIMEOUT },
   );
   assert.equal((await state(page)).duration, 8);
   assert.ok(
     (await state(page)).charts.length > 1,
     "real bundled charts were loaded beside Custom",
   );
+}
 
+async function editChart(page: Page) {
   // Edit one real song chart through its lane; the second click restores the original note count.
   const chips = page.locator(".lab-chip");
   const chartId = (await state(page)).charts.find((chart) =>
@@ -257,6 +161,12 @@ try {
   );
   await editor.uncheck();
 
+  return { canvas, chips, box, customNotes, beforeEdit };
+}
+
+type Editor = Awaited<ReturnType<typeof editChart>>;
+
+async function checkPlayback(page: Page, { canvas, customNotes }: Editor) {
   // Real audio-clock playback, marker/seek, changing rate, and recording player key presses.
   await page
     .getByTitle(
@@ -296,7 +206,9 @@ try {
   await page.keyboard.press("Shift+r");
   await page.keyboard.press("Shift+r");
   await page.keyboard.press("r");
+}
 
+async function checkUndo(page: Page, { canvas, chips, customNotes }: Editor) {
   // The recorded Custom lane has its own move/delete history and undo.
   for (const [index, chip] of (await chips.all()).entries()) {
     await chip
@@ -331,7 +243,13 @@ try {
     beforeDelete,
     "undo restores the recorded tap",
   );
+}
 
+async function checkNotes(
+  page: Page,
+  { box }: Editor,
+  uploads: readonly unknown[],
+) {
   // Spectrogram controls and a real frequency/time span create a note that survives export/import.
   await page.getByTitle("Spectrogram", { exact: true }).selectOption("model");
   const floor = page.getByTitle(
@@ -393,7 +311,9 @@ try {
   await page.waitForFunction(
     () => (window as unknown as LabWindow).chartLab.state().notes === 1,
   );
+}
 
+async function checkChartFile(page: Page, { beforeEdit, customNotes }: Editor) {
   const chartDownload = page.waitForEvent("download");
   await page.getByRole("button", { name: "Export .ssc", exact: true }).click();
   const chartText = await downloadText(await chartDownload);
@@ -417,6 +337,36 @@ try {
   await page.getByRole("button", { name: "Clear taps", exact: true }).click();
   assert.equal(await customNotes(), 0);
   await page.getByRole("button", { name: "Reset edits", exact: true }).click();
+}
+
+const vite = process.env.ONLINE_URL
+  ? undefined
+  : await createServer({
+      server: { host: "127.0.0.1", port: 0 },
+      logLevel: "error",
+    });
+if (vite) await vite.listen();
+const base =
+  process.env.ONLINE_URL ??
+  `http://127.0.0.1:${(vite!.httpServer!.address() as AddressInfo).port}/`;
+let browser: Browser | undefined;
+let finish: (() => Promise<void>) | undefined;
+try {
+  browser = await launchSelected("chrome", {
+    headless: true,
+    args: ["--mute-audio"],
+  });
+  const page = await browser.newPage({
+    viewport: { width: 1500, height: 1000 },
+  });
+  const lab = await prepareLab(page);
+  finish = await startGameCoverage(page, { gameId: "fusemania" });
+  await checkWorkerCancellation(page, base, lab);
+  const editor = await editChart(page);
+  await checkPlayback(page, editor);
+  await checkUndo(page, editor);
+  await checkNotes(page, editor, lab.uploads);
+  await checkChartFile(page, editor);
   // Collect each page load separately so coverage of the editor actions survives
   // the persistence reload.
   await finish();
@@ -425,7 +375,7 @@ try {
   await page.waitForFunction(
     () => (window as unknown as LabWindow).chartLab?.state().frames > 0,
     undefined,
-    { timeout: 60_000 },
+    { timeout: EDITOR_READY_TIMEOUT },
   );
   assert.equal(
     (await state(page)).notes,
@@ -433,11 +383,11 @@ try {
     "notes survive reopening the real page",
   );
   assert.equal(
-    await customNotes(),
+    await editor.customNotes(),
     0,
     "cleared taps stay cleared after reopening",
   );
-  assert.deepEqual(errors, []);
+  assert.deepEqual(lab.errors, []);
   console.log(
     "PASS Fusemania chart lab: song fetch and rhythm worker cancellation, current-song rhythm export, real audio decode/FFT, editor playback, notes and SSC round-trips, and persisted reopening. Synthetic HTTP audio and notes, headless and muted.",
   );
