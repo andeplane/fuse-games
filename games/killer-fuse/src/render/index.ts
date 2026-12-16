@@ -1,3 +1,32 @@
+import { fitPlayViewport } from "fuse-ui";
+import type { RoundView } from "../engine/view.js";
+import type {
+  ArenaOptions,
+  ArenaView,
+  CreateArenaView,
+  EventFeed,
+  SoundCue,
+} from "./api.js";
+import { type Plan } from "./effects.js";
+import { Hud } from "./hud.js";
+import {
+  dangerOf,
+  endingCamera,
+  endingDelay,
+  STILL,
+  victoryFocus,
+  type Camera,
+} from "./hud-model.js";
+import { continuous, interpolateView, viewTime } from "./interpolation.js";
+import { fitView, VIEW_HEIGHT, VIEW_WIDTH, type Fit } from "./layout.js";
+import { EffectPool, Ghosts } from "./particles.js";
+import { INK, Scene, type SceneFrame } from "./scene.js";
+import { Shake, SHAKE_SECONDS } from "./shake.js";
+import { Sound } from "./sound.js";
+import { loadArt, makeCanvas, Sprites, type Ctx } from "./textures.js";
+import { SceneHistory } from "./scene-history.js";
+import { AmbientEffects } from "./ambient-effects.js";
+
 /**
  * The arena view: a canvas in the host that draws supplied views and plays their sounds. The picture is made at
  * 480 by 270, then put on the screen at the largest whole multiple that fits, with a glow added on top at screen
@@ -7,58 +36,6 @@
  * drawing; a retained scene graph would have to be reconciled with the view every frame, and the horizontal wrap
  * (everything near an edge shows on both sides) is one more draw call here but a second set of objects there.
  */
-import { fitPlayViewport } from "fuse-ui";
-import type { RoundView } from "../engine/view.js";
-import {
-  bodyShape,
-  diveEnds,
-  FlapClock,
-  jumps,
-  landings,
-  swordOf,
-  NO_FLIGHT,
-  velocityFlaps,
-  type FlightTrace,
-} from "./animation.js";
-import type {
-  ArenaOptions,
-  ArenaView,
-  CreateArenaView,
-  EventFeed,
-  SoundCue,
-} from "./api.js";
-import {
-  EventLedger,
-  HeldPlans,
-  isLoud,
-  mergePlans,
-  NO_ART,
-  planEvent,
-  planFlap,
-  planLanding,
-  type Plan,
-} from "./effects.js";
-import { Hud } from "./hud.js";
-import {
-  dangerOf,
-  endingCamera,
-  endingDelay,
-  STILL,
-  victoryFocus,
-  type Camera,
-  type Point,
-} from "./hud-model.js";
-import { continuous, interpolateView, viewTime } from "./interpolation.js";
-import { fitView, VIEW_HEIGHT, VIEW_WIDTH, type Fit } from "./layout.js";
-import { DIVE_STREAM, diveStream, EffectPool, Ghosts } from "./particles.js";
-import { INK, Scene, type SceneFrame } from "./scene.js";
-import { Shake, SHAKE_SECONDS } from "./shake.js";
-import { Sound } from "./sound.js";
-import { loadArt, makeCanvas, Sprites, type Ctx } from "./textures.js";
-
-/** A running unit kicks up dust at most this often, in seconds. */
-const RUN_DUST_SECONDS = 0.35;
-
 /**
  * The page can switch the "X WINS" banner off when it shows its own result panel: either `banner: false` in the
  * options or `data-banner="off"` on the host element, read every frame. The sting and the effects still play.
@@ -88,29 +65,15 @@ class Arena implements ArenaView {
   private scene: Scene | null = null;
   private hud: Hud | null = null;
   private readonly sound: Sound;
-  private readonly ledger = new EventLedger();
-  private readonly held = new HeldPlans();
-  private readonly flaps = new FlapClock();
   private readonly shake = new Shake();
   private readonly pool = new EffectPool();
   private readonly ghosts = new Ghosts();
-  private readonly holePops = new Map<string, number>();
-  /** Where the last Queen to die was when she did, for the ending to close in on. */
-  private fell: Point | null = null;
-  /** Wall-clock second each slot's sword last became ready again. */
-  private readied: number[] = [];
-  /** Wall-clock second each gate last let its Warrior out, each slot last landed (and how hard) and last jumped. */
-  private gateOpened: number[] = [];
-  private landed: { at: number; strength: number }[] = [];
-  private jumped: number[] = [];
-  private runDust: number[] = [];
-  private spray = 0;
+
+  private readonly history = new SceneHistory();
+  private readonly ambient = new AmbientEffects(this.pool);
   private wonAt: number | null = null;
   private lastNow = 0;
   private lastStep = -1;
-  private fed: RoundView | null = null;
-  private flight: FlightTrace = NO_FLIGHT;
-  private sparkle = 0;
   private destroyed = false;
 
   constructor(
@@ -165,17 +128,25 @@ class Arena implements ArenaView {
     this.phoneFit = phone
       ? fitPlayViewport(width, height, VIEW_WIDTH, VIEW_HEIGHT)
       : null;
-    if (this.canvas.width !== width || this.canvas.height !== height) {
-      this.canvas.width = width;
-      this.canvas.height = height;
-      this.overlay = null;
-    }
+
+    this.resizeCanvas({ width, height });
     this.canvas.style.width = `${phone ? hostWidth : fit.cssWidth}px`;
     this.canvas.style.height = `${phone ? hostHeight : fit.cssHeight}px`;
     this.canvas.style.left = `${phone ? 0 : fit.left}px`;
     this.canvas.style.top = `${phone ? 0 : fit.top}px`;
     this.canvas.style.imageRendering =
       phone || fit.smooth ? "auto" : "pixelated";
+  }
+
+  private resizeCanvas({
+    width,
+    height,
+  }: Pick<HTMLCanvasElement, "width" | "height">): void {
+    if (this.canvas.width !== width || this.canvas.height !== height) {
+      this.canvas.width = width;
+      this.canvas.height = height;
+      this.overlay = null;
+    }
   }
 
   update(options: Partial<Options>): void {
@@ -198,86 +169,14 @@ class Arena implements ArenaView {
     )
       this.reset();
     this.lastStep = view.step;
-    this.flaps.rewind(view.step);
-    const fresh = this.ledger.fresh(feed.ticks);
-    const events = fresh.map((occurrence) => occurrence.event);
-    const flapped = this.ledger.freshFlaps(view);
-    // The page feeds one view per network tick, so most flaps happen on steps never shown: read them from the fall.
-    const moved = this.fed
-      ? velocityFlaps(this.fed, view, this.flight)
-      : { slots: [], trace: NO_FLIGHT };
-    // A dive that ends snaps back to beating wings.
-    if (this.fed)
-      for (const slot of diveEnds(this.fed, view)) flapped.push(slot);
-    const landed = this.fed ? landings(this.fed, view) : [];
-    // A Worker's jump on a step never shown still raises its dust.
-    if (this.fed)
-      for (const slot of jumps(this.fed, view))
-        if (!flapped.includes(slot) && this.flaps.since(slot, view.step) > 6)
-          flapped.push(slot);
-    // A sword that has cooled down glints.
-    if (this.fed)
-      for (const unit of view.units) {
-        const was = this.fed.units[unit.slot];
-        if (
-          was &&
-          view.step > this.fed.step &&
-          swordOf(was) === "cooling" &&
-          swordOf(unit) === "ready"
-        )
-          this.readied[unit.slot] = now;
-      }
-    this.fed = view;
-    this.flight = moved.trace;
-    for (const slot of moved.slots)
-      if (!flapped.includes(slot) && this.flaps.since(slot, view.step) > 2)
-        flapped.push(slot);
-    for (const slot of flapped) this.flaps.note(slot, view.step);
-    const local = this.options.localSlot;
-    const sizes = this.sprites?.sizes;
-    // Before the art loads the sounds still play; the effects planned without it are dropped by `apply`.
-    const plans: Plan[] = [];
-    // A tick fed again after a rollback takes back the loud plans it no longer carries.
-    for (const { tick, events } of feed.ticks) this.held.retract(tick, events);
-    for (const { tick, event } of fresh) {
-      const plan = planEvent(event, view, local, sizes ?? NO_ART);
-      if (!isLoud(event)) {
-        plans.push(plan);
-        continue;
-      }
-      // A loud event shows its particles now and keeps its sound and shake for the tick to be confirmed.
-      plans.push({ effects: plan.effects, sounds: [], shake: 0 });
-      this.held.hold(tick, event, {
-        effects: [],
-        sounds: plan.sounds,
-        shake: plan.shake,
-      });
-    }
-    const newest = feed.ticks.at(-1)?.tick ?? feed.confirmed;
-    plans.push(...this.held.release(feed.confirmed, newest, view));
-    for (const slot of flapped) {
-      const unit = view.units[slot];
-      if (!unit) continue;
-      plans.push(planFlap(unit, local));
-      if (unit.kind === "worker") this.jumped[slot] = now;
-    }
-    for (const { slot, strength } of landed) {
-      const unit = view.units[slot];
-      if (!unit) continue;
-      this.landed[slot] = { at: now, strength };
-      plans.push(planLanding(unit, strength, local));
-    }
-    for (const event of events) {
-      if (event.type === "gateUse") this.gateOpened[event.gate] = now;
-      if (event.type === "queenKill") {
-        const victim = view.units[event.victim];
-        if (victim && sizes)
-          this.fell = { x: victim.x, y: victim.y - sizes.queen / 2 };
-      }
-      if (event.type === "berryDeposit" || event.type === "berryKickIn")
-        this.holePops.set(`${event.team}:${event.hole}`, now);
-    }
-    this.apply(mergePlans(plans));
+
+    this.apply(
+      this.history.advance(view, feed, {
+        now,
+        local: this.options.localSlot,
+        sprites: this.sprites,
+      }),
+    );
   }
 
   private apply(plan: Plan): void {
@@ -292,91 +191,21 @@ class Arena implements ArenaView {
   private reset(): void {
     this.pool.clear();
     this.ghosts.clear();
-    this.holePops.clear();
-    this.fell = null;
-    this.readied = [];
-    this.gateOpened = [];
-    this.landed = [];
-    this.jumped = [];
-    this.runDust = [];
+
+    this.history.reset();
+    this.ambient.reset();
     this.wonAt = null;
-    this.ledger.clear();
-    this.held.clear();
-    this.fed = null;
-    this.flight = NO_FLIGHT;
   }
-
-  /** Small things that happen for as long as something is going on, not once per event. */
-  private ambient(view: RoundView, dt: number, now: number): void {
-    const { sprites } = this;
-    if (!sprites) return;
-    this.spray += dt * DIVE_STREAM.rate;
-    const specks = Math.floor(this.spray);
-    this.spray -= specks;
-    for (const unit of view.units) {
-      if (unit.dead) continue;
-      // A dive streams specks that drift up behind it.
-      if (unit.diving && specks > 0)
-        this.pool.push(
-          diveStream(
-            unit.x,
-            unit.y,
-            sprites.sizes[unit.kind],
-            specks,
-            Math.random,
-          ),
-        );
-      // Feet on the ground and moving: a little dust now and then.
-      if (
-        unit.grounded &&
-        unit.moving &&
-        !unit.riding &&
-        !unit.eaten &&
-        now - (this.runDust[unit.slot] ?? -9) >= RUN_DUST_SECONDS
-      ) {
-        this.runDust[unit.slot] = now;
-        this.pool.push([
-          {
-            x: unit.x - unit.facing * 3,
-            y: unit.y - 1,
-            vx: -unit.facing * 8,
-            vy: -10,
-            age: 0,
-            life: 0.3,
-            color: DUST,
-            size: 1,
-            gravity: 30,
-          },
-        ]);
-      }
-    }
-    this.sparkle += dt * 40;
-    const drops = Math.floor(this.sparkle);
-    this.sparkle -= drops;
-    if (drops === 0) return;
-    for (const gate of view.gates) {
-      const user = view.units[gate.user];
-      if (!user) continue;
-      const ramp = sprites.ramp(user.team);
-      // Sparks climb the arch faster as the transformation nears its end.
-      for (let i = 0; i < drops; i += 1)
-        if (Math.random() < 0.35 + gate.progress * 0.6)
-          this.pool.push([
-            {
-              x: gate.x + (Math.random() - 0.5) * sprites.sizes.worker,
-              y: gate.y - 2 - Math.random() * (sprites.sizes.gate / 4),
-              vx: (Math.random() - 0.5) * 8,
-              vy: -30 - gate.progress * 50 - Math.random() * 20,
-              age: 0,
-              life: 0.45 + Math.random() * 0.3,
-              color: Math.random() < 0.4 ? "#ffffff" : (ramp[3] ?? "#fff"),
-              size: 1,
-              gravity: -20,
-            },
-          ]);
-    }
+  private endingAt(view: RoundView, now: number): number | null {
+    const { winner } = view;
+    // The ending: unless the page shows its own, the camera closes in on what decided the round.
+    return winner &&
+      this.wonAt !== null &&
+      this.options.banner !== false &&
+      this.host.dataset.banner !== BANNER_OFF
+      ? now - this.wonAt - endingDelay(winner, view.timeUp, SHAKE_SECONDS)
+      : null;
   }
-
   render(previous: RoundView, current: RoundView, alpha: number): void {
     const now = performance.now() / 1000;
     const dt = Math.min(0.1, Math.max(0, now - this.lastNow));
@@ -397,17 +226,10 @@ class Arena implements ArenaView {
 
     const steps = Math.max(1, current.step - previous.step);
     const view = interpolateView(previous, current, alpha);
-    this.ambient(view, dt, now);
+
+    this.ambient.advance(view, sprites, { dt, now });
     const offset = this.shake.offset();
-    const { winner } = view;
-    // The ending: unless the page shows its own, the camera closes in on what decided the round.
-    const ending =
-      winner &&
-      this.wonAt !== null &&
-      this.options.banner !== false &&
-      this.host.dataset.banner !== BANNER_OFF
-        ? now - this.wonAt - endingDelay(winner, view.timeUp, SHAKE_SECONDS)
-        : null;
+    const ending = this.endingAt(view, now);
     const sceneFrame: SceneFrame = {
       view,
       time: viewTime(previous, current, alpha),
@@ -421,34 +243,24 @@ class Arena implements ArenaView {
       localSlot: this.options.localSlot,
       highlight: this.options.highlight === true,
       names: this.options.names,
-      flaps: this.flaps,
+      flaps: this.history.flaps,
       pool: this.pool,
       ghosts: this.ghosts,
-      shapes: view.units.map((unit, slot) => {
-        const landed = this.landed[slot];
-        return bodyShape(
-          unit.kind,
-          landed ? now - landed.at : -1,
-          landed?.strength ?? 0,
-          now - (this.jumped[slot] ?? -9),
-        );
-      }),
-      gateOpened: this.gateOpened,
-      readied: this.readied,
-      fallen:
-        winner?.kind === "military" &&
-        !view.timeUp &&
-        this.fell &&
-        ending !== null &&
-        ending >= 0
-          ? { ...this.fell, team: 1 - winner.team }
-          : null,
-      holePops: this.holePops,
+
+      shapes: this.history.shapes(view, now),
+      gateOpened: this.history.gateOpened,
+      readied: this.history.readied,
+      fallen: this.history.fallen(view, ending),
+      holePops: this.history.holePops,
       danger: dangerOf(view),
       shakeX: offset.x,
       shakeY: offset.y,
     };
-    const focus = victoryFocus(view, sprites.sizes, this.fell ?? undefined);
+    const focus = victoryFocus(
+      view,
+      sprites.sizes,
+      this.history.fell ?? undefined,
+    );
     const camera = ending === null ? STILL : endingCamera(ending, focus);
     scene.draw(this.world.ctx, sceneFrame);
     const low = this.low.ctx;
@@ -527,10 +339,13 @@ class Arena implements ArenaView {
     ctx.drawImage(near.canvas, x, y, boardWidth, boardHeight);
     ctx.globalCompositeOperation = "source-over";
     ctx.globalAlpha = 1;
-    ctx.drawImage(this.overlayFor(width, height), 0, 0);
+    ctx.drawImage(this.overlayFor(this.canvas), 0, 0);
   }
 
-  private overlayFor(width: number, height: number): HTMLCanvasElement {
+  private overlayFor({
+    width,
+    height,
+  }: Pick<HTMLCanvasElement, "width" | "height">): HTMLCanvasElement {
     if (this.overlay) return this.overlay;
     const { canvas, ctx } = makeCanvas(width, height);
     const vignette = ctx.createRadialGradient(
@@ -562,9 +377,6 @@ class Arena implements ArenaView {
     this.wrapper.remove();
   }
 }
-
-/** Dust is the colour of the stone it comes off. */
-const DUST = "#b9a4ff";
 
 /** Sets `ctx` to draw the arena through `camera`: the camera's point in the middle, enlarged about it. */
 function look(ctx: Ctx, camera: Camera): void {

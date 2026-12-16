@@ -163,67 +163,87 @@ const mapName = (map: Settings["map"]): string =>
 export const settingsSummary = (settings: Settings): string =>
   `${settings.botLevel[0]!.toUpperCase()}${settings.botLevel.slice(1)} bots · ${mapName(settings.map)} · First to ${settings.wins}`;
 
+type Seat = View["seats"][number];
+interface SeatOptions {
+  view: View;
+  viewer: Viewer;
+  mine: Seat | undefined;
+  canMove: boolean | undefined;
+}
+function seatAt(
+  slot: number,
+  { view, viewer, mine, canMove }: SeatOptions,
+): SeatModel {
+  const holder = view.seats.find((seat) => !seat.watcher && seat.slot === slot),
+    base = {
+      slot,
+      id: holder?.id ?? "",
+      team: teamOfSlot(slot),
+      role: roleOf(slot),
+    };
+  if (!holder)
+    return {
+      ...base,
+      name: botName(slot),
+      kind: "bot" as const,
+      action: canMove ? ("take" as const) : ("none" as const),
+      label: canMove ? "SIT HERE" : "",
+      note: "",
+    };
+  if (holder.id === viewer.me) {
+    const asker = view.seats.find((seat) => view.asks[seat.id] === slot);
+    return {
+      ...base,
+      name: holder.name,
+      kind: "you" as const,
+      action: "none" as const,
+      label: "",
+      note: asker ? `${asker.name} asks to swap` : "",
+    };
+  }
+
+  return otherSeat(view, holder, canMove ? mine : undefined, base);
+}
+function otherSeat(
+  view: View,
+  holder: Seat,
+  mine: Seat | undefined,
+  base: Pick<SeatModel, "id" | "slot" | "team" | "role">,
+): SeatModel {
+  const { slot } = base;
+  const kind = holder.connected ? ("player" as const) : ("away" as const),
+    person = { ...base, name: holder.name, kind };
+  if (!mine) return { ...person, action: "none" as const, label: "", note: "" };
+  if (view.asks[holder.id] === mine.slot)
+    return {
+      ...person,
+      action: "accept" as const,
+      label: "SWAP",
+      note: `${holder.name} asks for your seat`,
+    };
+  if (view.asks[mine.id] === slot)
+    return {
+      ...person,
+      action: "withdraw" as const,
+      label: "CANCEL",
+      note: "You asked to swap",
+    };
+  return {
+    ...person,
+    action: "ask" as const,
+    label: "ASK TO SWAP",
+    note: "",
+  };
+}
 function seats(view: View, viewer: Viewer): SeatModel[] {
   const mine = view.seats.find(
       (seat) => seat.id === viewer.me && !seat.watcher,
     ),
     // Seats change in the lobby only, and only for a connected player: the fold refuses the rest.
     canMove = view.stage === "lobby" && !viewer.display && mine?.connected;
-  return Array.from({ length: CAPACITY }, (_, slot) => {
-    const holder = view.seats.find(
-        (seat) => !seat.watcher && seat.slot === slot,
-      ),
-      base = {
-        slot,
-        id: holder?.id ?? "",
-        team: teamOfSlot(slot),
-        role: roleOf(slot),
-      };
-    if (!holder)
-      return {
-        ...base,
-        name: botName(slot),
-        kind: "bot" as const,
-        action: canMove ? ("take" as const) : ("none" as const),
-        label: canMove ? "SIT HERE" : "",
-        note: "",
-      };
-    if (holder.id === viewer.me) {
-      const asker = view.seats.find((seat) => view.asks[seat.id] === slot);
-      return {
-        ...base,
-        name: holder.name,
-        kind: "you" as const,
-        action: "none" as const,
-        label: "",
-        note: asker ? `${asker.name} asks to swap` : "",
-      };
-    }
-    const kind = holder.connected ? ("player" as const) : ("away" as const),
-      person = { ...base, name: holder.name, kind };
-    if (!canMove || !mine)
-      return { ...person, action: "none" as const, label: "", note: "" };
-    if (view.asks[holder.id] === mine.slot)
-      return {
-        ...person,
-        action: "accept" as const,
-        label: "SWAP",
-        note: `${holder.name} asks for your seat`,
-      };
-    if (view.asks[mine.id] === slot)
-      return {
-        ...person,
-        action: "withdraw" as const,
-        label: "CANCEL",
-        note: "You asked to swap",
-      };
-    return {
-      ...person,
-      action: "ask" as const,
-      label: "ASK TO SWAP",
-      note: "",
-    };
-  });
+
+  const options = { view, viewer, mine, canMove };
+  return Array.from({ length: CAPACITY }, (_, slot) => seatAt(slot, options));
 }
 
 function lobby(
@@ -349,6 +369,14 @@ function result(view: View, viewer: Viewer, host: boolean): ResultModel {
   };
 }
 
+function canPlay(view: Frame<View>, mine: Seat): boolean {
+  return (
+    view.stage === "running" &&
+    mine.connected &&
+    view.logTick >= view.startAt - 1 &&
+    !view.world?.winner
+  );
+}
 export function present(view: Frame<View>, viewer: Viewer): PageModel {
   const mine = view.seats.find((seat) => seat.id === viewer.me),
     seated = mine !== undefined && !mine.watcher && !viewer.display,
@@ -364,12 +392,8 @@ export function present(view: Frame<View>, viewer: Viewer): PageModel {
     watching,
     askName: !seated && !watching && !viewer.display && viewer.me !== "",
     canJoin: people < CAPACITY,
-    playing:
-      seated &&
-      view.stage === "running" &&
-      mine.connected &&
-      view.logTick >= view.startAt - 1 &&
-      !view.world?.winner,
+
+    playing: seated && canPlay(view, mine),
     host,
     lobby: lobby(view, viewer, all, host),
     arena: arena(view, viewer),
