@@ -27,19 +27,26 @@ test("names follow the id", () => {
   );
 });
 
+/** Follow the generated app imports to the analytics, transport and reporting hooks. */
+function checkAppConnections(app: string) {
+  const entry = readFileSync(join(app, "main.ts"), "utf8");
+  assert.match(entry, /from "\.\/page\.js"/);
+  assert.match(entry, /from "\.\/room\.js"/);
+  const page = readFileSync(join(app, "page.ts"), "utf8");
+  assert.match(page, /startGameAnalytics\(GAME\)/);
+  assert.match(page, /createPlayMetrics\(analytics\.track/);
+  assert.match(page, /createGameSocial\(/);
+  const room = readFileSync(join(app, "room.ts"), "utf8");
+  assert.match(room, /from "\.\/page\.js"/);
+  assert.match(room, /social\.transport\(/);
+  assert.match(room, /fetch: social\.reportFetch/);
+}
+
 function checkCopiedProject(dir: string) {
   const written = newGame("snake-eyes", dir);
   assert.ok(written.includes("package.json"));
   assert.ok(written.includes("src/game/index.ts"));
-  const entry = readFileSync(
-    join(dir, "snake-eyes", "src/app/main.ts"),
-    "utf8",
-  );
-  assert.match(entry, /startGameAnalytics\(GAME\)/);
-  assert.match(entry, /createPlayMetrics\(analytics.track/);
-  assert.match(entry, /createGameSocial\(/);
-  assert.match(entry, /social\.transport\(/);
-  assert.match(entry, /fetch: social\.reportFetch/);
+  checkAppConnections(join(dir, "snake-eyes", "src/app"));
   assert.ok(written.includes("tests/fixtures/snakeEyes.ts"));
   // A new game is on the app portal from the start.
   assert.deepEqual(
