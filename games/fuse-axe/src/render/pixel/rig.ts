@@ -78,6 +78,17 @@ const around = (points: readonly Point[], pad: number): Box => {
 };
 const clamp01 = (t: number) => Math.max(0, Math.min(1, t));
 
+function lightCell(cell: Cell | null, i: number, w: number) {
+  if (!cell) return null;
+  const { key, fixed, bias, grain } = cell.shape;
+  const light = cell.light + bias;
+  const level = light >= HIGHLIGHT ? 0 : light < SHADOW ? 2 : 1;
+  const strand = grain > 0 && ((i % w) + Math.floor(i / w / 2)) % grain === 0;
+  return fixed ? key : shade(key, strand ? DARKER[level] : level);
+}
+function overlaps(shape: Shape, front: Shape, tone: string) {
+  return front.part !== shape.part && front.seq >= shape.seq && !glows(tone);
+}
 export class Rig {
   private readonly cells: (Cell | null)[];
   private readonly groups = new Map<string, number>();
@@ -225,15 +236,7 @@ export class Rig {
   /** Lights every shape into its ramp and edges the shapes that others overlap. */
   bake(): Painting {
     const { w, h, cells } = this;
-    const lit = cells.map((cell, i) => {
-      if (!cell) return null;
-      const { key, fixed, bias, grain } = cell.shape;
-      const light = cell.light + bias;
-      const level = light >= HIGHLIGHT ? 0 : light < SHADOW ? 2 : 1;
-      const strand =
-        grain > 0 && ((i % w) + Math.floor(i / w / 2)) % grain === 0;
-      return fixed ? key : shade(key, strand ? DARKER[level] : level);
-    });
+    const lit = cells.map((cell, index) => lightCell(cell, index, w));
     const out = lit.slice();
     cells.forEach((cell, i) => {
       if (!cell || cell.shape.fixed) return;
@@ -242,13 +245,7 @@ export class Rig {
         if (x + dx < 0 || y + dy < 0 || x + dx >= w || y + dy >= h) continue;
         const j = i + dy * w + dx;
         const front = cells[j]?.shape;
-        if (
-          !front ||
-          front.part === cell.shape.part ||
-          front.seq < cell.shape.seq ||
-          glows(lit[j]!)
-        )
-          continue;
+        if (!front || !overlaps(cell.shape, front, lit[j]!)) continue;
         if (front.edge !== "none")
           out[i] = front.edge === "ink" ? OUTLINE : shade(lit[i]!, 2);
       }

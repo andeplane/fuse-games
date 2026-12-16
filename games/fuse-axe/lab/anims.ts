@@ -53,15 +53,7 @@ const ANIMATED: readonly Animated[] = [
   ...MOUNT_KINDS.map((kind) => ({ ...MOUNT_ART[kind], anims: MOUNT_ANIMS[kind], name: kind })), // prettier-ignore
 ];
 
-const canvas = (width: number, height: number) => {
-  const image = document.createElement("canvas");
-  image.width = width;
-  image.height = height;
-  const paint = image.getContext("2d");
-  if (!paint) throw new Error("This browser has no 2D canvas");
-  paint.imageSmoothingEnabled = false;
-  return { image, paint };
-};
+import { canvas } from "./canvas.js";
 const makeSurface: MakeSurface<HTMLCanvasElement> = canvas;
 const baker = createSpriteBaker(makeSurface);
 const SCALE = 3;
@@ -87,7 +79,10 @@ let start = 0;
 let step = 0;
 
 /** Every frame side by side on one floor, in each swap: a figure's whole set at a glance. */
-function strips({ name, figure }: Animated, up: number, down: number) {
+function strips(
+  { name, figure }: Animated,
+  { up, down }: { up: number; down: number },
+) {
   const sprites = figure.frames.map((frame) => figure.sprite(frame));
   const width = sprites.reduce((sum, s) => sum + s.w + PAD * 2, 0);
   const height = up + down + 1 + PAD * 2;
@@ -122,14 +117,16 @@ function strips({ name, figure }: Animated, up: number, down: number) {
   main.append(section);
 }
 
-for (const animated of ANIMATED) {
-  const { name, figure, anims } = animated;
-  const sprites = figure.frames.map((frame) => figure.sprite(frame));
-  const side = Math.max(...sprites.map((s) => Math.max(s.ax, s.w - 1 - s.ax)));
-  const up = Math.max(...sprites.map((s) => s.ay));
-  const down = Math.max(...sprites.map((s) => s.h - 1 - s.ay));
-  const [cw, ch] = [side * 2 + 1 + PAD * 2, up + down + 1 + PAD * 2];
-  strips(animated, up, down);
+interface FrameGrid {
+  cw: number;
+  ch: number;
+  side: number;
+  up: number;
+}
+function animationRow(
+  { name, figure, anims }: Animated,
+  { cw, ch, side, up }: FrameGrid,
+) {
   const section = document.createElement("section");
   const title = document.createElement("h2");
   title.textContent = `${name} · anims `;
@@ -169,6 +166,16 @@ for (const animated of ANIMATED) {
     });
   }
   main.append(section);
+}
+for (const animated of ANIMATED) {
+  const { figure } = animated;
+  const sprites = figure.frames.map((frame) => figure.sprite(frame));
+  const side = Math.max(...sprites.map((s) => Math.max(s.ax, s.w - 1 - s.ax)));
+  const up = Math.max(...sprites.map((s) => s.ay));
+  const down = Math.max(...sprites.map((s) => s.h - 1 - s.ay));
+  const [cw, ch] = [side * 2 + 1 + PAD * 2, up + down + 1 + PAD * 2];
+  strips(animated, { up, down });
+  animationRow(animated, { cw, ch, side, up });
 }
 
 // The Ogre twins in the real scene at 2×: the green one idles, winds up, slams and stands open on a loop, its
@@ -246,14 +253,23 @@ for (const animated of ANIMATED) {
     }
     return { anim: loop[0]![0], animStep: 0 };
   };
-  const beast = (id: number, x: number, y: number, facing: 1 | -1) =>
-    ({ id, kind: "clawbeak", x, y, z: 0, facing, rider: null }) as const;
+  const beast = ({
+    id,
+    x,
+    y,
+    facing,
+  }: {
+    id: number;
+    x: number;
+    y: number;
+    facing: 1 | -1;
+  }) => ({ id, kind: "clawbeak", x, y, z: 0, facing, rider: null }) as const;
   players.push(() => {
     const view: WorldView = {
       ...{ step, stage: 1, camX: 0, heroes: [], fx: [], items: [], spells: [] },
       mounts: [
-        { ...beast(8, 90, 126, 1), ...playing(loose) },
-        { ...beast(9, 200, 150, -1), ...playing(ridden), rider: { kind: "enemy", id: 2 } }, // prettier-ignore
+        { ...beast({ id: 8, x: 90, y: 126, facing: 1 }), ...playing(loose) },
+        { ...beast({id:9,x:200,y:150,facing:-1}), ...playing(ridden), rider: { kind: "enemy", id: 2 } }, // prettier-ignore
       ],
       camp: false,
       enemies: [
@@ -284,7 +300,7 @@ for (const animated of ANIMATED) {
   players.push(() => {
     const view: WorldView = {
       ...{ step, stage: 2, camX: 0, heroes: [], fx: [], items: [], spells: [] },
-      mounts: [{ ...beast(9, 190, 146, -1), kind: "drake", ...playing(reign), rider: { kind: "enemy", id: 2 } }], // prettier-ignore
+      mounts: [{ ...beast({id:9,x:190,y:146,facing:-1}), kind: "drake", ...playing(reign), rider: { kind: "enemy", id: 2 } }], // prettier-ignore
       camp: false,
       enemies: [
         {
@@ -327,7 +343,7 @@ for (const animated of ANIMATED) {
         const { anim, animStep } = playing(ride, t);
         const z = anim === "hop" ? Math.round(26 * (1 - ((animStep - rise) / rise) ** 2)) : 0; // prettier-ignore
         const [x, y, facing] = [70 + 90 * i, 128 + 14 * (i % 2), i === 1 ? -1 : 1] as const; // prettier-ignore
-        mounts.push({ ...beast(10 + i, x, y, facing), kind: mount, z, anim, animStep, rider: { kind: "hero", id: i + 1 } }); // prettier-ignore
+        mounts.push({ ...beast({id:10+i,x,y,facing}), kind: mount, z, anim, animStep, rider: { kind: "hero", id: i + 1 } }); // prettier-ignore
         riders.push({
           ...{ id: i + 1, seat: i, kind, x, y, z: z + CLAWBEAK.saddle, facing },
           ...{ anim: "ride", animStep: step, hp: 16, maxHp: 16, lives: 3 },

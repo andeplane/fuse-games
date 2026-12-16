@@ -442,6 +442,25 @@ function rising(rig: Rig) {
     rig.capsule(F(x, from), F(x, to), 0.9, 0.4, "J", FLAT);
 }
 
+function finishArmor(
+  pose: VorhalPose,
+  painting: ReturnType<Rig["bake"]>,
+  head: Local,
+  hem: ReturnType<typeof capeOf>,
+) {
+  // The visor's slit and its eyes, and embers caught in the cape's hem.
+  [..."kPPkP"].forEach((key, i) => {
+    const [x, y] = head(1.5 + i, 0.5);
+    painting.stamp(Math.floor(x), Math.floor(y), [pose.dark ? "k" : key]);
+  });
+  for (const [x, y] of hem.slice(0, 4))
+    painting.stamp(Math.floor(x) + 1, Math.floor(y) - 2, ["="]);
+  if (pose.planted || pose.glow === "aura" || pose.glow === "aura2") {
+    const [ay, [w, h]] = [pose.anchor[1], pose.size];
+    painting.stamp(1, ay + 1, Array<string>(h - ay - 1).fill(".".repeat(w - 2))); // prettier-ignore
+  }
+  return painting.sprite(pose.anchor);
+}
 export function paintVorhal(pose: VorhalPose): Sprite {
   const { chest, waist, far, near } = pose;
   const rig = new Rig(...pose.size);
@@ -493,19 +512,7 @@ export function paintVorhal(pose: VorhalPose): Sprite {
       rig.capsule(torso(a, b), torso(c, d), 0.55, 0.55, "~", FLAT);
   if (pose.glow === "ember" || pose.glow === "fire")
     fire(rig, far.hand, pose.glow === "fire");
-  const painting = rig.bake();
-  // The visor's slit and its eyes, and embers caught in the cape's hem.
-  [..."kPPkP"].forEach((key, i) => {
-    const [x, y] = head(1.5 + i, 0.5);
-    painting.stamp(Math.floor(x), Math.floor(y), [pose.dark ? "k" : key]);
-  });
-  for (const [x, y] of hem.slice(0, 4))
-    painting.stamp(Math.floor(x) + 1, Math.floor(y) - 2, ["="]);
-  if (pose.planted || pose.glow === "aura" || pose.glow === "aura2") {
-    const [ay, [w, h]] = [pose.anchor[1], pose.size];
-    painting.stamp(1, ay + 1, Array<string>(h - ay - 1).fill(".".repeat(w - 2))); // prettier-ignore
-  }
-  return painting.sprite(pose.anchor);
+  return finishArmor(pose, rig.bake(), head, hem);
 }
 
 /** The faulds' outline round the hips, forward and down in the body's axes. */
