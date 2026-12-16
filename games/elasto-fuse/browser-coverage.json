@@ -2,6 +2,8 @@
   "scripts": [
     "progression-smoke.ts",
     "tests/coverage-keyboard.ts",
-    "tests/coverage-board.ts"
+    "tests/coverage-board.ts",
+    "tests/coverage-ride.ts",
+    "tests/coverage-room.ts"
   ]
 }
