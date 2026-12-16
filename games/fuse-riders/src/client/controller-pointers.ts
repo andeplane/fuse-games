@@ -36,65 +36,20 @@ export class ControllerPointerBindings {
     );
     for (const [button, control] of buttons) {
       button.addEventListener("contextmenu", (event) => event.preventDefault());
-      button.addEventListener("pointerdown", (event) => {
-        const pointer = event as PointerEvent;
-        if (
-          !this.enabled() ||
-          button.disabled ||
-          (pointer.pointerType === "mouse" && pointer.button !== 0)
-        )
-          return;
-        pointer.preventDefault();
-        this.interrupted.delete(pointer.pointerId);
-        // A new contact with a recycled ID terminates any stale capture first.
-        this.finish(pointer.pointerId, true);
-        this.owners.set(pointer.pointerId, button);
-        this.state.pointerDown(pointer.pointerId, control);
-        try {
-          button.setPointerCapture(pointer.pointerId);
-        } catch {
-          /* Window terminal events remain available. */
-        }
-        this.sync();
-      });
+      button.addEventListener("pointerdown", (event) =>
+        this.press(event as PointerEvent, button, control),
+      );
       button.addEventListener("lostpointercapture", (event) => {
         const pointer = event as PointerEvent;
         if (this.owners.get(pointer.pointerId) === button) {
           this.interrupted.add(pointer.pointerId);
-          this.finish(pointer.pointerId, true);
+          this.finish(pointer.pointerId, "cancel");
         }
       });
     }
     terminalTarget.addEventListener(
       "pointermove",
-      (event) => {
-        const pointer = event as PointerEvent;
-        if (this.interrupted.has(pointer.pointerId)) return;
-        if (!this.enabled()) return;
-        if (this.buttonAtPoint && pointer.buttons === 1) {
-          const candidate = this.buttonAtPoint(
-            pointer.clientX,
-            pointer.clientY,
-          );
-          const target =
-            candidate && !candidate.disabled ? candidate : undefined;
-          if (target !== this.owners.get(pointer.pointerId)) {
-            this.finish(pointer.pointerId, true);
-            const binding = this.buttons.find(([button]) => button === target);
-            if (binding) {
-              const [button, control] = binding;
-              this.owners.set(pointer.pointerId, button);
-              this.state.pointerDown(pointer.pointerId, control);
-              try {
-                button.setPointerCapture(pointer.pointerId);
-              } catch {
-                /* Global release still works. */
-              }
-              this.sync();
-            }
-          }
-        }
-      },
+      (event) => this.move(event as PointerEvent),
       { capture: true },
     );
     for (const name of ["pointerup", "pointercancel"] as const) {
@@ -106,11 +61,57 @@ export class ControllerPointerBindings {
           else this.interrupted.delete(pointer.pointerId);
           if (!this.owners.has(pointer.pointerId)) return;
           pointer.preventDefault();
-          this.finish(pointer.pointerId, name === "pointercancel");
+          this.finish(
+            pointer.pointerId,
+            name === "pointercancel" ? "cancel" : "release",
+          );
         },
         { capture: true },
       );
     }
+  }
+
+  private press(
+    pointer: PointerEvent,
+    button: PointerButton,
+    control: ControllerControl,
+  ) {
+    if (
+      !this.enabled() ||
+      button.disabled ||
+      (pointer.pointerType === "mouse" && pointer.button !== 0)
+    )
+      return;
+    pointer.preventDefault();
+    this.interrupted.delete(pointer.pointerId);
+    // A new contact with a recycled ID terminates any stale capture first.
+    this.finish(pointer.pointerId, "cancel");
+    this.takeCapture(pointer, button, control);
+  }
+  private takeCapture(
+    pointer: PointerEvent,
+    button: PointerButton,
+    control: ControllerControl,
+  ) {
+    this.owners.set(pointer.pointerId, button);
+    this.state.pointerDown(pointer.pointerId, control);
+    try {
+      button.setPointerCapture(pointer.pointerId);
+    } catch {
+      /* Window terminal events remain available. */
+    }
+    this.sync();
+  }
+  private move(pointer: PointerEvent) {
+    if (this.interrupted.has(pointer.pointerId)) return;
+    if (!this.enabled()) return;
+    if (!this.buttonAtPoint || pointer.buttons !== 1) return;
+    const candidate = this.buttonAtPoint(pointer.clientX, pointer.clientY);
+    const target = candidate && !candidate.disabled ? candidate : undefined;
+    if (target === this.owners.get(pointer.pointerId)) return;
+    this.finish(pointer.pointerId, "cancel");
+    const binding = this.buttons.find(([button]) => button === target);
+    if (binding) this.takeCapture(pointer, ...binding);
   }
 
   bindKeyboard(target: EventTarget, enabled: () => boolean): void {
@@ -155,11 +156,11 @@ export class ControllerPointerBindings {
     this.sync();
   }
 
-  private finish(id: number, cancel: boolean): void {
+  private finish(id: number, reason: "cancel" | "release"): void {
     const button = this.owners.get(id);
     if (!button) return;
     this.owners.delete(id);
-    if (cancel) this.state.pointerCancel(id);
+    if (reason === "cancel") this.state.pointerCancel(id);
     else this.state.pointerRelease(id);
     this.releaseCapture(button, id);
     this.sync();

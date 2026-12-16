@@ -46,6 +46,27 @@ export const isTrackId = (value: unknown): value is TrackId =>
 export const trackById = (id: TrackId): (typeof MUSIC_TRACKS)[number] =>
   MUSIC_TRACKS.find((track) => track.id === id)!;
 
+function restoreTrack(state: RadioState, stored: Record<string, unknown>) {
+  if (!isTrackId(stored.track)) return;
+  state.track = stored.track;
+  const position = stored.position;
+  if (
+    typeof position === "number" &&
+    Number.isFinite(position) &&
+    position >= 0 &&
+    position <= MAX_POSITION
+  )
+    state.position = position;
+}
+
+function restoreChoices(state: RadioState, stored: Record<string, unknown>) {
+  for (const flag of ["paused", "loopSong", "loopPlaylist"] as const)
+    if (typeof stored[flag] === "boolean") state[flag] = stored[flag];
+  if (stored.source === "all" || stored.source === "playlist")
+    state.source = stored.source;
+  if (Array.isArray(stored.playlist))
+    state.playlist = [...new Set(stored.playlist.filter(isTrackId))];
+}
 /** Validates stored radio state field by field: a missing or corrupt field takes its default, never the whole state. */
 export function parseRadio(raw: string | null): RadioState {
   const state = defaultRadio();
@@ -58,23 +79,8 @@ export function parseRadio(raw: string | null): RadioState {
   if (typeof value !== "object" || value === null || Array.isArray(value))
     return state;
   const stored = value as Record<string, unknown>;
-  if (isTrackId(stored.track)) {
-    state.track = stored.track;
-    const position = stored.position;
-    if (
-      typeof position === "number" &&
-      Number.isFinite(position) &&
-      position >= 0 &&
-      position <= MAX_POSITION
-    )
-      state.position = position;
-  }
-  for (const flag of ["paused", "loopSong", "loopPlaylist"] as const)
-    if (typeof stored[flag] === "boolean") state[flag] = stored[flag];
-  if (stored.source === "all" || stored.source === "playlist")
-    state.source = stored.source;
-  if (Array.isArray(stored.playlist))
-    state.playlist = [...new Set(stored.playlist.filter(isTrackId))];
+  restoreTrack(state, stored);
+  restoreChoices(state, stored);
   return state;
 }
 /** Blocked storage reads as defaults: `safeStorage` never throws, and a plain fake might. */
@@ -172,10 +178,11 @@ export function radioShortcut(key: ShortcutKey): RadioShortcut | undefined {
 export const RADIO_SHORTCUT_HINT =
   "Ctrl+A radio · Ctrl+M mute all · Ctrl+Alt+M music · Ctrl+Alt+E effects";
 
+const SECONDS_PER_MINUTE = 60;
 /** `m:ss` for the radio display; unknown lengths show dashes. */
 export function formatTrackTime(seconds: number | undefined): string {
   if (seconds === undefined || !Number.isFinite(seconds) || seconds < 0)
     return "-:--";
   const whole = Math.floor(seconds);
-  return `${Math.floor(whole / 60)}:${String(whole % 60).padStart(2, "0")}`;
+  return `${Math.floor(whole / SECONDS_PER_MINUTE)}:${String(whole % SECONDS_PER_MINUTE).padStart(2, "0")}`;
 }

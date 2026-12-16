@@ -1,26 +1,23 @@
 import { el, type TopBarSound } from "fuse-ui";
-import { MusicPlayer } from "fuse-ui/music";
 import {
   AudioDirector,
-  MUSIC_TRACKS,
+  AUDIO_CHANNELS as CHANNELS,
   type AudioChannel,
-  type GameSynth,
-  type SynthNote,
 } from "./audio-director.js";
-
+import {
+  DEFAULT_VOLUME,
+  WebAudioSynth,
+  browserMediaSession,
+} from "./browser-audio.js";
+export { DEFAULT_VOLUME, browserMediaSession } from "./browser-audio.js";
 import {
   RADIO_KEY,
-  RADIO_SHORTCUT_HINT,
-  formatTrackTime,
   loadRadio,
   parseRadio,
-  radioQueue,
   radioShortcut,
   saveRadio,
-  trackById,
-  type RadioSource,
-  type TrackId,
 } from "./radio.js";
+import { createRadioPanel } from "./radio-panel.js";
 import { safeStorage, type SafeStorage } from "./safe-storage.js";
 import { bindAudioSession } from "./audio-session.js";
 import {
@@ -29,11 +26,9 @@ import {
   type MediaSessionPort,
 } from "./radio-media-session.js";
 
+const RADIO_REFRESH_MS = 500;
+const RADIO_SAVE_MS = 2000;
 export const AUDIO_SETTINGS_KEY = "fuse-riders-audio";
-export const DEFAULT_VOLUME: Record<AudioChannel, number> = {
-  music: 0.22,
-  effects: 0.45,
-};
 export interface AudioSettings {
   muted: Record<AudioChannel, boolean>;
   volume: Record<AudioChannel, number>;
@@ -59,7 +54,6 @@ export interface GameAudio {
   unlock: (confirm?: boolean) => void;
 }
 
-const CHANNELS = ["music", "effects"] as const;
 /** Phones and tablets: a touch-first device, where no track can play before the first tap. */
 const touchDevice = (): boolean =>
   typeof matchMedia === "function" &&
@@ -108,161 +102,6 @@ export function loadAudioSettings(
   return settings;
 }
 
-class WebAudioSynth implements GameSynth {
-  private context?: AudioContext;
-  private effects?: GainNode;
-  private levels = { ...DEFAULT_VOLUME };
-  private voices = new Set<OscillatorNode>();
-  private readonly musicPlayer = MusicPlayer(MUSIC_TRACKS, {
-    base: import.meta.env?.BASE_URL ?? "/",
-    retryOnGesture: true,
-    createMedia: () => {
-      const element = new Audio();
-      element.preload = "auto";
-      element.className = "game-music";
-      document.body.append(element);
-      return element;
-    },
-    onEnded: () => this.trackEnded(),
-    onPause: () => this.mediaPaused(),
-    onPlay: () => this.mediaResumed(),
-  });
-  constructor(
-    private readonly stateChanged: (running: boolean) => void,
-    private readonly trackEnded: () => void,
-    private readonly mediaPaused: () => void = () => {},
-    private readonly mediaResumed: () => void = () => {},
-  ) {
-    this.musicPlayer.setVolume(DEFAULT_VOLUME.music);
-  }
-  async unlock(): Promise<boolean> {
-    try {
-      if (!this.context || this.context.state === "closed") {
-        this.context = new AudioContext();
-        this.effects = undefined;
-        this.context.onstatechange = () =>
-          this.stateChanged(this.context?.state === "running");
-      }
-      if (!this.effects) {
-        this.effects = this.context.createGain();
-        this.effects.connect(this.context.destination);
-        this.gain("effects", this.levels.effects);
-      }
-      // Before the await as well as after: a gesture's activation does not survive one, and WebKit needs
-      // play() inside the gesture task. Afterwards covers a context that had to resume first.
-      this.startTrack();
-      await this.context.resume();
-      this.startTrack(); // A track the browser refused to autoplay gets another go on every gesture.
-      return this.context.state === "running";
-    } catch {
-      return false;
-    }
-  }
-  gain(channel: AudioChannel, value: number): void {
-    this.levels[channel] = value;
-    if (channel === "music") {
-      this.musicPlayer.setVolume(value);
-      return;
-    }
-    if (this.context && this.effects)
-      this.effects.gain.setTargetAtTime(value, this.context.currentTime, 0.015);
-  }
-  note(channel: AudioChannel, note: SynthNote): void {
-    if (
-      channel !== "effects" ||
-      !this.context ||
-      !this.effects ||
-      this.context.state !== "running" ||
-      this.voices.size >= 32
-    )
-      return;
-    const context = this.context;
-    const oscillator = context.createOscillator();
-    const envelope = context.createGain();
-    const start = context.currentTime + (note.delay ?? 0);
-    const end = start + note.duration;
-    oscillator.type = note.wave;
-    oscillator.frequency.setValueAtTime(note.frequency, start);
-    oscillator.frequency.exponentialRampToValueAtTime(
-      note.endFrequency ?? note.frequency,
-      end,
-    );
-    envelope.gain.setValueAtTime(0, start);
-    envelope.gain.linearRampToValueAtTime(note.level, start + 0.006);
-    envelope.gain.exponentialRampToValueAtTime(0.0001, end);
-    oscillator.connect(envelope);
-    envelope.connect(this.effects);
-    this.voices.add(oscillator);
-    oscillator.onended = () => {
-      this.voices.delete(oscillator);
-      oscillator.disconnect();
-      envelope.disconnect();
-    };
-    oscillator.start(start);
-    oscillator.stop(end + 0.01);
-  }
-  /** The common player streams music; this adapter retains Riders' radio/playlist and media-session UI. */
-  music(path: string, offset: number): void {
-    const song = MUSIC_TRACKS.find((song) => song.path === path);
-    if (song) this.musicPlayer.play(song.id, offset);
-  }
-  pauseMusic(): void {
-    this.musicPlayer.pause();
-  }
-  audible(): boolean {
-    return this.musicPlayer.audible;
-  }
-  position(): number | undefined {
-    return this.musicPlayer.position;
-  }
-  duration(): number | undefined {
-    return this.musicPlayer.duration;
-  }
-  private startTrack(): void {
-    this.musicPlayer.unlock();
-  }
-  private stopMusic(): void {
-    this.musicPlayer.stop();
-  }
-  stop(): void {
-    for (const voice of this.voices) {
-      voice.stop();
-    }
-    this.voices.clear();
-    this.stopMusic();
-  }
-}
-
-/** The real `navigator.mediaSession`, or undefined where the browser has none. */
-export function browserMediaSession(): MediaSessionPort | undefined {
-  const session =
-    typeof navigator === "undefined" ? undefined : navigator.mediaSession;
-  if (!session || typeof MediaMetadata === "undefined") return undefined;
-  return {
-    setMetadata: (track) => {
-      session.metadata = new MediaMetadata(track);
-    },
-    setPlaybackState: (state) => {
-      session.playbackState = state;
-    },
-    // A browser that lacks an action throws on registration; an unknown one is simply not offered.
-    setActionHandler: (action, handler) => {
-      try {
-        session.setActionHandler(action, handler);
-      } catch {
-        /* unsupported action */
-      }
-    },
-    setPositionState: (position) => {
-      try {
-        session.setPositionState?.(position);
-      } catch {
-        /* a rejected state, e.g. a position past the duration */
-      }
-    },
-  };
-}
-
 /** Text fields keep Ctrl+A for select-all; sliders and buttons do not need it. */
 const editable = (target: EventTarget | null): boolean =>
   target instanceof HTMLTextAreaElement ||
@@ -280,39 +119,51 @@ const editable = (target: EventTarget | null): boolean =>
       "file",
       "image",
     ].includes(target.type));
+function listenForRadioChoices(director: AudioDirector) {
+  // Another tab's playlist, loop and source choices take effect here; what each tab is playing stays its own.
+  window.addEventListener("storage", (event) => {
+    // Cleared storage (newValue null) is not a choice; unchanged choices (another tab's periodic save) need no redraw.
+    if (event.key !== RADIO_KEY || event.newValue === null) return;
+    const { loopSong, loopPlaylist, source, playlist } = parseRadio(
+        event.newValue,
+      ),
+      state = director.state;
+    if (
+      loopSong === state.loopSong &&
+      loopPlaylist === state.loopPlaylist &&
+      source === state.source &&
+      playlist.join() === state.playlist.join()
+    )
+      return;
+    director.adoptChoices({ loopSong, loopPlaylist, source, playlist });
+  });
+}
 
-/**
- * One Fuse Riders Radio per page: a car-radio panel over persisted audio settings and radio state. Every page
- * is a full load, so continuity between the landing page, rooms and the TV is the saved track and position.
- */
-export function createGameAudio(
-  deviceLabel = "TV",
-  options: GameAudioOptions = {},
-): GameAudio {
-  const storage = options.storage ?? safeStorage(() => localStorage);
-  const settings = loadAudioSettings(
-    storage,
-    options.musicOffByDefault ?? touchDevice(),
-  );
-  const preview = mutedByQuery();
-  if (preview) {
-    settings.muted.music = true;
-    settings.muted.effects = true;
-  }
-  const enable = el("button", "", "audio-enable");
-  enable.type = "button";
-  enable.disabled = preview;
-  enable.textContent = `Enable ${deviceLabel} audio`;
-  let running = false;
-  const showState = (ok: boolean) => {
-    running = ok;
-    const text = ok
-      ? `${deviceLabel} audio enabled · test sound`
-      : `Enable / resume ${deviceLabel} audio`;
-    if (enable.textContent !== text) enable.textContent = text;
-    enable.setAttribute("aria-pressed", String(ok));
-    render(); // The display dims while audio is not running.
+function masterSound(
+  allMuted: () => boolean,
+  setAllMuted: (value: boolean) => void,
+  unlock: GameAudio["unlock"],
+  rendered: Set<() => void>,
+): TopBarSound {
+  return {
+    enabled: () => !allMuted(),
+    forcedMute: mutedByQuery(),
+    setEnabled(on) {
+      if (mutedByQuery()) return;
+      setAllMuted(!on);
+      if (on) unlock();
+    },
+    onChange(changed) {
+      rendered.add(changed);
+      return () => rendered.delete(changed);
+    },
   };
+}
+function createDirector(
+  storage: SafeStorage,
+  preview: boolean,
+  showState: (ok: boolean) => void,
+) {
   const director: AudioDirector = new AudioDirector(
     new WebAudioSynth(
       showState,
@@ -338,8 +189,18 @@ export function createGameAudio(
       );
     },
   );
-  const panel = el("div", "", "audio-panel radio");
-  panel.setAttribute("aria-label", "Fuse Riders Radio");
+  return director;
+}
+type AudioControls = {
+  director: AudioDirector;
+  settings: AudioSettings;
+  preview: boolean;
+  storage: SafeStorage;
+};
+function audioControls(
+  { director, settings, preview, storage }: AudioControls,
+  options: GameAudioOptions,
+) {
   for (const channel of CHANNELS) {
     director.setVolume(channel, settings.volume[channel]);
     director.setMuted(channel, settings.muted[channel]);
@@ -380,6 +241,22 @@ export function createGameAudio(
     options.audioSessionHost,
   );
   director.subscribe(refreshSession);
+  return {
+    rendered,
+    setMuted,
+    setVolume,
+    setAllMuted,
+    allMuted,
+    refreshSession,
+  };
+}
+type MuteControls = ReturnType<typeof audioControls>;
+function bindRadioMedia(
+  { director, settings }: AudioControls,
+  { setMuted }: MuteControls,
+  options: GameAudioOptions,
+  unlock: GameAudio["unlock"],
+) {
   // Lock screen, CarPlay and car browsers show the track and drive the radio's own queue (#135). "Playing" is the media
   // element's own state: iOS suspends the effects AudioContext on lock while the element plays on. The panel's clock refreshes it.
   const media = bindMediaSession(
@@ -405,12 +282,12 @@ export function createGameAudio(
       () => unlock(),
     ),
   );
-  const unlock = (confirm = false) => {
-    void director.unlock(confirm).then((ok) => {
-      showState(ok);
-      if (ok) director.update();
-    });
-  };
+  return media;
+}
+function listenForActivation(
+  enable: HTMLButtonElement,
+  unlock: GameAudio["unlock"],
+) {
   // Gestures unlock effects and allow a user-requested track to resume.
   // These stay for the page's life rather than being released on the first success: a running AudioContext
   // is not proof the track plays, and an OS interruption can pause it much later. unlock() is idempotent.
@@ -425,203 +302,12 @@ export function createGameAudio(
   ] as const)
     document.addEventListener(type, () => unlock(), { passive: true });
   enable.addEventListener("click", () => unlock(true));
-
-  // Head unit: display and transport keys.
-  const lcd = el("div", "", "radio-lcd");
-  lcd.setAttribute("role", "group");
-  lcd.setAttribute("aria-label", "Now playing");
-  const band = el("div", "", "radio-band");
-  band.append(el("span", "FUSE RIDERS RADIO"), el("span", "FM 88.8"));
-  const title = el("div", "", "radio-title");
-  const titleText = el("span");
-  const equalizer = el("span", "", "radio-eq");
-  equalizer.setAttribute("aria-hidden", "true");
-  equalizer.append(...Array.from({ length: 4 }, () => el("i")));
-  title.append(titleText, equalizer);
-  const readout = el("div", "", "radio-readout");
-  const trackNumber = el("span"),
-    time = el("span"),
-    flags = el("span");
-  readout.append(trackNumber, time, flags);
-  lcd.append(band, title, readout);
-  const key = (
-    className: string,
-    text: string,
-    label: string,
-    action: () => void,
-  ) => {
-    const button = el("button", text, className);
-    button.type = "button";
-    button.setAttribute("aria-label", label);
-    button.title = label;
-    button.disabled = preview;
-    button.addEventListener("click", () => {
-      unlock();
-      action();
-    });
-    return button;
-  };
-  const playPause = key("radio-play", "▶", "Play", () =>
-    director.togglePause(),
-  );
-  const transport = el("div", "", "radio-transport");
-  transport.append(
-    key("", "⏮", "Previous track", () => director.previousTrack()),
-    playPause,
-    key("", "⏭", "Next track", () => director.nextTrack()),
-  );
-  const unit = el("div", "", "radio-unit");
-  unit.append(lcd, transport);
-
-  const toggle = (text: string, action: () => void) => {
-    const button = el("button", text, "radio-toggle");
-    button.type = "button";
-    button.disabled = preview;
-    button.addEventListener("click", action);
-    return button;
-  };
-  const loopSong = toggle("LOOP SONG", () =>
-    director.setLoopSong(!director.state.loopSong),
-  );
-  const loopPlaylist = toggle("LOOP PLAYLIST", () =>
-    director.setLoopPlaylist(!director.state.loopPlaylist),
-  );
-  const sources: Record<RadioSource, HTMLButtonElement> = {
-    all: toggle("ALL TRACKS", () => director.setSource("all")),
-    playlist: toggle("MY PLAYLIST", () => director.setSource("playlist")),
-  };
-  const modes = el("div", "", "radio-modes");
-  modes.append(sources.all, sources.playlist, loopSong, loopPlaylist);
-
-  const mixer = el("div", "", "radio-mixer");
-  for (const channel of CHANNELS) {
-    const label = channel === "music" ? "Music" : "Effects";
-    const row = el("label", `${label} volume`);
-    const slider = el("input");
-    slider.type = "range";
-    slider.disabled = preview;
-    slider.min = "0";
-    slider.max = "100";
-    slider.value = String(Math.round(settings.volume[channel] * 100));
-    slider.setAttribute("aria-label", `${label} volume`);
-    slider.addEventListener("input", () =>
-      setVolume(channel, Number(slider.value) / 100),
-    );
-    row.append(slider);
-    const mute = el("button", `Mute ${label.toLowerCase()}`, "radio-toggle");
-    mute.type = "button";
-    mute.disabled = preview;
-    const renderMute = () => {
-      const pressed = String(settings.muted[channel]);
-      if (mute.getAttribute("aria-pressed") !== pressed)
-        mute.setAttribute("aria-pressed", pressed);
-    };
-    rendered.add(renderMute);
-    renderMute();
-    mute.addEventListener("click", () =>
-      setMuted(channel, !settings.muted[channel]),
-    );
-    mixer.append(row, mute);
-  }
-
-  const tracks = el("ol", "", "radio-tracks"),
-    playlist = el("ol", "", "radio-tracks"),
-    playlistHeading = el("h3");
-  const trackRow = (id: TrackId, source: RadioSource) => {
-    const { title: name } = trackById(id);
-    const listed = director.state.playlist.includes(id);
-    const play = key("radio-track", name, `Play ${name}`, () =>
-      director.play(id, source),
-    );
-    if (director.state.track === id) play.setAttribute("aria-current", "true");
-    const edit = el("button", listed ? "−" : "+", "radio-track-edit");
-    edit.type = "button";
-    edit.disabled = preview;
-    const editLabel = listed
-      ? `Remove ${name} from playlist`
-      : `Add ${name} to playlist`;
-    edit.setAttribute("aria-label", editLabel);
-    edit.title = editLabel;
-    edit.setAttribute("aria-pressed", String(listed));
-    edit.addEventListener("click", () => director.togglePlaylist(id));
-    const row = el("li");
-    row.append(play, edit);
-    return row;
-  };
-  panel.append(
-    unit,
-    enable,
-    modes,
-    el("h3", "TRACKS"),
-    tracks,
-    playlistHeading,
-    playlist,
-    el("small", RADIO_SHORTCUT_HINT, "radio-hint"),
-  );
-
-  const renderTime = () => {
-    const text = `${formatTrackTime(director.position())} / ${formatTrackTime(director.duration())}`;
-    if (time.textContent !== text) time.textContent = text;
-    media.refresh();
-    for (const render of rendered) render(); // The music toggle follows what is audible, which no event announces.
-  };
-  let listsKey = "";
-  function render(): void {
-    const state = director.state;
-    const queue = radioQueue(state);
-    const index = queue.indexOf(state.track);
-    if (titleText.textContent !== director.trackTitle)
-      titleText.textContent = director.trackTitle;
-    trackNumber.textContent =
-      index < 0
-        ? "--/--"
-        : `${String(index + 1).padStart(2, "0")}/${String(queue.length).padStart(2, "0")}`;
-    flags.textContent = [
-      state.loopSong ? "RPT1" : "",
-      queue === state.playlist ? `LIST${state.loopPlaylist ? "⟳" : ""}` : "ALL",
-    ]
-      .filter(Boolean)
-      .join(" ");
-    const action = state.paused ? "Play" : "Pause";
-    playPause.textContent = state.paused ? "▶" : "⏸";
-    playPause.setAttribute("aria-label", action);
-    playPause.title = action;
-    lcd.classList.toggle(
-      "idle",
-      state.paused || settings.muted.music || !running,
-    );
-    loopSong.setAttribute("aria-pressed", String(state.loopSong));
-    loopPlaylist.setAttribute("aria-pressed", String(state.loopPlaylist));
-    for (const source of ["all", "playlist"] as const)
-      sources[source].setAttribute(
-        "aria-pressed",
-        String(state.source === source),
-      );
-    // Lists rebuild only when their content changes, so the clock and volume drags do not churn the DOM.
-    const key = `${state.track}|${state.source}|${state.playlist.join()}`;
-    if (key !== listsKey) {
-      listsKey = key;
-      tracks.replaceChildren(
-        ...MUSIC_TRACKS.map((track) => trackRow(track.id, "all")),
-      );
-      playlistHeading.textContent = `MY PLAYLIST (${state.playlist.length})`;
-      playlist.replaceChildren(
-        ...(state.playlist.length
-          ? state.playlist.map((id) => trackRow(id, "playlist"))
-          : [
-              el(
-                "li",
-                "Add tracks with + to build your playlist.",
-                "radio-empty",
-              ),
-            ]),
-      );
-    }
-    renderTime();
-  }
-  director.subscribe(render);
-  render(); // Mute changes reach it through the director as well.
-
+}
+function listenForShortcuts(
+  settings: AudioSettings,
+  options: GameAudioOptions,
+  { setAllMuted, allMuted, setMuted }: MuteControls,
+) {
   // Ctrl+A radio, Ctrl+M everything, Ctrl+Alt+M music, Ctrl+Alt+E effects. Capture phase, ahead of game keys.
   window.addEventListener(
     "keydown",
@@ -639,25 +325,12 @@ export function createGameAudio(
     },
     { capture: true },
   );
-  setInterval(renderTime, 500);
-  setInterval(() => director.save(), 2000);
-  // Another tab's playlist, loop and source choices take effect here; what each tab is playing stays its own.
-  window.addEventListener("storage", (event) => {
-    // Cleared storage (newValue null) is not a choice; unchanged choices (another tab's periodic save) need no redraw.
-    if (event.key !== RADIO_KEY || event.newValue === null) return;
-    const { loopSong, loopPlaylist, source, playlist } = parseRadio(
-        event.newValue,
-      ),
-      state = director.state;
-    if (
-      loopSong === state.loopSong &&
-      loopPlaylist === state.loopPlaylist &&
-      source === state.source &&
-      playlist.join() === state.playlist.join()
-    )
-      return;
-    director.adoptChoices({ loopSong, loopPlaylist, source, playlist });
-  });
+}
+function listenForVisibility(
+  director: AudioDirector,
+  refreshSession: () => void,
+  unlock: GameAudio["unlock"],
+) {
   // Alt-tabbing must not restart the soundtrack, so a hidden tab keeps its track and only drops effect cues.
   // Coming back re-resumes the context, which the browser may have suspended while the tab was away.
   document.addEventListener("visibilitychange", () => {
@@ -670,23 +343,80 @@ export function createGameAudio(
     }
   });
   window.addEventListener("pagehide", () => director.disconnect()); // Saves the position before stopping.
+}
+/**
+ * One Fuse Riders Radio per page: a car-radio panel over persisted audio settings and radio state. Every page
+ * is a full load, so continuity between the landing page, rooms and the TV is the saved track and position.
+ */
+export function createGameAudio(
+  deviceLabel = "TV",
+  options: GameAudioOptions = {},
+): GameAudio {
+  const storage = options.storage ?? safeStorage(() => localStorage);
+  const settings = loadAudioSettings(
+    storage,
+    options.musicOffByDefault ?? touchDevice(),
+  );
+  const preview = mutedByQuery();
+  if (preview) {
+    settings.muted.music = true;
+    settings.muted.effects = true;
+  }
+  const enable = el("button", "", "audio-enable");
+  enable.type = "button";
+  enable.disabled = preview;
+  enable.textContent = `Enable ${deviceLabel} audio`;
+  let running = false;
+  const showState = (ok: boolean) => {
+    running = ok;
+    const text = ok
+      ? `${deviceLabel} audio enabled · test sound`
+      : `Enable / resume ${deviceLabel} audio`;
+    if (enable.textContent !== text) enable.textContent = text;
+    enable.setAttribute("aria-pressed", String(ok));
+    render(); // The display dims while audio is not running.
+  };
+  const director = createDirector(storage, preview, showState);
+  const panel = el("div", "", "audio-panel radio");
+  panel.setAttribute("aria-label", "Fuse Riders Radio");
+  const context = { director, settings, preview, storage };
+  const controls = audioControls(context, options);
+  const { rendered, setAllMuted, allMuted, refreshSession } = controls;
+  const media = bindRadioMedia(context, controls, options, () => unlock());
+  const unlock = (confirm = false) => {
+    void director.unlock(confirm).then((ok) => {
+      showState(ok);
+      if (ok) director.update();
+    });
+  };
+  listenForActivation(enable, unlock);
+  const { render, renderTime, mixer } = createRadioPanel(
+    {
+      director,
+      preview,
+      unlock,
+      panel,
+      enable,
+      isIdle: () => settings.muted.music || !running,
+      refresh() {
+        media.refresh();
+        for (const render of rendered) render(); // The music toggle follows what is audible, which no event announces.
+      },
+    },
+    { ...controls, settings, preview },
+  );
+  director.subscribe(render);
+  render(); // Mute changes reach it through the director as well.
+  listenForShortcuts(settings, options, controls);
+  setInterval(renderTime, RADIO_REFRESH_MS);
+  setInterval(() => director.save(), RADIO_SAVE_MS);
+  listenForRadioChoices(director);
+  listenForVisibility(director, refreshSession, unlock);
   if (options.background) director.playBackground();
   unlock(); // The context may need a gesture before effects can play.
   return {
     director,
-    master: {
-      enabled: () => !allMuted(),
-      forcedMute: mutedByQuery(),
-      setEnabled(on) {
-        if (mutedByQuery()) return;
-        setAllMuted(!on);
-        if (on) unlock();
-      },
-      onChange(changed) {
-        rendered.add(changed);
-        return () => rendered.delete(changed);
-      },
-    },
+    master: masterSound(allMuted, setAllMuted, unlock, rendered),
     controls: panel,
     mixer,
     unlock,
