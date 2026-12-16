@@ -83,33 +83,39 @@ export function guarded(map: GameMap, world: World, sector: number): boolean {
 }
 
 const lanesBy = new WeakMap<GameMap, Int32Array>();
+/** Trace each lane once when the first site asks for distances. */
+function mapLanes(map: GameMap): Int32Array {
+  const table = new Int32Array(map.sites.length).fill(-1);
+  const legs = map.lanes.map((lane) => {
+    const tiles: [number, number][] = [];
+    for (let i = 1; i < lane.path.length; i++)
+      traceLine(lane.path[i - 1]!, lane.path[i]!, (x, y) => {
+        tiles.push([x, y]);
+        return true;
+      });
+    return tiles;
+  });
+  for (const each of map.sites) {
+    let best = -1,
+      bestD = map.width + map.height;
+    for (const [lane, tiles] of legs.entries())
+      for (const [x, y] of tiles) {
+        const [dx, dy] = [x - each.x, y - each.y];
+        const ax = dx < 0 ? -dx : dx,
+          ay = dy < 0 ? -dy : dy;
+        const d = ax > ay ? ax : ay;
+        if (d < bestD) [best, bestD] = [lane, d];
+      }
+    table[each.id] = best;
+  }
+  return table;
+}
+
 /** The lane nearest a site (by its legs' tiles, either axis; ties to the lower lane), or -1 on a map without lanes. */
 export function nearestLane(map: GameMap, site: number): number {
   let table = lanesBy.get(map);
   if (table === undefined) {
-    table = new Int32Array(map.sites.length).fill(-1);
-    const legs = map.lanes.map((lane) => {
-      const tiles: [number, number][] = [];
-      for (let i = 1; i < lane.path.length; i++)
-        traceLine(lane.path[i - 1]!, lane.path[i]!, (x, y) => {
-          tiles.push([x, y]);
-          return true;
-        });
-      return tiles;
-    });
-    for (const each of map.sites) {
-      let best = -1,
-        bestD = map.width + map.height;
-      for (const [lane, tiles] of legs.entries())
-        for (const [x, y] of tiles) {
-          const [dx, dy] = [x - each.x, y - each.y];
-          const ax = dx < 0 ? -dx : dx,
-            ay = dy < 0 ? -dy : dy;
-          const d = ax > ay ? ax : ay;
-          if (d < bestD) [best, bestD] = [lane, d];
-        }
-      table[each.id] = best;
-    }
+    table = mapLanes(map);
     lanesBy.set(map, table);
   }
   return table[site]!;

@@ -46,431 +46,34 @@
  * of each step, so a cast made on step N is ready again on step N + cooldown.
  */
 import { DIRS, openTile } from "./flow.js";
-import { alive, award, fell, heroMaxHp, levelOf } from "./hero.js";
-import { hurtBy, lastHit } from "./gold.js";
-import { guardOf, spellCooldown } from "./shop.js";
+import { alive, award, fell, levelOf } from "./hero.js";
+import { hurtBy } from "./gold.js";
+import { spellCooldown } from "./shop.js";
 import type { GameMap } from "./map.js";
-import { waveHp } from "./waves.js";
 import { div, isqrt } from "./math.js";
 import { FLARE, centreOf, settle, tileOf } from "./move.js";
+import { AIM_SLACK, UNITS, teamOf } from "./tuning.js";
+import { NEUTRAL, type Hero, type World } from "./world.js";
 import {
-  AIM_SLACK,
-  BLITZ_SPEED,
-  BUILDING_HP,
-  KILL_XP,
-  MAX_LEVEL,
-  RANK_TWO,
-  SENTRY_DECAY,
-  STEPS_PER_SECOND,
-  TILE,
-  ULTIMATE_LEVEL,
-  UNITS,
-  teamOf,
-  type HeroKind,
-} from "./tuning.js";
+  type SpellEffect,
+  kitOf,
+  scaled,
+  rankedCooldown,
+  MINES_PER_HERO,
+} from "./spell-kit.js";
+import { within, hideOf, bury, most } from "./spell-status.js";
 import {
-  MARKS,
-  NEUTRAL,
-  ownerOf,
-  siteHp,
-  unitCap,
-  type Building,
-  type Hero,
-  type Unit,
-  type World,
-} from "./world.js";
-
-export const SPELL_EFFECTS = [
-  "shockwave",
-  "rally",
-  "ironHide",
-  "orbitalDrop",
-  "snipe",
-  "cloak",
-  "stickyMine",
-  "hijack",
-  "repair",
-  "turretDrop",
-  "fortify",
-  "overclock",
-  "dash",
-  "flare",
-  "spotter",
-  "blitz",
-] as const;
-export type SpellEffect = (typeof SPELL_EFFECTS)[number];
-
-/** Each effect's one line for the HUD's tooltips. */
-const DESCRIPTIONS: Readonly<Record<SpellEffect, string>> = {
-  shockwave: "Damages, stuns and knocks back enemy units around Brick.",
-  rally: "Nearby robots reload and walk faster for a while.",
-  ironHide: "Passive: Brick and nearby vehicles take less damage.",
-  orbitalDrop: "Drops a heavily armoured light tank beside Brick.",
-  snipe: "A long shot at one enemy unit or hero; tanks take less.",
-  cloak: "Vix cannot be targeted, and takes flags without an alert.",
-  stickyMine: "Lays a mine that sticks to the next enemy tank and blows.",
-  hijack: "An enemy light tank switches to your side.",
-  repair: "Heals a friendly unit, hero or building, even a ruined turret.",
-  turretDrop: "Places a sentry gun beside Rivet that burns out over time.",
-  fortify: "The flag Rivet stands by cannot change hands for a while.",
-  overclock: "Your team's factories build twice as fast for a while.",
-  dash: "Tally dashes toward the aimed spot, stopping at walls.",
-  flare: "Marks a spot your pushing robots make for.",
-  spotter: "Passive: enemies near Tally take more damage.",
-  blitz: "Your robots in Tally's sector walk faster for a while.",
-};
-
-export interface Spell {
-  name: string;
-  effect: SpellEffect;
-  /** One line on what it does, for tooltips. */
-  desc: string;
-  /** What the aim tile means (see above). */
-  targeting: "self" | "point" | "unit";
-  /** A passive is always on from its unlock level and cannot be cast. */
-  passive: boolean;
-  unlock: number;
-  /** Steps. */
-  cooldown: number;
-  energy: number;
-  /** Sub-pixels: how far from the hero it may aim (0 for `self`), and its area. */
-  range: number;
-  radius: number;
-  /** Steps a status lasts. */
-  duration: number;
-  durationPerLevel: number;
-  /** Percent, for a knockback sub-pixels (at most a tile, so nothing is pushed through a wall), or hit points healed. */
-  power: number;
-  powerPerLevel: number;
-  /** Hit points it takes from each enemy unit it reaches. */
-  damage: number;
-  damagePerLevel: number;
-}
-
-const s = (seconds: number): number => seconds * STEPS_PER_SECOND;
-/** How much faster a rallied robot reloads, in percent (it walks `RALLY_SPEED` percent faster, `move.ts`). */
-export const RALLY_PERCENT = 50;
-/** An Orbital Drop tank's hit points: it lands far tougher than a factory's. */
-export const DROP_HP = 650;
-/** Steps a STICKY MINE rides its tank before it goes off, and the mines a seat keeps at once. */
-export const MINE_FUSE = s(1);
-export const MINES_PER_HERO = 3;
-/** The sentries a seat keeps at once, and the production clock under OVERCLOCK in percent (`productionRate`). */
-export const SENTRIES_PER_HERO = 2;
-export const OVERCLOCK_PERCENT = 200;
-const spell = (
-  fields: Partial<Spell> & Pick<Spell, "name" | "effect">,
-): Spell => ({
-  desc: DESCRIPTIONS[fields.effect],
-  targeting: "self",
-  passive: false,
-  unlock: 1,
-  cooldown: 0,
-  energy: 0,
-  range: 0,
-  radius: 0,
-  duration: 0,
-  durationPerLevel: 0,
-  power: 0,
-  powerPerLevel: 0,
-  damage: 0,
-  damagePerLevel: 0,
-  ...fields,
-});
-
-export const KITS: Readonly<Record<HeroKind, readonly Readonly<Spell>[]>> = {
-  brick: [
-    spell({
-      name: "Shockwave",
-      effect: "shockwave",
-      cooldown: s(10),
-      energy: 40,
-      radius: 3 * TILE,
-      duration: s(2),
-      durationPerLevel: 2,
-      power: TILE,
-      damage: 70,
-      damagePerLevel: 12,
-    }),
-    spell({
-      name: "Rally Cry",
-      effect: "rally",
-      cooldown: s(20),
-      energy: 60,
-      radius: 8 * TILE,
-      duration: s(6),
-      durationPerLevel: s(0.5),
-      power: RALLY_PERCENT,
-    }),
-    spell({
-      name: "Iron Hide",
-      effect: "ironHide",
-      passive: true,
-      radius: 6 * TILE,
-      power: 15,
-      powerPerLevel: 1,
-    }),
-    spell({
-      name: "Orbital Drop",
-      effect: "orbitalDrop",
-      unlock: ULTIMATE_LEVEL,
-      cooldown: s(90),
-      energy: 100,
-    }),
-  ],
-  // prettier-ignore
-  vix: [
-    spell({ name: "Snipe", effect: "snipe", targeting: "unit", cooldown: s(10), energy: 35, range: 10 * TILE,
-      radius: 3 * TILE, power: 300, damage: 100, damagePerLevel: 14 }),
-    spell({ name: "Cloak", effect: "cloak", cooldown: s(18), energy: 40, duration: s(5) }),
-    spell({ name: "Sticky Mine", effect: "stickyMine", targeting: "point", cooldown: s(6), energy: 30,
-      range: 3 * TILE, radius: TILE, duration: s(60), damage: 220, damagePerLevel: 30 }),
-    spell({ name: "Hijack", effect: "hijack", targeting: "unit", unlock: ULTIMATE_LEVEL, energy: 100, cooldown: s(60),
-      range: 6 * TILE, radius: 3 * TILE }),
-  ],
-  // prettier-ignore
-  rivet: [
-    spell({ name: "Repair Beam", effect: "repair", targeting: "unit", cooldown: s(6), energy: 30, range: 6 * TILE,
-      radius: 4 * TILE, power: 160, powerPerLevel: 25 }),
-    spell({ name: "Turret Drop", effect: "turretDrop", cooldown: s(20), energy: 50 }),
-    spell({ name: "Fortify Flag", effect: "fortify", cooldown: s(25), energy: 40, radius: 3 * TILE, duration: s(10),
-      durationPerLevel: s(1) }),
-    spell({ name: "Overclock", effect: "overclock", unlock: ULTIMATE_LEVEL, energy: 100, cooldown: s(75), duration: s(15),
-      power: OVERCLOCK_PERCENT }),
-  ],
-  // prettier-ignore
-  tally: [
-    spell({ name: "Dash", effect: "dash", targeting: "point", cooldown: s(6), energy: 25, range: 4 * TILE }),
-    spell({ name: "Flare", effect: "flare", targeting: "point", cooldown: s(15), energy: 35, range: 10 * TILE,
-      duration: s(10) }),
-    spell({ name: "Spotter", effect: "spotter", passive: true, radius: 5 * TILE, power: 10, powerPerLevel: 1 }),
-    spell({ name: "Blitz", effect: "blitz", unlock: ULTIMATE_LEVEL, energy: 100, cooldown: s(60), duration: s(10),
-      power: BLITZ_SPEED }),
-  ],
-};
-
-// Frozen, so a view can share the rows (`SPELL_INFO`).
-for (const kit of Object.values(KITS))
-  for (const row of kit) Object.freeze(row);
-
-/** A hero's spells by slot. */
-export const kitOf = (hero: Hero): readonly Readonly<Spell>[] =>
-  KITS[hero.kind];
-/** Whether `kind`'s kit has a spell with `effect`. */
-export const kitHas = (kind: HeroKind, effect: SpellEffect): boolean =>
-  KITS[kind].some((each) => each.effect === effect);
-
-export const scaled = (spell: Spell, level: number) => ({
-  duration: spell.duration + spell.durationPerLevel * (level - 1),
-  power: spell.power + spell.powerPerLevel * (level - 1),
-  damage: spell.damage + spell.damagePerLevel * (level - 1),
-});
-
-/**
- * A spell's rank at `level` (`RANK_TWO`): 2 from `RANK_TWO.basic` for a basic spell and from `RANK_TWO.ultimate` for
- * an ultimate (one that unlocks at `ULTIMATE_LEVEL`), else 1.
- */
-export const rankOf = (spell: Spell, level: number): number =>
-  level >= (spell.unlock >= ULTIMATE_LEVEL ? RANK_TWO.ultimate : RANK_TWO.basic)
-    ? 2
-    : 1;
-/** A spell's cooldown at `level`: rank 2 casts with `RANK_TWO.cooldown` percent of it (items then cut it, `shop.ts`). */
-export const rankedCooldown = (spell: Spell, level: number): number =>
-  rankOf(spell, level) > 1
-    ? div(spell.cooldown * RANK_TWO.cooldown, 100)
-    : spell.cooldown;
-
-/** The longest a status of `effect` can last, for checkpoint validation. */
-export function longest(effect: SpellEffect): number {
-  let most = 0;
-  for (const kit of Object.values(KITS))
-    for (const each of kit)
-      if (each.effect === effect && scaled(each, MAX_LEVEL).duration > most)
-        most = scaled(each, MAX_LEVEL).duration;
-  return most;
-}
-
-const MINE = KITS.vix[2]!;
-
-const within = (a: Spot, b: Spot, r: number): boolean =>
-  (a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y) <= r * r;
-interface Spot {
-  x: number;
-  y: number;
-}
-
-/** A unit's most hit points: its wave's (`waves.ts`), or an Orbital Drop tank's while it is above a factory tank's. */
-export const unitMax = (unit: Unit): number =>
-  unit.wave > 0
-    ? waveHp(unit.kind, unit.wave)
-    : unit.hp > UNITS[unit.kind].hp
-      ? DROP_HP
-      : UNITS[unit.kind].hp;
-
-/** Removes the units at 0 hit points in id order, each a death that earns `killer`'s hero its XP and gold (none for -1). */
-function bury(map: GameMap, world: World, killer: number): void {
-  world.units = world.units.filter((unit) => {
-    if (unit.hp > 0) return true;
-    const { id, kind, owner, x, y } = unit;
-    world.events.push({ type: "death", id, kind, owner, x, y });
-    if (killer < 0) return false;
-    award(map, world, killer, teamOf(owner), x, y, KILL_XP[kind]);
-    // A spell or mine is its hero's own killing blow (`gold.ts`).
-    lastHit(world, killer, kind, owner);
-    return false;
-  });
-}
-
-/**
- * The start of a step: spell cooldowns and statuses count down, an expired FLARE releases the robots it drew, and
- * sentries burn out.
- */
-export function tickSpells(map: GameMap, world: World): void {
-  const down = (left: number): number => (left > 0 ? left - 1 : 0);
-  for (const hero of world.heroes) {
-    hero.spells = hero.spells.map(down);
-    [hero.cloak, hero.blitz] = [down(hero.cloak), down(hero.blitz)];
-    if (hero.flareLeft > 0 && --hero.flareLeft === 0) {
-      hero.flare = -1;
-      for (const unit of world.units)
-        if (unit.owner === hero.seat && unit.goal === FLARE) unit.goal = -1;
-    }
-  }
-  world.fortified = world.fortified.map(down);
-  world.overclock = world.overclock.map(down);
-  for (const unit of world.units) {
-    if (unit.stun > 0) unit.stun--;
-    if (unit.rally > 0) unit.rally--;
-    // A camp's neutral guards (`jungle.ts`) never burn out.
-    if (unit.kind === "sentry" && unit.owner !== NEUTRAL)
-      if (world.step % SENTRY_DECAY === 0) unit.hp--;
-  }
-  bury(map, world, -1);
-}
-
-/**
- * The percent of a hit's damage a hero or unit of `team` takes: IRON HIDE takes off a living teammate's best cover
- * (a hero's own hide, or any within its radius for a vehicle), and SPOTTER adds a living enemy's best within its
- * radius; a hero's items and SHIELD then cut it (`guardOf`). `spotOnly` gives just the SPOTTER part (0 when no enemy
- * spots it), for the view.
- */
-export function hideOf(
-  world: World,
-  victim: Hero | Unit,
-  team: number,
-  spotOnly = false,
-): number {
-  let hide = 0,
-    spot = 0;
-  const vehicle = !("seat" in victim) && !UNITS[victim.kind].robot;
-  for (const hero of world.heroes) {
-    if (!alive(hero)) continue;
-    const friend = teamOf(hero.seat) === team;
-    const self = "seat" in victim && victim.seat === hero.seat;
-    const level = levelOf(hero.xp);
-    for (const each of kitOf(hero)) {
-      if (!each.passive || level < each.unlock) continue;
-      const { power } = scaled(each, level);
-      const inside = within(victim, hero, each.radius);
-      if (each.effect === "ironHide" && friend && (self || (vehicle && inside)))
-        hide = power > hide ? power : hide;
-      if (each.effect === "spotter" && !friend && inside)
-        spot = power > spot ? power : spot;
-    }
-  }
-  if (spotOnly) return spot;
-  // A hero's items' armour and its SHIELD cut what is left (`shop.ts`).
-  const taken = 100 - hide + spot;
-  return "seat" in victim ? div(taken * guardOf(victim), 100) : taken;
-}
-
-type Target =
-  | { of: "unit"; at: Unit }
-  | { of: "hero"; at: Hero }
-  | { of: "building"; at: Building; x: number; y: number };
-
-/** Where a target stands, copied. */
-function spotOf(target: Target): Spot {
-  const { x, y } = target.of === "building" ? target : target.at;
-  return { x, y };
-}
-
-/** A chosen target: its `MARKS` index and id (a unit's id, a hero's seat, a building's site id). */
-export interface Chosen {
-  of: number;
-  id: number;
-}
-
-const idOf = (target: Target): number =>
-  target.of === "unit"
-    ? target.at.id
-    : target.of === "hero"
-      ? target.at.seat
-      : target.at.id;
-
-/**
- * A `unit` spell's target among `candidates` (units, heroes, buildings, each in id order): the `chosen` one when
- * given, if it is among them within `range` (plus `AIM_SLACK`) of the hero; else the one nearest the aim within
- * `range` of the hero and `radius` of the aim, the first listed winning a tie.
- */
-function choose(
-  hero: Hero,
-  aim: Spot,
-  spell: Spell,
-  candidates: readonly Target[],
-  chosen?: Chosen,
-): Target | undefined {
-  if (chosen !== undefined) {
-    const target = candidates.find(
-      (each) => each.of === MARKS[chosen.of] && idOf(each) === chosen.id,
-    );
-    if (target === undefined) return;
-    const at = target.of === "building" ? target : target.at;
-    return within(at, hero, spell.range + AIM_SLACK) ? target : undefined;
-  }
-  let best: Target | undefined,
-    bestD = 0;
-  for (const each of candidates) {
-    const { x, y } = each.of === "building" ? each : each.at;
-    if (!within({ x, y }, hero, spell.range)) continue;
-    if (!within({ x, y }, aim, spell.radius)) continue;
-    const d = (x - aim.x) * (x - aim.x) + (y - aim.y) * (y - aim.y);
-    if (best === undefined || d < bestD) [best, bestD] = [each, d];
-  }
-  return best;
-}
-
-interface CastEffect {
-  map: GameMap;
-  world: World;
-  hero: Hero;
-  spell: Spell;
-  tx: number;
-  ty: number;
-  aim: Spot;
-  chosen: Chosen | undefined;
-  duration: number;
-  power: number;
-  damage: number;
-}
-
-/** The cast event lands on the effect's target, or on the caster's original position. */
-type Impact = Spot | "origin" | "refused";
-
-function unitTargets(
-  world: World,
-  eligible: (unit: Unit) => boolean,
-): Target[] {
-  return world.units.filter(eligible).map((at) => ({ of: "unit", at }));
-}
-
-function hasUnitCapacity(world: World, seat: number): boolean {
-  // Lane waves have their own cap.
-  let owned = 0;
-  for (const unit of world.units)
-    if (unit.owner === seat && unit.lane < 0) owned++;
-  return owned < unitCap(world, seat);
-}
+  type CastEffect,
+  type Impact,
+  type Chosen,
+  type Target,
+  spotOf,
+  choose,
+  mends,
+  unitTargets,
+  mostHp,
+} from "./spell-targets.js";
+import { dropUnit, hijack } from "./spell-reinforcements.js";
 
 function shockwave({
   map,
@@ -542,150 +145,122 @@ function snipe({
   return impact;
 }
 
-function dropUnit(
-  { map, world, hero }: CastEffect,
-  kind: "lightTank" | "sentry",
-): Impact {
-  if (!hasUnitCapacity(world, hero.seat)) return "refused";
-  if (
-    kind === "sentry" &&
-    world.units.filter(
-      (unit) => unit.owner === hero.seat && unit.kind === "sentry",
-    ).length >= SENTRIES_PER_HERO
-  )
+function stickyMine({
+  map,
+  world,
+  hero,
+  tx,
+  ty,
+  duration,
+  aim,
+}: CastEffect): Impact {
+  const { seat } = hero;
+  if (!openTile(map, tx, ty)) return "refused";
+  const laid = world.mines.filter((mine) => mine.owner === seat);
+  if (laid.length >= MINES_PER_HERO)
+    world.mines.splice(world.mines.indexOf(laid[0]!), 1);
+  world.mines.push({ owner: seat, ...aim, life: duration, stuck: -1 });
+  return aim;
+}
+
+function repair({
+  map,
+  world,
+  hero,
+  aim,
+  spell,
+  chosen,
+  power,
+}: CastEffect): Impact {
+  const team = teamOf(hero.seat);
+  const friendly = unitTargets(world, (unit) => teamOf(unit.owner) === team);
+  const target = choose(
+    hero,
+    aim,
+    spell,
+    mends(map, world, team, friendly),
+    chosen,
+  );
+  if (target === undefined) return "refused";
+  target.at.hp = least(target.at.hp + power, mostHp(map, target));
+  return spotOf(target);
+}
+
+function fortify({ map, world, hero, spell, duration }: CastEffect): Impact {
+  const team = teamOf(hero.seat);
+  const sector = map.sectorOf[tileOf(hero.y) * map.width + tileOf(hero.x)]!;
+  const flag = map.flags[sector];
+  const owner = world.sectors[sector] ?? NEUTRAL;
+  if (flag === undefined || owner < 0 || teamOf(owner) !== team)
     return "refused";
-  const [fx, fy] = DIRS[hero.facing]!;
-  const [hx, hy] = [tileOf(hero.x), tileOf(hero.y)];
-  let [tx, ty] = [hx + fx, hy + fy];
-  // The faced tile must be open and, across a diagonal, reachable without cutting a rock's corner.
-  const reachable =
-    openTile(map, tx, ty) &&
-    (fx === 0 || fy === 0 || (openTile(map, tx, hy) && openTile(map, hx, ty)));
-  if (!reachable) [tx, ty] = [hx, hy];
-  const impact = { x: centreOf(tx), y: centreOf(ty) };
-  world.units.push({
-    id: world.nextId++,
-    kind,
-    owner: hero.seat,
-    ...impact,
-    hp: kind === "lightTank" ? DROP_HP : UNITS[kind].hp,
-    cooldown: 0,
-    goal: -1,
-    stun: 0,
-    rally: 0,
-    lane: -1,
-    wave: 0,
-  });
-  return impact;
+  const post = { x: centreOf(flag.x), y: centreOf(flag.y) };
+  if (!within(post, hero, spell.radius)) return "refused";
+  world.fortified[sector] = most(world.fortified[sector]!, duration);
+  return post;
 }
 
-function applyEffect(cast: CastEffect): Impact {
-  const { map, world, hero, spell, tx, ty, aim, chosen, duration, power } =
-    cast;
-  const seat = hero.seat;
-  const team = teamOf(seat);
-  switch (spell.effect) {
-    case "shockwave":
-      shockwave(cast);
-      return "origin";
-    case "rally":
-      for (const unit of world.units)
-        if (
-          UNITS[unit.kind].robot &&
-          teamOf(unit.owner) === team &&
-          within(unit, hero, spell.radius)
-        )
-          unit.rally = most(unit.rally, duration);
-      return "origin";
-    case "snipe":
-      return snipe(cast);
-    case "cloak":
-      hero.cloak = duration;
-      return "origin";
-    case "stickyMine": {
-      if (!openTile(map, tx, ty)) return "refused";
-      const laid = world.mines.filter((mine) => mine.owner === seat);
-      if (laid.length >= MINES_PER_HERO)
-        world.mines.splice(world.mines.indexOf(laid[0]!), 1);
-      world.mines.push({ owner: seat, ...aim, life: duration, stuck: -1 });
-      return aim;
-    }
-    case "hijack": {
-      if (!hasUnitCapacity(world, seat)) return "refused";
-      // A wave's tank belongs to its lane. Only a drop or a factory tank can be taken.
-      const tanks = unitTargets(
-        world,
-        (unit) =>
-          teamOf(unit.owner) !== team &&
-          unit.kind === "lightTank" &&
-          unit.lane < 0,
-      );
-      const target = choose(hero, aim, spell, tanks, chosen);
-      if (target === undefined) return "refused";
-      const impact = spotOf(target);
-      Object.assign(target.at, {
-        owner: seat,
-        goal: -1,
-        stun: 0,
-        rally: 0,
-        lane: -1,
-        wave: 0,
-      });
-      return impact;
-    }
-    case "repair": {
-      const friendly = unitTargets(
-        world,
-        (unit) => teamOf(unit.owner) === team,
-      );
-      const target = choose(
-        hero,
-        aim,
-        spell,
-        mends(map, world, team, friendly),
-        chosen,
-      );
-      if (target === undefined) return "refused";
-      target.at.hp = least(target.at.hp + power, mostHp(map, target));
-      return spotOf(target);
-    }
-    case "fortify": {
-      const sector = map.sectorOf[tileOf(hero.y) * map.width + tileOf(hero.x)]!;
-      const flag = map.flags[sector];
-      const owner = world.sectors[sector] ?? NEUTRAL;
-      if (flag === undefined || owner < 0 || teamOf(owner) !== team)
-        return "refused";
-      const post = { x: centreOf(flag.x), y: centreOf(flag.y) };
-      if (!within(post, hero, spell.radius)) return "refused";
-      world.fortified[sector] = most(world.fortified[sector]!, duration);
-      return post;
-    }
-    case "overclock":
-      world.overclock[team] = most(world.overclock[team]!, duration);
-      return "origin";
-    case "dash":
-      dash(map, hero, spell.range, tx, ty);
-      return "origin";
-    case "flare":
-      if (!openTile(map, tx, ty)) return "refused";
-      [hero.flare, hero.flareLeft] = [ty * map.width + tx, duration];
-      for (const unit of world.units)
-        if (unit.owner === seat && UNITS[unit.kind].robot && unit.lane < 0)
-          unit.goal = FLARE;
-      return aim;
-    case "blitz":
-      hero.blitz = duration;
-      return "origin";
-    case "orbitalDrop":
-      return dropUnit(cast, "lightTank");
-    case "turretDrop":
-      return dropUnit(cast, "sentry");
-    case "ironHide":
-    case "spotter":
-      return "refused";
-  }
+function flare({
+  map,
+  world,
+  hero,
+  tx,
+  ty,
+  duration,
+  aim,
+}: CastEffect): Impact {
+  const { seat } = hero;
+  if (!openTile(map, tx, ty)) return "refused";
+  [hero.flare, hero.flareLeft] = [ty * map.width + tx, duration];
+  for (const unit of world.units)
+    if (unit.owner === seat && UNITS[unit.kind].robot && unit.lane < 0)
+      unit.goal = FLARE;
+  return aim;
 }
 
+const effects: Readonly<Record<SpellEffect, (cast: CastEffect) => Impact>> = {
+  shockwave(cast) {
+    shockwave(cast);
+    return "origin";
+  },
+  rally({ world, hero, spell, duration }) {
+    const team = teamOf(hero.seat);
+    for (const unit of world.units)
+      if (
+        UNITS[unit.kind].robot &&
+        teamOf(unit.owner) === team &&
+        within(unit, hero, spell.radius)
+      )
+        unit.rally = most(unit.rally, duration);
+    return "origin";
+  },
+  snipe,
+  cloak({ hero, duration }) {
+    hero.cloak = duration;
+    return "origin";
+  },
+  stickyMine,
+  hijack,
+  repair,
+  fortify,
+  overclock({ hero, world, duration }) {
+    const team = teamOf(hero.seat);
+    world.overclock[team] = most(world.overclock[team]!, duration);
+    return "origin";
+  },
+  dash({ map, hero, spell, tx, ty }) {
+    dash(map, hero, spell.range, tx, ty);
+    return "origin";
+  },
+  flare,
+  blitz({ hero, duration }) {
+    hero.blitz = duration;
+    return "origin";
+  },
+  orbitalDrop: (cast) => dropUnit(cast, "lightTank"),
+  turretDrop: (cast) => dropUnit(cast, "sentry"),
+  ironHide: () => "refused",
+  spotter: () => "refused",
+};
 /** Casts `hero`'s slot `slot` aimed at tile (`tx`, `ty`) if it can be cast; returns whether it was. */
 export function cast(
   map: GameMap,
@@ -709,7 +284,7 @@ export function cast(
   )
     return false;
   const origin = { x: hero.x, y: hero.y };
-  const impact = applyEffect({
+  const impact = effects[spell.effect]({
     map,
     world,
     hero,
@@ -740,80 +315,7 @@ export function cast(
   return true;
 }
 
-/**
- * After movement: an armed STICKY MINE sticks to the first enemy tank (by id) within its radius, and a stuck one
- * rides its tank and goes off when its fuse ends, for its layer's current `damage`; a spent one goes. A mine whose
- * tank died or changed sides fizzles.
- */
-export function tickMines(map: GameMap, world: World): void {
-  const kept = [];
-  for (const mine of world.mines) {
-    const enemy = (unit: Unit) => teamOf(unit.owner) !== teamOf(mine.owner);
-    mine.life--;
-    if (mine.stuck < 0) {
-      if (mine.life <= 0) continue;
-      const tank = world.units.find(
-        (u) =>
-          u.kind === "lightTank" && enemy(u) && within(u, mine, MINE.radius),
-      );
-      if (tank !== undefined)
-        Object.assign(mine, {
-          stuck: tank.id,
-          life: MINE_FUSE,
-          x: tank.x,
-          y: tank.y,
-        });
-      kept.push(mine);
-      continue;
-    }
-    const tank = world.units.find((u) => u.id === mine.stuck);
-    if (tank === undefined || !enemy(tank)) continue;
-    [mine.x, mine.y] = [tank.x, tank.y];
-    if (mine.life > 0) {
-      kept.push(mine);
-      continue;
-    }
-    const layer = world.heroes.find((each) => each.seat === mine.owner)!;
-    const { damage } = scaled(MINE, levelOf(layer.xp));
-    tank.hp -= div(damage * hideOf(world, tank, teamOf(tank.owner)), 100);
-    world.events.push({ type: "mine", seat: mine.owner, x: tank.x, y: tank.y });
-    bury(map, world, mine.owner);
-  }
-  world.mines = kept;
-}
-
 const least = (a: number, b: number): number => (a < b ? a : b);
-const most = (a: number, b: number): number => (a > b ? a : b);
-
-/** REPAIR BEAM's candidates: the team's hurt units, living heroes and buildings (a ruined turret, never a ruined fort). */
-function mends(
-  map: GameMap,
-  world: World,
-  team: number,
-  units: readonly Target[],
-): Target[] {
-  const heroes = world.heroes
-    .filter((h) => teamOf(h.seat) === team && alive(h))
-    .map((at): Target => ({ of: "hero", at }));
-  const buildings = world.buildings.flatMap((at): Target[] => {
-    const site = map.sites[at.id]!;
-    const owner = ownerOf(map, world, at);
-    if (owner < 0 || teamOf(owner) !== team) return [];
-    // A lane's towers and gates (`towers.ts`) stay down once destroyed, like a fort.
-    if (at.hp === 0 && (site.kind === "fort" || site.lane >= 0)) return [];
-    return [{ of: "building", at, x: centreOf(site.x), y: centreOf(site.y) }];
-  });
-  return [...units, ...heroes, ...buildings].filter(
-    (each) => each.at.hp < mostHp(map, each),
-  );
-}
-
-/** The most hit points a REPAIR BEAM target can have. */
-function mostHp(map: GameMap, target: Target): number {
-  if (target.of === "unit") return unitMax(target.at);
-  if (target.of === "hero") return heroMaxHp(target.at);
-  return siteHp(map.sites[target.at.id]!);
-}
 
 /** DASH: eight hops toward the aim, each well under a tile, so a wall stops it instead of being crossed. */
 function dash(map: GameMap, hero: Hero, range: number, tx: number, ty: number) {
@@ -834,3 +336,8 @@ function dash(map: GameMap, hero: Hero, range: number, tx: number, ty: number) {
     if (hero.x !== nx || hero.y !== ny) break;
   }
 }
+
+export * from "./spell-kit.js";
+export { hideOf, unitMax, tickSpells, tickMines } from "./spell-status.js";
+
+export type { Chosen } from "./spell-targets.js";

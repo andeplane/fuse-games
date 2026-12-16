@@ -107,19 +107,16 @@ export function stepTick(
   return { ...next, events };
 }
 
-/**
- * A robot or living hero standing on a flag takes its sector for its owner, whose hero earns `CAPTURE_XP`. A flag
- * both teams stand on stays as it is, and a team never takes a flag from itself; when one team stands on another's
- * flag, the lowest-id robot takes it, or the lowest-seat hero when no robot of that team is there. The taker's hero also
- * earns `GOLD.capture`.
- * A captured factory starts its default order from scratch, and a captured turret starts loaded.
- */
-function capture(map: GameMap, world: World): void {
+function flagOccupants(map: GameMap, world: World) {
   const taker = new Map<number, number>();
   const contested = new Set<number>();
   /** Flags a CLOAKed hero is the taker of: their capture raises no alert. */
   const quiet = new Set<number>();
-  const stand = (seat: number, x: number, y: number, cloaked = false) => {
+  const stand = (
+    seat: number,
+    { x, y }: { x: number; y: number },
+    cloaked = false,
+  ) => {
     const flag = flagAt(map, tileOf(x), tileOf(y));
     if (flag < 0) return;
     const first = taker.get(flag);
@@ -128,9 +125,33 @@ function capture(map: GameMap, world: World): void {
     if (first === undefined && cloaked) quiet.add(flag);
   };
   for (const unit of world.units)
-    if (UNITS[unit.kind].robot) stand(unit.owner, unit.x, unit.y);
+    if (UNITS[unit.kind].robot) stand(unit.owner, unit);
   for (const hero of world.heroes)
-    if (alive(hero)) stand(hero.seat, hero.x, hero.y, hero.cloak > 0);
+    if (alive(hero)) stand(hero.seat, hero, hero.cloak > 0);
+  return { taker, contested, quiet };
+}
+
+function resetSectorProduction(map: GameMap, world: World, flag: number): void {
+  for (const building of world.buildings) {
+    const site = map.sites[building.id]!;
+    // A fort and a lane's towers (`towers.ts`) never belong to a sector's holder.
+    if (site.sector !== flag || site.kind === "fort" || site.lane >= 0)
+      continue;
+    building.order = defaultOrder(site.kind);
+    building.progress = 0;
+    building.cooldown = 0;
+  }
+}
+
+/**
+ * A robot or living hero standing on a flag takes its sector for its owner, whose hero earns `CAPTURE_XP`. A flag
+ * both teams stand on stays as it is, and a team never takes a flag from itself; when one team stands on another's
+ * flag, the lowest-id robot takes it, or the lowest-seat hero when no robot of that team is there. The taker's hero also
+ * earns `GOLD.capture`.
+ * A captured factory starts its default order from scratch, and a captured turret starts loaded.
+ */
+function capture(map: GameMap, world: World): void {
+  const { taker, contested, quiet } = flagOccupants(map, world);
   for (const [flag, seat] of taker) {
     // A FORTIFIED flag cannot change hands (`spells.ts`), nor on a lane map a home flag or a guarded jungle one.
     if (contested.has(flag) || world.fortified[flag]! > 0) continue;
@@ -144,15 +165,7 @@ function capture(map: GameMap, world: World): void {
     const hero = world.heroes.find((each) => each.seat === seat)!;
     gainXp(world, hero, CAPTURE_XP);
     earn(hero, GOLD.capture);
-    for (const building of world.buildings) {
-      const site = map.sites[building.id]!;
-      // A fort and a lane's towers (`towers.ts`) never belong to a sector's holder.
-      if (site.sector !== flag || site.kind === "fort" || site.lane >= 0)
-        continue;
-      building.order = defaultOrder(site.kind);
-      building.progress = 0;
-      building.cooldown = 0;
-    }
+    resetSectorProduction(map, world, flag);
   }
 }
 

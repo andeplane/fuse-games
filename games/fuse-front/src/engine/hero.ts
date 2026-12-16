@@ -251,34 +251,41 @@ export function tendHeroes(map: GameMap, world: World): void {
     )
       ? AURA.hp
       : 0;
-  for (const hero of world.heroes) {
-    const most = heroMaxHp(hero);
-    const mostEnergy = heroMaxEnergy(hero);
-    // The trickle and the fountain (`gold.ts`).
-    const [spring, sip] = tendGold(map, world, hero, most);
-    if (alive(hero)) {
-      const calm = hero.quiet >= HERO.calm;
-      if (!calm) hero.quiet++;
-      const every = calm ? HERO.calmEnergyEvery : HERO.energyEvery;
-      const tick = world.step % every === 0 ? 1 : 0;
-      const energy = hero.energy + tick + sip;
-      if (energy > hero.energy && hero.energy < mostEnergy)
-        hero.energy = energy < mostEnergy ? energy : mostEnergy;
-      const healed = hero.hp + (calm ? HERO.regen : 0) + spring + mended(hero);
-      if (healed > hero.hp && hero.hp < most)
-        hero.hp = healed < most ? healed : most;
-      continue;
-    }
-    if (--hero.respawn > 0) continue;
-    const fort = fortSite(map, hero.seat);
-    hero.x = centreOf(fort.x);
-    hero.y = centreOf(fort.y);
-    hero.hp = most;
-    world.events.push({
-      type: "respawn",
-      seat: hero.seat,
-      x: hero.x,
-      y: hero.y,
-    });
+  for (const hero of world.heroes) tendHero(map, world, hero, mended);
+}
+
+function tendHero(
+  map: GameMap,
+  world: World,
+  hero: Hero,
+  mended: (hero: Hero) => number,
+): void {
+  const most = heroMaxHp(hero);
+  const mostEnergy = heroMaxEnergy(hero);
+  // The trickle and the fountain (`gold.ts`).
+  const [spring, sip] = tendGold(map, world, hero, most);
+  if (alive(hero)) {
+    const calm = hero.quiet >= HERO.calm;
+    if (!calm) hero.quiet++;
+    const every = calm ? HERO.calmEnergyEvery : HERO.energyEvery;
+    const tick = world.step % every === 0 ? 1 : 0;
+    const energy = hero.energy + tick + sip;
+    if (energy > hero.energy && hero.energy < mostEnergy)
+      hero.energy = energy < mostEnergy ? energy : mostEnergy;
+    const healed = hero.hp + (calm ? HERO.regen : 0) + spring + mended(hero);
+    if (healed > hero.hp && hero.hp < most)
+      hero.hp = healed < most ? healed : most;
+    return;
   }
+  if (--hero.respawn > 0) return;
+  const fort = fortSite(map, hero.seat);
+  hero.x = centreOf(fort.x);
+  hero.y = centreOf(fort.y);
+  hero.hp = most;
+  world.events.push({
+    type: "respawn",
+    seat: hero.seat,
+    x: hero.x,
+    y: hero.y,
+  });
 }
