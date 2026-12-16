@@ -36,12 +36,8 @@ def first_hold_conflict(beats, grid, column, head, tail):
     return None
 
 
-def playable(rows, tm, lead_in: float = LEAD_IN):
-    """Drop steps in the first second, and end a freeze before any row that would need a third arrow or its panel.
-    A freeze left shorter than half a beat becomes a tap. `rows` are (beat, time, "0123"), tails included."""
-    rows = [(b, t, r) for b, t, r in rows if t >= lead_in or not any(c in "124" for c in r)]
-    grid = {b: list(r) for b, _, r in rows}
-    beats = sorted(grid)
+def _shorten_holds(beats, grid):
+    # Visit the original heads in order. Later searches also see newly inserted tails.
     for b in beats:
         for c in range(4):
             if grid[b][c] != "2":
@@ -61,6 +57,9 @@ def playable(rows, tm, lead_in: float = LEAD_IN):
                 grid.setdefault(new_tail, ["0"] * 4)[c] = "3"
                 if new_tail not in beats:
                     beats = sorted(grid)
+
+
+def _remove_orphan_tails(grid):
     # orphan tails (a head dropped with the lead-in) go too
     open_cols: set[int] = set()
     for b in sorted(grid):
@@ -72,6 +71,16 @@ def playable(rows, tm, lead_in: float = LEAD_IN):
                     open_cols.discard(c)
                 else:
                     grid[b][c] = "0"
+
+
+def playable(rows, tm, lead_in: float = LEAD_IN):
+    """Drop steps in the first second, and end a freeze before any row that would need a third arrow or its panel.
+    A freeze left shorter than half a beat becomes a tap. `rows` are (beat, time, "0123"), tails included."""
+    rows = [(b, t, r) for b, t, r in rows if t >= lead_in or not any(c in "124" for c in r)]
+    grid = {b: list(r) for b, _, r in rows}
+    beats = sorted(grid)
+    _shorten_holds(beats, grid)
+    _remove_orphan_tails(grid)
     return [(b, tm.beat_to_time(b), "".join(r)) for b, r in sorted(grid.items()) if "".join(r) != "0000"]
 
 

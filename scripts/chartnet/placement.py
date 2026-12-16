@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from bisect import bisect_left
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import math
 import os
 
@@ -89,6 +89,45 @@ class Selection:
         self.spent[_window(time)] -= 1
 
 
+    def fill(self, peaks_: list[Peak], chart: Placement) -> None:
+        target = chart.target
+        if target is None:
+            for peak in peaks_:
+                self.add(peak.beat, peak.time)
+            return
+        share = RUN_SHARE.get(chart.difficulty, 0.0)
+        first = int(round(target * (1 - share)))
+        rest = []
+        for peak in peaks_:
+            if len(self.beats) >= first:
+                rest.append(peak)
+            else:
+                self.add(peak.beat, peak.time)
+
+        # Reserve the last share for peaks that can extend already selected 16th streams.
+        def score(peak: Peak) -> float:
+            beat = peak.beat
+            return peak.probability * (1 + RUN_BONUS * ((beat - 0.25) in self.beats)
+                                       + RUN_BONUS * ((beat + 0.25) in self.beats))
+
+        while len(self.beats) < target and rest:
+            best = max(range(len(rest)), key=lambda index: score(rest[index]))
+            peak = rest.pop(best)
+            self.add(peak.beat, peak.time)
+
+    def replace_isolated_24ths(self, peaks_: list[Peak], target: int | None) -> None:
+        kept = keep_24th_runs(sorted(self.beats))
+        for beat in set(self.beats) - set(kept):
+            self.drop(beat)
+        if target is None:
+            return
+        for peak in peaks_:
+            if len(self.beats) >= target:
+                break
+            if not only_24th(peak.beat):
+                self.add(peak.beat, peak.time)
+
+
 def snap_peaks(prob: np.ndarray, timing: Timing, chart: Placement) -> list[Peak]:
     candidates = peaks(prob, chart.threshold if chart.target is None else 0.0)
     candidates = candidates[np.argsort(-prob[candidates])]
@@ -106,55 +145,15 @@ def snap_peaks(prob: np.ndarray, timing: Timing, chart: Placement) -> list[Peak]
     return snapped
 
 
-def _fill(selection: Selection, peaks_: list[Peak], chart: Placement) -> None:
-    target = chart.target
-    if target is None:
-        for peak in peaks_:
-            selection.add(peak.beat, peak.time)
-        return
-    share = RUN_SHARE.get(chart.difficulty, 0.0)
-    first = int(round(target * (1 - share)))
-    rest = []
-    for peak in peaks_:
-        if len(selection.beats) >= first:
-            rest.append(peak)
-        else:
-            selection.add(peak.beat, peak.time)
-
-    # Reserve the last share for peaks that can extend already selected 16th streams.
-    def score(peak: Peak) -> float:
-        beat = peak.beat
-        return peak.probability * (1 + RUN_BONUS * ((beat - 0.25) in selection.beats)
-                                   + RUN_BONUS * ((beat + 0.25) in selection.beats))
-
-    while len(selection.beats) < target and rest:
-        best = max(range(len(rest)), key=lambda index: score(rest[index]))
-        peak = rest.pop(best)
-        selection.add(peak.beat, peak.time)
-
-
-def _replace_isolated_24ths(selection: Selection, peaks_: list[Peak], target: int | None) -> None:
-    kept = keep_24th_runs(sorted(selection.beats))
-    for beat in set(selection.beats) - set(kept):
-        selection.drop(beat)
-    if target is None:
-        return
-    for peak in peaks_:
-        if len(selection.beats) >= target:
-            break
-        if not only_24th(peak.beat):
-            selection.add(peak.beat, peak.time)
-
-
 def _select(prob: np.ndarray, timing: Timing, chart: Placement, forced=(), quotas=None) -> list[float]:
     selection = Selection(MIN_GAP[chart.difficulty], quotas)
     for beat in forced:
         if beat >= 0:
             selection.add(beat, timing.beat_to_time(beat), forced=True)
     snapped = snap_peaks(prob, timing, chart)
-    _fill(selection, snapped, chart)
+    selection.fill(snapped, chart)
     if chart.snap24:
-        _replace_isolated_24ths(selection, snapped, chart.target)
+        selection.replace_isolated_24ths(snapped, chart.target)
     return sorted(selection.beats)
 
 
@@ -189,16 +188,14 @@ def _quotas(length: int, timing: Timing, own: list[float], forced: list[float],
     return np.maximum(quota, count([beat for beat in forced if beat >= 0])) if forced else quota
 
 
-def place(prob: np.ndarray, tm: Timing, diff: str, thr: float, n_target: int | None = None, swing: bool = False,
-          snap24: bool = False, forced: list[float] | None = None, busy: np.ndarray | None = None,
-          scale: list[tuple[float, float, float]] | None = None) -> list[float]:
+def place(prob: np.ndarray, tm: Timing, chart: Placement, *, forced: list[float] | None = None,
+          busy: np.ndarray | None = None, scale: list[tuple[float, float, float]] | None = None) -> list[float]:
     """Place strongest peaks on the grid. Review guidance can reserve or scale local step budgets."""
-    chart = Placement(diff, thr, n_target, swing, snap24)
     forced = forced or []
     scale = scale or []
     steer = busy is not None and BUSY_POWER > 0
-    if n_target is None or not (steer or forced or scale):
+    if chart.target is None or not (steer or forced or scale):
         return _select(prob, tm, chart, forced)
     own = _select(prob, tm, chart)
     quotas = _quotas(len(prob), tm, own, forced, busy, scale)
-    return _select(prob, tm, Placement(diff, thr, int(quotas.sum()), swing, snap24), forced, quotas)
+    return _select(prob, tm, replace(chart, target=int(quotas.sum())), forced, quotas)

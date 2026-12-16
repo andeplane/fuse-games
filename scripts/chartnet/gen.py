@@ -19,7 +19,7 @@ from chart_stats import mean_stats, stats
 from data import beat_phase, load, split
 from features import FPS
 from onset import OnsetNet, f1, predict
-from placement import SNAP, place
+from placement import Placement, SNAP, place
 from simfile import DIFFS, Timing
 from steps import StepNet, gap_class, phase_class
 
@@ -67,6 +67,43 @@ def models():
     return (st["mean"], st["std"]), om, sm, thr
 
 
+def _record_variant(results, counts, name, rows, reference, *, heads_only=False):
+    results[name].append(stats(rows))
+    frames = np.array([int(round(t * FPS)) for _, t, row in rows
+                       if not heads_only or any(x in "124" for x in row)])
+    overlap = f1(frames, reference, 2)
+    counts[name] = [x + y for x, y in zip(counts[name], overlap)]
+
+
+def _evaluate_chart(song, chart, models_, sources, results, counts):
+    om, sm, threshold = models_
+    rule, hybrid = sources
+    difficulty = chart["difficulty"]
+    reference = np.array([int(round(t * FPS)) for _, t, row in chart["rows"] if any(x in "124" for x in row)])
+    results["human"].append(stats(chart["rows"]))
+    variants = [("learned", song.meta, song.phase)]
+    if rule:
+        variants.append(("learned_rulegrid", rule, beat_phase(rule, len(song.feats))))
+    for name, grid, phase in variants:
+        previous, song.phase = song.phase, phase
+        try:
+            prob = predict(om, song, difficulty)
+        finally:
+            song.phase = previous
+        tm = timing(grid)
+        beats = place(prob, tm, Placement(difficulty, threshold))
+        rows = choose_steps(sm, beats, tm, song.feats, difficulty)
+        _record_variant(results, counts, name, rows, reference)
+
+    rule_difficulty = "Easy" if difficulty == "Beginner" else difficulty
+    for name, source in (("rule", rule), ("hybrid", hybrid)):
+        if not source:
+            continue
+        alternate = next((x for x in source["charts"] if x["difficulty"] == rule_difficulty), None)
+        if alternate:
+            _record_variant(results, counts, name, alternate["rows"], reference, heads_only=True)
+
+
 def eval_packs():
     stats_, om, sm, thr = models()
     songs, _ = load("cache", stats_)
@@ -76,38 +113,12 @@ def eval_packs():
     hybrid = json.loads(hyb_path.read_text()) if hyb_path.exists() else {}
     res = {d: {"human": [], "learned": [], "learned_rulegrid": [], "rule": [], "hybrid": []} for d in DIFFS}
     f1s = {d: {k: [0, 0, 0] for k in ("learned", "learned_rulegrid", "rule", "hybrid")} for d in DIFFS}
-    tol = 2
-    for s in te:
-        r = rule.get(s.key)
-        for c in s.meta["charts"]:
-            d = c["difficulty"]
-            if d not in DIFFS:
-                continue
-            true = np.array([int(round(t * FPS)) for _, t, row in c["rows"] if any(x in "124" for x in row)])
-            res[d]["human"].append(stats(c["rows"]))
-            variants = [("learned", s.meta, s.phase)]
-            if r:
-                variants.append(("learned_rulegrid", r, beat_phase(r, len(s.feats))))
-            for name, grid, phase in variants:
-                s_phase, s.phase = s.phase, phase
-                prob = predict(om, s, d)
-                s.phase = s_phase
-                tm = timing(grid)
-                beats = place(prob, tm, d, thr)
-                rows = choose_steps(sm, beats, tm, s.feats, d)
-                res[d][name].append(stats(rows))
-                a, b, cc = f1(np.array([int(round(t * FPS)) for _, t, _ in rows]), true, tol)
-                f1s[d][name] = [x + y for x, y in zip(f1s[d][name], (a, b, cc))]
-            for name, src in (("rule", r), ("hybrid", hybrid.get(s.key))):
-                if not src:
-                    continue
-                rd = "Easy" if d == "Beginner" else d
-                rc = next((x for x in src["charts"] if x["difficulty"] == rd), None)
-                if rc:
-                    res[d][name].append(stats(rc["rows"]))
-                    pred = np.array([int(round(t * FPS)) for _, t, row in rc["rows"] if any(x in "124" for x in row)])
-                    a, b, cc = f1(pred, true, tol)
-                    f1s[d][name] = [x + y for x, y in zip(f1s[d][name], (a, b, cc))]
+    for song in te:
+        sources = rule.get(song.key), hybrid.get(song.key)
+        for chart in song.meta["charts"]:
+            difficulty = chart["difficulty"]
+            if difficulty in DIFFS:
+                _evaluate_chart(song, chart, (om, sm, thr), sources, res[difficulty], f1s[difficulty])
     out = {}
     for d in DIFFS:
         out[d] = {"stats": {k: mean_stats(v) for k, v in res[d].items() if v}, "f1": {}}
@@ -128,7 +139,7 @@ def song_swings(meta: dict) -> bool:
 def fuse_beats(model, song, grid, diff, threshold, swing):
     # The pack difficulty determines density; the learned model picks the positions.
     target = int(TARGET_NPS[diff] * 0.9 * len(song.feats) / FPS)
-    return place(predict(model, song, diff), grid, diff, threshold, n_target=target, swing=swing)
+    return place(predict(model, song, diff), grid, Placement(diff, threshold, target, swing))
 
 
 def fuse():
@@ -184,7 +195,7 @@ def placement_eval():
         if not r:
             continue
         s.phase = beat_phase(r, len(s.feats))
-        out[s.key] = {d: [round(b, 4) for b in place(predict(om, s, d), timing(r), d, thr)] for d in FUSE_DIFFS}
+        out[s.key] = {d: [round(b, 4) for b in place(predict(om, s, d), timing(r), Placement(d, thr))] for d in FUSE_DIFFS}
     (SP / "rulegen" / "placement.json").write_text(json.dumps(out))
 
 

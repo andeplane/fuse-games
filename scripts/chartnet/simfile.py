@@ -98,6 +98,24 @@ def _norm_diff(d: str) -> str:
     return _DIFF_ALIASES.get(d.strip().lower(), d.strip().title())
 
 
+def _chart(difficulty: str, meter: str, notes: str) -> Chart:
+    try:
+        rating = int(meter.strip())
+    except ValueError:
+        rating = 0
+    return Chart(_norm_diff(difficulty), rating, _parse_notes(notes))
+
+
+def _header_timing(head: dict[str, str]) -> Timing:
+    bpms = _pairs(head.get("BPMS", "0=120")) or [(0.0, 120.0)]
+    stops = _pairs(head.get("STOPS", "") or head.get("FREEZES", ""))
+    try:
+        offset = float(head.get("OFFSET", "0").strip() or 0)
+    except ValueError:
+        offset = 0.0
+    return Timing(offset, bpms, stops)
+
+
 def parse(text: str) -> Simfile:
     tags = _tags(text)
     head: dict[str, str] = {}
@@ -110,28 +128,14 @@ def parse(text: str) -> Simfile:
         if k == "NOTES" and cur is None:  # .sm style
             parts = v.split(":")
             if len(parts) >= 6 and parts[0].strip() == "dance-single":
-                try:
-                    meter = int(parts[3].strip())
-                except ValueError:
-                    meter = 0
-                charts.append(Chart(_norm_diff(parts[2]), meter, _parse_notes(parts[5])))
+                charts.append(_chart(parts[2], parts[3], parts[5]))
             continue
         if cur is not None:
             cur[k] = v
             if k in ("NOTES", "NOTES2"):
                 if cur.get("STEPSTYPE", "").strip() == "dance-single":
-                    try:
-                        meter = int(cur.get("METER", "0").strip())
-                    except ValueError:
-                        meter = 0
-                    charts.append(Chart(_norm_diff(cur.get("DIFFICULTY", "")), meter, _parse_notes(v)))
+                    charts.append(_chart(cur.get("DIFFICULTY", ""), cur.get("METER", "0"), v))
                 cur = None
             continue
         head.setdefault(k, v)
-    bpms = _pairs(head.get("BPMS", "0=120")) or [(0.0, 120.0)]
-    stops = _pairs(head.get("STOPS", "") or head.get("FREEZES", ""))
-    try:
-        offset = float(head.get("OFFSET", "0").strip() or 0)
-    except ValueError:
-        offset = 0.0
-    return Simfile(head.get("TITLE", "").strip(), head.get("MUSIC", "").strip(), Timing(offset, bpms, stops), charts, head)
+    return Simfile(head.get("TITLE", "").strip(), head.get("MUSIC", "").strip(), _header_timing(head), charts, head)
