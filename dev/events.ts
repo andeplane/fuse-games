@@ -19,15 +19,20 @@ export function coverageNote(dom: Dom, data: ExplorerResult): HTMLElement {
       : `${data.matched.toLocaleString()} matching events · ${data.scanned.toLocaleString()} examined · UTC. Names identify verified accounts; browser labels identify guests or older events. Raw history is retained for 90 days.`,
   );
 }
-export function renderEvents(
+
+interface EventSelection {
+  columns: string[];
+  onColumns: (columns: string[]) => void;
+  selectedSession?: string;
+}
+
+function renderHeader(
   dom: Dom,
   data: ExplorerResult,
-  columns: string[],
-  onColumns: (columns: string[]) => void,
-  filter: (rule: EventConstraint) => void,
-  selectedSession?: string,
-): HTMLElement {
-  const { node, button } = dom;
+  selection: EventSelection,
+) {
+  const { columns, onColumns, selectedSession } = selection;
+  const { node } = dom;
   const section = node("section", "events-view");
   const heading = node("div", "section-heading");
   heading.append(node("h2", "", "Raw events"));
@@ -80,6 +85,61 @@ export function renderEvents(
         `Session ${selectedSession.slice(0, 8)} · all matching events from this visit are highlighted below.`,
       ),
     );
+  return section;
+}
+
+type ReportedEvent = ExplorerResult["events"][number];
+
+function valueLabel(
+  event: ReportedEvent,
+  key: string,
+  value: TelemetryProperty,
+) {
+  if (key === "userId") return event.accountName ?? shortPlayer(String(value));
+  return key === "sessionId" ? String(value).slice(0, 8) : String(value);
+}
+
+type EventLink = (
+  field: string,
+  value: TelemetryProperty,
+  label?: string,
+) => HTMLButtonElement;
+function participantField(
+  node: Dom["node"],
+  data: ExplorerResult,
+  link: EventLink,
+) {
+  return function participants(event: ReportedEvent) {
+    const peers = node("td", "participant-cell");
+    const reference = event.properties.roundRef ?? event.properties.matchRef;
+    const reported =
+      typeof reference === "string"
+        ? data.participants?.[reference]
+        : undefined;
+    const players = reported ?? [
+      event.accountId ? `account:${event.accountId}` : event.userId,
+    ];
+    for (const player of players) {
+      const uid = player.startsWith("account:") ? player.slice(8) : undefined;
+      peers.append(
+        uid
+          ? link("accountId", uid, data.accounts?.[uid] ?? "Signed-in player")
+          : link("userId", player, shortPlayer(player)),
+      );
+    }
+    if (!reference)
+      peers.append(node("span", "muted", "Other participants not recorded"));
+    return peers;
+  };
+}
+
+function eventRows(
+  dom: Dom,
+  data: ExplorerResult,
+  { columns, selectedSession }: EventSelection,
+  filter: (rule: EventConstraint) => void,
+) {
+  const { node, button } = dom;
   const link = (field: string, value: TelemetryProperty, label?: string) => {
     const control = button(
       label ?? String(value),
@@ -89,13 +149,35 @@ export function renderEvents(
     control.title = `Filter ${fieldLabel(field)} = ${String(value)}`;
     return control;
   };
-  const wrap = node("div", "table-wrap event-table");
-  wrap.tabIndex = 0;
-  wrap.setAttribute(
-    "aria-label",
-    "Events; scroll horizontally for more columns",
-  );
-  const table = node("table");
+  function field(event: ReportedEvent, key: string) {
+    const cell = node("td");
+    const value = eventValue(event, key);
+    if (key === "occurredAt")
+      cell.append(link(key, event.occurredAt, date(event.occurredAt)));
+    else if (value === undefined) cell.textContent = "—";
+    else
+      cell.append(
+        link(
+          key === "userId" && event.accountId ? "accountId" : key,
+          key === "userId" && event.accountId ? event.accountId : value,
+          valueLabel(event, key, value),
+        ),
+      );
+    return cell;
+  }
+  const participants = participantField(node, data, link);
+  return (event: ReportedEvent) => {
+    const tr = node("tr");
+    tr.dataset.eventId = event.id;
+    if (event.sessionId === selectedSession)
+      tr.className = "selected-session-event";
+    for (const key of columns) tr.append(field(event, key));
+    tr.append(participants(event));
+    return tr;
+  };
+}
+
+function tableHead(node: Dom["node"], columns: string[]) {
   const head = node("thead"),
     row = node("tr");
   for (const key of columns) {
@@ -107,58 +189,41 @@ export function renderEvents(
   participantsHeading.scope = "col";
   row.append(participantsHeading);
   head.append(row);
+  return head;
+}
+
+export function renderEvents(
+  dom: Dom,
+  data: ExplorerResult,
+  columns: string[],
+  onColumns: (columns: string[]) => void,
+  filter: (rule: EventConstraint) => void,
+  selectedSession?: string,
+): HTMLElement {
+  const { node, button } = dom;
+
+  const selection = { columns, onColumns, selectedSession };
+  const section = renderHeader(dom, data, selection);
+  const eventRow = eventRows(dom, data, selection, filter);
+  const pageSize = 100;
+
+  const wrap = node("div", "table-wrap event-table");
+  wrap.tabIndex = 0;
+  wrap.setAttribute(
+    "aria-label",
+    "Events; scroll horizontally for more columns",
+  );
+  const table = node("table");
+  const head = tableHead(node, columns);
   const body = node("tbody");
   let shown = 0;
   const drawMore = () => {
-    for (const event of data.events.slice(shown, shown + 100)) {
-      const tr = node("tr");
-      tr.dataset.eventId = event.id;
-      if (event.sessionId === selectedSession)
-        tr.className = "selected-session-event";
-      for (const key of columns) {
-        const cell = node("td");
-        const value = eventValue(event, key);
-        if (key === "occurredAt")
-          cell.append(link(key, event.occurredAt, date(event.occurredAt)));
-        else if (value === undefined) cell.textContent = "—";
-        else
-          cell.append(
-            link(
-              key === "userId" && event.accountId ? "accountId" : key,
-              key === "userId" && event.accountId ? event.accountId : value,
-              key === "userId"
-                ? (event.accountName ?? shortPlayer(String(value)))
-                : key === "sessionId"
-                  ? String(value).slice(0, 8)
-                  : String(value),
-            ),
-          );
-        tr.append(cell);
-      }
-      const peers = node("td", "participant-cell");
-      const reference = event.properties.roundRef ?? event.properties.matchRef;
-      const players =
-        typeof reference === "string"
-          ? (data.participants?.[reference] ?? [
-              event.accountId ? `account:${event.accountId}` : event.userId,
-            ])
-          : [event.accountId ? `account:${event.accountId}` : event.userId];
-      for (const player of players) {
-        const uid = player.startsWith("account:") ? player.slice(8) : undefined;
-        peers.append(
-          uid
-            ? link("accountId", uid, data.accounts?.[uid] ?? "Signed-in player")
-            : link("userId", player, shortPlayer(player)),
-        );
-      }
-      if (!reference)
-        peers.append(node("span", "muted", "Other participants not recorded"));
-      tr.append(peers);
-      body.append(tr);
+    for (const event of data.events.slice(shown, shown + pageSize)) {
+      body.append(eventRow(event));
     }
-    shown = Math.min(shown + 100, data.events.length);
+    shown = Math.min(shown + pageSize, data.events.length);
     more.hidden = shown >= data.events.length;
-    more.textContent = `Show next ${Math.min(100, data.events.length - shown)} events`;
+    more.textContent = `Show next ${Math.min(pageSize, data.events.length - shown)} events`;
   };
   const more = button("Show more events", drawMore, "quiet");
   table.append(head, body);

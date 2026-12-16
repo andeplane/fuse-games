@@ -44,6 +44,10 @@ function validateOrigin(raw: string, allowLoopback = false): string {
   );
   return u.origin;
 }
+interface RoomAccess {
+  code: string;
+  token: string;
+}
 class Peer {
   readonly socket: WebSocket;
   frames: Frame[] = [];
@@ -51,10 +55,8 @@ class Peer {
   closed?: number;
   private listeners = new Set<() => void>();
   constructor(
-    url: string,
-    origin: string,
+    { url, origin, token }: { url: string; origin: string; token: string },
     private timeout: number,
-    token: string,
   ) {
     this.socket = new WebSocket(url, {
       origin,
@@ -138,7 +140,7 @@ export async function runPublicSmoke(
     timeout = options.timeoutMs ?? 25_000;
   const peers: Peer[] = [],
     checks: Check[] = [];
-  let createdRoom: { code: string; token: string } | undefined;
+  let createdRoom: RoomAccess | undefined;
   let current = "health and readiness",
     start = performance.now(),
     heartbeat: ReturnType<typeof setInterval> | undefined;
@@ -165,51 +167,58 @@ export async function runPublicSmoke(
       headers: { Origin: browserOrigin, ...init.headers },
       signal: AbortSignal.timeout(timeout),
     });
-  const open = (code: string, token: string) => {
+  const open = ({ code, token }: RoomAccess) => {
     const u = new URL(`/api/rooms/${code}/ws`, origin);
     u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-    const peer = new Peer(u.href, browserOrigin, timeout, token);
+    const peer = new Peer(
+      { url: u.href, origin: browserOrigin, token },
+      timeout,
+    );
     peers.push(peer);
     return peer;
   };
-  try {
-    for (const path of ["/api/health", "/api/ready"]) {
-      const response = await request(path);
-      assert.equal(response.status, 200);
-      assert.equal(((await response.json()) as { ok: boolean }).ok, true);
+  async function checkRoom() {
+    async function checkReadinessAndCors() {
+      for (const path of ["/api/health", "/api/ready"]) {
+        const response = await request(path);
+        assert.equal(response.status, 200);
+        assert.equal(((await response.json()) as { ok: boolean }).ok, true);
+      }
+      checked("CORS denies foreign origin and supports Pages preflight");
+      assert.equal(
+        (
+          await request("/api/rooms", {
+            method: "POST",
+            headers: { Origin: "https://denied.invalid" },
+          })
+        ).status,
+        403,
+      );
+      const preflight = await request("/api/rooms", {
+        method: "OPTIONS",
+        headers: { "Access-Control-Request-Method": "POST" },
+      });
+      assert.equal(preflight.status, 204);
+      assert.equal(
+        preflight.headers.get("Access-Control-Allow-Origin"),
+        browserOrigin,
+      );
+      checked("anonymous room creation backed by deployed database identity");
     }
-    checked("CORS denies foreign origin and supports Pages preflight");
-    assert.equal(
-      (
-        await request("/api/rooms", {
-          method: "POST",
-          headers: { Origin: "https://denied.invalid" },
-        })
-      ).status,
-      403,
-    );
-    const preflight = await request("/api/rooms", {
-      method: "OPTIONS",
-      headers: { "Access-Control-Request-Method": "POST" },
-    });
-    assert.equal(preflight.status, 204);
-    assert.equal(
-      preflight.headers.get("Access-Control-Allow-Origin"),
-      browserOrigin,
-    );
-    checked("anonymous room creation backed by deployed database identity");
+    await checkReadinessAndCors();
+
     const response = await request("/api/rooms", { method: "POST" });
     assert.equal(response.status, 201);
     assert.equal(
       response.headers.get("Access-Control-Allow-Origin"),
       browserOrigin,
     );
-    const room = (await response.json()) as { code: string; token: string };
+    const room = (await response.json()) as RoomAccess;
     createdRoom = room;
     assert.match(room.code, /^[A-Z0-9]{6}$/);
     assert.match(room.token, /^[a-f0-9]{64}$/);
     checked("host WSS admission creates provider subscription and authority");
-    const host = open(room.code, room.token),
+    const host = open(room),
       welcome = await host.frame("welcome");
     assert.equal(welcome.protocol, 2);
     assert.ok(isAuthorityGrant(welcome.grant));
@@ -226,7 +235,7 @@ export async function runPublicSmoke(
     );
     checked("guest admission and membership notification");
     const guestToken = randomBytes(32).toString("hex"),
-      guest = open(room.code, guestToken),
+      guest = open({ code: room.code, token: guestToken }),
       guestWelcome = await guest.frame("welcome");
     assert.equal(guestWelcome.hostId, welcome.hostId);
     assert.notEqual(guestWelcome.id, welcome.id);
@@ -235,63 +244,76 @@ export async function runPublicSmoke(
       (f) => f.connectionId === guestWelcome.connectionId,
     );
     checked("joined identity ICE endpoint");
-    assert.equal(
-      (
-        await request(`/api/rooms/${room.code}/ice`, {
-          headers: { Authorization: "Bearer invalid" },
-        })
-      ).status,
-      401,
-    );
-    // A member token in the query string is not a credential; only the bearer header is.
-    assert.equal(
-      (await request(`/api/rooms/${room.code}/ice?token=${guestToken}`)).status,
-      401,
-    );
-    const ice = await request(`/api/rooms/${room.code}/ice`, {
-      headers: { Authorization: `Bearer ${guestToken}` },
-    });
-    assert.equal(ice.status, 200);
-    assert.equal(
-      ((await ice.json()) as { relayConfigured: boolean }).relayConfigured,
-      false,
-    );
-    checked("bounded SDP round trip rejects gameplay-shaped signalling");
-    host.send({
-      type: "signal",
-      to: guestWelcome.id,
-      targetConnectionId: guestWelcome.connectionId,
-      data: { type: "world", sentinel: "must-not-route" },
-    });
-    const offer = {
-      description: { type: "offer", sdp: "v=0\r\ns=public-smoke\r\n" },
-    };
-    host.send({
-      type: "signal",
-      to: guestWelcome.id,
-      targetConnectionId: guestWelcome.connectionId,
-      data: offer,
-    });
-    const signal = await guest.frame("signal");
-    assert.equal(signal.connectionId, welcome.connectionId);
-    assert.deepEqual(signal.data, offer);
-    guest.send({
-      type: "signal",
-      to: welcome.id,
-      targetConnectionId: welcome.connectionId,
-      data: {
-        description: { type: "answer", sdp: "v=0\r\ns=public-answer\r\n" },
-      },
-    });
-    await host.frame("signal");
-    checked("gameplay relay rejected explicitly");
-    host.send({ type: "relay", to: guestWelcome.id, data: { type: "world" } });
-    assert.match(String((await host.frame("error")).error), /WebRTC/);
-    assert.equal(
-      guest.frames.some((f) => f.type === "relay"),
-      false,
-    );
-    checked("identity-only transactional authority renewal");
+    async function checkIce() {
+      assert.equal(
+        (
+          await request(`/api/rooms/${room.code}/ice`, {
+            headers: { Authorization: "Bearer invalid" },
+          })
+        ).status,
+        401,
+      );
+      // A member token in the query string is not a credential; only the bearer header is.
+      assert.equal(
+        (await request(`/api/rooms/${room.code}/ice?token=${guestToken}`))
+          .status,
+        401,
+      );
+      const ice = await request(`/api/rooms/${room.code}/ice`, {
+        headers: { Authorization: `Bearer ${guestToken}` },
+      });
+      assert.equal(ice.status, 200);
+      assert.equal(
+        ((await ice.json()) as { relayConfigured: boolean }).relayConfigured,
+        false,
+      );
+      checked("bounded SDP round trip rejects gameplay-shaped signalling");
+    }
+    await checkIce();
+
+    async function checkSignalling() {
+      host.send({
+        type: "signal",
+        to: guestWelcome.id,
+        targetConnectionId: guestWelcome.connectionId,
+        data: { type: "world", sentinel: "must-not-route" },
+      });
+      const offer = {
+        description: { type: "offer", sdp: "v=0\r\ns=public-smoke\r\n" },
+      };
+      host.send({
+        type: "signal",
+        to: guestWelcome.id,
+        targetConnectionId: guestWelcome.connectionId,
+        data: offer,
+      });
+      const signal = await guest.frame("signal");
+      assert.equal(signal.connectionId, welcome.connectionId);
+      assert.deepEqual(signal.data, offer);
+      guest.send({
+        type: "signal",
+        to: welcome.id,
+        targetConnectionId: welcome.connectionId,
+        data: {
+          description: { type: "answer", sdp: "v=0\r\ns=public-answer\r\n" },
+        },
+      });
+      await host.frame("signal");
+      checked("gameplay relay rejected explicitly");
+      host.send({
+        type: "relay",
+        to: guestWelcome.id,
+        data: { type: "world" },
+      });
+      assert.match(String((await host.frame("error")).error), /WebRTC/);
+      assert.equal(
+        guest.frames.some((f) => f.type === "relay"),
+        false,
+      );
+      checked("identity-only transactional authority renewal");
+    }
+    await checkSignalling();
+
     host.send({
       type: "time",
       id: "verify-renew",
@@ -312,7 +334,7 @@ export async function runPublicSmoke(
     checked("host replacement advances fenced authority and closes old socket");
     clearInterval(heartbeat);
     heartbeat = undefined;
-    const replacement = open(room.code, room.token),
+    const replacement = open(room),
       next = await replacement.frame("welcome");
     assert.ok(isAuthorityGrant(next.grant));
     assert.equal(next.grant.epoch, grant.epoch + 1);
@@ -320,34 +342,37 @@ export async function runPublicSmoke(
     assert.ok(next.grant.validFrom >= grant.expiresAt + 250);
     assert.equal(await host.wait(() => host.closed), 4001);
     checked("host-only explicit room end");
-    assert.equal(
-      (
-        await request(`/api/rooms/${room.code}/end`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${guestToken}` },
-        })
-      ).status,
-      403,
-    );
-    assert.equal(
-      (
-        await request(`/api/rooms/${room.code}/end`, {
-          method: "POST",
-          headers: { Authorization: `Bearer ${room.token}` },
-        })
-      ).status,
-      200,
-    );
-    assert.equal(
-      peers.some((peer) => peer.overflow),
-      false,
-    );
-    checked("complete");
+    async function endRoom() {
+      assert.equal(
+        (
+          await request(`/api/rooms/${room.code}/end`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${guestToken}` },
+          })
+        ).status,
+        403,
+      );
+      assert.equal(
+        (
+          await request(`/api/rooms/${room.code}/end`, {
+            method: "POST",
+            headers: { Authorization: `Bearer ${room.token}` },
+          })
+        ).status,
+        200,
+      );
+      assert.equal(
+        peers.some((peer) => peer.overflow),
+        false,
+      );
+      checked("complete");
+    }
+    await endRoom();
+
     report.passed = true;
-  } catch (error) {
-    report.failedCheck = current;
-    report.errorType = error instanceof Error ? error.name : "UnknownError";
-  } finally {
+  }
+
+  async function cleanRoom() {
     if (heartbeat) clearInterval(heartbeat);
     if (createdRoom) {
       try {
@@ -364,6 +389,14 @@ export async function runPublicSmoke(
       }
     }
     await Promise.all(peers.map((peer) => peer.close()));
+  }
+  try {
+    await checkRoom();
+  } catch (error) {
+    report.failedCheck = current;
+    report.errorType = error instanceof Error ? error.name : "UnknownError";
+  } finally {
+    await cleanRoom();
   }
   return report;
 }

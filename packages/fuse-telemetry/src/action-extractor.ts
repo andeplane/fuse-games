@@ -97,6 +97,126 @@ export function explicitActionIntent(
   );
 }
 
+function checkEvidence(
+  proof: unknown,
+): asserts proof is ActionCandidate["evidence"][number] {
+  if (
+    !object(proof) ||
+    Object.keys(proof).sort().join() !== "quote,sequence" ||
+    !Number.isSafeInteger(proof.sequence) ||
+    !bounded(proof.quote, ACTION_LIMITS.quoteChars)
+  )
+    throw new Error("Invalid action evidence");
+}
+
+function unfinishedContext(
+  input: ActionExtractionInput,
+  segment: TranscriptActionSegment,
+) {
+  const preceding = input.segments.find(
+    (item) =>
+      item.sequence === segment.sequence - 1 && item.endMs === segment.startMs,
+  );
+  // The model must not crop a preceding chunk's unfinished "do not"/"someone said".
+  const unfinished = preceding?.text
+    .split(/[.!?\n]/)
+    .at(-1)
+    ?.trim();
+  return unfinished ? `${unfinished} ` : "";
+}
+
+function groundedEvidence(proofs: unknown[], input: ActionExtractionInput) {
+  const evidence: ActionCandidate["evidence"] = [];
+  let surrounding = "";
+  for (const proof of proofs) {
+    checkEvidence(proof);
+    const segment = input.segments.find(
+      (segment) => segment.sequence === proof.sequence,
+    );
+    if (!segment || !segment.text.includes(proof.quote))
+      throw new Error("Ungrounded action evidence");
+    // Include the surrounding utterance so cropping "do not fix" into "fix" cannot authorize work.
+    const at = segment.text.indexOf(proof.quote);
+    const before =
+      segment.text
+        .slice(0, at)
+        .split(/[.!\n]/)
+        .at(-1) ?? "";
+    const after =
+      segment.text.slice(at + proof.quote.length).split(/[.!\n]/)[0] ?? "";
+    if (!evidence.length) surrounding += unfinishedContext(input, segment);
+    surrounding += `${before}${proof.quote}${after} `;
+    evidence.push({ sequence: proof.sequence, quote: proof.quote });
+  }
+  if (
+    !evidence.some((proof) => proof.sequence === input.currentSequence) ||
+    evidence.some(
+      (proof, index) =>
+        index > 0 && proof.sequence <= evidence[index - 1]!.sequence,
+    )
+  )
+    throw new Error("Invalid action evidence chronology");
+  return { evidence, surrounding };
+}
+
+function invalidEvidenceCount(item: Record<string, unknown>) {
+  return (
+    !Array.isArray(item.evidence) ||
+    item.evidence.length < 1 ||
+    item.evidence.length > 2
+  );
+}
+
+function validateCandidateFields(item: unknown): asserts item is {
+  kind: unknown;
+  targetId: string | null;
+  title: string;
+  detail: string;
+  evidence: unknown[];
+} {
+  if (
+    !object(item) ||
+    Object.keys(item).sort().join() !== "detail,evidence,kind,targetId,title" ||
+    !["propose", "retract", "correct"].includes(String(item.kind)) ||
+    !(item.targetId === null || bounded(item.targetId, 100)) ||
+    !bounded(item.title, ACTION_LIMITS.titleChars) ||
+    !bounded(item.detail, ACTION_LIMITS.detailChars) ||
+    invalidEvidenceCount(item)
+  )
+    throw new Error("Invalid action candidate");
+}
+
+function readCandidate(
+  item: unknown,
+  input: ActionExtractionInput,
+): ActionCandidate | undefined {
+  validateCandidateFields(item);
+  if (
+    item.targetId !== null &&
+    !input.existing.some((existing) => existing.id === item.targetId)
+  )
+    throw new Error("Unknown action target");
+  if (item.kind !== "propose" && item.targetId === null)
+    throw new Error("Missing action target");
+  const { evidence, surrounding } = groundedEvidence(item.evidence, input);
+  const kind = item.kind as ActionCandidate["kind"];
+  if (
+    !explicitActionIntent(
+      evidence.map((proof) => proof.quote).join(" "),
+      kind,
+    ) ||
+    !explicitActionIntent(surrounding, kind)
+  )
+    return;
+  return {
+    kind,
+    targetId: item.targetId,
+    title: item.title,
+    detail: item.detail,
+    evidence,
+  };
+}
+
 /** Validate even strict-schema output: the model is not an authority boundary. */
 export function validateActionCandidates(
   value: unknown,
@@ -111,92 +231,43 @@ export function validateActionCandidates(
     throw new Error("Invalid action extraction response");
   const candidates: ActionCandidate[] = [];
   for (const item of value.actions) {
-    if (
-      !object(item) ||
-      Object.keys(item).sort().join() !==
-        "detail,evidence,kind,targetId,title" ||
-      !["propose", "retract", "correct"].includes(String(item.kind)) ||
-      !(item.targetId === null || bounded(item.targetId, 100)) ||
-      !bounded(item.title, ACTION_LIMITS.titleChars) ||
-      !bounded(item.detail, ACTION_LIMITS.detailChars) ||
-      !Array.isArray(item.evidence) ||
-      item.evidence.length < 1 ||
-      item.evidence.length > 2
-    )
-      throw new Error("Invalid action candidate");
-    if (
-      item.targetId !== null &&
-      !input.existing.some((existing) => existing.id === item.targetId)
-    )
-      throw new Error("Unknown action target");
-    if (item.kind !== "propose" && item.targetId === null)
-      throw new Error("Missing action target");
-    const evidence: ActionCandidate["evidence"] = [];
-    let surrounding = "";
-    for (const proof of item.evidence) {
-      if (
-        !object(proof) ||
-        Object.keys(proof).sort().join() !== "quote,sequence" ||
-        !Number.isSafeInteger(proof.sequence) ||
-        !bounded(proof.quote, ACTION_LIMITS.quoteChars)
-      )
-        throw new Error("Invalid action evidence");
-      const segment = input.segments.find(
-        (segment) => segment.sequence === proof.sequence,
-      );
-      if (!segment || !segment.text.includes(proof.quote))
-        throw new Error("Ungrounded action evidence");
-      // Include the surrounding utterance so cropping "do not fix" into "fix" cannot authorize work.
-      const at = segment.text.indexOf(proof.quote);
-      const before =
-        segment.text
-          .slice(0, at)
-          .split(/[.!\n]/)
-          .at(-1) ?? "";
-      const after =
-        segment.text.slice(at + proof.quote.length).split(/[.!\n]/)[0] ?? "";
-      if (evidence.length === 0) {
-        const preceding = input.segments.find(
-          (item) =>
-            item.sequence === segment.sequence - 1 &&
-            item.endMs === segment.startMs,
-        );
-        // The model must not crop a preceding chunk's unfinished "do not"/"someone said".
-        const unfinished = preceding?.text
-          .split(/[.!?\n]/)
-          .at(-1)
-          ?.trim();
-        if (unfinished) surrounding += `${unfinished} `;
-      }
-      surrounding += `${before}${proof.quote}${after} `;
-      evidence.push({ sequence: proof.sequence as number, quote: proof.quote });
-    }
-    if (
-      !evidence.some((proof) => proof.sequence === input.currentSequence) ||
-      evidence.some(
-        (proof, index) =>
-          index > 0 && proof.sequence <= evidence[index - 1]!.sequence,
-      )
-    )
-      throw new Error("Invalid action evidence chronology");
-    const kind = item.kind as ActionCandidate["kind"];
-    if (
-      !explicitActionIntent(
-        evidence.map((proof) => proof.quote).join(" "),
-        kind,
-      ) ||
-      !explicitActionIntent(surrounding, kind)
-    )
-      continue;
-    candidates.push({
-      kind,
-      targetId: item.targetId,
-      title: item.title,
-      detail: item.detail,
-      evidence,
-    });
+    const candidate = readCandidate(item, input);
+    if (candidate) candidates.push(candidate);
   }
   return candidates;
+}
+
+function collectOutput(output: unknown, outputs: string[]) {
+  if (
+    !object(output) ||
+    output.type !== "message" ||
+    !Array.isArray(output.content)
+  )
+    return;
+  for (const part of output.content)
+    if (
+      object(part) &&
+      part.type === "output_text" &&
+      typeof part.text === "string"
+    )
+      outputs.push(part.text);
+}
+
+function structuredOutput(text: string): unknown {
+  if (text.length > 100_000)
+    throw new Error("Action extraction output exceeds budget");
+  const envelope: unknown = JSON.parse(text);
+  if (
+    !object(envelope) ||
+    envelope.status !== "completed" ||
+    !Array.isArray(envelope.output)
+  )
+    throw new Error("Incomplete action extraction");
+  const outputs: string[] = [];
+  for (const output of envelope.output) collectOutput(output, outputs);
+  if (outputs.length !== 1)
+    throw new Error("Missing structured action extraction");
+  return JSON.parse(outputs[0]!);
 }
 
 export function createOpenAIActionExtractor(options: {
@@ -254,32 +325,7 @@ export function createOpenAIActionExtractor(options: {
       if (!response.ok)
         throw new Error(`Action extraction HTTP ${response.status}`);
       const text = await response.text();
-      if (text.length > 100_000)
-        throw new Error("Action extraction output exceeds budget");
-      const envelope: unknown = JSON.parse(text);
-      if (
-        !object(envelope) ||
-        envelope.status !== "completed" ||
-        !Array.isArray(envelope.output)
-      )
-        throw new Error("Incomplete action extraction");
-      const outputs: string[] = [];
-      for (const output of envelope.output)
-        if (
-          object(output) &&
-          output.type === "message" &&
-          Array.isArray(output.content)
-        )
-          for (const part of output.content)
-            if (
-              object(part) &&
-              part.type === "output_text" &&
-              typeof part.text === "string"
-            )
-              outputs.push(part.text);
-      if (outputs.length !== 1)
-        throw new Error("Missing structured action extraction");
-      return validateActionCandidates(JSON.parse(outputs[0]!), input);
+      return validateActionCandidates(structuredOutput(text), input);
     },
   };
 }

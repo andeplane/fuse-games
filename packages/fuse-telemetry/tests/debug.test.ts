@@ -179,6 +179,27 @@ test("out-of-order uploads reject contradictory neighbors and produce ordered au
     [0, 1],
   );
 });
+test("stale recording access cannot upload, finish or replay an accepted report", async () => {
+  const { service } = setup();
+  await service.createRecording("owner", recording, 2);
+  const linked = { ...report, recordingId: id, offsetMs: 0 };
+  await service.submitReport("opaque-ip", "owner", linked, 2);
+
+  await assert.rejects(service.upload("owner", id, 0, 0, wav(), "dice", 1), {
+    status: 412,
+  });
+  await assert.rejects(service.finish("owner", id, 1), { status: 412 });
+  await assert.rejects(service.submitReport("opaque-ip", "owner", linked, 1), {
+    status: 403,
+  });
+  await assert.rejects(service.finish("other", id, 2), { status: 403 });
+
+  const detail = await service.detail(id);
+  assert.equal(detail.recording.status, "recording");
+  assert.deepEqual(detail.segments, []);
+  assert.equal(detail.reports.length, 1);
+  assert.equal((await service.finish("owner", id, 2)).status, "finished");
+});
 test("standalone reports are retry-safe, owned recording references and screenshot bytes validated", async () => {
   const { service } = setup();
   const first = await service.submitReport("opaque-ip", undefined, report);

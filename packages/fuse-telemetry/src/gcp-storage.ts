@@ -2,6 +2,31 @@ import { GoogleAuth } from "google-auth-library";
 import { createHash } from "node:crypto";
 import type { PrivateObjectStorage, StoredObject } from "./storage.js";
 
+const MAX_OBJECT_BYTES = 2 * 1024 * 1024;
+
+function validateObjectMetadata(
+  data: unknown,
+): asserts data is { generation: string; contentType: string; size: unknown } {
+  if (
+    !data ||
+    typeof data !== "object" ||
+    !("generation" in data) ||
+    typeof data.generation !== "string" ||
+    !("contentType" in data) ||
+    typeof data.contentType !== "string" ||
+    !("size" in data) ||
+    Number(data.size) > MAX_OBJECT_BYTES
+  )
+    throw new Error("Invalid private object metadata");
+}
+
+function readObjectMetadata(data: unknown, generation?: string) {
+  validateObjectMetadata(data);
+  if (generation && data.generation !== generation)
+    throw new Error("Private object generation mismatch");
+  return data;
+}
+
 export interface StorageAuthorization {
   headers(): Promise<Headers>;
 }
@@ -79,20 +104,7 @@ export class GcsPrivateObjectStorage implements PrivateObjectStorage {
     if (metadata.status === 404) return;
     if (!metadata.ok)
       throw new Error(`Private object metadata failed (${metadata.status})`);
-    const data: unknown = await metadata.json();
-    if (
-      !data ||
-      typeof data !== "object" ||
-      !("generation" in data) ||
-      typeof data.generation !== "string" ||
-      !("contentType" in data) ||
-      typeof data.contentType !== "string" ||
-      !("size" in data) ||
-      Number(data.size) > 2 * 1024 * 1024
-    )
-      throw new Error("Invalid private object metadata");
-    if (generation && data.generation !== generation)
-      throw new Error("Private object generation mismatch");
+    const data = readObjectMetadata(await metadata.json(), generation);
     const media = await this.request(
       `${this.url(key)}?alt=media&generation=${encodeURIComponent(data.generation)}`,
       { headers, signal: AbortSignal.timeout(30_000) },
@@ -101,7 +113,7 @@ export class GcsPrivateObjectStorage implements PrivateObjectStorage {
     if (!media.ok)
       throw new Error(`Private object read failed (${media.status})`);
     const bytes = new Uint8Array(await media.arrayBuffer());
-    if (bytes.length > 2 * 1024 * 1024)
+    if (bytes.length > MAX_OBJECT_BYTES)
       throw new Error("Private object too large");
     return { generation: data.generation, mime: data.contentType, bytes };
   }

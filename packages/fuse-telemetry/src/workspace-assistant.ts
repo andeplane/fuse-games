@@ -133,6 +133,131 @@ export interface AssistantStep {
   output: unknown[];
   usage?: { inputTokens: number; outputTokens: number };
 }
+
+function knownTool(part: Record<string, unknown>) {
+  return (
+    typeof part.name === "string" &&
+    WORKSPACE_TOOLS.some((tool) => tool.name === part.name)
+  );
+}
+
+function allowedFunction(part: Record<string, unknown>) {
+  return (
+    knownTool(part) &&
+    typeof part.call_id === "string" &&
+    typeof part.arguments === "string"
+  );
+}
+
+function allowedHistoryItem(item: unknown): boolean {
+  const part = record(item);
+  if (!part) return false;
+  switch (part.type) {
+    case "function_call":
+      return allowedFunction(part);
+    case "function_call_output":
+      return (
+        typeof part.call_id === "string" && typeof part.output === "string"
+      );
+    case "reasoning":
+      return true;
+    case "message":
+      return (
+        part.role === "assistant" ||
+        (part.role === "user" && typeof part.content === "string")
+      );
+    default:
+      return false;
+  }
+}
+
+function validateHistory(
+  body: Record<string, unknown>,
+): asserts body is { history: unknown[] } {
+  if (
+    !Array.isArray(body.history) ||
+    body.history.length > 32 ||
+    JSON.stringify(body.history).length > 48000
+  )
+    throw new RoomError(400, "Assistant input exceeds limits");
+  // Reject client-supplied system/developer messages and built-in tool invocations.
+  if (!body.history.every(allowedHistoryItem))
+    throw new RoomError(400, "Invalid assistant history");
+}
+
+function validateQuestion(
+  body: ReturnType<typeof record>,
+): asserts body is { question: string; screen: string; history: unknown[] } {
+  if (
+    !body ||
+    Object.keys(body).some(
+      (key) => !["question", "screen", "history"].includes(key),
+    ) ||
+    typeof body.question !== "string" ||
+    !body.question.trim() ||
+    body.question.length > 2000 ||
+    typeof body.screen !== "string" ||
+    body.screen.length > 8000
+  )
+    throw new RoomError(400, "Assistant input exceeds limits");
+  validateHistory(body);
+}
+
+function collectText(content: unknown[], text: string[]) {
+  for (const part of content) {
+    const value = record(part);
+    if (value?.type === "output_text" && typeof value.text === "string")
+      text.push(value.text);
+  }
+}
+
+function collectResponse(
+  raw: unknown,
+  calls: AssistantToolCall[],
+  text: string[],
+) {
+  const item = record(raw);
+  if (
+    item?.type === "function_call" &&
+    typeof item.call_id === "string" &&
+    typeof item.name === "string" &&
+    WORKSPACE_TOOLS.some((tool) => tool.name === item.name) &&
+    typeof item.arguments === "string" &&
+    item.arguments.length <= 8000
+  )
+    calls.push({
+      id: item.call_id,
+      name: item.name,
+      arguments: item.arguments,
+    });
+  if (item?.type === "message" && Array.isArray(item.content))
+    collectText(item.content, text);
+}
+
+function parseStep(bytes: string): AssistantStep {
+  const result = record(JSON.parse(bytes));
+  if (!Array.isArray(result?.output) || result.output.length > 20)
+    throw new RoomError(502, "Invalid assistant response");
+  const calls: AssistantToolCall[] = [];
+  const text: string[] = [];
+  for (const raw of result.output) collectResponse(raw, calls, text);
+  const usage = record(result.usage);
+  return {
+    text: text.join("\n").slice(0, 10000),
+    calls: calls.slice(0, 4),
+    output: result.output,
+    ...(Number.isSafeInteger(usage?.input_tokens) &&
+    Number.isSafeInteger(usage?.output_tokens)
+      ? {
+          usage: {
+            inputTokens: Number(usage!.input_tokens),
+            outputTokens: Number(usage!.output_tokens),
+          },
+        }
+      : {}),
+  };
+}
+
 export class WorkspaceAssistant {
   constructor(
     private options: {
@@ -145,43 +270,7 @@ export class WorkspaceAssistant {
   ) {}
   async step(uid: string, value: unknown): Promise<AssistantStep> {
     const body = record(value);
-    if (
-      !body ||
-      Object.keys(body).some(
-        (key) => !["question", "screen", "history"].includes(key),
-      ) ||
-      typeof body.question !== "string" ||
-      !body.question.trim() ||
-      body.question.length > 2000 ||
-      typeof body.screen !== "string" ||
-      body.screen.length > 8000 ||
-      !Array.isArray(body.history) ||
-      body.history.length > 32 ||
-      JSON.stringify(body.history).length > 48000
-    )
-      throw new RoomError(400, "Assistant input exceeds limits");
-    // Do not accept client-supplied system/developer messages or built-in tool invocations.
-    if (
-      !body.history.every((item) => {
-        const part = record(item);
-        return (
-          part &&
-          ((part.type === "function_call" &&
-            typeof part.name === "string" &&
-            WORKSPACE_TOOLS.some((tool) => tool.name === part.name) &&
-            typeof part.call_id === "string" &&
-            typeof part.arguments === "string") ||
-            (part.type === "function_call_output" &&
-              typeof part.call_id === "string" &&
-              typeof part.output === "string") ||
-            part.type === "reasoning" ||
-            (part.type === "message" &&
-              (part.role === "assistant" ||
-                (part.role === "user" && typeof part.content === "string"))))
-        );
-      })
-    )
-      throw new RoomError(400, "Invalid assistant history");
+    validateQuestion(body);
     if (!this.options.apiKey)
       throw new RoomError(503, "Workspace assistant is not configured");
     await this.options.quota.consume([
@@ -263,48 +352,7 @@ export class WorkspaceAssistant {
       if (!response.ok)
         throw new RoomError(502, "Assistant provider unavailable; retry later");
       const bytes = await boundedResponse(response, 128000);
-      const result = record(JSON.parse(bytes));
-      if (!Array.isArray(result?.output) || result.output.length > 20)
-        throw new RoomError(502, "Invalid assistant response");
-      const calls: AssistantToolCall[] = [];
-      const text: string[] = [];
-      for (const raw of result.output) {
-        const item = record(raw);
-        if (
-          item?.type === "function_call" &&
-          typeof item.call_id === "string" &&
-          typeof item.name === "string" &&
-          WORKSPACE_TOOLS.some((tool) => tool.name === item.name) &&
-          typeof item.arguments === "string" &&
-          item.arguments.length <= 8000
-        )
-          calls.push({
-            id: item.call_id,
-            name: item.name,
-            arguments: item.arguments,
-          });
-        if (item?.type === "message" && Array.isArray(item.content))
-          for (const part of item.content) {
-            const value = record(part);
-            if (value?.type === "output_text" && typeof value.text === "string")
-              text.push(value.text);
-          }
-      }
-      const usage = record(result.usage);
-      return {
-        text: text.join("\n").slice(0, 10000),
-        calls: calls.slice(0, 4),
-        output: result.output,
-        ...(Number.isSafeInteger(usage?.input_tokens) &&
-        Number.isSafeInteger(usage?.output_tokens)
-          ? {
-              usage: {
-                inputTokens: Number(usage!.input_tokens),
-                outputTokens: Number(usage!.output_tokens),
-              },
-            }
-          : {}),
-      };
+      return parseStep(bytes);
     } catch (error) {
       if (error instanceof RoomError) throw error;
       throw new RoomError(502, "Assistant could not finish; retry later");
