@@ -19,8 +19,7 @@ import { existsSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import type { Page } from "playwright";
 import { launchSelected } from "./lib/browser.js";
-import { openPlayOptions, takeHostSeat } from "./lib/main-menu.js";
-import { ridersPageUrl } from "./lib/riders-url.js";
+import { joinProbeRoom } from "./lib/riders/probe-room.js";
 import { readyRoom } from "./lib/ready-room.js";
 import { instrument } from "./p2p-measure.js";
 import { createDevRoomService } from "../service/dev.js";
@@ -114,32 +113,8 @@ const pages = await Promise.all(
   }),
 );
 const [host, guest] = pages as [Page, Page];
-try {
-  const entrance = new URL(ridersPageUrl(base));
-  entrance.searchParams.set("mute", "");
-  entrance.searchParams.set("benchmark", "1");
-  entrance.searchParams.set("renderer", "phaser-canvas");
-  await host.goto(entrance.href);
-  await openPlayOptions(host);
-  await host.getByRole("button", { name: "Host room", exact: true }).click();
-  await host.waitForURL(/room=/);
-  await takeHostSeat(host, "Anchor");
-  await host
-    .locator(".room-rider strong")
-    .filter({ hasText: "Anchor" })
-    .waitFor();
-  const invite = new URL(host.url());
-  for (const [key, value] of entrance.searchParams)
-    invite.searchParams.set(key, value);
-  if (host.url() !== invite.href) {
-    await host.goto(invite.href);
-    await takeHostSeat(host, "Anchor");
-  }
-  await guest.goto(invite.href);
-  await host
-    .locator(".room-rider strong")
-    .filter({ hasText: "Pilot" })
-    .waitFor();
+async function startRound() {
+  await joinProbeRoom(host, guest, base);
   // A long, quiet round: the classic arena with no pickups, so nobody dies of anything but their own steering.
   await readyRoom(host);
   for (const page of pages)
@@ -152,7 +127,10 @@ try {
   const pilot = (await latest(guest)).playerId,
     anchor = (await latest(host)).playerId;
   const round = await latest(host);
-
+  return { pilot, anchor, round };
+}
+type Round = Awaited<ReturnType<typeof startRound>>;
+async function resumeConnections({ pilot, anchor, round }: Round) {
   // ---- The socket is cut mid-round, and resumed ------------------------------------------------------------------
   const before = await Promise.all(pages.map(counters));
   for (const count of before) assert.equal(count.welcomes.length, 1);
@@ -198,7 +176,10 @@ try {
   console.log(
     `Resumed mid-round: ${after.map((count) => `${count.peerConnections} peer connection(s), ${count.sockets} sockets`).join("; ")}`,
   );
+  return after;
+}
 
+async function rebuildConnections(pilot: string, after: Counters[]) {
   // ---- A seat the service no longer holds: the old path, a new connection and rebuilt links ------------------------
   const code = new URL(host.url()).searchParams.get("room")!;
   const seats = Object.values((await service.gateway.store.get(code)).members);
@@ -227,6 +208,12 @@ try {
       count.peerConnections > after[0]!.peerConnections,
       "links rebuilt",
     );
+}
+
+try {
+  const round = await startRound();
+  const resumed = await resumeConnections(round);
+  await rebuildConnections(round.pilot, resumed);
   assert.deepEqual(errors, []);
   console.log("Socket resume smoke passed");
 } finally {

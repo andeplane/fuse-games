@@ -1,9 +1,14 @@
+import type { Page } from "playwright";
 import { openPlayOptions } from "./lib/main-menu.js";
 import { readyRoom } from "./lib/ready-room.js";
 import { openTopMenu } from "./lib/top-menu.js";
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
-import { launchSelected, browserKind } from "./lib/browser.js";
+import {
+  launchSelected,
+  browserKind,
+  resizeSmokeViewport,
+} from "./lib/browser.js";
 
 import { ridersPageUrl } from "./lib/riders-url.js";
 const base = ridersPageUrl(process.env.ONLINE_URL ?? "http://localhost:8787/");
@@ -11,18 +16,12 @@ const browser = await launchSelected("chromium", { headless: true });
 const kind = browserKind("chromium");
 await mkdir("artifacts", { recursive: true });
 const errors: string[] = [];
-try {
-  const host = await browser.newPage();
-  const context = await browser.newContext({
-    viewport: { width: 390, height: 844 },
-    isMobile: true,
-    hasTouch: true,
-  });
-  const phone = await context.newPage();
-  for (const page of [host, phone]) {
-    page.setDefaultTimeout(20000);
-    page.on("pageerror", (error) => errors.push(error.message));
-  }
+const PORTRAIT = { width: 390, height: 844 };
+const LANDSCAPE = { width: 844, height: 390 };
+const COMPACT_PHONE = { width: 320, height: 568 };
+const EXPECT_RESULTS_MS = 90_000;
+const CONTROL_WAIT_MS = 20_000;
+async function inviteController(host: Page) {
   await host.goto(new URL("?mute", base).href);
   await openPlayOptions(host);
   await host
@@ -36,6 +35,25 @@ try {
   const invite = new URL(host.url());
   invite.searchParams.set("mute", "1");
   invite.searchParams.set("benchmark", "1");
+  return invite;
+}
+async function openArcade() {
+  const host = await browser.newPage();
+  const context = await browser.newContext({
+    viewport: PORTRAIT,
+    isMobile: true,
+    hasTouch: true,
+  });
+  const phone = await context.newPage();
+  for (const page of [host, phone]) {
+    page.setDefaultTimeout(CONTROL_WAIT_MS);
+    page.on("pageerror", (error) => errors.push(error.message));
+  }
+  const invite = await inviteController(host);
+  return { host, phone, invite };
+}
+
+async function recordPadInputs(phone: Page) {
   // Observe the public benchmark input events, without replacing transport or physics.
   await phone.addInitScript(() => {
     const inputs: {
@@ -53,6 +71,10 @@ try {
       }
     });
   });
+}
+
+async function joinArcade({ host, phone, invite }: Arcade) {
+  await recordPadInputs(phone);
   // The room is the join screen: the phone seats itself on arrival, under the name this browser remembers.
   await phone.addInitScript(() =>
     localStorage.setItem("fuse-riders-player-name", "Arcade Rider"),
@@ -74,98 +96,104 @@ try {
     .click();
   await readyRoom(host);
   await phone.locator(".mobile-play.controller-only").waitFor();
+}
 
-  async function cleanScreenshot(options: { path: string }) {
-    if (await phone.locator(".mobile-tools-open").count())
-      await phone.locator(".mobile-tools-toggle").click();
-    await phone
-      .locator(".online-announce.countdown")
-      .waitFor({ state: "hidden" });
-    await phone.screenshot(options);
-  }
-  async function layout(portrait: boolean, side = "right") {
-    const boxes = await phone
-      .locator(".online-controls > button")
-      .evaluateAll((buttons) =>
-        buttons.map((button) => {
-          const r = button.getBoundingClientRect();
-          return { x: r.x, y: r.y, w: r.width, h: r.height };
-        }),
-      );
-    const [left, bomb, right] = boxes;
-    assert.ok(left && bomb && right);
-    const v = phone.viewportSize()!;
-    for (const r of boxes)
-      assert.ok(
-        r.x >= 0 &&
-          r.y >= 0 &&
-          r.x + r.w <= v.width + 1 &&
-          r.y + r.h <= v.height + 1,
-      );
-    assert.ok(left.x < right.x, "left arrow always precedes right arrow");
-    if (portrait) {
-      assert.ok(bomb.y < left.y && Math.abs(left.y - right.y) < 1);
-      assert.ok(
-        Math.abs(bomb.h - left.h) < 2 && Math.abs(bomb.w - left.w * 2) < 5,
-      );
-    } else {
-      assert.ok(Math.abs(bomb.y - left.y) < 1 && Math.abs(bomb.h - left.h) < 1);
-      assert.ok(Math.abs(bomb.w - left.w * 2) < 5);
-      assert.ok(side === "left" ? bomb.x < left.x : bomb.x > right.x);
-    }
-    assert.equal(await phone.locator(".online-arena").isVisible(), false);
-  }
-  // The real controller uses the same themed SVG assets as the arena, with a matching caption.
-  const fire = phone.locator(".pad-bomb");
-  await phone.waitForFunction(() => {
-    const button = document.querySelector<HTMLElement>(".pad-bomb");
-    return (
-      button?.dataset.weapon === "BOMB" &&
-      getComputedStyle(button, "::before").backgroundImage.includes(
-        "/themes/neon-pixel/bomb.svg",
-      )
+type Arcade = Awaited<ReturnType<typeof openArcade>>;
+async function cleanScreenshot(phone: Page, options: { path: string }) {
+  if (await phone.locator(".mobile-tools-open").count())
+    await phone.locator(".mobile-tools-toggle").click();
+  await phone
+    .locator(".online-announce.countdown")
+    .waitFor({ state: "hidden" });
+  await phone.screenshot(options);
+}
+async function visiblePadBoxes(phone: Page) {
+  const boxes = await phone
+    .locator(".online-controls > button")
+    .evaluateAll((buttons) =>
+      buttons.map((button) => {
+        const r = button.getBoundingClientRect();
+        return { x: r.x, y: r.y, w: r.width, h: r.height };
+      }),
     );
+  const [left, bomb, right] = boxes;
+  assert.ok(left && bomb && right);
+  const v = phone.viewportSize()!;
+  for (const r of boxes)
+    assert.ok(
+      r.x >= 0 &&
+        r.y >= 0 &&
+        r.x + r.w <= v.width + 1 &&
+        r.y + r.h <= v.height + 1,
+    );
+  return { left, bomb, right };
+}
+async function layout(
+  phone: Page,
+  orientation: "portrait" | "landscape",
+  side: "left" | "right" = "right",
+) {
+  const portrait = orientation === "portrait";
+  const { left, bomb, right } = await visiblePadBoxes(phone);
+  assert.ok(left.x < right.x, "left arrow always precedes right arrow");
+  if (portrait) {
+    assert.ok(bomb.y < left.y && Math.abs(left.y - right.y) < 1);
+    assert.ok(
+      Math.abs(bomb.h - left.h) < 2 && Math.abs(bomb.w - left.w * 2) < 5,
+    );
+  } else {
+    assert.ok(Math.abs(bomb.y - left.y) < 1 && Math.abs(bomb.h - left.h) < 1);
+    assert.ok(Math.abs(bomb.w - left.w * 2) < 5);
+    assert.ok(side === "left" ? bomb.x < left.x : bomb.x > right.x);
+  }
+  assert.equal(await phone.locator(".online-arena").isVisible(), false);
+}
+async function checkPadArt(phone: Page) {
+  // The real controller uses the same themed SVG assets as the arena, with a matching caption.
+
+  await waitForPadArt(phone);
+  await cleanScreenshot(phone, {
+    path: `artifacts/arcade-portrait-${kind}.png`,
   });
-  assert.match((await fire.getAttribute("aria-label")) ?? "", /^BOMB:/);
-  await layout(true);
-  await cleanScreenshot({ path: `artifacts/arcade-portrait-${kind}.png` });
-  await phone.setViewportSize({ width: 844, height: 390 });
-  await layout(false);
-  await cleanScreenshot({
+  await resizeSmokeViewport(phone, LANDSCAPE);
+  await layout(phone, "landscape");
+  await cleanScreenshot(phone, {
     path: `artifacts/arcade-landscape-right-${kind}.png`,
   });
+}
 
-  // Synthetic simultaneous PointerEvents exercise the real DOM bindings on both engines.
-  // They do not claim physical multi-touch or browser pointer-capture fidelity.
-  async function multiTouch() {
-    await phone.locator(".pad-left").dispatchEvent("pointerdown", {
-      pointerId: 71,
-      pointerType: "touch",
-      button: 0,
-      buttons: 1,
-    });
-    await phone.locator(".pad-bomb").dispatchEvent("pointerdown", {
-      pointerId: 72,
-      pointerType: "touch",
-      button: 0,
-      buttons: 1,
-    });
-    assert.equal(await phone.locator(".online-controls > .active").count(), 2);
-    await phone.locator(".pad-bomb").dispatchEvent("pointercancel", {
-      pointerId: 72,
-      pointerType: "touch",
-      buttons: 0,
-    });
-    assert.equal(await phone.locator(".pad-left.active").count(), 1);
-    await phone.locator(".pad-left").dispatchEvent("pointerup", {
-      pointerId: 71,
-      pointerType: "touch",
-      buttons: 0,
-    });
-    assert.equal(await phone.locator(".online-controls > .active").count(), 0);
-  }
-  await multiTouch();
-  await phone.locator(".mobile-tools-toggle").click();
+// Synthetic simultaneous PointerEvents exercise the real DOM bindings on both engines.
+// They do not claim physical multi-touch or browser pointer-capture fidelity.
+async function multiTouch(phone: Page) {
+  const left = phone.locator(".pad-left"),
+    bomb = phone.locator(".pad-bomb");
+  await left.dispatchEvent("pointerdown", {
+    pointerId: 71,
+    pointerType: "touch",
+    button: 0,
+    buttons: 1,
+  });
+  await bomb.dispatchEvent("pointerdown", {
+    pointerId: 72,
+    pointerType: "touch",
+    button: 0,
+    buttons: 1,
+  });
+  assert.equal(await phone.locator(".online-controls > .active").count(), 2);
+  await bomb.dispatchEvent("pointercancel", {
+    pointerId: 72,
+    pointerType: "touch",
+    buttons: 0,
+  });
+  assert.equal(await phone.locator(".pad-left.active").count(), 1);
+  await left.dispatchEvent("pointerup", {
+    pointerId: 71,
+    pointerType: "touch",
+    buttons: 0,
+  });
+  assert.equal(await phone.locator(".online-controls > .active").count(), 0);
+}
+async function checkOverlayBounds(phone: Page) {
   const menuBounds = await phone.locator(".online-header").boundingBox();
   const padBounds = await phone.locator(".online-controls").boundingBox();
   assert.ok(
@@ -182,6 +210,9 @@ try {
     false,
     "landscape menu fits without the old scrolling strip",
   );
+}
+
+async function checkHeaderFit(phone: Page) {
   const header = phone.locator(".online-header");
   assert.ok(
     await header.evaluate(
@@ -198,6 +229,9 @@ try {
     ),
     "the controller account shortcut fits its label and touch target",
   );
+}
+
+async function checkTVOnlyElements(phone: Page) {
   for (const selector of [
     ".online-roster",
     ".online-announce",
@@ -215,13 +249,19 @@ try {
     false,
     "countdown guidance yields to the open controller menu",
   );
+}
+
+async function checkPadMenu(phone: Page) {
+  await phone.locator(".mobile-tools-toggle").click();
+  await checkOverlayBounds(phone);
+  await checkHeaderFit(phone);
+  await checkTVOnlyElements(phone);
   await phone.screenshot({
     path: `artifacts/arcade-landscape-menu-${kind}.png`,
   });
-  await openTopMenu(phone);
-  await phone
-    .getByRole("button", { name: "Player options", exact: true })
-    .click();
+}
+
+async function checkSidePicker(phone: Page) {
   const sidePicker = phone.getByLabel("Landscape bomb side");
   await sidePicker.scrollIntoViewIfNeeded();
   const labelFits = await sidePicker.evaluate((element) => {
@@ -244,6 +284,14 @@ try {
     true,
     "collapsed side picker has room for Right and native arrow",
   );
+}
+
+async function selectLeftSide(phone: Page) {
+  await openTopMenu(phone);
+  await phone
+    .getByRole("button", { name: "Player options", exact: true })
+    .click();
+  await checkSidePicker(phone);
   await phone.screenshot({
     path: `artifacts/arcade-landscape-settings-${kind}.png`,
   });
@@ -252,22 +300,25 @@ try {
   await phone.keyboard.press("Escape");
   if (await phone.locator(".mobile-tools-open").count())
     await phone.locator(".mobile-tools-toggle").click();
-  await layout(false, "left");
-  await multiTouch();
-  await cleanScreenshot({
+  await layout(phone, "landscape", "left");
+  await multiTouch(phone);
+  await cleanScreenshot(phone, {
     path: `artifacts/arcade-landscape-left-${kind}.png`,
   });
+}
+
+async function checkTurnToPortrait(phone: Page) {
   await phone.locator(".pad-bomb").dispatchEvent("pointerdown", {
     pointerId: 73,
     pointerType: "touch",
     button: 0,
     buttons: 1,
   });
-  await phone.setViewportSize({ width: 320, height: 568 });
+  await resizeSmokeViewport(phone, COMPACT_PHONE);
   await phone.waitForFunction(
     () => !document.querySelector(".online-controls > .active"),
   );
-  await layout(true, "left");
+  await layout(phone, "portrait", "left");
   const actions = await phone.evaluate(
     () => Reflect.get(window, "arcadeInputs") as { bombAction?: string }[],
   );
@@ -276,18 +327,25 @@ try {
     "cancel",
     "rotation cancels rather than fires held bomb",
   );
-  await cleanScreenshot({
+}
+
+async function checkRotation(phone: Page) {
+  await checkTurnToPortrait(phone);
+  await cleanScreenshot(phone, {
     path: `artifacts/arcade-small-portrait-${kind}.png`,
   });
-  await phone.setViewportSize({ width: 844, height: 390 });
-  await layout(false, "left");
+  await resizeSmokeViewport(phone, LANDSCAPE);
+  await layout(phone, "landscape", "left");
   await phone.reload();
   // A refresh recovers from a peer; the layout preference is local, never room state.
   await phone.locator(".mobile-play.controller-only").waitFor();
-  await layout(false, "left");
+  await layout(phone, "landscape", "left");
+}
+
+async function checkResults({ host, phone }: Arcade) {
   await host
     .getByRole("dialog", { name: "Match results", exact: true })
-    .waitFor({ state: "visible", timeout: 90000 });
+    .waitFor({ state: "visible", timeout: EXPECT_RESULTS_MS });
   await phone.waitForFunction(
     () =>
       document
@@ -300,10 +358,36 @@ try {
     "TV results do not pop up on controller",
   );
   assert.equal(await phone.locator(".online-roster").isVisible(), false);
+}
+
+try {
+  const arcade = await openArcade();
+  await joinArcade(arcade);
+  await checkPadArt(arcade.phone);
+  await multiTouch(arcade.phone);
+  await checkPadMenu(arcade.phone);
+  await selectLeftSide(arcade.phone);
+  await checkRotation(arcade.phone);
+  await checkResults(arcade);
   assert.deepEqual(errors, []);
   console.log(
     `PASS Arcade Pads (${kind}): real shared room, both orientations/sides, settings, reload, cancellation and multi-touch bindings`,
   );
 } finally {
   await browser.close();
+}
+
+async function waitForPadArt(phone: Page) {
+  const fire = phone.locator(".pad-bomb");
+  await phone.waitForFunction(() => {
+    const button = document.querySelector<HTMLElement>(".pad-bomb");
+    return (
+      button?.dataset.weapon === "BOMB" &&
+      getComputedStyle(button, "::before").backgroundImage.includes(
+        "/themes/neon-pixel/bomb.svg",
+      )
+    );
+  });
+  assert.match((await fire.getAttribute("aria-label")) ?? "", /^BOMB:/);
+  await layout(phone, "portrait");
 }

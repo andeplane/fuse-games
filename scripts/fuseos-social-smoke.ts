@@ -1,3 +1,4 @@
+import type { Page } from "playwright";
 /** Real game menus inside FuseOS, with no real account or production writes. */
 import assert from "node:assert/strict";
 import type { AddressInfo } from "node:net";
@@ -11,10 +12,11 @@ const vite = await createServer({
 });
 await vite.listen();
 const origin = `http://127.0.0.1:${(vite.httpServer!.address() as AddressInfo).port}`;
+const DESKTOP = { width: 1440, height: 1000 };
 const browser = await launchSelected("chrome", { headless: true });
-try {
+async function checkDesktopConnection() {
   const context = await browser.newContext({
-    viewport: { width: 1440, height: 1000 },
+    viewport: DESKTOP,
   });
   const page = await context.newPage();
   const errors: string[] = [];
@@ -50,7 +52,10 @@ try {
     "PASS first boot opens three apps; completed dial-up survives reload",
   );
   await context.close();
+  return errors;
+}
 
+async function portalGames() {
   const games = [];
   for (const id of await readdir(new URL("../games/", import.meta.url))) {
     try {
@@ -65,8 +70,43 @@ try {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
   }
+  return games;
+}
+
+async function checkMessengerHandoff(
+  gamePage: Page,
+  game: { id: string; name: string },
+) {
+  await gamePage.goto(`${origin}/?mute&open=${game.id}`);
+  const frame = gamePage.frameLocator(`iframe[title="${game.name}"]`);
+  await frame
+    .getByRole("button", { name: "Open game menu", exact: true })
+    .click();
+  const friends = frame.locator(".friends-button").filter({ visible: true });
+  await friends.first().waitFor();
+  await friends.first().click();
+  const messenger = gamePage.getByRole("dialog", {
+    name: "Fuse Messenger",
+    exact: true,
+  });
+  await messenger.waitFor();
+  await gamePage.waitForFunction(() => {
+    const windows = JSON.parse(localStorage.getItem("fuseos.state.v1") ?? "{}")
+      .windows as { kind: string }[] | undefined;
+    return windows?.at(-1)?.kind === "friends";
+  });
+  assert.equal(
+    await frame.locator(".friends-dialog[open]").count(),
+    0,
+    `${game.id} handed friends to desktop`,
+  );
+  console.log(`PASS ${game.id}: iframe Friends opens Fuse Messenger`);
+}
+
+async function checkGameFrames(errors: string[]) {
+  const games = await portalGames();
   const frames = await browser.newContext({
-    viewport: { width: 1440, height: 1000 },
+    viewport: DESKTOP,
   });
   await frames.addInitScript(() => {
     if (window.self !== window.top) return;
@@ -79,33 +119,14 @@ try {
   const gamePage = await frames.newPage();
   gamePage.on("pageerror", (error) => errors.push(error.message));
   for (const game of games) {
-    await gamePage.goto(`${origin}/?mute&open=${game.id}`);
-    const frame = gamePage.frameLocator(`iframe[title="${game.name}"]`);
-    await frame
-      .getByRole("button", { name: "Open game menu", exact: true })
-      .click();
-    const friends = frame.locator(".friends-button").filter({ visible: true });
-    await friends.first().waitFor();
-    await friends.first().click();
-    const messenger = gamePage.getByRole("dialog", {
-      name: "Fuse Messenger",
-      exact: true,
-    });
-    await messenger.waitFor();
-    await gamePage.waitForFunction(() => {
-      const windows = JSON.parse(
-        localStorage.getItem("fuseos.state.v1") ?? "{}",
-      ).windows as { kind: string }[] | undefined;
-      return windows?.at(-1)?.kind === "friends";
-    });
-    assert.equal(
-      await frame.locator(".friends-dialog[open]").count(),
-      0,
-      `${game.id} handed friends to desktop`,
-    );
-    console.log(`PASS ${game.id}: iframe Friends opens Fuse Messenger`);
+    await checkMessengerHandoff(gamePage, game);
   }
   await frames.close();
+}
+
+try {
+  const errors = await checkDesktopConnection();
+  await checkGameFrames(errors);
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();

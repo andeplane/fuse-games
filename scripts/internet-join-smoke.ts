@@ -1,3 +1,4 @@
+import type { Page } from "playwright";
 import { openPlayOptions, takeHostSeat } from "./lib/main-menu.js";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
@@ -18,7 +19,77 @@ const port = await listenFree(service.server, 0, "127.0.0.1");
 const browser = await launchSelected("chromium", { headless: true });
 const kind = browserKind("chromium");
 const errors: string[] = [];
-try {
+
+const TELEMETRY_TIMEOUT_MS = 20_000;
+const CHECK_INTERVAL_MS = 100;
+
+// This callback runs in the page. Keep observation of the native transports in the browser realm.
+function observeJoin(name: string) {
+  Reflect.set(window, "__name", (value: unknown) => value);
+  localStorage.setItem("fuse-riders-player-name", name);
+  const NativeSocket = window.WebSocket;
+  const NativePeer = window.RTCPeerConnection;
+  let connections = 0;
+  let duplicates = 0;
+  const sent: { kind: string; ufrag: string | null }[] = [];
+  Reflect.set(window, "joinEvidence", {
+    sent,
+    get duplicates() {
+      return duplicates;
+    },
+    get connections() {
+      return connections;
+    },
+  });
+  class ObservedSocket extends NativeSocket {
+    constructor(url: string | URL, protocols?: string | string[]) {
+      super(url, protocols);
+      const seen = new Set<string>();
+      this.addEventListener("message", (event) => {
+        const frame = JSON.parse(event.data);
+        if (
+          frame.type !== "peer" ||
+          !frame.online ||
+          seen.has(frame.connectionId)
+        )
+          return;
+        seen.add(frame.connectionId);
+        queueMicrotask(() => {
+          duplicates++;
+          this.dispatchEvent(new MessageEvent("message", { data: event.data }));
+        });
+      });
+    }
+    override send(
+      data: string | ArrayBufferLike | Blob | ArrayBufferView,
+    ): void {
+      if (typeof data === "string") {
+        const frame = JSON.parse(data);
+        if (frame.type === "signal") {
+          const d = frame.data;
+          sent.push({
+            kind: d.description?.type ?? "candidate",
+            ufrag:
+              d.candidate?.usernameFragment ??
+              /^a=ice-ufrag:(\S+)/m.exec(d.description?.sdp ?? "")?.[1] ??
+              null,
+          });
+        }
+      }
+      super.send(data);
+    }
+  }
+  Reflect.set(window, "WebSocket", ObservedSocket);
+  class ObservedPeer extends NativePeer {
+    constructor(config?: RTCConfiguration) {
+      super(config);
+      connections++;
+    }
+  }
+  Reflect.set(window, "RTCPeerConnection", ObservedPeer);
+}
+
+async function openClients() {
   const host = await browser.newPage();
   const phone = await browser.newPage({
     viewport: { width: 390, height: 844 },
@@ -32,73 +103,12 @@ try {
     page.setDefaultTimeout(30000);
     page.on("pageerror", (error) => errors.push(error.message));
     // esbuild annotates nested classes/functions with __name; supply that identity helper in the browser realm.
-    await page.addInitScript((name) => {
-      Reflect.set(window, "__name", (value: unknown) => value);
-      localStorage.setItem("fuse-riders-player-name", name);
-      const NativeSocket = window.WebSocket;
-      const NativePeer = window.RTCPeerConnection;
-      let connections = 0;
-      let duplicates = 0;
-      const sent: { kind: string; ufrag: string | null }[] = [];
-      Reflect.set(window, "joinEvidence", {
-        sent,
-        get duplicates() {
-          return duplicates;
-        },
-        get connections() {
-          return connections;
-        },
-      });
-      class ObservedSocket extends NativeSocket {
-        constructor(url: string | URL, protocols?: string | string[]) {
-          super(url, protocols);
-          const seen = new Set<string>();
-          this.addEventListener("message", (event) => {
-            const frame = JSON.parse(event.data);
-            if (
-              frame.type !== "peer" ||
-              !frame.online ||
-              seen.has(frame.connectionId)
-            )
-              return;
-            seen.add(frame.connectionId);
-            queueMicrotask(() => {
-              duplicates++;
-              this.dispatchEvent(
-                new MessageEvent("message", { data: event.data }),
-              );
-            });
-          });
-        }
-        override send(
-          data: string | ArrayBufferLike | Blob | ArrayBufferView,
-        ): void {
-          if (typeof data === "string") {
-            const frame = JSON.parse(data);
-            if (frame.type === "signal") {
-              const d = frame.data;
-              sent.push({
-                kind: d.description?.type ?? "candidate",
-                ufrag:
-                  d.candidate?.usernameFragment ??
-                  /^a=ice-ufrag:(\S+)/m.exec(d.description?.sdp ?? "")?.[1] ??
-                  null,
-              });
-            }
-          }
-          super.send(data);
-        }
-      }
-      Reflect.set(window, "WebSocket", ObservedSocket);
-      class ObservedPeer extends NativePeer {
-        constructor(config?: RTCConfiguration) {
-          super(config);
-          connections++;
-        }
-      }
-      Reflect.set(window, "RTCPeerConnection", ObservedPeer);
-    }, name);
+    await page.addInitScript(observeJoin, name);
   }
+  return { host, phone };
+}
+type Clients = Awaited<ReturnType<typeof openClients>>;
+async function joinWithDelayedIce({ host, phone }: Clients) {
   let releaseIce!: () => void;
   const heldIce = new Promise<void>((resolve) => {
     releaseIce = resolve;
@@ -118,6 +128,9 @@ try {
   );
   releaseIce();
   await host.unrouteAll({ behavior: "wait" });
+}
+
+async function checkNegotiation({ host, phone }: Clients) {
   for (const page of [host, phone]) {
     await page
       .locator(".fui-room-players")
@@ -138,6 +151,9 @@ try {
       1,
       "duplicate membership keeps the initial negotiation on one connection",
     );
+}
+
+async function refreshDuringPlay({ host, phone }: Clients) {
   await readyRoom(host);
   await phone.locator(".mobile-play").waitFor({ state: "visible" });
   await phone.reload();
@@ -153,30 +169,34 @@ try {
       ?.getAttribute("data-link-diagnostics")
       ?.includes("direct link healthy"),
   );
-  for (const page of [host, phone]) {
-    const evidence = await page.evaluate(
-      () =>
-        Reflect.get(window, "joinEvidence") as {
-          sent: { kind: string; ufrag: string | null }[];
-          duplicates: number;
-        },
-    );
-    const described = new Set<string>();
-    for (const frame of evidence.sent) {
-      if (frame.kind !== "candidate" && frame.ufrag) described.add(frame.ufrag);
-      else if (frame.ufrag)
-        assert.ok(
-          described.has(frame.ufrag),
-          "every trickle follows its generation's description",
-        );
-    }
+}
+
+async function checkTrickleOrder(page: Page) {
+  const evidence = await page.evaluate(
+    () =>
+      Reflect.get(window, "joinEvidence") as {
+        sent: { kind: string; ufrag: string | null }[];
+        duplicates: number;
+      },
+  );
+  const described = new Set<string>();
+  for (const frame of evidence.sent) {
+    if (frame.kind !== "candidate" && frame.ufrag) described.add(frame.ufrag);
+    else if (frame.ufrag)
+      assert.ok(
+        described.has(frame.ufrag),
+        "every trickle follows its generation's description",
+      );
   }
+}
+
+async function waitForLinkReports() {
   // Wait for actual reports from both roles, including a healthy link; do not synthesize telemetry.
   await new Promise<void>((resolve, reject) => {
     const deadline = setTimeout(() => {
       clearInterval(check);
       reject(new Error("host/client telemetry missing"));
-    }, 20000);
+    }, TELEMETRY_TIMEOUT_MS);
     const check = setInterval(() => {
       if (
         ["host", "client"].every((role) =>
@@ -194,8 +214,18 @@ try {
         clearInterval(check);
         resolve();
       }
-    }, 100);
+    }, CHECK_INTERVAL_MS);
   });
+}
+
+try {
+  const clients = await openClients();
+  await joinWithDelayedIce(clients);
+  await checkNegotiation(clients);
+  await refreshDuringPlay(clients);
+  const { host, phone } = clients;
+  for (const page of [host, phone]) await checkTrickleOrder(page);
+  await waitForLinkReports();
   assert.deepEqual(errors, []);
   await mkdir("artifacts", { recursive: true });
   await phone.screenshot({ path: `artifacts/internet-join-${kind}.png` });
