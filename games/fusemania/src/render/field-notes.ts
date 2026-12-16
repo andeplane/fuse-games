@@ -252,7 +252,6 @@ function drawLane(window: NoteWindow, real: number) {
     // Hit and done with: gone.
     if (i < next && hit && !held) continue;
     const lost = i < next && !hit;
-    const ahead = note.ms - drawMs;
     if (note.kind !== TAP) {
       holdBody(window, real, note, held, lost);
       if (held) continue;
