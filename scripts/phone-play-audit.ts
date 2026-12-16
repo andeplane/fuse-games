@@ -13,6 +13,13 @@
  * Desktop observations are informational. Chromium touch emulation does not
  * exercise real browser bars or operating-system gesture regions.
  */
+import type { Browser, Page } from "playwright";
+import {
+  measurePlay,
+  observePlay,
+  type Expectations,
+} from "./lib/phone-play-geometry.js";
+import type { Recipe } from "./lib/play-recipes.js";
 import { mkdir, writeFile } from "node:fs/promises";
 import { gamePagePath } from "../packages/fuse-ui/src/game-path.js";
 import { launchSelected } from "./lib/browser.js";
@@ -31,7 +38,9 @@ const VIEWPORTS = {
     : {}),
 } as const;
 
-const TOLERANCE = 1;
+const TIMEOUT_MS = 20_000;
+const OBSERVATION_TIMEOUT_MS = 3000;
+const ERROR_LINES = 7;
 const NOTICE = "Dismiss controls";
 
 interface Bounds {
@@ -55,7 +64,7 @@ interface CaseResult {
 }
 
 function detail(error: unknown): string {
-  return String(error).split("\n").slice(0, 7).join("\n");
+  return String(error).split("\n").slice(0, ERROR_LINES).join("\n");
 }
 
 const wanted = process.argv.slice(2);
@@ -69,265 +78,152 @@ await mkdir(out, { recursive: true });
 const server = process.env.AUDIT_URL ? undefined : await startRoomService();
 const root = (process.env.AUDIT_URL ?? server?.url ?? "").replace(/\/?$/, "/");
 const report: Record<string, Record<string, CaseResult>> = {};
-let phoneFailures = 0;
 
+type Surface = (typeof PHONE_PLAY_SURFACES)[string];
+type PlayCase = {
+  id: string;
+  name: string;
+  viewport: Expectations["viewport"];
+  phone: boolean;
+};
+
+function record(
+  result: CaseResult,
+  measure: ReturnType<typeof measurePlay>,
+  expected: Expectations,
+) {
+  const {
+    fieldFits,
+    boardFits,
+    expectedViewport,
+    missingControls,
+    ...observations
+  } = measure;
+  Object.assign(result, observations);
+  result.reachedPlay = true;
+  if (!expectedViewport)
+    result.failures.push("Page did not use the requested CSS viewport");
+  if (!fieldFits)
+    result.failures.push(
+      "Playfield does not meet every viewport edge within 1 CSS pixel",
+    );
+  if (!boardFits)
+    result.failures.push("Interactive board is missing or clipped");
+  if (result.scrolls) result.failures.push("Gameplay document scrolls");
+  if (expected.phone && missingControls.length > 0)
+    result.failures.push(
+      `Missing visible primary controls: ${missingControls.join("; ")}`,
+    );
+  if (measure.clippedControls.length > 0)
+    result.failures.push(
+      `Clipped controls: ${measure.clippedControls.join(", ")}`,
+    );
+}
+
+async function enterPlay(
+  page: Page,
+  id: string,
+  surface: Surface,
+  recipe: Recipe,
+) {
+  const response = await page.goto(
+    new URL(`${gamePagePath(id)}?mute`, root).href,
+  );
+  if (!response?.ok())
+    throw new Error(
+      `Game page returned ${response?.status() ?? "no response"}`,
+    );
+  await recipe(page);
+  const field = page.locator(surface.field).filter({ visible: true }).first();
+  await field.waitFor();
+  const guide = page.getByRole("button", {
+    name: NOTICE,
+    exact: true,
+  });
+  if (await guide.isVisible()) await guide.click();
+
+  return field;
+}
+
+async function inspect(
+  page: Page,
+  run: PlayCase,
+  surface: Surface,
+  recipe: Recipe,
+  result: CaseResult,
+) {
+  page.setDefaultTimeout(TIMEOUT_MS);
+  page.on("pageerror", (error) => {
+    result.failures.push(`Page error: ${error.message}`);
+  });
+  try {
+    const field = await enterPlay(page, run.id, surface, recipe);
+    const expected = {
+      boardSelector: surface.board,
+      groups:
+        typeof surface.controls === "string"
+          ? [surface.controls]
+          : surface.controls,
+      viewport: run.viewport,
+      phone: run.phone,
+    };
+    const geometry = await field.evaluate(observePlay, {
+      groups: expected.groups,
+      boardSelector: expected.boardSelector,
+      timeoutMs: OBSERVATION_TIMEOUT_MS,
+    });
+    record(result, measurePlay(geometry, expected), expected);
+  } catch (error) {
+    result.failures.push(detail(error));
+  }
+  await page
+    .screenshot({ path: `${out}/${run.id}-${run.name}.png` })
+    .catch((error: unknown) => {
+      result.failures.push(`Screenshot failed: ${detail(error)}`);
+    });
+}
+
+async function audit(browser: Browser, run: PlayCase, result: CaseResult) {
+  const surface = PHONE_PLAY_SURFACES[run.id];
+  const recipe = PHONE_PLAY_RECIPES[run.id];
+  if (!surface || !recipe) {
+    result.failures.push("Missing gameplay recipe or field selector");
+    return;
+  }
+  const context = await browser.newContext({
+    viewport: run.viewport,
+    hasTouch: run.phone,
+    isMobile: run.phone,
+    deviceScaleFactor: 2,
+  });
+  try {
+    await inspect(await context.newPage(), run, surface, recipe, result);
+  } finally {
+    await context.close();
+  }
+}
+
+async function auditGames(browser: Browser) {
+  let phoneFailures = 0;
+  for (const id of ids) {
+    report[id] = {};
+    for (const [name, viewport] of Object.entries(VIEWPORTS)) {
+      const phone = name !== "desktop";
+      const result: CaseResult = { reachedPlay: false, failures: [] };
+      report[id][name] = result;
+      await audit(browser, { id, name, viewport, phone }, result);
+      if (phone && result.failures.length > 0) phoneFailures++;
+      console.log(`${id} ${name} ${JSON.stringify(result)}`);
+    }
+  }
+  return phoneFailures;
+}
+
+let phoneFailures = 0;
 try {
   const browser = await launchSelected("chromium");
   try {
-    for (const id of ids) {
-      report[id] = {};
-      const surface = PHONE_PLAY_SURFACES[id];
-      const recipe = PHONE_PLAY_RECIPES[id];
-      for (const [name, viewport] of Object.entries(VIEWPORTS)) {
-        const phone = name !== "desktop";
-        const result: CaseResult = { reachedPlay: false, failures: [] };
-        report[id][name] = result;
-        if (!surface || !recipe) {
-          result.failures.push("Missing gameplay recipe or field selector");
-        } else {
-          const context = await browser.newContext({
-            viewport,
-            hasTouch: phone,
-            isMobile: phone,
-            deviceScaleFactor: 2,
-          });
-          try {
-            const page = await context.newPage();
-            page.setDefaultTimeout(20_000);
-            page.on("pageerror", (error) => {
-              result.failures.push(`Page error: ${error.message}`);
-            });
-            try {
-              const response = await page.goto(
-                new URL(`${gamePagePath(id)}?mute`, root).href,
-              );
-              if (!response?.ok())
-                throw new Error(
-                  `Game page returned ${response?.status() ?? "no response"}`,
-                );
-              await recipe(page);
-              const field = page
-                .locator(surface.field)
-                .filter({ visible: true })
-                .first();
-              await field.waitFor();
-              const guide = page.getByRole("button", {
-                name: NOTICE,
-                exact: true,
-              });
-              if (await guide.isVisible()) await guide.click();
-
-              const measure = await field.evaluate(
-                async (
-                  node,
-                  { boardSelector, controls, tolerance, expected, phone },
-                ) => {
-                  const board = boardSelector
-                    ? document.querySelector(boardSelector)
-                    : null;
-                  const groups =
-                    typeof controls === "string" ? [controls] : controls;
-                  const targets = [
-                    ...document.querySelectorAll(groups.join(", ")),
-                  ].filter((target) =>
-                    target.checkVisibility({
-                      opacityProperty: true,
-                      visibilityProperty: true,
-                    }),
-                  );
-                  // Use the browser's actual clipping rules. A fixed-position
-                  // stage can legally escape an ancestor's overflow clip.
-                  const entries = await new Promise<
-                    Map<Element, IntersectionObserverEntry>
-                  >((resolve, reject) => {
-                    const observed = new Map<
-                      Element,
-                      IntersectionObserverEntry
-                    >();
-                    const elements = new Set([node, ...targets]);
-                    if (board) elements.add(board);
-                    const observer = new IntersectionObserver((entries) => {
-                      for (const entry of entries)
-                        observed.set(entry.target, entry);
-                      if (observed.size < elements.size) return;
-                      clearTimeout(timeout);
-                      observer.disconnect();
-                      resolve(observed);
-                    });
-                    const timeout = setTimeout(() => {
-                      observer.disconnect();
-                      reject(
-                        new Error(
-                          `Timed out observing playfield geometry (received ${observed.size} of ${elements.size} targets)`,
-                        ),
-                      );
-                    }, 3000);
-                    for (const element of elements) observer.observe(element);
-                  });
-                  const viewport = { width: innerWidth, height: innerHeight };
-                  const fieldEntry = entries.get(node);
-                  if (!fieldEntry)
-                    throw new Error("Missing playfield geometry");
-                  const bounds = fieldEntry.boundingClientRect;
-                  const field = {
-                    x: bounds.x,
-                    y: bounds.y,
-                    width: bounds.width,
-                    height: bounds.height,
-                  };
-                  const { width, height } = fieldEntry.intersectionRect;
-                  const area = width * height;
-                  const aspect = bounds.width / bounds.height;
-                  const ideal = Math.min(
-                    viewport.width ** 2 / aspect,
-                    viewport.height ** 2 * aspect,
-                  );
-                  const root = document.scrollingElement;
-                  const scrolls =
-                    !!scrollX ||
-                    !!scrollY ||
-                    (!!root &&
-                      (root.scrollWidth > viewport.width + tolerance ||
-                        root.scrollHeight > viewport.height + tolerance));
-                  // Compare signed edges, so a field extending outside the screen fails too.
-                  const fieldFits =
-                    node.checkVisibility({
-                      opacityProperty: true,
-                      visibilityProperty: true,
-                    }) &&
-                    width >= bounds.width - tolerance &&
-                    height >= bounds.height - tolerance &&
-                    Math.abs(bounds.left) <= tolerance &&
-                    Math.abs(bounds.top) <= tolerance &&
-                    Math.abs(bounds.right - viewport.width) <= tolerance &&
-                    Math.abs(bounds.bottom - viewport.height) <= tolerance;
-                  const expectedViewport =
-                    viewport.width === expected.width &&
-                    viewport.height === expected.height;
-                  const boardEntry = board ? entries.get(board) : undefined;
-                  const boardRect = boardEntry?.boundingClientRect;
-                  const boardBounds = boardRect && {
-                    x: boardRect.x,
-                    y: boardRect.y,
-                    width: boardRect.width,
-                    height: boardRect.height,
-                  };
-                  const boardFits =
-                    !boardSelector ||
-                    (!!boardEntry &&
-                      !!board?.checkVisibility({
-                        opacityProperty: true,
-                        visibilityProperty: true,
-                      }) &&
-                      boardEntry.isIntersecting &&
-                      boardEntry.intersectionRect.width >=
-                        boardEntry.boundingClientRect.width - tolerance &&
-                      boardEntry.intersectionRect.height >=
-                        boardEntry.boundingClientRect.height - tolerance);
-                  const clippedControls: string[] = [];
-                  const smallTouchTargets: string[] = [];
-                  const observedControls: Element[] = [];
-                  for (const entry of entries.values()) {
-                    const {
-                      target: control,
-                      boundingClientRect: rect,
-                      intersectionRect,
-                    } = entry;
-                    if (control === node || control === board) continue;
-                    if (rect.width === 0 || rect.height === 0) continue;
-                    observedControls.push(control);
-                    const clipped =
-                      rect.left < -tolerance ||
-                      rect.top < -tolerance ||
-                      rect.right > viewport.width + tolerance ||
-                      rect.bottom > viewport.height + tolerance ||
-                      intersectionRect.width < rect.width - tolerance ||
-                      intersectionRect.height < rect.height - tolerance;
-                    const label =
-                      control.getAttribute("aria-label") ??
-                      control.textContent?.trim() ??
-                      control.tagName;
-                    if (clipped) clippedControls.push(label);
-                    if (phone && (rect.width < 44 || rect.height < 44))
-                      smallTouchTargets.push(
-                        `${label.slice(0, 48)} (${Math.floor(rect.width)}×${Math.floor(rect.height)})`,
-                      );
-                  }
-                  return {
-                    field,
-                    board: boardBounds,
-                    boardFits,
-                    cover: +(area / (viewport.width * viewport.height)).toFixed(
-                      3,
-                    ),
-                    fit: +Math.min(1, area / ideal).toFixed(3),
-                    scrolls,
-                    controlsObserved: observedControls.length,
-                    missingControls: groups.filter(
-                      (group) =>
-                        !observedControls.some((target) =>
-                          target.matches(group),
-                        ),
-                    ),
-                    clippedControls,
-                    ...(smallTouchTargets.length ? { smallTouchTargets } : {}),
-                    fieldFits,
-                    expectedViewport,
-                  };
-                },
-                {
-                  boardSelector: surface.board,
-                  controls: surface.controls,
-                  tolerance: TOLERANCE,
-                  expected: viewport,
-                  phone,
-                },
-              );
-              const {
-                fieldFits,
-                boardFits,
-                expectedViewport,
-                missingControls,
-                ...observations
-              } = measure;
-              Object.assign(result, observations);
-              result.reachedPlay = true;
-              if (!expectedViewport)
-                result.failures.push(
-                  "Page did not use the requested CSS viewport",
-                );
-              if (!fieldFits)
-                result.failures.push(
-                  "Playfield does not meet every viewport edge within 1 CSS pixel",
-                );
-              if (!boardFits)
-                result.failures.push("Interactive board is missing or clipped");
-              if (result.scrolls)
-                result.failures.push("Gameplay document scrolls");
-              if (phone && missingControls.length > 0)
-                result.failures.push(
-                  `Missing visible primary controls: ${missingControls.join("; ")}`,
-                );
-              if (measure.clippedControls.length > 0)
-                result.failures.push(
-                  `Clipped controls: ${measure.clippedControls.join(", ")}`,
-                );
-            } catch (error) {
-              result.failures.push(detail(error));
-            }
-            await page
-              .screenshot({ path: `${out}/${id}-${name}.png` })
-              .catch((error: unknown) => {
-                result.failures.push(`Screenshot failed: ${detail(error)}`);
-              });
-          } finally {
-            await context.close();
-          }
-        }
-        if (phone && result.failures.length > 0) phoneFailures++;
-        console.log(`${id} ${name} ${JSON.stringify(result)}`);
-      }
-    }
+    phoneFailures = await auditGames(browser);
   } finally {
     await browser.close();
   }
