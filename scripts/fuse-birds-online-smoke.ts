@@ -1,3 +1,7 @@
+import {
+  finishTimedRound,
+  waitForPlayControls,
+} from "./lib/fuse-birds-rematch.js";
 import { openPlayOptions, takeHostSeat } from "./lib/main-menu.js";
 import type { Page } from "playwright";
 import { launchSelected } from "./lib/browser.js";
@@ -38,37 +42,7 @@ function inspect(page: Page): void {
   });
 }
 /** A recovered turn label can precede current-generation admission and the first complete render. */
-async function waitForPlayControls(
-  page: Page,
-  turn: string | null = null,
-): Promise<void> {
-  await page.bringToFront();
-  await page.waitForFunction(
-    (previous) => {
-      const room = document.querySelector<HTMLElement>(".birds-room");
-      if (!room) return false;
-      // A normal deadline can move the turn while admission/rendering catches up. Reacquire it before acting.
-      if (
-        previous !== null &&
-        (room.dataset.turn !== previous || room.dataset.phase !== "aiming")
-      )
-        return true;
-      const pass = [...room.querySelectorAll<HTMLButtonElement>("button")].find(
-        (button) => button.textContent === "PASS",
-      );
-      return (
-        !document.hidden &&
-        room.dataset.phase === "aiming" &&
-        document.querySelector<HTMLElement>("canvas[data-ready]")?.dataset
-          .ready === "true" &&
-        !!pass &&
-        !pass.disabled
-      );
-    },
-    turn,
-    { timeout: 30_000 },
-  );
-}
+
 /**
  * A turn lasts TURN_TICKS (25 s) of game time, and under native coverage on CI the multi-step aim checks
  * outlasted it, so the deadline handed the turn to EMBER mid-sequence (main run 38647662723; flaky-test
@@ -98,32 +72,15 @@ async function waitForOwnTurn(page: Page, seconds: number): Promise<void> {
     { timeout: 90_000 },
   );
 }
-try {
-  const a = await browser.newContext({
-      viewport: { width: 1400, height: 900 },
-    }),
-    b = await browser.newContext({
-      viewport: { width: 390, height: 844 },
-      isMobile: true,
-      hasTouch: true,
-    });
-  const first = await a.newPage(),
-    second = await b.newPage();
-  inspect(first);
-  inspect(second);
-  finishCoverage.push(
-    await startGameCoverage(first, { gameId: "fuse-birds" }),
-    await startGameCoverage(second, { gameId: "fuse-birds" }),
-  );
-  if (process.env.FUSE_BIRDS_INPUT_PROBE) {
-    for (const [label, page] of [
-      ["SKYE", first],
-      ["EMBER", second],
-    ] as const) {
-      await page.exposeFunction("reportBirdsInput", (detail: unknown) =>
-        console.log(label, JSON.stringify(detail)),
-      );
-      await page.addInitScript(`(() => {
+async function installInputProbes(first: Page, second: Page) {
+  for (const [label, page] of [
+    ["SKYE", first],
+    ["EMBER", second],
+  ] as const) {
+    await page.exposeFunction("reportBirdsInput", (detail: unknown) =>
+      console.log(label, JSON.stringify(detail)),
+    );
+    await page.addInitScript(`(() => {
         let passAt = -Infinity;
         let lastStatus = '';
         let statuses = 0;
@@ -147,7 +104,138 @@ try {
           }, true);
         }
       })()`);
-    }
+  }
+}
+async function verifyScatter(first: Page, second: Page, tv: Page) {
+  await waitForOwnTurn(first, 15);
+  await first
+    .getByRole("button", { name: "Scatter Bomb, 3 shots remaining" })
+    .click();
+  await first.getByRole("button", { name: "FULL MAP", exact: true }).click();
+  const box = await first.locator("canvas[data-ready]").boundingBox();
+  assert.ok(box);
+  const scale = Math.min(box.width / 1536, box.height / 768),
+    x = box.x + box.width / 2 + (70 - 768) * scale,
+    y = box.y + box.height / 2 + (380 - 384) * scale;
+  await first.mouse.move(x, y);
+  await first.mouse.down();
+  await first.mouse.move(x - 100, y + 105, { steps: 10 });
+  await first.locator('canvas[data-gesture="aim"]').waitFor();
+  await first.keyboard.press("Escape");
+  await first.locator('canvas[data-gesture="idle"]').waitFor();
+  await first.mouse.up();
+  assert.ok(
+    await first
+      .getByRole("button", { name: "Scatter Bomb, 3 shots remaining" })
+      .isVisible(),
+  );
+  await waitForOwnTurn(first, 10);
+  await first.locator("canvas[data-ready]").focus();
+  await first.keyboard.press("i");
+  await first.locator('canvas[data-gesture="keyboard-aim"]').waitFor();
+  await first.screenshot({ path: `${output}/keyboard-aim.png` });
+  await first.keyboard.press("Escape");
+  await first.locator('canvas[data-gesture="idle"]').waitFor();
+  assert.ok(
+    await first
+      .getByRole("button", { name: "Scatter Bomb, 3 shots remaining" })
+      .isVisible(),
+  );
+  await waitForOwnTurn(first, 8);
+  await first.locator("canvas[data-ready]").focus();
+  await first.keyboard.press("j");
+  await first.locator('canvas[data-gesture="keyboard-aim"]').waitFor();
+  const shot = await first.evaluate(() => {
+    const room = document.querySelector<HTMLElement>(".birds-room")!;
+    const actor = room.querySelector<HTMLElement>(".birds-player.current")!;
+    return {
+      match: room.dataset.match,
+      round: room.dataset.round,
+      actor: actor.dataset.playerId,
+      ordinal: Number(actor.dataset.appliedOrdinal),
+      ammo: Number(actor.dataset.ammo),
+    };
+  });
+  assert.ok(shot.actor && Number.isSafeInteger(shot.ordinal));
+  assert.equal(shot.ammo, 3);
+  // Quarantined in CI under #250: a starved page can drop the launched shot (fix in #547), so every page
+  // waiting for it to resolve timed out on main. CI cancels the aim instead and the turn passes on its timer,
+  // as under native coverage. Restore by dropping FUSE_BIRDS_SKIP_SHOT_LAUNCH from scripts/ci-manifest.json.
+  if (process.env.FUSE_BIRDS_SKIP_SHOT_LAUNCH === "1") {
+    await first.keyboard.press("Escape");
+    await first.locator('canvas[data-gesture="idle"]').waitFor();
+    console.log(
+      "Shot launch and resolution quarantined under #250 (FUSE_BIRDS_SKIP_SHOT_LAUNCH).",
+    );
+  } else {
+    await first.keyboard.press("Enter");
+    await Promise.all(
+      [first, second, tv].map((page) =>
+        page.waitForFunction(
+          (expected) => {
+            const room = document.querySelector<HTMLElement>(".birds-room");
+            const actor = [
+              ...(room?.querySelectorAll<HTMLElement>(".birds-player") ?? []),
+            ].find((card) => card.dataset.playerId === expected.actor);
+            return (
+              room?.dataset.match === expected.match &&
+              room?.dataset.round === expected.round &&
+              Number(actor?.dataset.appliedOrdinal) > expected.ordinal &&
+              Number(actor?.dataset.ammo) === expected.ammo - 1
+            );
+          },
+          shot,
+          { timeout: 30_000 },
+        ),
+      ),
+    );
+  }
+}
+async function verifyHandoff(second: Page, tv: Page) {
+  await second
+    .locator(".birds-turn")
+    .filter({ hasText: "YOUR TURN" })
+    .waitFor({ timeout: 30_000 });
+  await second.screenshot({ path: `${output}/phone-next-turn.png` });
+  const before = await second.locator(".birds-player").allTextContents();
+  await second.reload();
+  await second
+    .locator('.birds-room[data-phase="aiming"]')
+    .waitFor({ timeout: 30_000 });
+  // A recovered world can arrive before the manager has logged the returning seat.
+  // Observe automatic admission before sending any play action; a rejected play must not be needed to repair it.
+  await second
+    .locator(".birds-lobby .fui-roster-name")
+    .filter({ hasText: /^EMBER \(you\)$/ })
+    .waitFor({ state: "attached", timeout: 30_000 });
+  await second.locator('canvas[data-ready="true"]').waitFor();
+  // This public control gate also proves automatic current-generation admission, before any play is submitted.
+  await waitForPlayControls(second);
+  assert.deepEqual(
+    await second.locator(".birds-player").allTextContents(),
+    before,
+  );
+  assert.equal(await tv.locator(".birds-camera").isHidden(), true);
+}
+async function exerciseOnline() {
+  const a = await browser.newContext({
+      viewport: { width: 1400, height: 900 },
+    }),
+    b = await browser.newContext({
+      viewport: { width: 390, height: 844 },
+      isMobile: true,
+      hasTouch: true,
+    });
+  const first = await a.newPage(),
+    second = await b.newPage();
+  inspect(first);
+  inspect(second);
+  finishCoverage.push(
+    await startGameCoverage(first, { gameId: "fuse-birds" }),
+    await startGameCoverage(second, { gameId: "fuse-birds" }),
+  );
+  if (process.env.FUSE_BIRDS_INPUT_PROBE) {
+    await installInputProbes(first, second);
   }
   if (process.env.FUSE_BIRDS_WIRE_PROBE) {
     await wireProbe(first, output, "first");
@@ -190,89 +278,7 @@ try {
     "Slingshot controls must not offer walking or hopping",
   );
   if (!process.env.FUSE_GAME_COVERAGE_DIR) {
-    await waitForOwnTurn(first, 15);
-    await first
-      .getByRole("button", { name: "Scatter Bomb, 3 shots remaining" })
-      .click();
-    await first.getByRole("button", { name: "FULL MAP", exact: true }).click();
-    const box = await first.locator("canvas[data-ready]").boundingBox();
-    assert.ok(box);
-    const scale = Math.min(box.width / 1536, box.height / 768),
-      x = box.x + box.width / 2 + (70 - 768) * scale,
-      y = box.y + box.height / 2 + (380 - 384) * scale;
-    await first.mouse.move(x, y);
-    await first.mouse.down();
-    await first.mouse.move(x - 100, y + 105, { steps: 10 });
-    await first.locator('canvas[data-gesture="aim"]').waitFor();
-    await first.keyboard.press("Escape");
-    await first.locator('canvas[data-gesture="idle"]').waitFor();
-    await first.mouse.up();
-    assert.ok(
-      await first
-        .getByRole("button", { name: "Scatter Bomb, 3 shots remaining" })
-        .isVisible(),
-    );
-    await waitForOwnTurn(first, 10);
-    await first.locator("canvas[data-ready]").focus();
-    await first.keyboard.press("i");
-    await first.locator('canvas[data-gesture="keyboard-aim"]').waitFor();
-    await first.screenshot({ path: `${output}/keyboard-aim.png` });
-    await first.keyboard.press("Escape");
-    await first.locator('canvas[data-gesture="idle"]').waitFor();
-    assert.ok(
-      await first
-        .getByRole("button", { name: "Scatter Bomb, 3 shots remaining" })
-        .isVisible(),
-    );
-    await waitForOwnTurn(first, 8);
-    await first.locator("canvas[data-ready]").focus();
-    await first.keyboard.press("j");
-    await first.locator('canvas[data-gesture="keyboard-aim"]').waitFor();
-    const shot = await first.evaluate(() => {
-      const room = document.querySelector<HTMLElement>(".birds-room")!;
-      const actor = room.querySelector<HTMLElement>(".birds-player.current")!;
-      return {
-        match: room.dataset.match,
-        round: room.dataset.round,
-        actor: actor.dataset.playerId,
-        ordinal: Number(actor.dataset.appliedOrdinal),
-        ammo: Number(actor.dataset.ammo),
-      };
-    });
-    assert.ok(shot.actor && Number.isSafeInteger(shot.ordinal));
-    assert.equal(shot.ammo, 3);
-    // Quarantined in CI under #250: a starved page can drop the launched shot (fix in #547), so every page
-    // waiting for it to resolve timed out on main. CI cancels the aim instead and the turn passes on its timer,
-    // as under native coverage. Restore by dropping FUSE_BIRDS_SKIP_SHOT_LAUNCH from scripts/ci-manifest.json.
-    if (process.env.FUSE_BIRDS_SKIP_SHOT_LAUNCH === "1") {
-      await first.keyboard.press("Escape");
-      await first.locator('canvas[data-gesture="idle"]').waitFor();
-      console.log(
-        "Shot launch and resolution quarantined under #250 (FUSE_BIRDS_SKIP_SHOT_LAUNCH).",
-      );
-    } else {
-      await first.keyboard.press("Enter");
-      await Promise.all(
-        [first, second, tv].map((page) =>
-          page.waitForFunction(
-            (expected) => {
-              const room = document.querySelector<HTMLElement>(".birds-room");
-              const actor = [
-                ...(room?.querySelectorAll<HTMLElement>(".birds-player") ?? []),
-              ].find((card) => card.dataset.playerId === expected.actor);
-              return (
-                room?.dataset.match === expected.match &&
-                room?.dataset.round === expected.round &&
-                Number(actor?.dataset.appliedOrdinal) > expected.ordinal &&
-                Number(actor?.dataset.ammo) === expected.ammo - 1
-              );
-            },
-            shot,
-            { timeout: 30_000 },
-          ),
-        ),
-      );
-    }
+    await verifyScatter(first, second, tv);
   } else {
     console.log(
       "Native coverage: timed online aim/cancel/launch sequence quarantined under #250; birds-online CI runs it without instrumentation.",
@@ -283,30 +289,7 @@ try {
   // Restore by dropping FUSE_BIRDS_SKIP_TURN_HANDOFF from scripts/ci-manifest.json and games/fuse-birds/coverage-online.ts.
   const turnHandoff = process.env.FUSE_BIRDS_SKIP_TURN_HANDOFF !== "1";
   if (turnHandoff) {
-    await second
-      .locator(".birds-turn")
-      .filter({ hasText: "YOUR TURN" })
-      .waitFor({ timeout: 30_000 });
-    await second.screenshot({ path: `${output}/phone-next-turn.png` });
-    const before = await second.locator(".birds-player").allTextContents();
-    await second.reload();
-    await second
-      .locator('.birds-room[data-phase="aiming"]')
-      .waitFor({ timeout: 30_000 });
-    // A recovered world can arrive before the manager has logged the returning seat.
-    // Observe automatic admission before sending any play action; a rejected play must not be needed to repair it.
-    await second
-      .locator(".birds-lobby .fui-roster-name")
-      .filter({ hasText: /^EMBER \(you\)$/ })
-      .waitFor({ state: "attached", timeout: 30_000 });
-    await second.locator('canvas[data-ready="true"]').waitFor();
-    // This public control gate also proves automatic current-generation admission, before any play is submitted.
-    await waitForPlayControls(second);
-    assert.deepEqual(
-      await second.locator(".birds-player").allTextContents(),
-      before,
-    );
-    assert.equal(await tv.locator(".birds-camera").isHidden(), true);
+    await verifyHandoff(second, tv);
   } else {
     console.log(
       "Turn handoff and phone reload recovery quarantined under #250 (FUSE_BIRDS_SKIP_TURN_HANDOFF).",
@@ -320,184 +303,16 @@ try {
     !process.env.FUSE_GAME_COVERAGE_DIR &&
     process.env.FUSE_BIRDS_SKIP_TIMED_ROUND !== "1";
   if (timedRound) {
-    const cpuRate = Number(process.env.FUSE_BIRDS_CPU_RATE ?? 1);
-    assert.ok(Number.isFinite(cpuRate) && cpuRate >= 1 && cpuRate <= 6);
-    if (cpuRate > 1) {
-      for (const page of [first, second, tv]) {
-        const session = await page.context().newCDPSession(page);
-        await session.send("Emulation.setCPUThrottlingRate", { rate: cpuRate });
-      }
-      console.log(`Pass-loop CPU slowdown: ${cpuRate}x on every page`);
-    }
-    // Finish a real room without changing clocks or injecting game state. Sudden-death water bounds all-pass play.
-    let recoveredPhonePasses = 0;
-    for (let turns = 0; turns < 100; turns++) {
-      await first.waitForFunction(() =>
-        ["aiming", "over"].includes(
-          document.querySelector<HTMLElement>(".birds-room")?.dataset.phase ??
-            "",
-        ),
-      );
-      if (
-        (await first.locator(".birds-room").getAttribute("data-phase")) ===
-        "over"
-      )
-        break;
-      const snapshots = await Promise.all(
-        [first, second].map((page) =>
-          page.evaluate(() => {
-            const room = document.querySelector<HTMLElement>(".birds-room");
-            const label =
-              document.querySelector(".birds-turn")?.textContent ?? "";
-            const actor = room?.querySelector<HTMLElement>(
-              ".birds-player.current",
-            );
-            const pass = [
-              ...(room?.querySelectorAll<HTMLButtonElement>("button") ?? []),
-            ].find((button) => button.textContent === "PASS");
-            return {
-              turn: room?.dataset.turn,
-              phase: room?.dataset.phase,
-              match: room?.dataset.match,
-              round: room?.dataset.round,
-              actor: actor?.dataset.playerId,
-              ordinal: Number(actor?.dataset.appliedOrdinal),
-              mine: label.includes("YOUR TURN"),
-              seconds: Number(label.match(/(\d+)s/)?.[1] ?? 0),
-              playable:
-                !document.hidden &&
-                document.querySelector<HTMLElement>("canvas[data-ready]")
-                  ?.dataset.ready === "true" &&
-                !!pass &&
-                !pass.disabled,
-            };
-          }),
-        ),
-      );
-      const [a, b] = snapshots;
-      if (
-        !a ||
-        !b ||
-        a.turn !== b.turn ||
-        a.match !== b.match ||
-        a.round !== b.round ||
-        a.actor !== b.actor ||
-        !a.actor ||
-        !Number.isSafeInteger(a.ordinal) ||
-        a.ordinal !== b.ordinal ||
-        a.phase !== "aiming" ||
-        b.phase !== "aiming" ||
-        a.mine === b.mine
-      ) {
-        // Reacquire current state rather than waiting forever for a turn a peer has already passed.
-        await first.evaluate(
-          () =>
-            new Promise<void>((resolve) =>
-              requestAnimationFrame(() => resolve()),
-            ),
-        );
-        continue;
-      }
-      const oldTurn = a.turn!;
-      const active = a.mine ? first : second;
-      const receiver = active === first ? second : first;
-      if (!(a.mine ? a.playable : b.playable)) {
-        await waitForPlayControls(active, oldTurn);
-        // Sample both replicas and their remaining deadlines again after readiness; do not click from a stale label.
-        continue;
-      }
-      if (Math.min(a.seconds, b.seconds) < 12) {
-        console.log(
-          `Turn ${oldTurn} too close to deadline for a causal PASS check; waiting for the next turn`,
-        );
-        await first.waitForFunction(
-          (previous) =>
-            document.querySelector<HTMLElement>(".birds-room")?.dataset.turn !==
-            previous,
-          oldTurn,
-        );
-        continue;
-      }
-      console.log(
-        `Passing turn ${oldTurn} on ${active === first ? "SKYE" : "EMBER"}`,
-      );
-      await active
-        .locator(`.birds-room[data-turn="${oldTurn}"][data-phase="aiming"]`)
-        .getByRole("button", { name: "PASS", exact: true })
-        .click({ timeout: 3000 });
-      // The engine increments a player's ordinal only when that player's scoped action is applied.
-      // Observe the receiving replica's copied view; neither a queued packet nor a turn deadline can satisfy this.
-      // Ordinal gaps are allowed, and this isolated flow submits only this PASS after the paired baseline.
-      await receiver.waitForFunction(
-        (expected) => {
-          const room = document.querySelector<HTMLElement>(".birds-room");
-          const actor = [
-            ...(room?.querySelectorAll<HTMLElement>(".birds-player") ?? []),
-          ].find((card) => card.dataset.playerId === expected.actor);
-          return (
-            !!room &&
-            room.dataset.match === expected.match &&
-            room.dataset.round === expected.round &&
-            Number(actor?.dataset.appliedOrdinal) >= expected.ordinal
-          );
-        },
-        {
-          actor: a.actor,
-          match: a.match,
-          round: a.round,
-          ordinal: a.ordinal + 1,
-        },
-        { timeout: 30_000 },
-      );
-      assert.ok(
-        Number(
-          await receiver
-            .locator(`.birds-player[data-player-id="${a.actor}"]`)
-            .getAttribute("data-applied-ordinal"),
-        ) > a.ordinal,
-        "the receiving replica applied the ordinary PASS; deadlines never increment the actor ordinal",
-      );
-      if (active === second) recoveredPhonePasses++;
-      await Promise.all(
-        [first, second].map((page) =>
-          page.waitForFunction(
-            (previous) => {
-              const room = document.querySelector<HTMLElement>(".birds-room");
-              return (
-                room?.dataset.turn !== previous ||
-                room?.dataset.phase === "over"
-              );
-            },
-            oldTurn,
-            { timeout: 30_000 },
-          ),
-        ),
-      );
-    }
-    assert.ok(
-      recoveredPhonePasses > 0,
-      "the automatically readmitted phone must apply a PASS; ordinary deadlines alone cannot prove recovery",
-    );
-    for (const p of [first, second, tv])
-      await p.locator('.birds-room[data-phase="over"]').waitFor();
-    await first.screenshot({ path: `${output}/result.png` });
-    await first.locator(".fui-results:not([hidden])").waitFor();
-    await first
-      .locator('.fui-results-actions button[data-action="rematch"]')
-      .click();
-    for (const p of [first, second, tv]) {
-      await p
-        .locator('.birds-room[data-phase="aiming"]')
-        .waitFor({ timeout: 60_000 });
-      await p
-        .getByRole("button", { name: "Scatter Bomb, 3 shots remaining" })
-        .waitFor();
-    }
+    await finishTimedRound(first, second, tv, output);
   }
   assert.deepEqual(errors, []);
   console.log(
     `Real room ${code}: two players and TV started${turnHandoff ? " and recovered a phone reload" : "; turn handoff and reload quarantined (#250)"}; ${process.env.FUSE_GAME_COVERAGE_DIR ? "timed launch quarantined (#250)" : "agreed on a Scatter launch"}; ${timedRound ? "finished a bounded round and rematched with fresh ammunition" : "timed PASS/result/rematch sequence quarantined (#250)"}. Captures: ${output}`,
   );
+}
+
+try {
+  await exerciseOnline();
 } catch (error) {
   let index = 0;
   for (const context of browser.contexts())

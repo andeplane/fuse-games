@@ -3,6 +3,7 @@
  * `<dir>/notes.json` a note's picture to `<dir>/shots/<note id>.png` and a song's tapped rhythm to `<dir>/taps/<song>.json`. Development only (the built site has no
  * server), and only for a page this same dev server served to this machine.
  */
+import type { IncomingMessage, ServerResponse } from "node:http";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Plugin } from "vite";
@@ -54,6 +55,64 @@ export function storeNotes(dir: string, body: string): string[] {
   return written;
 }
 
+type Reply = (status: number, body: object) => void;
+
+function readNotes(
+  dir: string,
+  request: IncomingMessage,
+  response: ServerResponse,
+  reply: Reply,
+) {
+  // The notes as they are on disk, for a page that has none of them yet.
+  const file = join(dir, "notes.json");
+  if (
+    !request.socket.remoteAddress ||
+    !LOOPBACK.has(request.socket.remoteAddress)
+  )
+    reply(403, { error: "not allowed" });
+  else if (!existsSync(file)) reply(404, { error: "no notes yet" });
+  else {
+    response.setHeader("content-type", "application/json");
+    response.end(readFileSync(file));
+  }
+}
+
+function receiveNotes(dir: string, request: IncomingMessage, reply: Reply) {
+  if (
+    request.method !== "POST" ||
+    !mayStoreNotes({
+      remoteAddress: request.socket.remoteAddress,
+      host: request.headers.host,
+      origin: request.headers.origin,
+      contentType: request.headers["content-type"],
+    })
+  ) {
+    reply(403, { error: "not allowed" });
+    return;
+  }
+  const chunks: Buffer[] = [];
+  let size = 0;
+  request.on("data", (chunk: Buffer) => {
+    size += chunk.length;
+    if (size > MAX_UPLOAD_BYTES) {
+      reply(413, { error: "too large" });
+      request.destroy();
+      return;
+    }
+    chunks.push(chunk);
+  });
+  request.on("end", () => {
+    if (size > MAX_UPLOAD_BYTES) return;
+    try {
+      const written = storeNotes(dir, Buffer.concat(chunks).toString("utf8"));
+      reply(200, { dir, written });
+    } catch (error) {
+      if (error instanceof NotesError) reply(400, { error: error.message });
+      else reply(500, { error: String(error) });
+    }
+  });
+}
+
 export function chartLabNotes(dir: string): Plugin {
   return {
     name: "chart-lab-notes",
@@ -71,57 +130,10 @@ export function chartLabNotes(dir: string): Plugin {
           response.end(JSON.stringify(body));
         };
         if (request.method === "GET") {
-          // The notes as they are on disk, for a page that has none of them yet.
-          const file = join(dir, "notes.json");
-          if (
-            !request.socket.remoteAddress ||
-            !LOOPBACK.has(request.socket.remoteAddress)
-          )
-            reply(403, { error: "not allowed" });
-          else if (!existsSync(file)) reply(404, { error: "no notes yet" });
-          else {
-            response.setHeader("content-type", "application/json");
-            response.end(readFileSync(file));
-          }
+          readNotes(dir, request, response, reply);
           return;
         }
-        if (
-          request.method !== "POST" ||
-          !mayStoreNotes({
-            remoteAddress: request.socket.remoteAddress,
-            host: request.headers.host,
-            origin: request.headers.origin,
-            contentType: request.headers["content-type"],
-          })
-        ) {
-          reply(403, { error: "not allowed" });
-          return;
-        }
-        const chunks: Buffer[] = [];
-        let size = 0;
-        request.on("data", (chunk: Buffer) => {
-          size += chunk.length;
-          if (size > MAX_UPLOAD_BYTES) {
-            reply(413, { error: "too large" });
-            request.destroy();
-            return;
-          }
-          chunks.push(chunk);
-        });
-        request.on("end", () => {
-          if (size > MAX_UPLOAD_BYTES) return;
-          try {
-            const written = storeNotes(
-              dir,
-              Buffer.concat(chunks).toString("utf8"),
-            );
-            reply(200, { dir, written });
-          } catch (error) {
-            if (error instanceof NotesError)
-              reply(400, { error: error.message });
-            else reply(500, { error: String(error) });
-          }
-        });
+        receiveNotes(dir, request, reply);
       });
     },
   };

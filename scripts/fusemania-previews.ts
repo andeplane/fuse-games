@@ -14,7 +14,7 @@ import { dirname, extname, join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { format } from "prettier";
-import { SONGS } from "./lib/fusemania/songs.js";
+import { SONGS, type SongSpec } from "./lib/fusemania/songs.js";
 import { SONGS_DATA } from "../games/fusemania/src/engine/songs-data.js";
 import { parseSimfile } from "../games/fusemania/src/engine/simfile.js";
 import { PREVIEW_CLIPS } from "../games/fusemania/src/app/previews-data.js";
@@ -59,17 +59,16 @@ const clips: {
   audibleSeconds: number;
   silenceSeconds: number;
 }[] = [];
-for (const song of SONGS) {
-  if (song.previewOf) {
-    const source = SONGS.find((s) => s.id === song.previewOf),
-      clip = clips.find((c) => c.id === song.previewOf);
-    if (!source || !clip || source.audio !== song.audio)
-      throw Error(`${song.id}: invalid preview alias`);
-    clips.push({ ...clip, id: song.id });
-    continue;
-  }
-  const data = SONGS_DATA.find((entry) => entry.id === song.id);
-  if (!data) throw new Error(`${song.id}: missing bundled simfile`);
+function checkAudio(song: SongSpec, source: string) {
+  const bytes = readFileSync(source);
+  if (
+    bytes.length !== song.audioIntegrity?.bytes ||
+    createHash("sha256").update(bytes).digest("hex") !==
+      song.audioIntegrity.sha256
+  )
+    throw new Error(`${song.id}: source checksum differs`);
+}
+async function audioSource(song: SongSpec) {
   let source = song.file;
   if (!source) {
     const url = new URL(song.audio);
@@ -92,14 +91,15 @@ for (const song of SONGS) {
       }
       source = cached;
     }
-    const bytes = readFileSync(source);
-    if (
-      bytes.length !== song.audioIntegrity?.bytes ||
-      createHash("sha256").update(bytes).digest("hex") !==
-        song.audioIntegrity.sha256
-    )
-      throw new Error(`${song.id}: source checksum differs`);
+    checkAudio(song, source);
   }
+  return source;
+}
+
+function previewStart(
+  song: SongSpec,
+  { source, ssc }: { source: string; ssc: string },
+) {
   const probe = spawnSync(
     "ffprobe",
     [
@@ -118,8 +118,12 @@ for (const song of SONGS) {
     throw new Error(`${song.id}: cannot measure source duration`);
   const start = Math.max(
     0,
-    Math.min(parseSimfile(data.ssc).sampleStart, duration - 20),
+    Math.min(parseSimfile(ssc).sampleStart, duration - 20),
   );
+  return start;
+}
+
+function encodePreview(song: SongSpec, source: string, start: number) {
   const temporary = join(staged, `${song.id}.mp3`);
   mkdirSync(dirname(temporary), { recursive: true });
   const result = spawnSync(
@@ -176,6 +180,23 @@ for (const song of SONGS) {
     `preview ${song.id}: ${bytes.length} bytes, ${start.toFixed(2)}s source start`,
   );
 }
+
+for (const song of SONGS) {
+  if (song.previewOf) {
+    const source = SONGS.find((s) => s.id === song.previewOf),
+      clip = clips.find((c) => c.id === song.previewOf);
+    if (!source || !clip || source.audio !== song.audio)
+      throw Error(`${song.id}: invalid preview alias`);
+    clips.push({ ...clip, id: song.id });
+    continue;
+  }
+  const data = SONGS_DATA.find((entry) => entry.id === song.id);
+  if (!data) throw new Error(`${song.id}: missing bundled simfile`);
+  const source = await audioSource(song);
+  const start = previewStart(song, { source, ssc: data.ssc });
+  encodePreview(song, source, start);
+}
+
 writeFileSync(
   "games/fusemania/src/app/previews-data.ts",
   await format(

@@ -96,17 +96,50 @@ const flags = [
   .join("&");
 const sleep = (ms: number) =>
   new Promise((resolve) => setTimeout(resolve, Math.max(0, ms)));
-if (lab) {
-  interface State {
-    phase: string;
-    bpm: number;
-    heardMs?: number;
-    countIn: number;
-    ticks: number;
-    advice?: unknown;
+interface State {
+  phase: string;
+  bpm: number;
+  heardMs?: number;
+  countIn: number;
+  ticks: number;
+  advice?: unknown;
+}
+
+async function reportLab(state: () => Promise<State>, sent: number) {
+  console.log(`presses sent: ${sent}, ${bias} ms from each tick`);
+  console.log("advice:", JSON.stringify((await state()).advice));
+  console.log(
+    await page.evaluate("document.querySelector('.fm-ts-info').innerText"),
+  );
+  // The whole panel as text, the way COPY gives it.
+  console.log(
+    await page.evaluate("document.querySelector('.fm-dt').innerText"),
+  );
+  if (mic)
+    console.log(
+      "microphone:",
+      JSON.stringify(
+        await page.evaluate(
+          "(({ report, ...rest }) => ({ ...rest, report: report && { ...report, recent: undefined } }))(window.fusemania.timing().mic)",
+        ),
+      ),
+      "\n" +
+        `loopback room: speaker ${ROOM.speakerMs} ms, keyboard ${ROOM.keyboardMs} ms; the microphone should find ` +
+        `${ROOM.speakerMs + ROOM.keyboardMs} ms less the latency the song clock already counts`,
+    );
+  if (shot) await page.screenshot({ path: shot });
+  if (process.env.APPLY) {
+    await page.getByRole("button", { name: "APPLY", exact: true }).click();
+    console.log(
+      "after APPLY:",
+      await page.evaluate(
+        "document.querySelector('.fm-ts-measured').textContent + ' | stored ' + localStorage.getItem('fusemania-prefs-v1')",
+      ),
+    );
   }
-  const state = () =>
-    page.evaluate("window.fusemania.timingState()") as Promise<State>;
+}
+
+async function startLab() {
   const rate = process.env.RATE ? `&rate=${process.env.RATE}` : "";
   await page.goto(
     `${base}fusemania/?timing&seconds=${seconds > 0 ? seconds : 30}${rate}&${flags}`,
@@ -133,6 +166,11 @@ if (lab) {
     undefined,
     { timeout: 30_000 },
   );
+}
+async function measureLab() {
+  const state = () =>
+    page.evaluate("window.fusemania.timingState()") as Promise<State>;
+  await startLab();
   /** The run's position minus this process's clock: the sample with the shortest round trip. */
   let skew = Number.POSITIVE_INFINITY,
     first = await state();
@@ -165,40 +203,15 @@ if (lab) {
     { timeout: 10_000 },
   );
   await sleep(300);
-  console.log(`presses sent: ${sent}, ${bias} ms from each tick`);
-  console.log("advice:", JSON.stringify((await state()).advice));
-  console.log(
-    await page.evaluate("document.querySelector('.fm-ts-info').innerText"),
-  );
-  // The whole panel as text, the way COPY gives it.
-  console.log(
-    await page.evaluate("document.querySelector('.fm-dt').innerText"),
-  );
-  if (mic)
-    console.log(
-      "microphone:",
-      JSON.stringify(
-        await page.evaluate(
-          "(({ report, ...rest }) => ({ ...rest, report: report && { ...report, recent: undefined } }))(window.fusemania.timing().mic)",
-        ),
-      ),
-      "\n" +
-        `loopback room: speaker ${ROOM.speakerMs} ms, keyboard ${ROOM.keyboardMs} ms; the microphone should find ` +
-        `${ROOM.speakerMs + ROOM.keyboardMs} ms less the latency the song clock already counts`,
-    );
-  if (shot) await page.screenshot({ path: shot });
-  if (process.env.APPLY) {
-    await page.getByRole("button", { name: "APPLY", exact: true }).click();
-    console.log(
-      "after APPLY:",
-      await page.evaluate(
-        "document.querySelector('.fm-ts-measured').textContent + ' | stored ' + localStorage.getItem('fusemania-prefs-v1')",
-      ),
-    );
-  }
+  await reportLab(state, sent);
+}
+
+if (lab) {
+  await measureLab();
   await browser.close();
   process.exit(0);
 }
+
 await page.goto(
   `${base}fusemania/?solo=1&song=${song}&chart=${chart}&${flags}`,
 );
