@@ -18,4 +18,6 @@ The binary distribution SHA-256 is `de6c5e025b5c03b475e55c2ec6ab88b493517a4d4e8c
 
 ## Renderer
 
+The Python builder keeps reusable, ordered groups of polygons, strokes and panels in the drawing modules. `layers.py` places them in the same 0–100 coordinate system used by `Ink`. A `Tint` takes the material supplied to `paint` and can mix it with a fixed colour for highlights or shadows. Moving features such as eyes, hands and wall details reuse one group at several positions. Animation, seeded wear and directional projection stay in the drawing functions.
+
 `loadCyberArt()` loads the checked-in atlas. All draw methods accept world coordinates and an optional final scale. Floor and room tiles use the tile’s top-left corner. Walls also take that ground coordinate and apply their elevation. Actors use their foot pivot. Named props, numbered object offsets and effects apply the reference offset internally. `drawSprite` and `glyph` use raw upper-left coordinates. Directions run clockwise from north, and `wallVariant` takes neighbour bits in north, east, south, west order.

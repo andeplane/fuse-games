@@ -5,64 +5,68 @@ import json
 from collections import defaultdict
 from pathlib import Path
 
-from PIL import Image
-
 from equipment import effect, emblem, glyph, prop
 from facility import exit_tile, floor, wall
-from ink import DARK, INK, SLATE, Ink
+from ink import DARK, INK, SCALE, SLATE, Ink
 from operative import body, death, head, weapon
+from PIL import Image
 from reference_layout import extract
 
 HERE = Path(__file__).resolve().parent
 WIDTH = 1024
-SCALE = 4
+
+
+def actor_poses(name, banks):
+    uses = defaultdict(list)
+    for bank, directions in enumerate(banks):
+        for direction, states in enumerate(directions):
+            for state, cell in enumerate(states):
+                idx = cell[-1] if name == "gun" else cell
+                uses[idx].append((bank, direction, state))
+    for idx, candidates in uses.items():
+        yield idx, (name, *min(candidates, key=pose_priority))
+
+
+def pose_priority(pose):
+    # Shared cells use a cardinal pose first, then the earliest state.
+    bank, direction, state = pose
+    return direction % 2, state, direction, bank
+
+
+def add_scenery(slots, data):
+    for name in ("wall", "floor", "room"):
+        for style, row in enumerate(data[name]):
+            for variant, idx in enumerate(row):
+                slots.setdefault(idx, (name, style, variant))
+    for name, (_, _, idx) in data["props"].items():
+        slots.setdefault(idx, ("prop", name))
+
+
+# These stored frames require explicit definitions outside the pose tables.
+SPECIAL_SLOTS = {
+    89: ("gun", 0, 3, 0),  # The reference table aliases 90 instead.
+    0: ("dark",),
+    5: ("dark",),
+    **dict.fromkeys((109, 342, 546, 561), ("prop", "hdoor_open")),
+    **dict.fromkeys((161, 162), ("prop", "blood")),
+    164: ("drain",),
+    **{idx: ("exit", idx % 2) for idx in (375, 376, 380, 381)},
+    **{idx: ("floor", idx % 10, 1) for idx in (378, 379, 382, 385, 387)},
+    520: ("logo",),
+}
 
 
 def classify(data):
     slots = {}
-    # A source cell can be shared by angles/states. Draw its most representative cardinal pose.
     for name in ("body", "head", "gun"):
-        uses = defaultdict(list)
-        for bank, dirs in enumerate(data[name]):
-            for direction, states in enumerate(dirs):
-                for state, cell in enumerate(states):
-                    idx = cell[-1] if name == "gun" else cell
-                    uses[idx].append((bank, direction, state))
-        for idx, candidates in uses.items():
-            slots[idx] = (
-                name,
-                *min(candidates, key=lambda q: (q[1] % 2, q[2], q[1], q[0])),
-            )
-    for name in ("wall", "floor", "room"):
-        for style, row in enumerate(data[name]):
-            for variant, idx in enumerate(row):
-                if idx not in slots:
-                    slots[idx] = (name, style, variant)
-    for name, (_, _, idx) in data["props"].items():
-        slots.setdefault(idx, ("prop", name))
+        slots.update(actor_poses(name, data[name]))
+    add_scenery(slots, data)
     for name, frames in data["effects"].items():
         for n, (_, _, idx) in enumerate(frames):
             slots[idx] = ("effect", name, n)
     for n, (_, _, idx) in enumerate(data["death"]):
         slots[idx] = ("death", n)
-    slots[89] = (
-        "gun",
-        0,
-        3,
-        0,
-    )  # Stored ready pose; reference table aliases 90 instead.
-    for idx in (0, 5):
-        slots[idx] = ("dark",)
-    for idx in (109, 342, 546, 561):
-        slots[idx] = ("prop", "hdoor_open")
-    for idx in (161, 162):
-        slots[idx] = ("prop", "blood")
-    slots[164] = ("drain",)
-    for idx in (375, 376, 380, 381):
-        slots[idx] = ("exit", idx % 2)
-    for idx in (378, 379, 382, 385, 387):
-        slots[idx] = ("floor", idx % 10, 1)
-    slots[520] = ("logo",)
+    slots.update(SPECIAL_SLOTS)
     return slots
 
 

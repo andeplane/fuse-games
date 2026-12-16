@@ -4,6 +4,7 @@ import math
 
 from PIL import Image, ImageDraw
 
+SCALE = 4
 INK = "#0c1427"
 DARK = "#18293d"
 STEEL = "#334b63"
@@ -28,7 +29,7 @@ def mix(a, b, t):
 
 class Ink:
     def __init__(self, width, height):
-        self.image = Image.new("RGBA", (width * 4, height * 4))
+        self.image = Image.new("RGBA", (width * SCALE, height * SCALE))
         self.d = ImageDraw.Draw(self.image)
         self.w, self.h = self.image.size
 
@@ -79,7 +80,9 @@ class Ink:
             3,
         )
 
-    def star(self, x, y, rx, ry, n, ratio, rotation, color):
+    def star(self, center, radii, n, ratio, rotation, color):
+        x, y = center
+        rx, ry = radii
         self.poly(
             [
                 (
