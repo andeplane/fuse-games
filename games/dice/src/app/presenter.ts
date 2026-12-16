@@ -202,22 +202,25 @@ function lobby(view: DiceView, viewer: Viewer): LobbyModel {
   };
 }
 
-export function presentTable(view: DiceView, viewer: Viewer): TableModel {
-  const players = view.players.map((player) => row(view, player, viewer.me)),
-    you = players.find((player) => player.you),
-    name = (id: string | undefined) =>
-      view.players.find((player) => player.id === id)?.name ?? "Someone";
-  const seated = you !== undefined && !viewer.display,
-    running = view.phase === "running",
-    yourTurn = running && seated && view.currentId === viewer.me;
-  const roll = view.lastRoll;
-  const die: DieModel | undefined = roll && {
-    value: roll.value,
-    pips: pips(roll.value),
-    bust: roll.value === 1,
-    key: `${view.round}:${roll.n}`,
-    by: name(roll.id),
-  };
+interface TableState {
+  view: DiceView;
+  viewer: Viewer;
+  name: (id: string | undefined) => string;
+  seated: boolean;
+}
+function message({
+  view,
+  name,
+  running,
+  yourTurn,
+  roll,
+  die,
+}: TableState & {
+  running: boolean;
+  yourTurn: boolean;
+  roll: DiceView["lastRoll"];
+  die: DieModel | undefined;
+}) {
   let headline = "",
     detail = "";
   if (view.phase === "lobby") {
@@ -243,6 +246,10 @@ export function presentTable(view: DiceView, viewer: Viewer): TableModel {
     headline = `${name(view.winnerId).toUpperCase()} WINS THE MATCH`;
     detail = "";
   }
+  return { headline, detail };
+}
+
+function tableResult({ view, name, viewer, seated }: TableState) {
   const host = viewer.host && !viewer.display;
   const result: ResultModel | undefined =
     view.phase === "over"
@@ -285,6 +292,54 @@ export function presentTable(view: DiceView, viewer: Viewer): TableModel {
           waiting: host ? "" : "Waiting for the host to start a rematch",
         }
       : undefined;
+  return result;
+}
+
+function turnControls(
+  { view, seated }: TableState,
+  running: boolean,
+  yourTurn: boolean,
+) {
+  return {
+    turnTotal: running ? view.turnTotal : 0,
+    timer:
+      running && view.turnTicks > 0
+        ? Math.max(0, Math.min(1, view.timerTicks / view.turnTicks))
+        : 0,
+    seconds: running ? Math.ceil(view.timerTicks / TICKS_PER_SECOND) : 0,
+    controls: {
+      visible: seated,
+      roll: yourTurn,
+      hold: yourTurn && view.turnTotal > 0,
+    },
+  };
+}
+
+export function presentTable(view: DiceView, viewer: Viewer): TableModel {
+  const players = view.players.map((player) => row(view, player, viewer.me)),
+    you = players.find((player) => player.you),
+    name = (id: string | undefined) =>
+      view.players.find((player) => player.id === id)?.name ?? "Someone";
+  const seated = you !== undefined && !viewer.display,
+    running = view.phase === "running",
+    yourTurn = running && seated && view.currentId === viewer.me;
+  const roll = view.lastRoll;
+  const die: DieModel | undefined = roll && {
+    value: roll.value,
+    pips: pips(roll.value),
+    bust: roll.value === 1,
+    key: `${view.round}:${roll.n}`,
+    by: name(roll.id),
+  };
+  const state = { view, name, viewer, seated };
+  const { headline, detail } = message({
+    ...state,
+    running,
+    yourTurn,
+    roll,
+    die,
+  });
+  const result = tableResult(state);
   return {
     screen: view.phase === "lobby" ? "lobby" : "table",
     layout: viewer.shared && seated ? "controller" : "table",
@@ -299,17 +354,7 @@ export function presentTable(view: DiceView, viewer: Viewer): TableModel {
     players,
     ...(you ? { you } : {}),
     ...(die ? { die } : {}),
-    turnTotal: running ? view.turnTotal : 0,
-    timer:
-      running && view.turnTicks > 0
-        ? Math.max(0, Math.min(1, view.timerTicks / view.turnTicks))
-        : 0,
-    seconds: running ? Math.ceil(view.timerTicks / TICKS_PER_SECOND) : 0,
-    controls: {
-      visible: seated,
-      roll: yourTurn,
-      hold: yourTurn && view.turnTotal > 0,
-    },
+    ...turnControls(state, running, yourTurn),
     ...(result ? { result } : {}),
     lobby: lobby(view, viewer),
   };

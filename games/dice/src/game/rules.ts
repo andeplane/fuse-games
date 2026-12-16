@@ -202,14 +202,7 @@ const payloads = {
   capacity: CAPACITY,
 };
 /** The wire boundary for every entry: the shared management entries, and ROLL/HOLD naming a turn. */
-export function isDiceEntry(raw: unknown): raw is DiceEntry {
-  if (isManagementEntry(raw, payloads)) {
-    if (raw[2] === ACTION) return validMatchId(raw[4]);
-    // Member ids become record keys: one of Object.prototype's names never does.
-    const at =
-      raw[2] === BOT || raw[2] === SPECTATOR ? 4 : raw[2] <= PRESENCE ? 3 : -1;
-    return at < 0 || playerKey((raw as unknown[])[at]);
-  }
+function isPlayEntry(raw: unknown): raw is PlayEntry {
   return (
     Array.isArray(raw) &&
     raw.length === 4 &&
@@ -221,6 +214,17 @@ export function isDiceEntry(raw: unknown): raw is DiceEntry {
     uint32(raw[3]) &&
     raw[3] > 0
   );
+}
+
+export function isDiceEntry(raw: unknown): raw is DiceEntry {
+  if (isManagementEntry(raw, payloads)) {
+    if (raw[2] === ACTION) return validMatchId(raw[4]);
+    // Member ids become record keys: one of Object.prototype's names never does.
+    const at =
+      raw[2] === BOT || raw[2] === SPECTATOR ? 4 : raw[2] <= PRESENCE ? 3 : -1;
+    return at < 0 || playerKey((raw as unknown[])[at]);
+  }
+  return isPlayEntry(raw);
 }
 
 /** mulberry32: one step of the room's generator. */
@@ -503,6 +507,41 @@ function playEntries(
   );
 }
 
+type Streams = ReadonlyMap<string, StreamEntries<DiceEntry>>;
+function turnEntries(
+  seat: SeatRecord,
+  room: DiceRoom,
+  tick: number,
+  streams: Streams,
+): [DiceAction, number][] {
+  return seat.bot
+    ? [botEntry(room, tick)].filter((entry) => entry !== undefined)
+    : seat.connected
+      ? playEntries(seat, streams, tick).map((entry) => [entry[2], entry[3]])
+      : [];
+}
+
+function playTurn(
+  room: DiceRoom,
+  streams: Streams,
+  tick: number,
+  events: DiceEvent[],
+) {
+  const seat = room.turn ? room.seats.get(room.turn) : undefined;
+  if (!seat || seat.watcher) {
+    passTurn(room, tick);
+    return;
+  }
+  const turn = room.turnNo;
+  const entries = turnEntries(seat, room, tick, streams);
+  for (const [action, forTurn] of entries) {
+    if (room.stage !== "running" || room.turnNo !== turn) break;
+    if (forTurn === turn) act(room, action, tick, events);
+  }
+  if (room.stage === "running" && room.turnNo === turn && tick >= room.deadline)
+    act(room, HOLD, tick, events, true);
+}
+
 /**
  * One log tick: management first, then the current player's entries (a bot's own), then the turn timer, then the
  * break between rounds. Entries for any turn but the current one, and from anyone but its player, are ignored.
@@ -521,29 +560,7 @@ export function foldTick(
     room.round++;
     startRound(room, tick);
   } else if (room.stage === "running") {
-    const seat = room.turn ? room.seats.get(room.turn) : undefined;
-    if (!seat || seat.watcher) passTurn(room, tick);
-    else {
-      const turn = room.turnNo;
-      const entries: [DiceAction, number][] = seat.bot
-        ? [botEntry(room, tick)].filter((entry) => entry !== undefined)
-        : seat.connected
-          ? playEntries(seat, streams, tick).map((entry) => [
-              entry[2],
-              entry[3],
-            ])
-          : [];
-      for (const [action, forTurn] of entries) {
-        if (room.stage !== "running" || room.turnNo !== turn) break;
-        if (forTurn === turn) act(room, action, tick, events);
-      }
-      if (
-        room.stage === "running" &&
-        room.turnNo === turn &&
-        tick >= room.deadline
-      )
-        act(room, HOLD, tick, events, true);
-    }
+    playTurn(room, streams, tick, events);
   }
   room.tick = tick;
   return events;
