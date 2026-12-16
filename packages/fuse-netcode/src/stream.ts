@@ -47,6 +47,39 @@ const refused = <Entry extends LogEntry>(
 const same = (a: LogEntry, b: LogEntry): boolean =>
   JSON.stringify(a) === JSON.stringify(b);
 
+interface IncomingBatch<Entry extends LogEntry> {
+  seen: Map<number, Entry>;
+  ordinalFloor: number;
+  tail: number;
+  lastSeq: number;
+  localTick: number;
+  through: number;
+  currentTick: number;
+}
+
+function exceedsBuffer(
+  seen: ReadonlyMap<number, LogEntry>,
+  contiguous: number,
+): boolean {
+  let buffered = 0;
+  for (const seq of seen.keys())
+    if (seq > contiguous && ++buffered > BUFFERED_ENTRIES) return true;
+  return false;
+}
+
+function orderedTick(
+  seen: ReadonlyMap<number, LogEntry>,
+  [seq, tick]: LogEntry,
+): boolean {
+  for (const [otherSeq, other] of seen)
+    if (
+      (otherSeq < seq && other[1] > tick) ||
+      (otherSeq > seq && other[1] < tick)
+    )
+      return false;
+  return true;
+}
+
 /**
  * One member's stream as this replica sees it: a contiguous prefix that the simulation may apply, a bounded set
  * of later entries waiting for a gap to be repaired, the owner's completeness tick and the highest issued seq.
@@ -173,54 +206,86 @@ export class StreamLog<Entry extends LogEntry = LogEntry> {
       this.ahead = true;
       return refused("window");
     }
-    const seen = new Map(this.entries),
-      ordinalFloor = this.latestOrdinal(),
-      tail = this.latestTick();
+    const batch = {
+      seen: new Map(this.entries),
+      ordinalFloor: this.latestOrdinal(),
+      tail: this.latestTick(),
+      lastSeq,
+      localTick,
+      through,
+      currentTick,
+    };
     for (const candidate of raw) {
-      if (
-        !this.rules.isEntry(candidate) ||
-        candidate[0] > Math.max(lastSeq, this.lastSeq)
-      )
-        return refused("violation");
-      if (candidate[1] > localTick + this.timing.futureTicks)
-        return refused("window");
-      const [seq, tick] = candidate;
-      const existing = seen.get(seq);
-      if (existing) {
-        if (!same(existing, candidate)) return refused("violation");
-        continue;
-      }
-      if (seq <= this.contiguous) continue; // Already applied and pruned; a repeat carries nothing new.
-      if (tick <= this.baseTick && this.contiguous === this.baseSeq)
-        return { status: "unrepairable", added: [] }; // Older than the snapshot this stream started from.
-      if (tick < tail) return refused("violation");
-      // A new entry at or before a tick its owner already declared complete: folding it in would rewrite ticks
-      // every replica was told were final (the owner saw two seconds of play before committing to them).
-      if (tick <= this.promisedBefore(seq)) return refused("violation");
-      for (const [otherSeq, other] of seen)
-        if (
-          (otherSeq < seq && other[1] > tick) ||
-          (otherSeq > seq && other[1] < tick)
-        )
-          return refused("violation");
-      const ordinal = this.ordinal(candidate);
-      if (ordinal !== undefined) {
-        if (ordinal <= ordinalFloor) return refused("violation");
-        for (const [otherSeq, other] of seen) {
-          const theirs = this.ordinal(other);
-          if (
-            theirs !== undefined &&
-            ((otherSeq < seq && theirs >= ordinal) ||
-              (otherSeq > seq && theirs <= ordinal))
-          )
-            return refused("violation");
-        }
-      }
-      seen.set(seq, candidate);
+      const failure = this.stage(candidate, batch);
+      if (failure) return failure;
     }
-    let buffered = 0;
-    for (const seq of seen.keys()) if (seq > this.contiguous) buffered++;
-    if (buffered > BUFFERED_ENTRIES) return refused("window");
+    if (exceedsBuffer(batch.seen, this.contiguous)) return refused("window");
+    return this.commit(batch);
+  }
+
+  /** Only the temporary map changes as entries are validated against one another. */
+  private stage(
+    candidate: unknown,
+    batch: IncomingBatch<Entry>,
+  ): ReceiveResult<Entry> | undefined {
+    const { seen, lastSeq, localTick, ordinalFloor, tail } = batch;
+    if (
+      !this.rules.isEntry(candidate) ||
+      candidate[0] > Math.max(lastSeq, this.lastSeq)
+    )
+      return refused("violation");
+    if (candidate[1] > localTick + this.timing.futureTicks)
+      return refused("window");
+    const [seq, tick] = candidate;
+    const existing = seen.get(seq);
+    if (existing) {
+      if (!same(existing, candidate)) return refused("violation");
+      return;
+    }
+    if (seq <= this.contiguous) return; // Already applied and pruned; a repeat carries nothing new.
+    if (tick <= this.baseTick && this.contiguous === this.baseSeq)
+      return { status: "unrepairable", added: [] }; // Older than the snapshot this stream started from.
+    if (tick < tail) return refused("violation");
+    // A new entry at or before a tick its owner already declared complete: folding it in would rewrite ticks
+    // every replica was told were final (the owner saw two seconds of play before committing to them).
+    if (tick <= this.promisedBefore(seq)) return refused("violation");
+    if (
+      !orderedTick(seen, candidate) ||
+      !this.orderedOrdinal(seen, candidate, ordinalFloor)
+    )
+      return refused("violation");
+    seen.set(seq, candidate);
+    return;
+  }
+
+  private orderedOrdinal(
+    seen: ReadonlyMap<number, Entry>,
+    candidate: Entry,
+    ordinalFloor: number,
+  ): boolean {
+    const seq = candidate[0];
+    const ordinal = this.ordinal(candidate);
+    if (ordinal !== undefined) {
+      if (ordinal <= ordinalFloor) return false;
+      for (const [otherSeq, other] of seen) {
+        const theirs = this.ordinal(other);
+        if (
+          theirs !== undefined &&
+          ((otherSeq < seq && theirs >= ordinal) ||
+            (otherSeq > seq && theirs <= ordinal))
+        )
+          return false;
+      }
+    }
+    return true;
+  }
+
+  private commit({
+    seen,
+    lastSeq,
+    through,
+    currentTick,
+  }: IncomingBatch<Entry>): ReceiveResult<Entry> {
     for (const [seq, entry] of seen) this.entries.set(seq, entry);
     this.ahead = false;
     this.lastSeq = Math.max(this.lastSeq, lastSeq);

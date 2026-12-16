@@ -85,11 +85,9 @@ function childCount(
   return undefined;
 }
 
-function preflight(bytes: Uint8Array): void {
+function messageReader(bytes: Uint8Array) {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  let offset = 0,
-    nodes = 0,
-    capacity = 0;
+  let offset = 0;
   const skip = (count: number) => {
     if (count < 0 || offset + count > bytes.length)
       throw new Error("Truncated MessagePack");
@@ -104,40 +102,52 @@ function preflight(bytes: Uint8Array): void {
         ? view.getUint16(at)
         : view.getUint32(at);
   };
+  return { length, skip, atEnd: () => offset === bytes.length };
+}
+
+function immediateValue(tag: number) {
+  return (
+    tag <= 0x7f || tag >= 0xe0 || tag === 0xc0 || tag === 0xc2 || tag === 0xc3
+  );
+}
+
+function skipPayload(
+  tag: number,
+  reader: ReturnType<typeof messageReader>,
+): void {
+  const { skip, length } = reader;
+  if (immediateValue(tag)) return;
+  if (tag >= 0xa0 && tag <= 0xbf) {
+    skip(tag & 31);
+    return;
+  }
+
+  const stringLength = STRING_LENGTH_BYTES[tag];
+  if (stringLength) {
+    skip(length(stringLength));
+    return;
+  }
+  const width = SCALAR_PAYLOAD_BYTES[tag];
+  if (!width) throw new Error("Unsupported MessagePack type");
+  skip(width);
+}
+
+function preflight(bytes: Uint8Array): void {
+  const reader = messageReader(bytes);
+  let nodes = 0,
+    capacity = 0;
   const visit = (depth: number): void => {
     if (depth > 32 || ++nodes > 200_000)
       throw new Error("Message complexity limit");
-    const tag = length(1);
-    if (
-      tag <= 0x7f ||
-      tag >= 0xe0 ||
-      tag === 0xc0 ||
-      tag === 0xc2 ||
-      tag === 0xc3
-    )
-      return;
-    if (tag >= 0xa0 && tag <= 0xbf) {
-      skip(tag & 31);
-      return;
-    }
-    const count = childCount(tag, length);
-    if (count === undefined) {
-      const stringLength = STRING_LENGTH_BYTES[tag];
-      if (stringLength) {
-        skip(length(stringLength));
-        return;
-      }
-      const width = SCALAR_PAYLOAD_BYTES[tag];
-      if (!width) throw new Error("Unsupported MessagePack type");
-      skip(width);
-      return;
-    }
+    const tag = reader.length(1);
+    const count = childCount(tag, reader.length);
+    if (count === undefined) return skipPayload(tag, reader);
     capacity += count;
     if (capacity > 200_000) throw new Error("Allocation limit");
     for (let index = 0; index < count; index++) visit(depth + 1);
   };
   visit(0);
-  if (offset !== bytes.length) throw new Error("Trailing MessagePack data");
+  if (!reader.atEnd()) throw new Error("Trailing MessagePack data");
 }
 
 export function encodePacket(packet: Packet): Uint8Array {
@@ -189,6 +199,51 @@ export function encodeNack(nack: Nack): Uint8Array {
 }
 const finite = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
+function decodeNack(value: unknown[]): { nack: Nack } | undefined {
+  return value.length === 4 &&
+    uint32(value[1]) &&
+    memberId(value[2]) &&
+    uint32(value[3]) &&
+    value[3] > 0
+    ? { nack: { room: value[1], from: value[2], firstMissingSeq: value[3] } }
+    : undefined;
+}
+function packetHash(value: unknown): value is Packet["hash"] {
+  return (
+    value === null ||
+    (Array.isArray(value) &&
+      value.length === 2 &&
+      uint32(value[0]) &&
+      typeof value[1] === "string" &&
+      /^[0-9a-f]{16}$/.test(value[1]))
+  );
+}
+
+function decodeTiming(
+  sentAt: unknown,
+  echoSentAt: unknown,
+  echoHeld: unknown,
+  clockTick: unknown,
+  hash: unknown,
+) {
+  if (
+    !uint32(sentAt) ||
+    !uint32(echoSentAt) ||
+    !uint32(echoHeld) ||
+    !finite(clockTick) ||
+    clockTick < 0
+  )
+    return;
+  if (!packetHash(hash)) return;
+  return {
+    sentAt,
+    echoSentAt,
+    echoHeld,
+    clockTick,
+    hash,
+  };
+}
+
 /** Shape validation only; stream order, generation and room membership are the receiver's business. */
 export function decodePacket<Entry extends LogEntry>(
   rules: Pick<EntryRules<Entry>, "isEntry">,
@@ -209,14 +264,25 @@ export function decodePacket<Entry extends LogEntry>(
     return;
   }
   if (!Array.isArray(value)) return;
-  if (value[0] === NACK_VERSION)
-    return value.length === 4 &&
-      uint32(value[1]) &&
-      memberId(value[2]) &&
-      uint32(value[3]) &&
-      value[3] > 0
-      ? { nack: { room: value[1], from: value[2], firstMissingSeq: value[3] } }
-      : undefined;
+  if (value[0] === NACK_VERSION) return decodeNack(value);
+  return decodeTickPacket(rules, value);
+}
+
+function packetEntries<Entry extends LogEntry>(
+  entries: unknown,
+  rules: Pick<EntryRules<Entry>, "isEntry">,
+): entries is Entry[] {
+  return (
+    Array.isArray(entries) &&
+    entries.length <= MAX_PACKET_ENTRIES &&
+    entries.every((entry) => rules.isEntry(entry))
+  );
+}
+
+function decodeTickPacket<Entry extends LogEntry>(
+  rules: Pick<EntryRules<Entry>, "isEntry">,
+  value: unknown[],
+): { packet: Packet<Entry> } | undefined {
   if (value[0] !== PACKET_VERSION || value.length !== 12) return;
   const [
     ,
@@ -238,30 +304,11 @@ export function decodePacket<Entry extends LogEntry>(
     !uint32(generation) ||
     !uint32(through) ||
     !uint32(lastSeq) ||
-    !Array.isArray(entries) ||
-    entries.length > MAX_PACKET_ENTRIES ||
-    !entries.every((entry) => rules.isEntry(entry))
+    !packetEntries(entries, rules)
   )
     return;
-  if (
-    !uint32(sentAt) ||
-    !uint32(echoSentAt) ||
-    !uint32(echoHeld) ||
-    !finite(clockTick) ||
-    clockTick < 0
-  )
-    return;
-  if (
-    hash !== null &&
-    !(
-      Array.isArray(hash) &&
-      hash.length === 2 &&
-      uint32(hash[0]) &&
-      typeof hash[1] === "string" &&
-      /^[0-9a-f]{16}$/.test(hash[1])
-    )
-  )
-    return;
+  const timing = decodeTiming(sentAt, echoSentAt, echoHeld, clockTick, hash);
+  if (!timing) return;
   return {
     packet: {
       room,
@@ -269,12 +316,8 @@ export function decodePacket<Entry extends LogEntry>(
       generation,
       through,
       lastSeq,
-      entries: entries as Entry[],
-      sentAt,
-      echoSentAt,
-      echoHeld,
-      clockTick,
-      hash: hash as Packet["hash"],
+      entries,
+      ...timing,
     },
   };
 }
