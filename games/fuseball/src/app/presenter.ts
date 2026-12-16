@@ -159,24 +159,38 @@ export interface ResultRow {
 const plural = (count: number, one: string, many: string) =>
   `${count} ${count === 1 ? one : many}`;
 
-export function present(view: View, viewer: Viewer): Model {
-  const seats = view.seats.filter((seat) => !seat.watcher);
-  const mine = view.seats.find((seat) => seat.id === viewer.me);
-  const seated = !!mine && !mine.watcher;
+function goalStatus(
+  world: NonNullable<View["world"]>,
+  localSlot: Model["localSlot"],
+  teams: boolean,
+) {
+  if (localSlot === -1) return "GOAL!";
+  if (world.lastScorer !== localSlot) return "ZAPPED!";
+  return teams ? "GOAL!" : "YOU SCORED!";
+}
+function matchStatus(
+  view: View,
+  localSlot: Model["localSlot"],
+  teams: boolean,
+) {
   const world = view.world;
-  const inMatch = view.stage !== "lobby" && !!world;
-  const rider = world?.riders.find((each) => each.id === viewer.me);
-  const localSlot = inMatch && rider ? rider.slot : -1;
-  const localIndex = inMatch && rider ? rider.index : -1;
-  const teams = (inMatch ? view.play.size : view.settings.size) > 1;
-  const riding = view.stage === "running" && localSlot !== -1;
-  const shared = view.settings.display || view.play.display;
-  const screen: Model["screen"] = !inMatch
-    ? "lobby"
-    : shared && !viewer.display && localSlot !== -1
-      ? "controller"
-      : "play";
 
+  if (!world || view.stage === "lobby") return "";
+  const score = `${world.score[0]} – ${world.score[1]}`;
+
+  if (view.stage === "over" || world.phase === "over") {
+    if (localSlot === -1) return score;
+    return world.winner === localSlot ? "YOU WIN!" : "YOU LOSE";
+  }
+  if (world.phase === "countdown")
+    return world.suddenDeath
+      ? `SUDDEN DEATH · ${world.count}`
+      : `${score} · ${world.count}`;
+  if (world.phase === "zap") return goalStatus(world, localSlot, teams);
+  return world.suddenDeath ? "SUDDEN DEATH" : score;
+}
+function matchSides(view: View, viewer: Viewer, inMatch: boolean) {
+  const world = view.world;
   const sides: Side[] =
     inMatch && world
       ? view.roster.map((entrant) => {
@@ -198,92 +212,189 @@ export function present(view: View, viewer: Viewer): Model {
       ? ([sides[0]!.name, sides[1]!.name] as const)
       : undefined;
 
-  let status = "";
-  if (world && inMatch) {
-    const score = `${world.score[0]} – ${world.score[1]}`;
-    if (view.stage === "over" || world.phase === "over")
-      status =
-        localSlot === -1
-          ? score
-          : world.winner === localSlot
-            ? "YOU WIN!"
-            : "YOU LOSE";
-    else if (world.phase === "countdown")
-      status = world.suddenDeath
-        ? `SUDDEN DEATH · ${world.count}`
-        : `${score} · ${world.count}`;
-    else if (world.phase === "zap")
-      status =
-        localSlot === -1
-          ? "GOAL!"
-          : world.lastScorer === localSlot
-            ? teams
-              ? "GOAL!"
-              : "YOU SCORED!"
-            : "ZAPPED!";
-    else status = world.suddenDeath ? "SUDDEN DEATH" : score;
-  }
+  return { sides, names };
+}
+function matchResult(
+  view: View,
+  viewer: Viewer,
+  sides: Side[],
+  teams: boolean,
+  localSlot: Model["localSlot"],
+) {
+  const world = view.world;
+  if (view.stage !== "over" || !world || sides.length < 2) return null;
+  const won = view.winnerSide;
+  const rows: ResultRow[] = sides
+    .map((side, index) => {
+      const rider = world.riders[index];
+      return {
+        id: side.id,
+        slot: side.slot,
+        teamName: teams ? (SIDE_NAMES[side.slot] ?? "") : "",
+        name: side.name,
+        you: side.you,
+        bot: side.bot,
+        place: won === -1 || side.slot === won ? 1 : 2,
+        goals: rider?.goals ?? 0,
+        ownGoals: rider?.ownGoals ?? 0,
+        bubbles: world.bubbles[index]?.seq ?? 0,
+      };
+    })
+    .sort(
+      (left, right) => left.place - right.place || right.goals - left.goals,
+    );
+  const label = (slot: 0 | 1) =>
+    teams ? SIDE_NAMES[slot] : (sides[slot]?.name ?? SIDE_NAMES[slot]);
+  return {
+    title:
+      won === -1
+        ? "MATCH OVER"
+        : localSlot === won
+          ? "YOU WIN!"
+          : `${label(won).toUpperCase()} WINS`,
+    score: `${label(0)} ${world.score[0]} – ${world.score[1]} ${label(1)}`,
+    rows,
+    host: viewer.host,
+    waiting: viewer.host ? "" : "Waiting for the host to start a rematch",
+  };
+}
 
-  let note = "";
-  if (inMatch && !viewer.display && localSlot === -1 && view.stage !== "over")
-    note = seated
-      ? "You ride in the next match"
-      : mine
-        ? "Watching"
-        : shared
-          ? // A page showing a shared-screen match is the big screen, whoever opened it: nothing is asked of it.
-            ""
-          : "Pick a name to ride in the next match";
+type Membership = {
+  seats: View["seats"];
+  mine: View["seats"][number] | undefined;
+  seated: boolean;
+};
+function lobbyNote(view: View, viewer: Viewer, teams: boolean, count: number) {
+  if (!count) return "Pick a name to take a seat";
+  if (!viewer.host) return "Waiting for the host to start";
+  if (view.settings.display)
+    return "Shared screen: open the TV screen, then everybody plays on their phone";
+  if (count < 2 * view.settings.size)
+    return "Empty places are filled with bots when you start.";
+  if (!teams && count > 2)
+    return "A duel is for two: pick 2 v 2 or 3 v 3 so everybody rides.";
+  return "";
+}
+function lobbyOptions(
+  view: View,
+  viewer: Viewer,
+  teams: boolean,
+  { seats, mine, seated }: Membership,
+): Model["lobby"] {
+  return {
+    members: seats.map((seat) => ({
+      id: seat.id,
+      name: seat.name,
+      slot: seat.slot,
+      side: seat.slot % 2 === 0 ? 0 : 1,
+      bot: seat.bot,
+      connected: seat.connected || seat.bot,
+      you: seat.id === viewer.me,
+    })),
+    watchers: view.seats.length - seats.length,
+    canAddBot: viewer.host && seats.length < CAPACITY,
+    removable: viewer.host ? seats.filter((s) => s.bot).map((s) => s.id) : [],
+    showStart: viewer.host,
+    canStart: seats.some((seat) => !seat.bot),
+    editable: viewer.host,
+    note: lobbyNote(view, viewer, teams, seats.length),
+    size: view.settings.size,
+    modes: MODES.filter((mode) => mode.size <= TEAM_MAX).map((mode) => ({
+      ...mode,
+      selected: mode.size === view.settings.size,
+    })),
+    canSwitch:
+      seated &&
+      view.settings.size > 1 &&
+      [0, 2, 4].some(
+        (slot) =>
+          !seats.some(
+            (seat) =>
+              seat.slot === slot + ((mine?.slot ?? 0) % 2 === 0 ? 1 : 0),
+          ),
+      ),
+    maps: (
+      (view.settings.size > 1 ? TEAM_MAP_IDS : MAP_ORDER) as readonly MapId[]
+    ).map((id) => ({
+      id,
+      name:
+        id === RANDOM
+          ? "Random"
+          : isTeamMapId(id)
+            ? TEAM_MAPS[id].name
+            : MAPS[id].name,
+      blurb: MAP_BLURBS[id],
+      selected: id === view.settings.mapId,
+    })),
+  };
+}
 
-  let result: Model["result"] = null;
-  if (view.stage === "over" && world && sides.length >= 2) {
-    const won = view.winnerSide;
-    const rows: ResultRow[] = sides
-      .map((side, index) => {
-        const rider = world.riders[index];
-        return {
-          id: side.id,
-          slot: side.slot,
-          teamName: teams ? (SIDE_NAMES[side.slot] ?? "") : "",
-          name: side.name,
-          you: side.you,
-          bot: side.bot,
-          place: won === -1 || side.slot === won ? 1 : 2,
-          goals: rider?.goals ?? 0,
-          ownGoals: rider?.ownGoals ?? 0,
-          bubbles: world.bubbles[index]?.seq ?? 0,
-        };
-      })
-      .sort(
-        (left, right) => left.place - right.place || right.goals - left.goals,
-      );
-    const label = (slot: 0 | 1) =>
-      teams ? SIDE_NAMES[slot] : (sides[slot]?.name ?? SIDE_NAMES[slot]);
-    result = {
-      title:
-        won === -1
-          ? "MATCH OVER"
-          : localSlot === won
-            ? "YOU WIN!"
-            : `${label(won).toUpperCase()} WINS`,
-      score: `${label(0)} ${world.score[0]} – ${world.score[1]} ${label(1)}`,
-      rows,
-      host: viewer.host,
-      waiting: viewer.host ? "" : "Waiting for the host to start a rematch",
-    };
-  }
+function spectatorNote(
+  context: {
+    inMatch: boolean;
+    localSlot: Model["localSlot"];
+    display: boolean;
+    stage: View["stage"];
+    shared: boolean;
+  },
+  { seated, mine }: Membership,
+) {
+  const { inMatch, localSlot, display, stage, shared } = context;
+  if (!inMatch || display || localSlot !== -1 || stage === "over") return "";
+  if (seated) return "You ride in the next match";
+  if (mine) return "Watching";
+  // A page showing a shared-screen match is the big screen, whoever opened it.
+  return shared ? "" : "Pick a name to ride in the next match";
+}
+function screenFor(
+  shared: boolean,
+  inMatch: boolean,
+  viewer: Viewer,
+  localSlot: Model["localSlot"],
+): Model["screen"] {
+  if (!inMatch) return "lobby";
+  return shared && !viewer.display && localSlot !== -1 ? "controller" : "play";
+}
 
-  const lobbyNote = !seats.length
-    ? "Pick a name to take a seat"
-    : viewer.host
-      ? view.settings.display
-        ? "Shared screen: open the TV screen, then everybody plays on their phone"
-        : seats.length < 2 * view.settings.size
-          ? "Empty places are filled with bots when you start."
-          : !teams && seats.length > 2
-            ? "A duel is for two: pick 2 v 2 or 3 v 3 so everybody rides."
-            : ""
-      : "Waiting for the host to start";
+function firstCountdown(view: View) {
+  return (
+    view.world?.phase === "countdown" &&
+    view.world.score[0] + view.world.score[1] === 0
+  );
+}
+function seatFor(view: View, viewer: Viewer): Membership {
+  const seats = view.seats.filter((seat) => !seat.watcher);
+  const mine = view.seats.find((seat) => seat.id === viewer.me);
+  const seated = !!mine && !mine.watcher;
+
+  return { seats, mine, seated };
+}
+function localRider(view: View, viewer: Viewer) {
+  const world = view.world;
+  const inMatch = view.stage !== "lobby" && !!world;
+  const rider = world?.riders.find((each) => each.id === viewer.me);
+  const localSlot: Model["localSlot"] = inMatch && rider ? rider.slot : -1;
+  const localIndex = inMatch && rider ? rider.index : -1;
+
+  return { inMatch, localSlot, localIndex };
+}
+export function present(view: View, viewer: Viewer): Model {
+  const membership = seatFor(view, viewer);
+  const { seated, mine } = membership;
+  const { inMatch, localSlot, localIndex } = localRider(view, viewer);
+  const teams = (inMatch ? view.play.size : view.settings.size) > 1;
+  const riding = view.stage === "running" && localSlot !== -1;
+  const shared = view.settings.display || view.play.display;
+
+  const screen = screenFor(shared, inMatch, viewer, localSlot);
+  const { sides, names } = matchSides(view, viewer, inMatch);
+  const status = matchStatus(view, localSlot, teams);
+
+  const note = spectatorNote(
+    { inMatch, localSlot, display: viewer.display, stage: view.stage, shared },
+    membership,
+  );
+  const result = matchResult(view, viewer, sides, teams, localSlot);
   const playing = inMatch ? view.play.mapId : view.settings.mapId;
   return {
     screen,
@@ -299,57 +410,11 @@ export function present(view: View, viewer: Viewer): Model {
     riding,
     localSlot,
     localIndex,
-    controlsVisible:
-      view.stage === "running" &&
-      world?.phase === "countdown" &&
-      world.score[0] + world.score[1] === 0,
+
+    controlsVisible: view.stage === "running" && firstCountdown(view),
     guideKey: view.matchId,
-    lobby: {
-      members: seats.map((seat) => ({
-        id: seat.id,
-        name: seat.name,
-        slot: seat.slot,
-        side: seat.slot % 2 === 0 ? 0 : 1,
-        bot: seat.bot,
-        connected: seat.connected || seat.bot,
-        you: seat.id === viewer.me,
-      })),
-      watchers: view.seats.length - seats.length,
-      canAddBot: viewer.host && seats.length < CAPACITY,
-      removable: viewer.host ? seats.filter((s) => s.bot).map((s) => s.id) : [],
-      showStart: viewer.host,
-      canStart: seats.some((seat) => !seat.bot),
-      editable: viewer.host,
-      note: lobbyNote,
-      size: view.settings.size,
-      modes: MODES.filter((mode) => mode.size <= TEAM_MAX).map((mode) => ({
-        ...mode,
-        selected: mode.size === view.settings.size,
-      })),
-      canSwitch:
-        seated &&
-        view.settings.size > 1 &&
-        [0, 2, 4].some(
-          (slot) =>
-            !seats.some(
-              (seat) =>
-                seat.slot === slot + ((mine?.slot ?? 0) % 2 === 0 ? 1 : 0),
-            ),
-        ),
-      maps: (
-        (view.settings.size > 1 ? TEAM_MAP_IDS : MAP_ORDER) as readonly MapId[]
-      ).map((id) => ({
-        id,
-        name:
-          id === RANDOM
-            ? "Random"
-            : isTeamMapId(id)
-              ? TEAM_MAPS[id].name
-              : MAPS[id].name,
-        blurb: MAP_BLURBS[id],
-        selected: id === view.settings.mapId,
-      })),
-    },
+
+    lobby: lobbyOptions(view, viewer, teams, membership),
     sides,
     names,
     mapName:
@@ -367,11 +432,7 @@ export function present(view: View, viewer: Viewer): Model {
  * is running and 2 from then on. A device that loads into a match already under way (a late join, a reload) is not
  * a second start with a shortened duration.
  */
-export const playRound = (view: View): number =>
-  view.world?.phase === "countdown" &&
-  view.world.score[0] + view.world.score[1] === 0
-    ? 1
-    : 2;
+export const playRound = (view: View): number => (firstCountdown(view) ? 1 : 2);
 
 /** One goal as the metrics report it: nothing here names a player or a room. */
 export interface GoalReport {

@@ -64,6 +64,56 @@ const sorted = (circles: readonly Circle[]) =>
     .map(({ x, y, r }) => ({ x, y, r }))
     .sort((a, b) => a.x - b.x || a.y - b.y);
 
+function checkRelease(
+  map: MapDef,
+  world: ReturnType<typeof playing>,
+  x: number,
+  y: number,
+  vx: number,
+): boolean {
+  world.phase = "play";
+  world.ball.live = true;
+  ballAt(world, x, y, vx, 0);
+  const run = (steps: number) => {
+    for (let step = 0; step < steps && world.phase === "play"; step++)
+      stepWorld(world, new Map());
+  };
+  run(4800);
+  const was = { x: world.ball.x, y: world.ball.y };
+  run(120);
+  if (world.phase !== "play") return false;
+  const { ball } = world;
+  // Lying on a mover it goes where the mover goes, which is at rest: a rider can ride up beside it.
+  const riding = map.movers.some((mover) => {
+    const box = moverBoxAt(mover, world.clock);
+    return (
+      Math.abs(ball.x - box.cx) <= box.hw &&
+      Math.abs(ball.y + BALL * 4096 - (box.cy - box.hh)) <= 4096
+    );
+  });
+
+  if (riding) return true;
+  if (ball.x !== was.x || ball.y !== was.y) {
+    // Still on the move after forty seconds: only by falling, round and round an arena open top to bottom.
+    assert.ok(
+      map.wrapY,
+      `from ${x},${y} the ball never settles (${at(ball.x)},${at(ball.y)})`,
+    );
+    return false;
+  }
+  const bx = at(ball.x),
+    by = at(ball.y),
+    reach = RIDER + BALL;
+  assert.ok(
+    free(map, bx, by - reach, RIDER) ||
+      // A rider standing on the same surface is a pixel taller than the ball.
+      free(map, bx - reach, by - 1, RIDER) ||
+      free(map, bx + reach, by - 1, RIDER),
+    `from ${x},${y} the ball rests at ${bx},${by} where no rider fits beside or over it`,
+  );
+
+  return true;
+}
 test("every map has its own id and name, and a new one is only ever added at the end", () => {
   // A checkpoint carries the map as its place in this list, so the order is part of the wire format.
   assert.deepEqual(
@@ -217,51 +267,9 @@ for (const map of maps) {
       for (let y = 15; y < H; y += 30) {
         if (!free(map, x, y, BALL)) continue;
         if (map.goals.some((goal) => inside(goal, x, y))) continue;
-        for (const vx of [0, 2, -2]) {
-          world.phase = "play";
-          world.ball.live = true;
-          ballAt(world, x, y, vx, 0);
-          const run = (steps: number) => {
-            for (let step = 0; step < steps && world.phase === "play"; step++)
-              stepWorld(world, new Map());
-          };
-          run(4800);
-          const was = { x: world.ball.x, y: world.ball.y };
-          run(120);
-          if (world.phase !== "play") continue;
-          const { ball } = world;
-          // Lying on a mover it goes where the mover goes, which is at rest: a rider can ride up beside it.
-          const riding = map.movers.some((mover) => {
-            const box = moverBoxAt(mover, world.clock);
-            return (
-              Math.abs(ball.x - box.cx) <= box.hw &&
-              Math.abs(ball.y + BALL * 4096 - (box.cy - box.hh)) <= 4096
-            );
-          });
-          if (riding) {
-            rested++;
-            continue;
-          }
-          if (ball.x !== was.x || ball.y !== was.y) {
-            // Still on the move after forty seconds: only by falling, round and round an arena open top to bottom.
-            assert.ok(
-              map.wrapY,
-              `from ${x},${y} the ball never settles (${at(ball.x)},${at(ball.y)})`,
-            );
-            continue;
-          }
-          rested++;
-          const bx = at(ball.x),
-            by = at(ball.y),
-            reach = RIDER + BALL;
-          assert.ok(
-            free(map, bx, by - reach, RIDER) ||
-              // A rider standing on the same surface is a pixel taller than the ball.
-              free(map, bx - reach, by - 1, RIDER) ||
-              free(map, bx + reach, by - 1, RIDER),
-            `from ${x},${y} the ball rests at ${bx},${by} where no rider fits beside or over it`,
-          );
-        }
+
+        for (const vx of [0, 2, -2])
+          if (checkRelease(map, world, x, y, vx)) rested++;
       }
     assert.ok(rested > 0, "somewhere in the arena the ball can lie still");
   });

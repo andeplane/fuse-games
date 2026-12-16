@@ -434,64 +434,74 @@ test("a solid over a seam is drawn again at the start of the axis, and a body ne
   assert.equal(paper.rects(200, -16, 240, 32), 1);
 });
 
+function checkHardenedRing(
+  world: World,
+  paper: ReturnType<typeof recorder>,
+  draw: () => unknown,
+) {
+  const mapId = world.mapId;
+  // An air-jump with the button kept down: a hard bubble, ringed twice.
+  steps(world, 4, held(BTN | RIGHT));
+  steps(world, 14, held(RIGHT));
+  steps(world, 20, held(BTN | RIGHT));
+  assert.ok(world.bubbles[0].hard, mapId);
+  // Long enough for the rings of the jump itself to fade.
+  for (let i = 0; i < 60; i++) draw();
+  const rings = paper.calls.filter(
+    (c) =>
+      c[0] === "arc" &&
+      c[1] === world.bubbles[0].x / 4096 &&
+      typeof c[3] === "number" &&
+      c[3] > BUBBLE_RADIUS + 3,
+  );
+  assert.equal(rings.length, 1, mapId);
+}
+
+function checkArenaPhases(mapId: (typeof MAP_IDS)[number]) {
+  const paper = recorder();
+  const scene = createScene(paper.canvas, { random: dice() });
+  const world = fresh(mapId);
+  let now = 0;
+  const draw = (local: 0 | 1 | -1 = 0) => {
+    paper.clear();
+    return scene.draw(toView(world), (now += 16), local);
+  };
+  draw();
+  assert.ok(paper.texts().includes("3"), mapId);
+  assert.ok(paper.texts().includes("YOU"));
+  assert.ok(paper.texts().includes(mapOf(mapId).name.toUpperCase()));
+  until(world, () => world.phase === "play");
+  assert.deepEqual(kinds(draw()), ["go"]);
+  assert.ok(paper.texts().includes("GO!"));
+  assert.equal(paper.arcs(BUBBLE_RADIUS + 4.5), 0);
+
+  checkHardenedRing(world, paper, draw);
+
+  scored(world, 1);
+  assert.deepEqual(kinds(draw(1)), ["goal"], mapId);
+  assert.ok(paper.texts().includes("GOAL!"));
+  until(world, () => world.freeze === 0);
+  assert.ok(kinds(draw(1)).includes("zap"), mapId);
+  world.score = [1, 2];
+  until(world, () => world.phase === "countdown");
+  until(world, () => world.phase === "play");
+  scored(world, 1);
+  until(world, () => world.phase === "over");
+  draw(1);
+  assert.ok(paper.texts().includes("MAGENTA WINS"), mapId);
+  assert.ok(paper.texts().includes("YOU WIN"));
+  paper.clear();
+  scene.draw(toView(world), (now += 16), 0, ["Ada", "Grace"]);
+  assert.ok(paper.texts().includes("GRACE WINS"));
+  assert.ok(paper.texts().includes("YOU LOSE"));
+
+  scene.destroy();
+  paper.clear();
+  assert.deepEqual(scene.draw(toView(world), (now += 16), 0), []);
+  assert.equal(paper.calls.length, 0);
+}
 test("the scene draws every arena in every phase, a hard bubble with a second ring, and nothing once destroyed", () => {
-  for (const mapId of MAP_IDS) {
-    const paper = recorder();
-    const scene = createScene(paper.canvas, { random: dice() });
-    const world = fresh(mapId);
-    let now = 0;
-    const draw = (local: 0 | 1 | -1 = 0) => {
-      paper.clear();
-      return scene.draw(toView(world), (now += 16), local);
-    };
-    draw();
-    assert.ok(paper.texts().includes("3"), mapId);
-    assert.ok(paper.texts().includes("YOU"));
-    assert.ok(paper.texts().includes(mapOf(mapId).name.toUpperCase()));
-    until(world, () => world.phase === "play");
-    assert.deepEqual(kinds(draw()), ["go"]);
-    assert.ok(paper.texts().includes("GO!"));
-    assert.equal(paper.arcs(BUBBLE_RADIUS + 4.5), 0);
-
-    // An air-jump with the button kept down: a hard bubble, ringed twice.
-    steps(world, 4, held(BTN | RIGHT));
-    steps(world, 14, held(RIGHT));
-    steps(world, 20, held(BTN | RIGHT));
-    assert.ok(world.bubbles[0].hard, mapId);
-    // Long enough for the rings of the jump itself to fade.
-    for (let i = 0; i < 60; i++) draw();
-    const rings = paper.calls.filter(
-      (c) =>
-        c[0] === "arc" &&
-        c[1] === world.bubbles[0].x / 4096 &&
-        typeof c[3] === "number" &&
-        c[3] > BUBBLE_RADIUS + 3,
-    );
-    assert.equal(rings.length, 1, mapId);
-
-    scored(world, 1);
-    assert.deepEqual(kinds(draw(1)), ["goal"], mapId);
-    assert.ok(paper.texts().includes("GOAL!"));
-    until(world, () => world.freeze === 0);
-    assert.ok(kinds(draw(1)).includes("zap"), mapId);
-    world.score = [1, 2];
-    until(world, () => world.phase === "countdown");
-    until(world, () => world.phase === "play");
-    scored(world, 1);
-    until(world, () => world.phase === "over");
-    draw(1);
-    assert.ok(paper.texts().includes("MAGENTA WINS"), mapId);
-    assert.ok(paper.texts().includes("YOU WIN"));
-    paper.clear();
-    scene.draw(toView(world), (now += 16), 0, ["Ada", "Grace"]);
-    assert.ok(paper.texts().includes("GRACE WINS"));
-    assert.ok(paper.texts().includes("YOU LOSE"));
-
-    scene.destroy();
-    paper.clear();
-    assert.deepEqual(scene.draw(toView(world), (now += 16), 0), []);
-    assert.equal(paper.calls.length, 0);
-  }
+  for (const mapId of MAP_IDS) checkArenaPhases(mapId);
 });
 
 test("the score bars stand on each side's edge, and sudden death and the winner are announced", () => {
@@ -543,4 +553,31 @@ test("every rider frame is a full 16×18 sprite, and the frame follows what the 
     frameFor({ ...rider, vx: 1 }),
     frameFor({ ...rider, vx: 1, x: 107 }),
   );
+});
+
+test("the stage follows a method-valued option on each frame", () => {
+  const paper = recorder();
+  const options = {
+    expanded: false,
+    fullStage() {
+      return this.expanded;
+    },
+  };
+  const scene = createScene(paper.canvas, options);
+  const view = toView(fresh());
+  paper.canvas.clientWidth = 800;
+  paper.canvas.clientHeight = 360;
+  scene.draw(view, 0, 0);
+  assert.deepEqual(
+    paper.calls.find(([call]) => call === "rect"),
+    ["rect", -0, -0, 640, 360],
+  );
+  paper.clear();
+  options.expanded = true;
+  scene.draw(view, 16, 0);
+  assert.deepEqual(
+    paper.calls.find(([call]) => call === "rect"),
+    ["rect", -80, -0, 800, 360],
+  );
+  scene.destroy();
 });

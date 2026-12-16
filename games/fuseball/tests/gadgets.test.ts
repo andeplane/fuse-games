@@ -69,90 +69,99 @@ const overlap = (a: Rect, b: Rect, margin = 0): boolean =>
   a.y < b.y + b.h + margin &&
   b.y < a.y + a.h + margin;
 
+function checkBarriers(map: MapDef) {
+  for (const barrier of map.barriers) {
+    for (const value of [barrier.x, barrier.y, barrier.w, barrier.h])
+      assert.ok(Number.isInteger(value) && value % 2 === 0);
+    assert.ok(barrier.x >= 0 && barrier.x + barrier.w <= W);
+    assert.ok(barrier.y >= 0 && barrier.y + barrier.h <= H);
+    if (barrier.kind === "field") assert.ok(barrier.hits >= 2);
+  }
+  for (const kind of ["field", "gate"] as const) {
+    const rects = map.barriers.filter((barrier) => barrier.kind === kind);
+    assert.deepEqual(cells(map, rects.map(flip)), cells(map, rects));
+  }
+}
+function checkBumpers(map: MapDef) {
+  const circles = (list: readonly { x: number; y: number; r: number }[]) =>
+    list.map(({ x, y, r }) => `${x},${y},${r}`).sort();
+  assert.deepEqual(
+    circles(map.bumpers.map((b) => ({ ...b, x: W - b.x }))),
+    circles(map.bumpers),
+  );
+  for (const bumper of map.bumpers) {
+    assert.ok(bumper.r >= BALL);
+    // Clear of every solid by more than the ball, so the ball is never wedged between the two.
+    for (const solid of map.solids)
+      assert.ok(
+        !overlap(
+          {
+            x: bumper.x - bumper.r,
+            y: bumper.y - bumper.r,
+            w: 2 * bumper.r,
+            h: 2 * bumper.r,
+          },
+          solid,
+          2 * BALL + 2,
+        ),
+        `bumper at ${bumper.x},${bumper.y} is too near a solid`,
+      );
+    // And of each other, so the ball only ever meets one at a time.
+    for (const other of map.bumpers)
+      if (other !== bumper)
+        assert.ok(
+          Math.hypot(other.x - bumper.x, other.y - bumper.y) >
+            other.r + bumper.r + 2 * BALL,
+        );
+  }
+}
+function checkPortals(map: MapDef) {
+  // The portals mirror as pairs: each pair's mirror image is another pair (or itself).
+  const pairs = (list: MapDef["portals"]) =>
+    list
+      .map((portal) =>
+        [portal.a, portal.b]
+          .map((end) => `${end.x},${end.y}`)
+          .sort()
+          .join(">"),
+      )
+      .sort();
+  assert.deepEqual(
+    pairs(
+      map.portals.map((portal) => ({
+        ...portal,
+        a: { x: W - portal.a.x, y: portal.a.y },
+        b: { x: W - portal.b.x, y: portal.b.y },
+      })),
+    ),
+    pairs(map.portals),
+  );
+  const ends = map.portals.flatMap((portal) =>
+    [portal.a, portal.b].map((end) => ({ ...end, r: portal.r })),
+  );
+  for (const end of ends) {
+    assert.ok(end.r >= BALL + 4, "a portal is wider than the ball");
+    // A ball arriving at an end's centre is not inside a solid, a goal or another portal.
+    for (const solid of map.solids)
+      assert.ok(
+        !overlap(
+          { x: end.x - BALL, y: end.y - BALL, w: 2 * BALL, h: 2 * BALL },
+          solid,
+        ),
+        `the portal end at ${end.x},${end.y} is in a solid`,
+      );
+    for (const other of ends)
+      if (other !== end)
+        assert.ok(
+          Math.hypot(other.x - end.x, other.y - end.y) > other.r + end.r,
+        );
+  }
+}
 for (const map of maps) {
   test(`${map.id}: its gadgets sit on whole, even pixels, clear of the solids, and mirror left to right`, () => {
-    for (const barrier of map.barriers) {
-      for (const value of [barrier.x, barrier.y, barrier.w, barrier.h])
-        assert.ok(Number.isInteger(value) && value % 2 === 0);
-      assert.ok(barrier.x >= 0 && barrier.x + barrier.w <= W);
-      assert.ok(barrier.y >= 0 && barrier.y + barrier.h <= H);
-      if (barrier.kind === "field") assert.ok(barrier.hits >= 2);
-    }
-    for (const kind of ["field", "gate"] as const) {
-      const rects = map.barriers.filter((barrier) => barrier.kind === kind);
-      assert.deepEqual(cells(map, rects.map(flip)), cells(map, rects));
-    }
-    const circles = (list: readonly { x: number; y: number; r: number }[]) =>
-      list.map(({ x, y, r }) => `${x},${y},${r}`).sort();
-    assert.deepEqual(
-      circles(map.bumpers.map((b) => ({ ...b, x: W - b.x }))),
-      circles(map.bumpers),
-    );
-    for (const bumper of map.bumpers) {
-      assert.ok(bumper.r >= BALL);
-      // Clear of every solid by more than the ball, so the ball is never wedged between the two.
-      for (const solid of map.solids)
-        assert.ok(
-          !overlap(
-            {
-              x: bumper.x - bumper.r,
-              y: bumper.y - bumper.r,
-              w: 2 * bumper.r,
-              h: 2 * bumper.r,
-            },
-            solid,
-            2 * BALL + 2,
-          ),
-          `bumper at ${bumper.x},${bumper.y} is too near a solid`,
-        );
-      // And of each other, so the ball only ever meets one at a time.
-      for (const other of map.bumpers)
-        if (other !== bumper)
-          assert.ok(
-            Math.hypot(other.x - bumper.x, other.y - bumper.y) >
-              other.r + bumper.r + 2 * BALL,
-          );
-    }
-    // The portals mirror as pairs: each pair's mirror image is another pair (or itself).
-    const pairs = (list: MapDef["portals"]) =>
-      list
-        .map((portal) =>
-          [portal.a, portal.b]
-            .map((end) => `${end.x},${end.y}`)
-            .sort()
-            .join(">"),
-        )
-        .sort();
-    assert.deepEqual(
-      pairs(
-        map.portals.map((portal) => ({
-          ...portal,
-          a: { x: W - portal.a.x, y: portal.a.y },
-          b: { x: W - portal.b.x, y: portal.b.y },
-        })),
-      ),
-      pairs(map.portals),
-    );
-    const ends = map.portals.flatMap((portal) =>
-      [portal.a, portal.b].map((end) => ({ ...end, r: portal.r })),
-    );
-    for (const end of ends) {
-      assert.ok(end.r >= BALL + 4, "a portal is wider than the ball");
-      // A ball arriving at an end's centre is not inside a solid, a goal or another portal.
-      for (const solid of map.solids)
-        assert.ok(
-          !overlap(
-            { x: end.x - BALL, y: end.y - BALL, w: 2 * BALL, h: 2 * BALL },
-            solid,
-          ),
-          `the portal end at ${end.x},${end.y} is in a solid`,
-        );
-      for (const other of ends)
-        if (other !== end)
-          assert.ok(
-            Math.hypot(other.x - end.x, other.y - end.y) > other.r + end.r,
-          );
-    }
+    checkBarriers(map);
+    checkBumpers(map);
+    checkPortals(map);
     assert.equal(freshBarriers(map).length, map.barriers.length);
   });
 }

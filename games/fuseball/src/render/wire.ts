@@ -108,6 +108,37 @@ export function skulls(g: Paint, map: MapDef): void {
  * other end of a pool across the seam) it drips. A jet is a column running upwards with a crown of spray on top.
  */
 export function liquids(g: Paint, map: MapDef, now: number): void {
+  pools(g, map, now);
+  jets(g, map, now);
+}
+function drippingEdge(
+  g: Paint,
+  r: Rect,
+  bottom: number,
+  color: string,
+  now: number,
+) {
+  // Hanging from the roof: a ragged lower edge and drops falling from it.
+  g.fillStyle = color;
+  for (let x = r.x + 1; x < r.x + r.w - 1; x += 2)
+    g.fillRect(
+      x,
+      bottom - 1,
+      2,
+      1.5 + 1.5 * Math.sin(x * 0.9 + now / 400) + (x % 6 === 0 ? 2 : 0),
+    );
+  for (let i = 0; i < 3; i++) {
+    const fall = (now / 900 + i * 0.37) % 1;
+    g.fillStyle = hexA(color, 0.9 * (1 - fall));
+    g.fillRect(
+      r.x + 6 + ((i * 17) % (r.w - 12)),
+      bottom + 2 + fall * fall * 46,
+      2,
+      3,
+    );
+  }
+}
+function pools(g: Paint, map: MapDef, now: number) {
   for (const goo of map.goo) {
     const color = TEAM[goo.hue],
       light = TEAM_LIGHT[goo.hue];
@@ -117,25 +148,7 @@ export function liquids(g: Paint, map: MapDef, now: number): void {
       g.fillStyle = hexA(color, 0.22);
       g.fillRect(r.x, top, r.w, bottom - top);
       if (r.y <= 0) {
-        // Hanging from the roof: a ragged lower edge and drops falling from it.
-        g.fillStyle = color;
-        for (let x = r.x + 1; x < r.x + r.w - 1; x += 2)
-          g.fillRect(
-            x,
-            bottom - 1,
-            2,
-            1.5 + 1.5 * Math.sin(x * 0.9 + now / 400) + (x % 6 === 0 ? 2 : 0),
-          );
-        for (let i = 0; i < 3; i++) {
-          const fall = (now / 900 + i * 0.37) % 1;
-          g.fillStyle = hexA(color, 0.9 * (1 - fall));
-          g.fillRect(
-            r.x + 6 + ((i * 17) % (r.w - 12)),
-            bottom + 2 + fall * fall * 46,
-            2,
-            3,
-          );
-        }
+        drippingEdge(g, r, bottom, color, now);
         continue;
       }
       g.fillStyle = color;
@@ -158,6 +171,8 @@ export function liquids(g: Paint, map: MapDef, now: number): void {
       }
     }
   }
+}
+function jets(g: Paint, map: MapDef, now: number) {
   for (const stream of map.streams) {
     const color = TEAM[stream.hue],
       light = TEAM_LIGHT[stream.hue];
