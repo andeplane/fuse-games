@@ -22,7 +22,7 @@ const shot = match.preparation.witnesses.find(
 );
 assert.ok(shot, "initial map has a verified shot");
 const browser = await launchSelected("chrome", { headless: true });
-try {
+async function captureRender(aim: { vx: number; vy: number }) {
   const page = await browser.newPage({
     viewport: { width: 1600, height: 1000 },
   });
@@ -39,7 +39,8 @@ try {
   );
   await page.locator('canvas[data-ready="true"]').waitFor();
   await page.screenshot({ path: `${output}/full-map.png` });
-  const frameTimes = await page.evaluate<number[]>(`new Promise(resolve => {
+  async function measureIdleFrames() {
+    const frameTimes = await page.evaluate<number[]>(`new Promise(resolve => {
     const samples = []; let previous;
     function sample(now) {
       if (previous !== undefined) samples.push(now - previous);
@@ -49,36 +50,39 @@ try {
     }
     requestAnimationFrame(sample);
   })`);
-  const sorted = [...frameTimes].sort((a, b) => a - b);
-  await writeFile(
-    `${output}/performance.json`,
-    JSON.stringify(
-      {
-        command: "pnpm exec tsx scripts/fuse-birds-render-smoke.ts",
-        browser: browser.version(),
-        seed: 123,
-        players: 4,
-        viewport: { width: 1600, height: 1000 },
-        pixelRatio: await page.evaluate(() => devicePixelRatio),
-        terrain: {
-          width: 1536,
-          height: 768,
-          chunks: 72,
-          texelsPerCell: 2,
-          uploadsPerFrame: 4,
+    const sorted = [...frameTimes].sort((a, b) => a - b);
+    await writeFile(
+      `${output}/performance.json`,
+      JSON.stringify(
+        {
+          command: "pnpm exec tsx scripts/fuse-birds-render-smoke.ts",
+          browser: browser.version(),
+          seed: 123,
+          players: 4,
+          viewport: { width: 1600, height: 1000 },
+          pixelRatio: await page.evaluate(() => devicePixelRatio),
+          terrain: {
+            width: 1536,
+            height: 768,
+            chunks: 72,
+            texelsPerCell: 2,
+            uploadsPerFrame: 4,
+          },
+          idleFrameMs: { p50: sorted[45], p95: sorted[85], max: sorted.at(-1) },
+          frameTimes,
+          limits:
+            "Headless Chromium on the current machine; idle frame intervals, not physical-phone, GPU timing or worst-case explosion performance.",
         },
-        idleFrameMs: { p50: sorted[45], p95: sorted[85], max: sorted.at(-1) },
-        frameTimes,
-        limits:
-          "Headless Chromium on the current machine; idle frame intervals, not physical-phone, GPU timing or worst-case explosion performance.",
-      },
-      null,
-      2,
-    ),
-  );
+        null,
+        2,
+      ),
+    );
+  }
+  await measureIdleFrames();
+
   await page.mouse.move(800, 420);
   await page.mouse.down();
-  await page.mouse.move(800 - shot.vx / 22, 420 - shot.vy / 22, { steps: 6 });
+  await page.mouse.move(800 - aim.vx / 22, 420 - aim.vy / 22, { steps: 6 });
   await page.screenshot({ path: `${output}/aim.png` });
   await page.mouse.up();
   await page.waitForFunction(() =>
@@ -87,30 +91,37 @@ try {
   await page.screenshot({ path: `${output}/crater.png` });
   await page.getByRole("button", { name: "Close-up" }).click();
   await page.screenshot({ path: `${output}/close-up.png` });
-  // Exercise actual WebGL resource loss, without changing game state or clocks.
-  await page.evaluate(() => {
-    const canvas = document.querySelector("canvas");
-    const gl = canvas?.getContext("webgl");
-    const extension = gl?.getExtension("WEBGL_lose_context");
-    if (!canvas || !extension)
-      throw new Error("WebGL context-loss extension unavailable");
-    canvas.addEventListener(
-      "webglcontextlost",
-      () => {
-        setTimeout(() => extension.restoreContext(), 250);
-      },
-      { once: true },
-    );
-    extension.loseContext();
-  });
-  await page.locator('canvas[data-ready="false"]').waitFor();
-  await page.locator('canvas[data-ready="true"]').waitFor();
-  await page.screenshot({ path: `${output}/context-restored.png` });
+  async function checkContextLoss() {
+    // Exercise actual WebGL resource loss, without changing game state or clocks.
+    await page.evaluate(() => {
+      const canvas = document.querySelector("canvas");
+      const gl = canvas?.getContext("webgl");
+      const extension = gl?.getExtension("WEBGL_lose_context");
+      if (!canvas || !extension)
+        throw new Error("WebGL context-loss extension unavailable");
+      canvas.addEventListener(
+        "webglcontextlost",
+        () => {
+          setTimeout(() => extension.restoreContext(), 250);
+        },
+        { once: true },
+      );
+      extension.loseContext();
+    });
+    await page.locator('canvas[data-ready="false"]').waitFor();
+    await page.locator('canvas[data-ready="true"]').waitFor();
+    await page.screenshot({ path: `${output}/context-restored.png` });
+  }
+  await checkContextLoss();
+
   assert.deepEqual(errors, []);
   await finishCoverage();
   console.log(
     `Rendered a verified Pebble shot and captured full-map, aim, crater and close-up views: ${output}`,
   );
+}
+try {
+  await captureRender(shot);
 } finally {
   await browser.close();
 }
