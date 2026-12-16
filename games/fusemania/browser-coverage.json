@@ -7,6 +7,7 @@
     "tests/coverage-room.ts",
     "tests/coverage-guests.ts",
     "tests/coverage-preview.ts",
-    "tests/coverage-timing.ts"
+    "tests/coverage-timing.ts",
+    "tests/coverage-finish.ts"
   ]
 }
