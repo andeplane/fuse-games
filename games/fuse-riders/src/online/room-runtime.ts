@@ -66,6 +66,34 @@ export interface PresentationFrames {
 export const rulesAge = (theirs: unknown): "newer" | "older" | "unknown" =>
   rulesAgeOf(RULES, theirs);
 
+interface HeldControls {
+  flags: number;
+  active: number;
+  latest: number;
+}
+function logGestures(
+  command: Extract<RoomCommand, { type: "input" }>,
+  held: HeldControls,
+  append: (...body: unknown[]) => void,
+) {
+  const flags = (command.left ? 1 : 0) | (command.right ? 2 : 0);
+  if (flags !== held.flags) {
+    append(STEER, flags);
+    held.flags = flags;
+  }
+  if (command.bombAction === "press") {
+    held.active = ++held.latest;
+    append(PRESS, held.active);
+  }
+  if (command.bombAction === "release" && held.active) {
+    append(RELEASE, held.active);
+    held.active = 0;
+  }
+  if (command.bombAction === "cancel" && held.active) {
+    append(CANCEL, held.active);
+    held.active = 0;
+  }
+}
 /**
  * Fuse Riders' room: the netcode's runtime with the rider's controls. Steering and the bomb button are edge-filtered
  * into the log (each press is a new gesture), released when the page is hidden, and led past the shown tick in
@@ -83,10 +111,7 @@ export class RoomRuntime extends NetRuntime<
     active: 0,
     latest: 0,
   };
-  private readonly localHeld = new Map<
-    string,
-    { flags: number; active: number; latest: number }
-  >();
+  private readonly localHeld = new Map<string, HeldControls>();
   constructor(
     code: string,
     settings: RoomSettings,
@@ -132,21 +157,50 @@ export class RoomRuntime extends NetRuntime<
     if (!fold) return undefined;
     return { left: (fold.flags & 1) === 1, right: (fold.flags & 2) === 2 };
   }
-  override command(command: RoomCommand): boolean {
-    if (command?.type === "ready") {
+  private sendReady(command: Extract<RoomCommand, { type: "ready" }>): boolean {
+    if (
+      typeof command.ready !== "boolean" ||
+      !this.world ||
+      !this.player() ||
+      this.hiddenState ||
+      !readyPhase(this.world.state.game)
+    )
+      return false;
+    const game = this.world.state.game;
+    this.append(READY, command.ready, game.matchId, game.phase);
+    this.sendPackets(this.deps.now());
+    return true;
+  }
+  private changeAppearance(
+    command: Extract<RoomCommand, { type: "color" | "avatar" }>,
+  ): boolean {
+    // A head and a colour are the rider's own entries on its own stream. Whether the choice sticks is the fold's
+    // answer, not this device's: an entry for one another rider already wears is a no-op on every replica alike.
+    if (command.type === "color") {
       if (
-        typeof command.ready !== "boolean" ||
-        !this.world ||
+        !Number.isInteger(command.colorIndex) ||
+        command.colorIndex < 0 ||
+        command.colorIndex >= RIDER_COLORS.length ||
         !this.player() ||
-        this.hiddenState ||
-        !readyPhase(this.world.state.game)
+        this.hiddenState
       )
         return false;
-      const game = this.world.state.game;
-      this.append(READY, command.ready, game.matchId, game.phase);
+      this.append(COLOR, command.colorIndex);
       this.sendPackets(this.deps.now());
       return true;
     }
+    if (
+      !this.game.seating.isAvatar(command.avatarId) ||
+      !this.player() ||
+      this.hiddenState
+    )
+      return false;
+    this.append(AVATAR, command.avatarId);
+    this.sendPackets(this.deps.now());
+    return true;
+  }
+  override command(command: RoomCommand): boolean {
+    if (command?.type === "ready") return this.sendReady(command);
     if (
       command &&
       typeof command === "object" &&
@@ -159,30 +213,7 @@ export class RoomRuntime extends NetRuntime<
         return false;
       }
       if (command.type === "input") return this.input(command);
-      // A head and a colour are the rider's own entries on its own stream. Whether the choice sticks is the fold's
-      // answer, not this device's: an entry for one another rider already wears is a no-op on every replica alike.
-      if (command.type === "color") {
-        if (
-          !Number.isInteger(command.colorIndex) ||
-          command.colorIndex < 0 ||
-          command.colorIndex >= RIDER_COLORS.length ||
-          !this.player() ||
-          this.hiddenState
-        )
-          return false;
-        this.append(COLOR, command.colorIndex);
-        this.sendPackets(this.deps.now());
-        return true;
-      }
-      if (
-        !this.game.seating.isAvatar(command.avatarId) ||
-        !this.player() ||
-        this.hiddenState
-      )
-        return false;
-      this.append(AVATAR, command.avatarId);
-      this.sendPackets(this.deps.now());
-      return true;
+      return this.changeAppearance(command);
     }
     return super.command(command);
   }
@@ -214,23 +245,7 @@ export class RoomRuntime extends NetRuntime<
         held.latest,
         this.world!.streams.get(id)!.latestOrdinal(),
       );
-    const flags = (command.left ? 1 : 0) | (command.right ? 2 : 0);
-    if (flags !== held.flags) {
-      append(STEER, flags);
-      held.flags = flags;
-    }
-    if (command.bombAction === "press") {
-      held.active = ++held.latest;
-      append(PRESS, held.active);
-    }
-    if (command.bombAction === "release" && held.active) {
-      append(RELEASE, held.active);
-      held.active = 0;
-    }
-    if (command.bombAction === "cancel" && held.active) {
-      append(CANCEL, held.active);
-      held.active = 0;
-    }
+    logGestures(command, held, append);
     if (this.recorder.lastPacketTick === -1) this.sendPackets(this.deps.now());
     return true;
   }

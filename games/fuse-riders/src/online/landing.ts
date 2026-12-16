@@ -3,11 +3,11 @@
  * PLAY SOLO, SETTINGS, the app portal and the account panel all live here. The room itself is `ui.ts`'s: the landing
  * page talks to it through `LandingHost`, and leaving for a room keeps the document (and so the music) alive.
  */
-import { createTopBar, openTopBarRadio } from "fuse-ui";
 import {
+  createTopBar,
+  openTopBarRadio,
   button,
   createAppPortal,
-  createDialog,
   createHowToPlay,
   createJoinByCode,
   createMainMenu,
@@ -15,20 +15,12 @@ import {
 } from "fuse-ui";
 import { createRoom, validRoomCode } from "fuse-network-fe";
 import type { GameAudio } from "../client/game-audio.js";
-import { POWERUP_GUIDE } from "../client/powerup-guide.js";
-import { createPowerupGuide } from "../client/powerup-guide-view.js";
 import type { SafeStorage } from "../client/safe-storage.js";
-import { selectedTheme } from "../client/theme-choice.js";
-import {
-  loadRoomSettings,
-  parseRoomSettings,
-  SETTINGS_KEY,
-} from "../engine/room-settings.js";
+import { loadRoomSettings, SETTINGS_KEY } from "../engine/room-settings.js";
 import { GAME_ID } from "../shared/game-id.js";
 import { createRiderOptions } from "./player-options.js";
 import { RIDER_GUIDE } from "./round-controls.js";
 import { startAnalytics, track } from "./analytics.js";
-import { FUSE_DIALOG_CLASSES } from "./dialogs/shell.js";
 import { node } from "./dom.js";
 import { apiUrl, appUrl } from "./endpoints.js";
 import {
@@ -39,8 +31,7 @@ import {
   roomQuery,
   SOLO_QUERY,
 } from "./landing-route.js";
-import { PICKUP_LABELS } from "./pickup-labels.js";
-import { showRoomSettings } from "./room-settings-menu.js";
+import { landingGuide, landingSettings } from "./landing-options.js";
 
 /** What the landing page needs from the page around it. */
 export interface LandingHost {
@@ -151,18 +142,7 @@ export function showLanding(host: LandingHost): void {
     live,
     footerBar,
   );
-  const guide = node("section", "", "landing-guide"),
-    guideTitle = node("h2", "POWER-UPS", "landing-section-label");
-  guideTitle.id = "landing-guide-title";
-  guide.setAttribute("aria-labelledby", guideTitle.id);
-  guide.append(
-    guideTitle,
-    createPowerupGuide(POWERUP_GUIDE, {
-      className: "landing-powerups",
-      themeId: selectedTheme().id,
-      offByDefaultNote: "(off by default, enable in room settings)",
-    }).element,
-  );
+  const guide = landingGuide();
   content.append(guide);
   const { element: mode, value: chosenMode } = createRadioGroup({
     legend: "Where will you play?",
@@ -268,41 +248,7 @@ export function showLanding(host: LandingHost): void {
     event.preventDefault();
     enter("?solo=1&local=1");
   });
-  // Settings before a game exists (#168): the same room settings CREATE ROOM and PLAY SOLO read from storage. The screen layout
-  // stays disabled here because the radio buttons below choose it for the room being created.
-  const { dialog: landingDialog, body: landingBody } = createDialog({
-    title: "Room settings",
-    label: "Room settings",
-    classes: FUSE_DIALOG_CLASSES,
-  });
-  // `solo:true` disables the screen-layout fieldset, which is what keeps CREATE ROOM's own `settings.mode=selectedMode` from fighting
-  // this dialog over the same stored key: the page's radios remain the only writer of `mode`.
-  const openRoomSettings = () => {
-    showRoomSettings(
-      landingBody,
-      loadRoomSettings(storage),
-      true,
-      PICKUP_LABELS,
-      (draft) => {
-        if (!parseRoomSettings(draft)) return false; // no room authority behind this save: a draft the loader would reject later must never reach storage, or every setting resets on the next load
-        save(SETTINGS_KEY, JSON.stringify(draft));
-        track("Settings Changed", {
-          mode: draft.mode,
-          match: draft.match,
-          matchLength: draft.length,
-          bombChargeTicks: draft.bombChargeTicks,
-          chainReaction: draft.chainReaction,
-          aimBounce: draft.aimBounce,
-          map: draft.map,
-          powerupTypes: Object.values(draft.weights).filter(
-            (weight) => weight > 0,
-          ).length,
-        });
-        return true;
-      },
-    );
-    landingDialog.showModal();
-  };
+  const { landingDialog, openRoomSettings } = landingSettings(storage);
   card.append(landingDialog);
   // Optional sign-in and match history. A guest who never opens it never downloads the sign-in SDK.
   const friendsPanel = host.friendsPanel((code) => enter(roomQuery(code)));
