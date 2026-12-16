@@ -1,13 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ATTACK, DOWN, MAGIC, UP } from "../src/engine/input.js";
 import {
-  ATTACK,
-  DOWN,
-  MAGIC,
-  RIGHT,
   STAGES,
   STAGE_4,
-  UP,
   botInput,
   createWorld,
   decodeWorld,
@@ -29,12 +25,12 @@ import { summons } from "../src/engine/vorhal.js";
 import * as T from "../src/engine/tuning.js";
 import { SIGIL, VORHAL_STEPS, gravesPx } from "../src/engine/view-kit.js";
 import { bossName } from "../src/render/hud.js";
+import { hero, run, kept } from "./world-fixture.js";
 
 const { px } = T;
 const PLAN = STAGE_4;
 const SLABS = PLAN.graves ?? [];
 const full = (heroes = 1) => T.enemyMaxHp("vorhal", 0, heroes);
-const hero = (world: World, index = 0) => world.heroes[index]!;
 const vorhalOf = (world: World) =>
   world.enemies.find((each) => each.kind === "vorhal")!;
 const bones = (world: World) =>
@@ -49,12 +45,6 @@ const patchVorhal = (world: World, change: Partial<Enemy>) => ({
     e.kind === "vorhal" ? { ...e, ...change } : e,
   ),
 });
-function run(world: World, steps: number, held: readonly number[] = []) {
-  for (let index = 0; index < steps; index++) world = step(world, held);
-  return world;
-}
-const kept = (world: World) =>
-  assert.deepEqual(decodeWorld(structuredClone(encodeWorld(world))), world);
 
 /**
  * The party in Vorhal's throne room, its wave being fought with every spawn in (so its extras for a bigger party are

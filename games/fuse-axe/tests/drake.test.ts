@@ -1,10 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ATTACK, JUMP, MAGIC, RIGHT } from "../src/engine/input.js";
 import {
-  ATTACK,
-  JUMP,
-  MAGIC,
-  RIGHT,
   STAGE_2,
   botInput,
   createWorld,
@@ -28,10 +25,15 @@ import * as T from "../src/engine/tuning.js";
 import { DRAKE_STEPS, FLAME, flamePx } from "../src/engine/view-kit.js";
 import { bossName } from "../src/render/hud.js";
 
+import {
+  hero,
+  kept,
+  ridingParty as party,
+  run,
+  waitForState,
+  verifyRollback,
+} from "./world-fixture.js";
 const { px } = T;
-const party = (...kinds: HeroKind[]) =>
-  createWorld({ seed: 5, heroes: kinds.map((kind, seat) => ({ seat, kind })) });
-const hero = (world: World, index = 0) => world.heroes[index]!;
 const drake = (world: World) => world.mounts.find((m) => m.kind === "drake")!;
 const captain = (world: World) =>
   world.enemies.find((e) => e.kind === "captain")!;
@@ -44,17 +46,8 @@ const patch = <K extends "heroes" | "enemies" | "mounts">(
   ...world,
   [key]: world[key].map((each, i) => (i === index ? { ...each, ...change } : each)), // prettier-ignore
 });
-function run(world: World, steps: number, held: readonly number[] = []) {
-  for (let i = 0; i < steps; i++) world = step(world, held);
-  return world;
-}
-function until(world: World, done: (w: World) => boolean, limit = 600) {
-  for (let i = 0; i < limit && !done(world); i++) world = step(world, []);
-  assert.ok(done(world), "never happened");
-  return world;
-}
-const kept = (world: World) =>
-  assert.deepEqual(decodeWorld(structuredClone(encodeWorld(world))), world);
+const until = (world: World, done: (w: World) => boolean, limit = 600) =>
+  waitForState(world, done, limit);
 /** An enemy of `kind` riding a drake `dx` px along the road and `dy` in depth from the first hero, facing it. */
 function riding(world: World, dx: number, dy = 0, kind: "ravager" | "captain" = "ravager") {
   const { x, y } = hero(world);
@@ -309,25 +302,15 @@ test("a bot steps out of a breath it sees coming, and a party of bots knocks the
   }
 });
 
-test("a rollback or a checkpoint mid-breath, mid-thrust, mid-stagger, while the captain walks back to his drake and once he has, replays to the same world", () => {
-  // A seeded stream on which the captain thrusts from the saddle as well as his drake breathing.
-  const three = { ...party("brakka", "rhea", "gorm"), rng: 3 };
-  let opening = riding(three, 90, 0, "captain");
-  // A hero's drake too, for Rhea to breathe fire from a while.
-  opening = spawnMount(opening, hero(opening, 1).x + px(10), hero(opening, 1).y, 0, "drake"); // prettier-ignore
-  const held = (w: World, i: number) =>
-    w.heroes.map((h) =>
-      h.id !== 2 ? botInput(w, h.id)
-      : i === 1 ? JUMP
-      : i === 2 ? RIGHT
-      : i === 3 ? ATTACK
-      : i > 40 ? botInput(w, h.id)
-      : 0,
-    ); // prettier-ignore
-  const trail = [opening];
-  while (trail.length < 900 && trail.at(-1)!.enemies.length)
-    trail.push(stepTick(trail.at(-1)!, held(trail.at(-1)!, trail.length)));
-  const end = trail.at(-1)!;
+function drakeInputs(world: World, tick: number) {
+  return world.heroes.map((h) => {
+    if (h.id !== 2 || tick > 40) return botInput(world, h.id);
+    if (tick === 1) return JUMP;
+    if (tick === 2) return RIGHT;
+    return tick === 3 ? ATTACK : 0;
+  });
+}
+function drakeCuts(trail: World[]) {
   const first = (found: (w: World) => boolean) => {
     const cut = trail.findIndex(found);
     assert.ok(cut > 0, String(found));
@@ -335,20 +318,28 @@ test("a rollback or a checkpoint mid-breath, mid-thrust, mid-stagger, while the 
   };
   const boss = (w: World) => w.enemies.find((e) => e.kind === "captain");
   const theirs = (w: World) => w.mounts.find((m: Mount) => m.rider === boss(w)?.id); // prettier-ignore
-  for (const cut of [
+  return [
     first((w) => w.mounts.some((m) => m.state === "breathe" && m.timer > T.DRAKE_INHALE && w.heroes.some((h: Hero) => h.id === m.rider))), // prettier-ignore
     first((w) => theirs(w)?.state === "breathe" && theirs(w)!.timer > 0),
     first((w) => theirs(w)?.state === "lance" && theirs(w)!.timer > 0),
     first((w) => boss(w)?.state === "stagger"),
     first((w) => boss(w)?.state === "walk" && !boss(w)!.target && !!steedOf(w, boss(w)!)), // prettier-ignore
     first((w) => boss(w)?.remounted === true && boss(w)!.state === "ride"),
-  ])
-    for (const from of [trail[cut]!, decodeWorld(encodeWorld(trail[cut]!))!]) {
-      let world = from;
-      for (let i = cut; i < trail.length - 1; i++)
-        world = stepTick(world, held(world, i + 1));
-      assert.deepEqual(world, end);
-    }
+  ];
+}
+test("a rollback or a checkpoint mid-breath, mid-thrust, mid-stagger, while the captain walks back to his drake and once he has, replays to the same world", () => {
+  // A seeded stream on which the captain thrusts from the saddle as well as his drake breathing.
+  const three = { ...party("brakka", "rhea", "gorm"), rng: 3 };
+  let opening = riding(three, 90, 0, "captain");
+  // A hero's drake too, for Rhea to breathe fire from a while.
+  opening = spawnMount(opening, hero(opening, 1).x + px(10), hero(opening, 1).y, 0, "drake"); // prettier-ignore
+  const trail = [opening];
+  while (trail.length < 900 && trail.at(-1)!.enemies.length)
+    trail.push(
+      stepTick(trail.at(-1)!, drakeInputs(trail.at(-1)!, trail.length)),
+    );
+  verifyRollback(trail, drakeInputs, drakeCuts(trail));
+  const boss = (w: World) => w.enemies.find((e) => e.kind === "captain");
   assert.ok(trail.some((w) => (boss(w) as Enemy | undefined)?.remounted));
 });
 

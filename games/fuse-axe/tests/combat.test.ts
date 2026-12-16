@@ -253,27 +253,40 @@ test("a hit holds attacker and target still for a few steps, a knockdown longer,
   assert.ok(slash > 0 && heavy > slash, `${slash} then ${heavy}`);
 });
 
+function finisher(kind: HeroKind) {
+  let world = arena(kind, [18, 0]);
+  const seen: string[] = [],
+    sparks = new Set<string>();
+  let peak = 0,
+    launch = 0,
+    landing = 0;
+  for (let i = 0; i < 1000 && enemy(world).state !== "getup"; i++) {
+    const done = hero(world).state === "attack3" || seen.includes("down");
+    world = step(world, [!done && i % 2 === 0 ? ATTACK : 0]);
+    const e = enemy(world);
+    if (seen.at(-1) !== e.state) {
+      seen.push(e.state);
+      if (e.state === "knockdown") launch = e.x;
+      if (e.state === "down") landing = e.x;
+    }
+    peak = Math.max(peak, e.z);
+    for (const fx of world.fx) sparks.add(fx.kind);
+  }
+  return { world, seen, sparks, peak, launch, landing };
+}
+function confirmGetup(world: World, hp: number) {
+  // Stand the hero right behind it: while it gets up swings pass through it, and once it stands they land.
+  world.heroes[0]!.x = enemy(world).x - px(16);
+  for (let index = 0; enemy(world).state === "getup"; index++) {
+    world = step(world, mashing(index));
+    assert.equal(enemy(world).hp, hp);
+  }
+  until(world, (w) => enemy(w).hp < hp, mashing);
+}
 test("the finisher knocks an enemy up and away, it lies down, gets up invulnerable, then stands", () => {
   const dealt: number[] = [];
   for (const kind of HERO_KINDS) {
-    let world = arena(kind, [18, 0]);
-    const seen: string[] = [],
-      sparks = new Set<string>();
-    let peak = 0,
-      launch = 0,
-      landing = 0;
-    for (let i = 0; i < 1000 && enemy(world).state !== "getup"; i++) {
-      const done = hero(world).state === "attack3" || seen.includes("down");
-      world = step(world, [!done && i % 2 === 0 ? ATTACK : 0]);
-      const e = enemy(world);
-      if (seen.at(-1) !== e.state) {
-        seen.push(e.state);
-        if (e.state === "knockdown") launch = e.x;
-        if (e.state === "down") landing = e.x;
-      }
-      peak = Math.max(peak, e.z);
-      for (const fx of world.fx) sparks.add(fx.kind);
-    }
+    const { world, seen, sparks, peak, launch, landing } = finisher(kind);
     // It sets off round the swinging hero, but the blade is quicker.
     assert.deepEqual(seen, ["walk", "hurt", "knockdown", "down", "getup"]);
     assert.deepEqual([...sparks].sort(), ["heavy", "hit"]);
@@ -291,13 +304,7 @@ test("the finisher knocks an enemy up and away, it lies down, gets up invulnerab
       [hero(world).damage, hero(world).knockdowns],
       [FULL - hp, 1],
     );
-    // Stand the hero right behind it: while it gets up swings pass through it, and once it stands they land.
-    world.heroes[0]!.x = enemy(world).x - px(16);
-    for (let index = 0; enemy(world).state === "getup"; index++) {
-      world = step(world, mashing(index));
-      assert.equal(enemy(world).hp, hp);
-    }
-    until(world, (w) => enemy(w).hp < hp, mashing);
+    confirmGetup(world, hp);
   }
   const [brakka, rhea, gorm] = dealt;
   assert.ok(rhea! < brakka! && brakka! < gorm!, `combo damage ${dealt}`);

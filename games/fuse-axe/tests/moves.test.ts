@@ -605,92 +605,106 @@ test("a thrower hit mid-throw still has its body fly on and land, and is credite
   assert.ok(decodeWorld(structuredClone(encodeWorld(world))));
 });
 
+type Roll = (n: number) => number;
+type MoveCounts = { grab: number; throw: number; stab: number; back: number };
+function growCrowd(world: World, index: number, roll: Roll) {
+  // A crowd round the heroes, some of it dazed, for them to grab.
+  if (index % 20 === 0 && world.enemies.length < 6) {
+    const near = hero(world, roll(HERO_KINDS.length));
+    world = spawnEnemy(
+      world,
+      "ravager",
+      near.x + px(roll(80) - 40),
+      near.y + px(roll(16) - 8),
+    );
+  }
+  if (index % 7 === 0)
+    for (const each of world.enemies)
+      if (roll(3) === 0 && ["idle", "walk", "windup"].includes(each.state))
+        Object.assign(each, { state: "hurt", timer: 0, stopUntil: 0 });
+  return world;
+}
+function attackBits(press: number) {
+  if (press < 60) return ATTACK;
+  if (press < 66) return JUMP;
+  if (press < 70) return ATTACK | JUMP;
+  return 0;
+}
+function directHeroes(world: World, held: number[], index: number, roll: Roll) {
+  // Each hero heads for the nearest enemy, pressing and releasing on alternate steps.
+  for (const me of world.heroes) {
+    const foe = [...world.enemies].sort(
+      (a, b) =>
+        Math.abs(a.x - me.x) +
+        Math.abs(a.y - me.y) -
+        (Math.abs(b.x - me.x) + Math.abs(b.y - me.y)),
+    )[0];
+    if (!foe || index % 2) {
+      held[me.seat] = held[me.seat]! & ~(ATTACK | JUMP);
+      continue;
+    }
+    const dx = foe.x - me.x,
+      dy = foe.y - me.y,
+      press = roll(100);
+    held[me.seat] =
+      (Math.abs(dx) > px(14) || roll(2) ? (dx > 0 ? RIGHT : LEFT) : 0) |
+      (Math.abs(dy) > px(3) ? (dy > 0 ? DOWN : UP) : 0) |
+      attackBits(press);
+  }
+}
+function recordMoves(before: World, world: World, seen: MoveCounts) {
+  for (const [at, now] of world.heroes.entries()) {
+    const was = hero(before, at);
+    for (const state of ["grab", "throw"] as const)
+      if (now.state === state && was.state !== state) seen[state]++;
+    if (now.state === "jumpattack" && was.state !== "jumpattack") seen.stab++;
+    if (now.state === "backattack" && was.state !== "backattack") {
+      seen.back++;
+      assert.deepEqual([now.z, now.vx, now.vy, now.vz], [0, 0, 0, 0]);
+      assert.ok(!["run", "jumpattack"].includes(was.state));
+      if (was.state === "jump")
+        assert.ok(Math.abs(was.vx) <= T.WALK[was.kind].x, "no running jump");
+    }
+  }
+}
+function checkHeld(world: World) {
+  for (const each of world.enemies)
+    if (each.state === "held") {
+      const holder = world.heroes.find((one) => one.id === each.holder)!;
+      assert.deepEqual(
+        [each.x - holder.x, each.y, each.z],
+        [holder.facing * T.GRAB_HOLD, holder.y, 0],
+      );
+    }
+}
+function playBrawl(seed: number, seen: MoveCounts) {
+  let state = seed;
+  const roll = (n: number) =>
+    ((state = (Math.imul(state, 1103515245) + 12345) >>> 0) >>> 8) % n;
+  let world = createWorld({
+    seed,
+    heroes: HERO_KINDS.map((kind, seat) => ({ seat, kind })),
+  });
+  const held = HERO_KINDS.map(() => 0);
+  for (let index = 0; index < 1500; index++) {
+    world = growCrowd(world, index, roll);
+    directHeroes(world, held, index, roll);
+    const before = world;
+    world = step(world, held);
+    recordMoves(before, world, seen);
+    checkHeld(world);
+    if (world.step % 3 === 0)
+      assert.deepEqual(
+        decodeWorld(structuredClone(encodeWorld(world))),
+        world,
+        `seed ${seed} step ${world.step}`,
+      );
+  }
+}
 test("every world a brawl of grabs, throws, stabs and back attacks reaches is one the checkpoint takes back whole, with the held body in its holder's hands", () => {
   const seen = { grab: 0, throw: 0, stab: 0, back: 0 };
   for (let seed = 1; seed <= 4; seed++) {
-    let state = seed;
-    const roll = (n: number) =>
-      ((state = (Math.imul(state, 1103515245) + 12345) >>> 0) >>> 8) % n;
-    let world = createWorld({
-      seed,
-      heroes: HERO_KINDS.map((kind, seat) => ({ seat, kind })),
-    });
-    const held = HERO_KINDS.map(() => 0);
-    for (let index = 0; index < 1500; index++) {
-      // A crowd round the heroes, some of it dazed, for them to grab.
-      if (index % 20 === 0 && world.enemies.length < 6) {
-        const near = hero(world, roll(HERO_KINDS.length));
-        world = spawnEnemy(
-          world,
-          "ravager",
-          near.x + px(roll(80) - 40),
-          near.y + px(roll(16) - 8),
-        );
-      }
-      if (index % 7 === 0)
-        for (const each of world.enemies)
-          if (roll(3) === 0 && ["idle", "walk", "windup"].includes(each.state))
-            Object.assign(each, { state: "hurt", timer: 0, stopUntil: 0 });
-      // Each hero heads for the nearest enemy, pressing and releasing on alternate steps.
-      for (const me of world.heroes) {
-        const foe = [...world.enemies].sort(
-          (a, b) =>
-            Math.abs(a.x - me.x) +
-            Math.abs(a.y - me.y) -
-            (Math.abs(b.x - me.x) + Math.abs(b.y - me.y)),
-        )[0];
-        if (!foe || index % 2) {
-          held[me.seat] = held[me.seat]! & ~(ATTACK | JUMP);
-          continue;
-        }
-        const dx = foe.x - me.x,
-          dy = foe.y - me.y,
-          press = roll(100);
-        held[me.seat] =
-          (Math.abs(dx) > px(14) || roll(2) ? (dx > 0 ? RIGHT : LEFT) : 0) |
-          (Math.abs(dy) > px(3) ? (dy > 0 ? DOWN : UP) : 0) |
-          (press < 60
-            ? ATTACK
-            : press < 66
-              ? JUMP
-              : press < 70
-                ? ATTACK | JUMP
-                : 0);
-      }
-      const before = world;
-      world = step(world, held);
-      for (const [at, now] of world.heroes.entries()) {
-        const was = hero(before, at);
-        for (const state of ["grab", "throw"] as const)
-          if (now.state === state && was.state !== state) seen[state]++;
-        if (now.state === "jumpattack" && was.state !== "jumpattack")
-          seen.stab++;
-        if (now.state === "backattack" && was.state !== "backattack") {
-          seen.back++;
-          assert.deepEqual([now.z, now.vx, now.vy, now.vz], [0, 0, 0, 0]);
-          assert.ok(!["run", "jumpattack"].includes(was.state));
-          if (was.state === "jump")
-            assert.ok(
-              Math.abs(was.vx) <= T.WALK[was.kind].x,
-              "no running jump",
-            );
-        }
-      }
-      for (const each of world.enemies)
-        if (each.state === "held") {
-          const holder = world.heroes.find((one) => one.id === each.holder)!;
-          assert.deepEqual(
-            [each.x - holder.x, each.y, each.z],
-            [holder.facing * T.GRAB_HOLD, holder.y, 0],
-          );
-        }
-      if (world.step % 3 === 0)
-        assert.deepEqual(
-          decodeWorld(structuredClone(encodeWorld(world))),
-          world,
-          `seed ${seed} step ${world.step}`,
-        );
-    }
+    playBrawl(seed, seen);
   }
   assert.ok(seen.grab >= 3 && seen.throw >= 3, JSON.stringify(seen));
   assert.ok(seen.stab >= 3 && seen.back >= 3, JSON.stringify(seen));

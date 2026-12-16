@@ -1,15 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ATTACK, DOWN, JUMP, LEFT, RIGHT, UP } from "../src/engine/input.js";
 import {
-  ATTACK,
-  DOWN,
   HERO_KINDS,
-  JUMP,
-  LEFT,
-  RIGHT,
   SPAWNS,
   TIERS,
-  UP,
   createWorld,
   decodeWorld,
   defeated,
@@ -26,14 +21,9 @@ import {
 import { STAGE_1 } from "../src/engine/stages.js";
 import * as T from "../src/engine/tuning.js";
 import * as Kit from "../src/engine/view-kit.js";
+import { hero, enemy, run } from "./world-fixture.js";
 
 const { px } = T;
-const hero = (world: World, index = 0) => world.heroes[index]!;
-const enemy = (world: World, index = 0) => world.enemies[index]!;
-const run = (world: World, steps: number, held: readonly number[] = []) => {
-  for (let index = 0; index < steps; index++) world = step(world, held);
-  return world;
-};
 /** Steps holding `held` until `done`, within a bound. */
 function until(
   world: World,

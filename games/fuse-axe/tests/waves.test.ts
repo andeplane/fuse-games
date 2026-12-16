@@ -1,10 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { ATTACK, DOWN, RIGHT } from "../src/engine/input.js";
 import {
-  ATTACK,
-  DOWN,
   HERO_KINDS,
-  RIGHT,
   STAGE_1,
   STAGE_2,
   STAGES,
@@ -25,12 +23,11 @@ import {
 } from "../src/engine/index.js";
 import * as T from "../src/engine/tuning.js";
 import { inView } from "../src/engine/world.js";
+import { hero, enemy } from "./world-fixture.js";
 
 const { px, SUB } = T;
 const SCREEN = T.VIEW_W * SUB;
 const WAVES = STAGE_1.waves;
-const hero = (world: World) => world.heroes[0]!;
-const enemy = (world: World, index = 0) => world.enemies[index]!;
 
 /** A party of `count` heroes in seats 0 up, setting out on `stage`. */
 const party = (count: number, stage = 1): World =>
