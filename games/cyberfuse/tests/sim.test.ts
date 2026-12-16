@@ -60,25 +60,21 @@ function corridor(): MissionState {
   s.objective = s.objectives[0]!;
   return s;
 }
+// Scripted inputs for the fixed DOS trace. Preserve the command bytes and tick boundaries.
+function scenarioCommand(t: number) {
+  if (t <= 4) return 2;
+  if (t === 5) return 18;
+  if (t === 6) return 34;
+  if (t === 7) return 2;
+  if (t === 8) return 20;
+  if (t >= 55 && t < 62) return 6;
+  if (t === 62) return 32;
+  if (t >= 90 && t < 96) return 2;
+  return 0;
+}
+
 function scenario(t: number): Control {
-  const cmd =
-    t <= 4
-      ? 2
-      : t === 5
-        ? 18
-        : t === 6
-          ? 34
-          : t === 7
-            ? 2
-            : t === 8
-              ? 20
-              : t >= 55 && t < 62
-                ? 6
-                : t === 62
-                  ? 32
-                  : t >= 90 && t < 96
-                    ? 2
-                    : 0;
+  const cmd = scenarioCommand(t);
   return {
     dx: cmd & 2 ? 1 : 0,
     dy: cmd & 4 ? -1 : 0,

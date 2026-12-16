@@ -53,6 +53,39 @@ test("DOS 1.06 geometry, access values and extraction rectangle agree with the i
   }
 });
 
+function mapTraceRows(map: ReturnType<typeof buildMission>, keyStyle: number) {
+  const tileFlags = (flags: number) =>
+    (flags & 2 ? 1 : 0) | (flags & 4 ? 2 : 0);
+  const rows = map.props.map((p) => [
+    "P",
+    p.pixelX,
+    p.pixelY,
+    PROP_DEFS[p.objectIndex]!.sprite.id,
+    tileFlags(p.objectFlags),
+  ]);
+  for (const item of map.items) {
+    if (item.kind === "hostage") continue;
+    const flags = (item.objectiveIndex + 1) << 3;
+    rows.push([
+      item.kind === "core" ? "I" : "P",
+      item.pixelX,
+      item.pixelY,
+      item.sprite,
+      flags | (item.kind === "core" ? 4 : tileFlags(item.objectFlags)),
+    ]);
+  }
+  for (const key of map.keys)
+    rows.push([
+      "I",
+      key.x * 16 + 8,
+      key.y * 12 + 6,
+      KEY_SPRITES[keyStyle]![COLORS.indexOf(key.color)]!.id,
+      4,
+    ]);
+
+  return rows;
+}
+
 test("all 75 DOS maps reproduce the native ordered prop, key and mission-object traces", () => {
   const hashes = [
     "ee13b53c5d865afbf3a9383e19d853313592a93381c1148fc1408caa763720b7",
@@ -77,34 +110,7 @@ test("all 75 DOS maps reproduce the native ordered prop, key and mission-object 
         dogfight,
         group,
       );
-      const tileFlags = (flags: number) =>
-        (flags & 2 ? 1 : 0) | (flags & 4 ? 2 : 0);
-      const rows = map.props.map((p) => [
-        "P",
-        p.pixelX,
-        p.pixelY,
-        PROP_DEFS[p.objectIndex]!.sprite.id,
-        tileFlags(p.objectFlags),
-      ]);
-      for (const item of map.items) {
-        if (item.kind === "hostage") continue;
-        const flags = (item.objectiveIndex + 1) << 3;
-        rows.push([
-          item.kind === "core" ? "I" : "P",
-          item.pixelX,
-          item.pixelY,
-          item.sprite,
-          flags | (item.kind === "core" ? 4 : tileFlags(item.objectFlags)),
-        ]);
-      }
-      for (const key of map.keys)
-        rows.push([
-          "I",
-          key.x * 16 + 8,
-          key.y * 12 + 6,
-          KEY_SPRITES[spec.keyStyle]![COLORS.indexOf(key.color)]!.id,
-          4,
-        ]);
+      const rows = mapTraceRows(map, spec.keyStyle);
       trace.update(rows.map((row) => row.join(" ") + "\n").join("") + "\0");
     }
     assert.equal(trace.digest("hex"), hashes[group], group.toString());
