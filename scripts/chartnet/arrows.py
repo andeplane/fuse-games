@@ -10,6 +10,7 @@ log-probability, scaled per difficulty, and a freeze's panel cannot be hit while
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 import math
 import os
@@ -210,40 +211,80 @@ class _Cand:
         self.feet, self.toks, self.conds, self.ffs, self.auds, self.out = feet, toks, conds, ffs, auds, out
         self.score = 0.0
 
+    @staticmethod
+    def continuation_logits(model: ArrowNet, cands: list[_Cand], i: int, difficulty, density):
+        lo = max(0, i + 1 - WIN)
+
+        def tensor(rows, dtype=torch.long):
+            return torch.tensor(np.array(rows), dtype=dtype).to(DEV)
+
+        logits = model(tensor([([START] + c.toks)[lo:i + 1] for c in cands]),
+                       tensor([c.conds[lo:] for c in cands]),
+                       tensor([c.ffs[lo:] for c in cands], torch.float32),
+                       tensor([c.auds[lo:] for c in cands], torch.float32),
+                       difficulty.expand(len(cands)), density.expand(len(cands)))
+        return logits[:, -1].float().cpu()
+
     def fork(self) -> "_Cand":
         return _Cand(self.feet.copy(), list(self.toks), list(self.conds), list(self.ffs), list(self.auds), list(self.out))
 
 
-def _costs(feet: Feet, toks: list[int], b: float, nxt: float, last: bool, diff: str, pen,
-           must_jump: bool = False, allowed_cols=None, max_panels=None, allow_crossovers: bool = True,
-           allow_holds: bool = True) -> torch.Tensor:
-    cost = torch.zeros(N_TOK)
-    cost[0] = float("inf") if allowed_cols is not None or max_panels is not None or not allow_crossovers else 1e9
-    if must_jump:  # a review note asks for a jump on this step
+@dataclass(frozen=True)
+class GenerationOptions:
+    temp: float = 1.0
+    seed: int = 0
+    penalty: dict[str, float] | None = None
+    candidates: int | None = None
+    jumps: set[float] | None = None
+    allowed_cols: list[int] | None = None
+    max_panels: int | None = None
+    allow_crossovers: bool = True
+    allow_holds: bool = True
+
+    def allows(self, token: int, cols: list[int]) -> bool:
+        if not self.allow_holds and 2 in kinds_of(token):
+            return False
+        if self.allowed_cols is not None and any(c not in self.allowed_cols for c in cols):
+            return False
+        return self.max_panels is None or len(cols) <= self.max_panels
+
+    def initial_costs(self, beat: float) -> torch.Tensor:
+        cost = torch.zeros(N_TOK)
+        restricted = self.allowed_cols is not None or self.max_panels is not None or not self.allow_crossovers
+        cost[0] = float("inf") if restricted else 1e9
+        if self.jumps and beat in self.jumps:
+            for t in range(1, N_TOK):
+                if len(TOK_COLS[t]) != 2:
+                    cost[t] += 12.0
+        return cost
+
+    def costs(self, candidate: _Cand, b: float, nxt: float, last: bool, diff: str) -> torch.Tensor:
+        cost = self.initial_costs(b)
+        pen = self.penalty or PENALTY[diff]
+        bonus = FREEZE_BONUS[diff] if nxt >= 0.5 - 1e-6 or FREEZE_BONUS[diff] < 0 else 0.0
         for t in range(1, N_TOK):
-            if len(TOK_COLS[t]) != 2:
-                cost[t] += 12.0
-    bonus = FREEZE_BONUS[diff] if nxt >= 0.5 - 1e-6 or FREEZE_BONUS[diff] < 0 else 0.0
-    for t in range(1, N_TOK):
-        cols = TOK_COLS[t]
-        if not allow_holds and 2 in kinds_of(t):
-            cost[t] = float("inf")
-            continue
-        if (allowed_cols is not None and any(c not in allowed_cols for c in cols)) or (max_panels is not None and len(cols) > max_panels):
-            cost[t] = float("inf")
-            continue
-        assigned, ev = feet.assign(cols, b)
-        crossed = any((foot == 0 and col == 3) or (foot == 1 and col == 0) for foot, col in zip(assigned, cols))
-        if not allow_crossovers and (ev["crossover"] or ev["hand"] or crossed):
-            cost[t] = float("inf")
-            continue
-        cost[t] = sum(pen[k] * v for k, v in ev.items()) + (JUMP_COST[diff] if len(cols) >= 2 else 0.0)
-        if 2 in kinds_of(t):
-            # a freeze needs the next row to be a single step for the other foot; none in the last row
-            if len(cols) > 1 and diff != "Challenge" or last:
-                cost[t] += 99
-            else:
-                cost[t] -= bonus
+            cols = TOK_COLS[t]
+            if not self.allows(t, cols):
+                cost[t] = float("inf")
+                continue
+            assigned, ev = candidate.feet.assign(cols, b)
+            if not self.allow_crossovers and _crosses(assigned, cols, ev):
+                cost[t] = float("inf")
+                continue
+            cost[t] = sum(pen[k] * v for k, v in ev.items()) + (JUMP_COST[diff] if len(cols) >= 2 else 0.0)
+            if 2 in kinds_of(t):
+                # A freeze needs a following step for the other foot.
+                cost[t] += 99 if last or (len(cols) > 1 and diff != "Challenge") else -bonus
+        _penalize_repeats(cost, candidate.toks)
+        return cost
+
+
+def _crosses(assigned, cols, events):
+    crossed = any((foot == 0 and col == 3) or (foot == 1 and col == 0) for foot, col in zip(assigned, cols))
+    return events["crossover"] or events["hand"] or crossed
+
+
+def _penalize_repeats(cost, toks):
     # variety: completing a four-row pattern used in the last rows costs a little
     if REPEAT > 0 and len(toks) >= 3:
         recent = {tuple(toks[j:j + 4]) for j in range(max(0, len(toks) - REPEAT_WINDOW), len(toks) - 3)}
@@ -251,68 +292,9 @@ def _costs(feet: Feet, toks: list[int], b: float, nxt: float, last: bool, diff: 
         for t in range(1, N_TOK):
             if last3 + (t,) in recent:
                 cost[t] += REPEAT
-    return cost
 
 
-@torch.no_grad()
-def generate(model, song, beats, tm, diff: str, nps: float, temp: float = 1.0, seed: int = 0, penalty=None,
-             candidates: int | None = None, jumps: set[float] | None = None,
-             allowed_cols=None, max_panels=None, allow_crossovers: bool = True, allow_holds: bool = True):
-    """Arrows and freezes for placed `beats`: [(beat, time, row string)] including freeze tails."""
-    model.eval()
-    g = torch.Generator().manual_seed(seed)
-    pen = penalty or PENALTY[diff]
-    k_cand = max(1, candidates if candidates is not None else (CANDIDATES if diff in ("Hard", "Challenge") else 1))
-    di1 = torch.tensor([diff_index(diff)]).to(DEV)
-    dn1 = torch.tensor([math.log(max(nps, 0.3))], dtype=torch.float32).to(DEV)
-    best = _Cand(Feet(), [], [], [], [], [])
-    n = len(beats)
-    for start in range(0, n, PHRASE):
-        cands = [best.fork() for _ in range(k_cand)]
-        shape = lambda toks: [tuple(TOK_COLS[t]) for t in toks]  # noqa: E731  (which panels, tap or freeze alike)
-        done = shape(best.toks)
-        seen = {tuple(done[j:j + 4]) for j in range(len(done) - 3)}
-        for i in range(start, min(start + PHRASE, n)):
-            b = beats[i]
-            prev = b - beats[i - 1] if i else 8.0
-            nxt = beats[i + 1] - b if i + 1 < n else 8.0
-            fr = min(max(int(round(tm.beat_to_time(b) * FPS)), 0), len(song.feats) - 1)
-            lo = max(0, i + 1 - WIN)
-            for c in cands:
-                c.conds.append((gap_class(prev), gap_class(nxt), phase_class(b)))
-                c.ffs.append(c.feet.features(b))
-                c.auds.append(song.feats[fr])
-            x = lambda rows, dt=torch.long: torch.tensor(np.array(rows), dtype=dt).to(DEV)  # noqa: E731
-            logits = model(x([([START] + c.toks)[lo:i + 1] for c in cands]), x([c.conds[lo:] for c in cands]),
-                           x([c.ffs[lo:] for c in cands], torch.float32),
-                           x([c.auds[lo:] for c in cands], torch.float32),
-                           di1.expand(len(cands)), dn1.expand(len(cands)))
-            logps = torch.log_softmax(logits[:, -1].float().cpu() / temp, -1)
-            for c, logp in zip(cands, logps):
-                score = logp - _costs(c.feet, c.toks, b, nxt, i + 1 >= n, diff, pen, bool(jumps) and b in jumps,
-                                       allowed_cols, max_panels, allow_crossovers, allow_holds)
-                if not torch.isfinite(score).any():
-                    raise ValueError(f"No legal pattern at fixed beat {b}")
-                tok = int(torch.multinomial(torch.softmax(score, -1), 1, generator=g))
-                c.score += float(score[tok])
-                c.toks.append(tok)
-                kinds = kinds_of(tok)
-                c.out.append((b, kinds))
-                # freeze tails are only known once the next rows are; hold the panel for the next row meanwhile
-                c.feet.apply(TOK_COLS[tok], {col: b + 0.75 for col in range(4) if kinds[col] == 2}, b)
-        if k_cand == 1:
-            best = cands[0]
-            continue
-        m = min(start + PHRASE, n) - start
-
-        def total(c: _Cand) -> float:
-            sh = shape(c.toks[max(0, start - 3):])
-            grams = [tuple(sh[j:j + 4]) for j in range(len(sh) - 3)]
-            fresh = len({gr for gr in grams if gr not in seen}) / max(len(grams), 1)
-            return c.score / m + VARIETY * fresh
-
-        best = max(cands, key=total)
-    out = best.out
+def _rows_with_tails(out, tm):
     tails = hold_tails(out)
     rows = []
     tail_rows: dict[float, list[int]] = {}
@@ -329,6 +311,65 @@ def generate(model, song, beats, tm, diff: str, nps: float, temp: float = 1.0, s
             if row[c] == "0":
                 row[c] = "3"
     return [(b, tm.beat_to_time(b), "".join(r)) for b, r in sorted(merged.items())]
+
+
+@torch.no_grad()
+def generate(model, song, beats, tm, diff: str, nps: float, options: GenerationOptions = GenerationOptions()):
+    """Arrows and freezes for placed beats, including the tails."""
+    model.eval()
+    g = torch.Generator().manual_seed(options.seed)
+    candidates = options.candidates
+    k_cand = max(1, candidates if candidates is not None else (CANDIDATES if diff in ("Hard", "Challenge") else 1))
+    di1 = torch.tensor([diff_index(diff)]).to(DEV)
+    dn1 = torch.tensor([math.log(max(nps, 0.3))], dtype=torch.float32).to(DEV)
+    best = _Cand(Feet(), [], [], [], [], [])
+    n = len(beats)
+
+    def advance(i, cands):
+        b = beats[i]
+        prev = b - beats[i - 1] if i else 8.0
+        nxt = beats[i + 1] - b if i + 1 < n else 8.0
+        fr = min(max(int(round(tm.beat_to_time(b) * FPS)), 0), len(song.feats) - 1)
+        for c in cands:
+            c.conds.append((gap_class(prev), gap_class(nxt), phase_class(b)))
+            c.ffs.append(c.feet.features(b))
+            c.auds.append(song.feats[fr])
+        logits = _Cand.continuation_logits(model, cands, i, di1, dn1)
+        logps = torch.log_softmax(logits / options.temp, -1)
+        for c, logp in zip(cands, logps):
+            score = logp - options.costs(c, b, nxt, i + 1 >= n, diff)
+            if not torch.isfinite(score).any():
+                raise ValueError(f"No legal pattern at fixed beat {b}")
+            tok = int(torch.multinomial(torch.softmax(score, -1), 1, generator=g))
+            c.score += float(score[tok])
+            c.toks.append(tok)
+            kinds = kinds_of(tok)
+            c.out.append((b, kinds))
+            # freeze tails are only known once the next rows are; hold the panel for the next row meanwhile
+            c.feet.apply(TOK_COLS[tok], {col: b + 0.75 for col in range(4) if kinds[col] == 2}, b)
+
+    def phrase(start, best):
+        cands = [best.fork() for _ in range(k_cand)]
+        shape = lambda toks: [tuple(TOK_COLS[t]) for t in toks]  # noqa: E731  (which panels, tap or freeze alike)
+        done = shape(best.toks)
+        seen = {tuple(done[j:j + 4]) for j in range(len(done) - 3)}
+        for i in range(start, min(start + PHRASE, n)):
+            advance(i, cands)
+        if k_cand == 1:
+            return cands[0]
+        m = min(start + PHRASE, n) - start
+
+        def total(c: _Cand) -> float:
+            sh = shape(c.toks[max(0, start - 3):])
+            grams = [tuple(sh[j:j + 4]) for j in range(len(sh) - 3)]
+            fresh = len({gr for gr in grams if gr not in seen}) / max(len(grams), 1)
+            return c.score / m + VARIETY * fresh
+
+        return max(cands, key=total)
+
+    for start in range(0, n, PHRASE):
+        best = phrase(start, best)
+    return _rows_with_tails(best.out, tm)
 
 
 def main() -> None:

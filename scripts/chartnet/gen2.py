@@ -15,7 +15,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from arrows import PENALTY, ArrowNet, generate
+from arrows import PENALTY, ArrowNet, GenerationOptions, generate
 import data
 from data import Song, load
 from features import FPS
@@ -24,7 +24,7 @@ from guidance import forced_beats, has_taps, jump_beats, keep_locked, noted_open
 from chart_stats import active_rows, mean_stats, stats2
 from chart_file import ssc
 from gen import FUSE_DIFFS, song_swings, timing
-from placement import SNAP, only_24th, place
+from placement import Placement, SNAP, only_24th, place
 from onset import DEV, OnsetNet, chart_nps, f1, predict
 import repeats
 from simfile import DIFFS, Timing
@@ -207,9 +207,8 @@ def place_eval(keys_file="test_keys.json"):
             d = c["difficulty"]
             true = np.array([int(round(t * FPS)) for _, t, r in c["rows"] if any(x in "124" for x in r)])
             prob = repeats.share(predict(om, s, d, chart_nps(c)), s.feats, tm)
-            beats = place(prob, tm, d, 0.0, n_target=len(true),
-                          snap24=d == "Challenge" and BURSTS in ("learned", "both"),
-                          busy=busy_for(profiles, s.key, d, chart_nps(c)))
+            grid = Placement(d, 0.0, len(true), snap24=d == "Challenge" and BURSTS in ("learned", "both"))
+            beats = place(prob, tm, grid, busy=busy_for(profiles, s.key, d, chart_nps(c)))
             r = local_density_corr(np.array([tm.beat_to_time(b) for b in beats]), true / FPS)
             if r is not None:
                 corr.setdefault(d, []).append(r)
@@ -262,11 +261,11 @@ def evaluate_chart(song, chart, tm, om, am, profiles):
     original = [(b, t, row) for b, t, row in chart["rows"]]
     nps = chart_nps(chart)
     probabilities = predict(om, song, difficulty, nps)
-    beats = place(probabilities, tm, difficulty, THR, n_target=None if THR > 0 else len(active_rows(original)),
-                  snap24=difficulty == "Challenge" and BURSTS in ("learned", "both"),
-                  busy=busy_for(profiles, song.key, difficulty, nps))
-    predicted = generate(am, song, beats, tm, difficulty, nps,
-                         seed=zlib.crc32((song.key + difficulty).encode()))
+    grid = Placement(difficulty, THR, None if THR > 0 else len(active_rows(original)),
+                     snap24=difficulty == "Challenge" and BURSTS in ("learned", "both"))
+    beats = place(probabilities, tm, grid, busy=busy_for(profiles, song.key, difficulty, nps))
+    options = GenerationOptions(seed=zlib.crc32((song.key + difficulty).encode()))
+    predicted = generate(am, song, beats, tm, difficulty, nps, options)
     return original, predicted
 
 
@@ -352,8 +351,9 @@ class SongPlan:
         prob = repeats.share(predict(self.model, s, d, target[g]), s.feats, tm)  # bars that sound alike, same rhythm
         n_target = None if THR > 0 else int(target[g] * 0.9 * len(s.feats) / FPS)
         noted, forced = self.review_beats(g, d, prob)
-        beats = place(prob, tm, d, THR, n_target=n_target, swing=swing,
-                      snap24=bursts and d == "Challenge" and BURSTS in ("learned", "both"), forced=forced,
+        grid = Placement(d, THR, n_target, swing,
+                         snap24=bursts and d == "Challenge" and BURSTS in ("learned", "both"))
+        beats = place(prob, tm, grid, forced=forced,
                       busy=busy_for(self.profiles, s.key, d, target[g], "pool_fuse"), scale=self.scale)
         if noted is not None:
             beats = [b for b in beats if b >= noted - 1e-6]
@@ -417,9 +417,12 @@ def fuse_charts(plan: SongPlan, am: ArrowNet):
     for g in FUSE_DIFFS:
         d = MODEL_DIFF[g]
         beats = top if g == "Challenge" else hard if g == "Hard" else plan.beats(g)
-        rows = generate(am, s, beats, tm, d, target[g], seed=zlib.crc32((s.key + g).encode()),
-                        penalty=DENSE_PENALTY if g == "Challenge" else None,
-                        jumps=None if g == "Easy" else jump_beats(s.key, plan.raw, tm, beats))
+        options = GenerationOptions(
+            seed=zlib.crc32((s.key + g).encode()),
+            penalty=DENSE_PENALTY if g == "Challenge" else None,
+            jumps=None if g == "Easy" else jump_beats(s.key, plan.raw, tm, beats),
+        )
+        rows = generate(am, s, beats, tm, d, target[g], options)
         if plan.locked and LOCK_FROM.get(g):  # spans judged good keep the chart they have now
             rows = keep_locked(rows, current_rows(s.key, LOCK_FROM[g]), plan.locked)
         stepped = [t for _, t, r in rows if any(c in "124" for c in r)]
