@@ -96,6 +96,53 @@ export function landing(
   return;
 }
 
+/** Move in the chosen side's frame, allowing the bot to hold position within one half-tick. */
+function walk(side: Side, x: number, target: number): number {
+  if (target > x + SLACK) return side === 0 ? RIGHT : LEFT;
+  if (target < x - SLACK) return side === 0 ? LEFT : RIGHT;
+  return 0;
+}
+
+function approach(
+  world: World,
+  me: Blob,
+  target: number,
+  jump: boolean,
+  step: number,
+): number {
+  const bits = walk(me.side, own(world, me.side, me.x), target);
+  return jump && (step === 0 || (me.air && me.vy > 0)) ? bits | JUMP : bits;
+}
+
+/** A direct shot is best far from the other side's players. */
+function shotScore(world: World, side: Side, land: number): number {
+  const court = courtOf(world);
+  if (court.team === 1) {
+    // Deep or tight to the net are both hard to return; the middle of their half is easiest for them.
+    return 800 + abs(land - court.net - 200);
+  }
+  let gap = 300;
+  for (const other of playing(world)) {
+    if (other.side === side) continue;
+    const away = abs(land - own(world, side, other.x));
+    if (away < gap) gap = away;
+  }
+  return 800 + gap;
+}
+
+function touchScore(world: World, side: Side): number {
+  const land = landing(world, side, T.BALL_FLOOR / T.BU);
+  if (land === undefined) return 0;
+  const court = courtOf(world);
+  if (land > court.net) return shotScore(world, side, land);
+  const used = touchesOf(world, side);
+  if (used >= T.MAX_TOUCHES) return -800;
+  if (court.team === 1) return 200 - used * 50;
+  // A set is as good as how easily the next touch goes over: near the net, but not on it.
+  const short = court.net - 140 - land;
+  return 300 - used * 100 - (short < 0 ? -short * 2 : short) / 4;
+}
+
 /**
  * How good it is to walk towards `target` (and jump at once, if `jump`): the touch is played out on a copy and scored
  * by where the ball then comes down. Over the net is best; a set on its own side with touches to spare is next; a
@@ -109,47 +156,18 @@ function plan(
 ): number {
   const ghost = copy(world);
   const me = ghost.blobs[slot]!,
-    side = me.side,
-    net = courtOf(world).net;
+    side = me.side;
   const hits = ghost.hitCounter,
     points = ghost.pointCounter;
-  const forward = side === 0 ? RIGHT : LEFT,
-    back = side === 0 ? LEFT : RIGHT;
   const inputs = world.blobs.map(() => 0);
   for (let i = 0; i < REACH; i++) {
-    if (i % T.STEPS_PER_TICK === 0) {
-      const x = own(world, side, me.x);
-      let bits = target > x + SLACK ? forward : target < x - SLACK ? back : 0;
-      if (jump && (i === 0 || (me.air && me.vy > 0))) bits |= JUMP;
-      inputs[slot] = bits;
-    }
+    if (i % T.STEPS_PER_TICK === 0)
+      inputs[slot] = approach(world, me, target, jump, i);
     stepWorld(ghost, inputs);
     if (ghost.pointCounter !== points)
       return ghost.lastFault === side ? -1000 : 1000;
-    if (ghost.hitCounter !== hits && ghost.lastTouch === side) {
-      const land = landing(ghost, side, T.BALL_FLOOR / T.BU);
-      if (land === undefined) return 0;
-      if (land > net) {
-        const depth = land - net;
-        if (courtOf(world).team === 1)
-          // Over: deep or tight to the net are both hard to return; the middle of their half is easiest for them.
-          return 800 + (depth > 200 ? depth - 200 : 200 - depth);
-        // Two or three a side: as far from all of them as it can.
-        let gap = 300;
-        for (const other of playing(ghost))
-          if (other.side !== side) {
-            const away = abs(land - own(world, side, other.x));
-            if (away < gap) gap = away;
-          }
-        return 800 + gap;
-      }
-      const used = touchesOf(ghost, side);
-      if (used >= T.MAX_TOUCHES) return -800;
-      if (courtOf(world).team === 1) return 200 - used * 50;
-      // Two a side, a set is as good as how easily the next touch goes over: near the net, but not on it.
-      const short = net - 140 - land;
-      return 300 - used * 100 - (short < 0 ? -short * 2 : short) / 4;
-    }
+    if (ghost.hitCounter !== hits && ghost.lastTouch === side)
+      return touchScore(ghost, side);
   }
   return -100;
 }
@@ -169,97 +187,57 @@ function takes(world: World, me: Blob, mate: Blob, spot: number): boolean {
   );
 }
 
-export function botInput(
-  world: World,
-  slot: number,
-  level: BotLevel = 2,
-): number {
-  const skill = SKILL[level];
-  const me = world.blobs[slot];
-  if (!me) return 0;
-  const side = me.side,
-    net = courtOf(world).net;
-  if (benched(world, slot)) return 0;
-  const mates = team(world, side).filter((blob) => blob !== me);
-  const mate = mates.length === 1 ? mates[0] : undefined;
-  const ball = world.ball,
-    x = own(world, side, me.x),
-    bx = ownBall(world, side, ball.x);
-  const forward = side === 0 ? RIGHT : LEFT,
-    back = side === 0 ? LEFT : RIGHT;
-  const walk = (target: number): number =>
-    target > x + SLACK ? forward : target < x - SLACK ? back : 0;
-  /** Whether `other` stands nearer the net than `blob` (level, the lower slot counts as nearer). */
-  const ahead = (other: Blob, blob: Blob): boolean => {
-    const at = own(world, side, other.x),
-      mine = own(world, side, blob.x);
-    return (
-      at > mine ||
-      (at === mine && world.blobs.indexOf(other) < world.blobs.indexOf(blob))
-    );
-  };
-  // Where it waits: one a side, the middle; two a side, the one nearer the net covers the front; three a side, front,
-  // middle and back by how near the net each stands now.
-  const rank = mates.filter((other) => ahead(other, me)).length;
-  const home =
-    mates.length === 2
-      ? net - TRIPLE_HOMES[rank]!
-      : !mate
-        ? net - HOME
-        : rank === 0
-          ? net - FRONT_HOME
-          : net - BACK_HOME;
-  /** Whether it is the one for a ball coming down at `spot`: the nearest of its side. */
-  const taker = (spot: number): boolean =>
-    mates.every((other) => takes(world, me, other, spot));
-  /**
-   * Three a side, where a bot that leaves the ball to a teammate waits: of the three spots, the two furthest from where
-   * the ball comes down, the nearer the net for the one of the two nearer it.
-   */
-  const room = (spot: number): number => {
-    const free = TRIPLE_HOMES.map((out) => net - out)
-      .sort((a, b) => abs(spot - b) - abs(spot - a) || b - a)
-      .slice(0, 2)
-      .sort((a, b) => b - a);
-    const others = mates.filter((other) => !taker2(other, spot));
-    const nearer = others.filter((other) => ahead(other, me)).length;
-    return free[nearer] ?? free[0]!;
-  };
-  const taker2 = (blob: Blob, spot: number): boolean =>
-    team(world, side).every(
+interface Position {
+  world: World;
+  slot: number;
+  me: Blob;
+  mates: Blob[];
+  net: number;
+  move: (target: number) => number;
+}
+
+/** Nearer the net, or the lower slot when level. */
+function ahead({ world, me }: Position, other: Blob): boolean {
+  const at = own(world, me.side, other.x),
+    mine = own(world, me.side, me.x);
+  return (
+    at > mine ||
+    (at === mine && world.blobs.indexOf(other) < world.blobs.indexOf(me))
+  );
+}
+
+function home(position: Position): number {
+  const { net, mates } = position;
+  if (mates.length === 0) return net - HOME;
+  const rank = mates.filter((other) => ahead(position, other)).length;
+  if (mates.length === 2) return net - TRIPLE_HOMES[rank]!;
+  return net - (rank === 0 ? FRONT_HOME : BACK_HOME);
+}
+
+/** Three a side, the two non-takers cover the free spots in their current order. */
+function room(position: Position, spot: number): number {
+  const { world, me, net, mates } = position;
+  const free = TRIPLE_HOMES.map((out) => net - out)
+    .sort((a, b) => abs(spot - b) - abs(spot - a) || b - a)
+    .slice(0, 2)
+    .sort((a, b) => b - a);
+  const taker = (blob: Blob) =>
+    team(world, me.side).every(
       (other) => other === blob || takes(world, blob, other, spot),
     );
-  if (world.phase === "over" || world.phase === "dead") return walk(home);
-  // Holding jump while rising makes the most of a jump it already chose; it lets go before landing, or holding it
-  // through the landing would jump again.
-  if (me.air) return (me.vy > 0 ? JUMP : 0) | walk(bx - OFFSETS[1]);
+  const nearer = mates.filter(
+    (other) => !taker(other) && ahead(position, other),
+  ).length;
+  return free[nearer] ?? free[0]!;
+}
 
-  let centre: number;
-  if (world.phase === "serve" && !ball.live) {
-    if (world.server !== side) return walk(home);
-    if (mate && !takes(world, me, mate, bx)) return walk(home);
-    if (mates.length === 2 && !taker(bx)) return walk(home);
-    centre = bx;
-    // A moment's pause before serving, so the other side sees it coming.
-    if (world.phaseSteps < 60) return walk(bx - OFFSETS[1]);
-  } else {
-    // Slow to react to the other side's touch.
-    if (
-      world.lastTouch === otherSide(side) &&
-      world.step - world.touchStep < skill.delay
-    )
-      return 0;
-    const land = landing(world, side, CONTACT_Y);
-    if (land === undefined || land > net - 8) return walk(home);
-    // Two a side: the teammate nearer the ball plays it; the other makes room, front or back.
-    if (mate && !takes(world, me, mate, land))
-      return walk(
-        land > net - (net - T.NET_GAP) / 2 ? net - BACK_HOME : net - FRONT_HOME,
-      );
-    // Three a side: the nearest plays it; the other two make room.
-    if (mates.length === 2 && !taker(land)) return walk(room(land));
-    centre = land;
-  }
+function takesBall({ world, me, mates }: Position, spot: number): boolean {
+  return mates.every((other) => takes(world, me, other, spot));
+}
+
+function chooseShot(position: Position, skill: Skill, centre: number): number {
+  const { world, slot, me, mates, move } = position;
+  const side = me.side;
   // Its own aim error for this touch of the rally, the same on every device.
   const spread = skill.error * 2 + 1;
   const aim =
@@ -267,9 +245,9 @@ export function botInput(
       ? 0
       : (mix(world.seed, world.hitCounter, world.pointCounter, side) % spread) -
         skill.error;
-  const serving = world.phase === "serve" && !ball.live;
+  const serving = world.phase === "serve" && !world.ball.live;
   let best = -Infinity,
-    bits = walk(centre - OFFSETS[1] + aim);
+    bits = move(centre - OFFSETS[1] + aim);
   for (const offset of mates.length > 0 ? WIDE_OFFSETS : OFFSETS) {
     const target = centre - offset + aim;
     for (const jump of serving || skill.attacks ? [false, true] : [false]) {
@@ -278,11 +256,64 @@ export function botInput(
       const score = plan(world, slot, target, jump);
       if (score > best) {
         best = score;
-        bits = walk(target) | (jump ? JUMP : 0);
+        bits = move(target) | (jump ? JUMP : 0);
       }
     }
   }
   // Waiting is better than a jump that misses: only jump on a plan that touches the ball.
   if (bits & JUMP && best < 0) bits &= ~JUMP;
   return bits;
+}
+
+function serveInput(position: Position, skill: Skill, bx: number): number {
+  const { world, me, move } = position;
+  if (world.server !== me.side || !takesBall(position, bx))
+    return move(home(position));
+  // A moment's pause before serving, so the other side sees it coming.
+  if (world.phaseSteps < 60) return move(bx - OFFSETS[1]);
+  return chooseShot(position, skill, bx);
+}
+
+function rallyInput(position: Position, skill: Skill): number {
+  const { world, me, mates, net, move } = position;
+  if (
+    world.lastTouch === otherSide(me.side) &&
+    world.step - world.touchStep < skill.delay
+  )
+    return 0;
+  const land = landing(world, me.side, CONTACT_Y);
+  if (land === undefined || land > net - 8) return move(home(position));
+  if (takesBall(position, land)) return chooseShot(position, skill, land);
+  if (mates.length === 2) return move(room(position, land));
+  // Two a side: the teammate nearer the ball plays it; the other makes room, front or back.
+  return move(
+    land > net - (net - T.NET_GAP) / 2 ? net - BACK_HOME : net - FRONT_HOME,
+  );
+}
+
+export function botInput(
+  world: World,
+  slot: number,
+  level: BotLevel = 2,
+): number {
+  const me = world.blobs[slot];
+  if (!me || benched(world, slot)) return 0;
+  const x = own(world, me.side, me.x);
+  const move = (target: number) => walk(me.side, x, target);
+  const position: Position = {
+    world,
+    slot,
+    me,
+    move,
+    net: courtOf(world).net,
+    mates: team(world, me.side).filter((blob) => blob !== me),
+  };
+  if (world.phase === "over" || world.phase === "dead")
+    return move(home(position));
+  const bx = ownBall(world, me.side, world.ball.x);
+  // Hold jump while rising, then release before landing so the next jump is deliberate.
+  if (me.air) return (me.vy > 0 ? JUMP : 0) | move(bx - OFFSETS[1]);
+  if (world.phase === "serve" && !world.ball.live)
+    return serveInput(position, SKILL[level], bx);
+  return rallyInput(position, SKILL[level]);
 }

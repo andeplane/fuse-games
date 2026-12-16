@@ -72,28 +72,30 @@ export interface WorldView {
 
 const screenY = (pixelsUp: number): number => T.COURT_H - pixelsUp;
 
+function kingsMatchPoint(world: World): -1 | Side {
+  // The serving side scores only under rally scoring; a team at match point on the receiving side always can.
+  // During the settle the side that lost walks off at the serve: read the teams that will play the next rally.
+  const server = world.server,
+    onCourt: [number, number] = [world.onCourt[0], world.onCourt[1]];
+  if (world.phase === "dead" && world.lastFault !== -1)
+    onCourt[world.lastFault] = 3 - onCourt[0] - onCourt[1];
+  for (const side of [otherSide(server), server] as const) {
+    if (world.scoring === "classic" && side === server) continue;
+    if (world.points[onCourt[side]]! + 1 >= world.target) return side;
+  }
+  return -1;
+}
+
 /** The side whose next rally won would win the match. */
 function matchPointOf(world: World): -1 | Side {
   if (world.winner !== -1 || world.phase === "over") return -1;
-  if (world.format === "2v2v2") {
-    // The serving side scores only under rally scoring; a team at match point on the receiving side always can.
-    // During the settle the side that lost walks off at the serve: read the teams that will play the next rally.
-    const server = world.server,
-      onCourt: [number, number] = [world.onCourt[0], world.onCourt[1]];
-    if (world.phase === "dead" && world.lastFault !== -1)
-      onCourt[world.lastFault] = 3 - onCourt[0] - onCourt[1];
-    for (const side of [otherSide(server), server] as const) {
-      if (world.scoring === "classic" && side === server) continue;
-      if (world.points[onCourt[side]]! + 1 >= world.target) return side;
-    }
-    return -1;
-  }
+  if (world.format === "2v2v2") return kingsMatchPoint(world);
   const server = world.server;
-  for (const side of [server, server === 0 ? 1 : 0] as const) {
+  for (const side of [server, otherSide(server)] as const) {
     // Under classic scoring only the server can score.
     if (world.scoring === "classic" && side !== server) continue;
     const mine = world.score[side] + 1,
-      theirs = world.score[side === 0 ? 1 : 0];
+      theirs = world.score[otherSide(side)];
     if (mine >= T.SCORE_CAP || (mine >= world.target && mine - theirs >= 2))
       return side;
   }
