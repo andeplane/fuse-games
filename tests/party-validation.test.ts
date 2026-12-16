@@ -18,7 +18,7 @@ const surge = { ...defaultPick("fuse-surge", 2), rounds: 1 };
 /** Exercise the public projections from the real service state transitions. */
 function room() {
   const now = 10_000;
-  const p = createParty("ABC123", host, "Ada", now);
+  const p = createParty("ABC123", { id: host, name: "Ada" }, now);
   let draw = 0;
   function command(id: string, event: PartyCommand) {
     const next = (++draw).toString(16);

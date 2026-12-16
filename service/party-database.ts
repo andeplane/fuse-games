@@ -1,6 +1,7 @@
 import { Timestamp } from "@google-cloud/firestore";
 import { RoomError } from "fuse-network-be";
-import { parseStoredParty, type StoredParty } from "./party-state.js";
+import type { StoredParty } from "./party-state.js";
+import { parseStoredParty } from "./party-storage.js";
 
 /** A transaction may run more than once. No child rooms or other I/O inside it. */
 type Change<T> = (party: StoredParty | undefined) => {

@@ -15,7 +15,7 @@ import {
 
 const code = "ABCDEF";
 const lobby = (id = code, now = 123) =>
-  createParty(id, "a".repeat(24), "Ada", now);
+  createParty(id, { id: "a".repeat(24), name: "Ada" }, now);
 
 function fixture() {
   const state: {

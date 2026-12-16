@@ -14,7 +14,8 @@ import {
   type PartyReceipt,
 } from "fuse-network-protocol";
 import { MemoryPartyDatabase } from "../service/party-database.js";
-import { parseStoredParty, PARTY_LIFETIME_MS } from "../service/party-state.js";
+import { PARTY_LIFETIME_MS } from "../service/party-state.js";
+import { parseStoredParty } from "../service/party-storage.js";
 import { partyHttp, PartyService } from "../service/party.js";
 
 const host = "a".repeat(64),
@@ -327,6 +328,19 @@ test("home selections, active roster and malformed inputs are checked independen
   );
   assert.equal((await send(host, sync)).pendingReports, 0);
   const saved = await checkStored();
+  assert.ok(saved);
+  const duplicateSeats = saved.players.map((player) => ({
+    ...player,
+    slot: 0,
+  }));
+  assert.throws(
+    () =>
+      parseStoredParty(
+        { payload: JSON.stringify({ ...saved, players: duplicateSeats }) },
+        created.code,
+      ),
+    /Invalid stored party/,
+  );
   assert.throws(() =>
     parseStoredParty(
       { payload: JSON.stringify({ ...saved, hostId: "unknown" }) },

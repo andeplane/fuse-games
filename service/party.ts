@@ -114,7 +114,7 @@ export class PartyService {
       const created = await this.parties.transact(code, (existing) => {
         const now = this.env.now();
         if (existing && existing.expiresAt > now) return { result: undefined };
-        const party = createParty(code, id, name, now);
+        const party = createParty(code, { id, name }, now);
         return { save: party, result: party };
       });
       if (created) return created;

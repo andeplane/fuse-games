@@ -9,7 +9,7 @@ import {
 import { createParty, snapshot, updateParty } from "../service/party-state.js";
 
 const id = "a".repeat(24);
-const lobby = snapshot(createParty("ABC123", id, "Ada", 1), id);
+const lobby = snapshot(createParty("ABC123", { id, name: "Ada" }, 1), id);
 function scenario() {
   const delays: number[] = [];
   let retry: (() => void) | undefined;
@@ -179,7 +179,7 @@ test("polling retries transient failures only up to the recovery limit", async (
 });
 
 test("a successful poll cannot swallow a pending manual score retry", async () => {
-  const p = createParty("ABC123", id, "Ada", 1);
+  const p = createParty("ABC123", { id, name: "Ada" }, 1);
   const draw = {
     attempt: "c".repeat(32),
     code: "ABC456",

@@ -52,6 +52,13 @@ export interface PartyAssignment {
   displayPeerId?: string;
   round: number;
 }
+export const partyPhase = {
+  lobby: "lobby",
+  playing: "playing",
+  results: "results",
+  finished: "finished",
+} as const;
+
 export interface PartySnapshot {
   code: string;
   revision: number;
@@ -65,7 +72,7 @@ export interface PartySnapshot {
   tvOnline: boolean;
   players: PartyMember[];
   config: PartyConfig;
-  phase: "lobby" | "playing" | "results" | "finished";
+  phase: (typeof partyPhase)[keyof typeof partyPhase];
   remaining: PartyPick[];
   results: PartyResult[];
   scores: PartyStanding[];
@@ -102,7 +109,7 @@ export type PartyCommand =
   | { type: "leave" };
 
 const CONFIG_FIELDS = 4;
-const MAX_PICKS = 6;
+export const MAX_PARTY_PICKS = 6;
 const MS_PER_MINUTE = 60_000;
 
 function validPicks(
@@ -112,7 +119,7 @@ function validPicks(
   return (
     Array.isArray(picks) &&
     picks.length >= minPicks &&
-    picks.length <= MAX_PICKS &&
+    picks.length <= MAX_PARTY_PICKS &&
     picks.every((pick) => validPick(pick, group)) &&
     new Set(picks.map((p) => p.gameId)).size === picks.length
   );
