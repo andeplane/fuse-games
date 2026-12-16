@@ -68,11 +68,17 @@ export interface PrefsStore {
   setItem(key: string, value: string): void;
 }
 
-const clamp = (value: unknown, min: number, max: number, fallback: number) =>
+const clamp = (
+  value: unknown,
+  [min, max]: readonly [number, number],
+  fallback: number,
+) =>
   typeof value === "number" && Number.isFinite(value)
     ? Math.max(min, Math.min(max, value))
     : fallback;
-const copy = (prefs: Prefs): Prefs => ({
+const offset = (value: unknown, max: number) =>
+  Math.round(clamp(value, [-max, max], 0));
+export const copyPrefs = (prefs: Prefs): Prefs => ({
   ...prefs,
   keys: {
     left: [...prefs.keys.left],
@@ -82,7 +88,7 @@ const copy = (prefs: Prefs): Prefs => ({
     item: [...prefs.keys.item],
   },
 });
-export const defaultPrefs = (): Prefs => copy(DEFAULT_PREFS);
+export const defaultPrefs = (): Prefs => copyPrefs(DEFAULT_PREFS);
 
 /** Keys that stay the browser's or the page's (M is the shared mute): they are never bound. */
 export const RESERVED_CODES: readonly string[] = [
@@ -100,41 +106,35 @@ const code = (value: unknown): value is string =>
   /^[A-Za-z0-9]{1,24}$/.test(value) &&
   !RESERVED_CODES.includes(value);
 
-/** Anything as preferences: each field kept when it is valid, the default otherwise. */
-export function parsePrefs(raw: unknown): Prefs {
-  const prefs = defaultPrefs();
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return prefs;
-  const stored = raw as Record<string, unknown>;
-  const keys = stored.keys;
-  if (keys && typeof keys === "object" && !Array.isArray(keys)) {
-    const taken = new Set<string>();
-    const parsed = {} as Record<Action, string[]>;
-    let valid = true;
-    for (const action of ACTIONS) {
-      const list = (keys as Record<string, unknown>)[action];
-      if (!Array.isArray(list) || list.length > MAX_KEYS) {
-        valid = false;
-        break;
-      }
-      parsed[action] = [];
-      for (const item of list as unknown[]) {
-        if (!code(item) || taken.has(item)) continue;
-        taken.add(item);
-        parsed[action].push(item);
-      }
-    }
-    // A layout that leaves an arrow without a key is not one to play with.
-    if (valid && COLUMN_ACTIONS.every((action) => parsed[action].length > 0))
-      prefs.keys = parsed;
+function parseAction(list: unknown, taken: Set<string>): string[] | undefined {
+  if (!Array.isArray(list) || list.length > MAX_KEYS) return;
+  const keys: string[] = [];
+  for (const item of list as unknown[]) {
+    if (!code(item) || taken.has(item)) continue;
+    taken.add(item);
+    keys.push(item);
   }
-  prefs.speed = clamp(stored.speed, MIN_SPEED, MAX_SPEED, prefs.speed);
-  if (typeof stored.down === "boolean") prefs.down = stored.down;
-  prefs.offsetMs = Math.round(
-    clamp(stored.offsetMs, -MAX_OFFSET_MS, MAX_OFFSET_MS, 0),
-  );
-  prefs.audioMs = Math.round(
-    clamp(stored.audioMs, -MAX_AUDIO_MS, MAX_AUDIO_MS, 0),
-  );
+  return keys;
+}
+
+function parseKeys(keys: unknown): Prefs["keys"] | undefined {
+  if (!keys || typeof keys !== "object" || Array.isArray(keys)) return;
+  const taken = new Set<string>();
+  const parsed = {} as Record<Action, string[]>;
+  for (const action of ACTIONS) {
+    const list = (keys as Record<string, unknown>)[action];
+    const keysForAction = parseAction(list, taken);
+    if (!keysForAction) return;
+    parsed[action] = keysForAction;
+  }
+  // A layout that leaves an arrow without a key is not one to play with.
+  if (COLUMN_ACTIONS.every((action) => parsed[action].length > 0))
+    return parsed;
+}
+
+function readOffsets(prefs: Prefs, stored: Record<string, unknown>) {
+  prefs.offsetMs = offset(stored.offsetMs, MAX_OFFSET_MS);
+  prefs.audioMs = offset(stored.audioMs, MAX_AUDIO_MS);
   // An input offset from before there was an audio offset, too large to be a keyboard's: it was the sound's.
   if (
     stored.audioMs === undefined &&
@@ -142,14 +142,21 @@ export function parsePrefs(raw: unknown): Prefs {
     Number.isFinite(stored.offsetMs) &&
     Math.abs(stored.offsetMs) > MAX_OFFSET_MS
   ) {
-    prefs.audioMs = Math.round(
-      clamp(stored.offsetMs, -MAX_AUDIO_MS, MAX_AUDIO_MS, 0),
-    );
+    prefs.audioMs = offset(stored.offsetMs, MAX_AUDIO_MS);
     prefs.offsetMs = 0;
   }
-  prefs.visualMs = Math.round(
-    clamp(stored.visualMs, -MAX_VISUAL_MS, MAX_VISUAL_MS, 0),
-  );
+  prefs.visualMs = offset(stored.visualMs, MAX_VISUAL_MS);
+}
+
+/** Anything as preferences: each field kept when it is valid, the default otherwise. */
+export function parsePrefs(raw: unknown): Prefs {
+  const prefs = defaultPrefs();
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return prefs;
+  const stored = raw as Record<string, unknown>;
+  prefs.keys = parseKeys(stored.keys) ?? prefs.keys;
+  prefs.speed = clamp(stored.speed, [MIN_SPEED, MAX_SPEED], prefs.speed);
+  if (typeof stored.down === "boolean") prefs.down = stored.down;
+  readOffsets(prefs, stored);
   return prefs;
 }
 
@@ -179,7 +186,7 @@ export function actionOf(prefs: Prefs, key: string): Action | undefined {
  */
 export function bindKey(prefs: Prefs, action: Action, key: string): Prefs {
   if (!code(key)) return prefs;
-  const next = copy(prefs);
+  const next = copyPrefs(prefs);
   for (const other of ACTIONS)
     next.keys[other] = next.keys[other].filter((bound) => bound !== key);
   next.keys[action] = [...next.keys[action], key].slice(-MAX_KEYS);
@@ -192,7 +199,7 @@ export function bindKey(prefs: Prefs, action: Action, key: string): Prefs {
 export function unbindKey(prefs: Prefs, action: Action, key: string): Prefs {
   if (COLUMN_ACTIONS.includes(action) && prefs.keys[action].length <= 1)
     return prefs;
-  const next = copy(prefs);
+  const next = copyPrefs(prefs);
   next.keys[action] = next.keys[action].filter((bound) => bound !== key);
   return next;
 }

@@ -5,14 +5,8 @@ import {
   type ChartInfo,
   type SongInfo,
 } from "../engine/index.js";
-import {
-  DEFAULT_SORT,
-  badgeText,
-  SORT_CHOICES,
-  sortLabel,
-  sortSongs,
-  type SongSort,
-} from "./song-sort.js";
+import { badgeText, sortSongs } from "./song-sort.js";
+import { createSorter } from "./song-order-dialog.js";
 
 /**
  * The song select: a carousel of song covers over the selected song's details, its charts as chips and the mode
@@ -274,8 +268,7 @@ export function createSongPicker(options: SongPickerOptions): SongPicker {
     ...packs.flatMap((pack) => pack.songs.flatMap((id) => byId.get(id) ?? [])),
     ...songs.filter((info) => !packOf.has(info.id)),
   ];
-  for (const info of grouped) {
-    if (rows.has(info.id)) continue;
+  function addRow(info: SongInfo) {
     const element = push("fm-picker-row");
     element.setAttribute("role", "option");
     element.setAttribute("aria-selected", "false");
@@ -316,6 +309,7 @@ export function createSongPicker(options: SongPickerOptions): SongPicker {
     });
     list.append(element);
   }
+  for (const info of grouped) if (!rows.has(info.id)) addRow(info);
   const before = push("fm-picker-step fm-picker-prev"),
     after = push("fm-picker-step fm-picker-next");
   before.setAttribute("aria-label", "Previous song");
@@ -411,7 +405,22 @@ export function createSongPicker(options: SongPickerOptions): SongPicker {
   packButton.disabled = packBefore.disabled = packAfter.disabled = true;
   const top = el("div", "", "fm-picker-top"),
     tools = el("div", "", "fm-picker-tools");
-  const sorter = createSorter();
+  const sorter = createSorter({
+    document: options.document,
+    root,
+    canSort: () => !!shown?.host,
+    /** Reorders the carousel and keeps the selected song in the middle. */
+    apply(sort) {
+      const sorted = sortSongs(packed, sort);
+      order = sorted.map((song) => rows.get(song.id)!);
+      list.append(...order.map((row) => row.element));
+      syncScrub();
+      if (shown) {
+        place(shown.song);
+        if (shown.host) fetchNear();
+      }
+    },
+  });
   tools.append(sorter.button, ...(options.tools ?? []));
   // The sort button is a host's: until the picker is shown to one, an empty strip stays hidden.
   sorter.button.hidden = true;
@@ -721,6 +730,53 @@ export function createSongPicker(options: SongPickerOptions): SongPicker {
     }
   }
 
+  function selectSong(next: PickerState, last?: PickerState) {
+    if (last)
+      rows.get(last.song)?.element.setAttribute("aria-selected", "false");
+    const row = rows.get(next.song);
+    row?.element.setAttribute("aria-selected", "true");
+    showSong(row?.song);
+    place(next.song);
+    syncScrub();
+    for (const tab of packTabs) {
+      const selected = String(tab.index === row?.pack);
+      if (tab.element.getAttribute("aria-checked") !== selected)
+        tab.element.setAttribute("aria-checked", selected);
+    }
+    const packNow = packTabs.find((tab) => tab.index === row?.pack)?.name;
+    write(packName, packNow ?? "");
+    write(packLabel, packNow ?? "PACKS");
+    packButton.setAttribute(
+      "aria-label",
+      `Song pack${packNow ? `, now ${packNow}` : "s"}`,
+    );
+  }
+  function selectChart(song: SongInfo, chart: number) {
+    const chosen = chartAt(song, chart);
+    for (let index = 0; index < song.charts.length; index++) {
+      const element = chips[index]!.element;
+      const pressed = String(index === chosen);
+      if (element.getAttribute("aria-pressed") !== pressed)
+        element.setAttribute("aria-pressed", pressed);
+    }
+  }
+  function setHost(host: boolean) {
+    root.dataset.host = String(host);
+    if (host) list.removeAttribute("aria-disabled");
+    else list.setAttribute("aria-disabled", "true");
+    before.disabled = after.disabled = slider.disabled = !host;
+    for (const tab of packTabs) tab.element.disabled = !host;
+    packButton.disabled = packBefore.disabled = packAfter.disabled = !host;
+    sorter.button.hidden = !host || order.length < 2;
+    tools.hidden = !options.tools?.length && sorter.button.hidden;
+    if (!host) {
+      sorter.close();
+      if (packShell.dialog.open) packShell.dialog.close();
+    }
+    for (const button of modeButtons) button.element.disabled = !host;
+    note.hidden = host;
+  }
+
   function update(state: PickerState) {
     const last = shown;
     const next: PickerState = {
@@ -730,203 +786,20 @@ export function createSongPicker(options: SongPickerOptions): SongPicker {
       host: state.host,
     };
     shown = next;
-    const songChanged = !last || last.song !== next.song;
-    if (songChanged) {
-      if (last)
-        rows.get(last.song)?.element.setAttribute("aria-selected", "false");
-      const row = rows.get(next.song);
-      row?.element.setAttribute("aria-selected", "true");
-      showSong(row?.song);
-      place(next.song);
-      syncScrub();
-      for (const tab of packTabs) {
-        const selected = String(tab.index === row?.pack);
-        if (tab.element.getAttribute("aria-checked") !== selected)
-          tab.element.setAttribute("aria-checked", selected);
-      }
-      const packNow = packTabs.find((tab) => tab.index === row?.pack)?.name;
-      write(packName, packNow ?? "");
-      write(packLabel, packNow ?? "PACKS");
-      packButton.setAttribute(
-        "aria-label",
-        `Song pack${packNow ? `, now ${packNow}` : "s"}`,
-      );
-    }
-    if (song && (songChanged || last?.chart !== next.chart)) {
-      const chosen = chartAt(song, next.chart);
-      for (let index = 0; index < song.charts.length; index++) {
-        const element = chips[index]!.element;
-        const pressed = String(index === chosen);
-        if (element.getAttribute("aria-pressed") !== pressed)
-          element.setAttribute("aria-pressed", pressed);
-      }
-    }
-    if (!last || last.mode !== next.mode)
+    const songChanged = last?.song !== next.song;
+    if (songChanged) selectSong(next, last);
+    if (song && (songChanged || last?.chart !== next.chart))
+      selectChart(song, next.chart);
+    if (last?.mode !== next.mode)
       for (const button of modeButtons)
         button.element.setAttribute(
           "aria-pressed",
           String(button.mode === next.mode),
         );
-    if (!last || last.host !== next.host) {
-      root.dataset.host = String(next.host);
-      if (next.host) list.removeAttribute("aria-disabled");
-      else list.setAttribute("aria-disabled", "true");
-      before.disabled = after.disabled = slider.disabled = !next.host;
-      for (const tab of packTabs) tab.element.disabled = !next.host;
-      packButton.disabled =
-        packBefore.disabled =
-        packAfter.disabled =
-          !next.host;
-      sorter.button.hidden = !next.host || order.length < 2;
-      tools.hidden = !options.tools?.length && sorter.button.hidden;
-      if (!next.host) {
-        sorter.close();
-        if (packShell.dialog.open) packShell.dialog.close();
-      }
-      for (const button of modeButtons) button.element.disabled = !next.host;
-      note.hidden = next.host;
-    }
+    if (last?.host !== next.host) setHost(next.host);
     if (next.host && (songChanged || !last?.host)) fetchNear();
     showBests(next);
     showAudio();
-  }
-
-  /** The sort button and its modal: the order of the carousel is this player's view, so it never leaves the picker. */
-  function createSorter() {
-    let sort: SongSort = DEFAULT_SORT;
-    const trigger = push("fm-picker-sort");
-    trigger.setAttribute("aria-haspopup", "dialog");
-    const triggerLabel = el("span", "", "fm-picker-sort-label");
-    trigger.append(el("span", "SORT", "fm-picker-sort-word"), triggerLabel);
-    const shell = createDialog({
-      title: "SORT SONGS",
-      document: options.document,
-      classes: { root: "fui-dialog fm-sort-dialog" },
-    });
-    const group = el("div", "", "fm-sort-options");
-    group.setAttribute("role", "radiogroup");
-    group.setAttribute("aria-label", "Sort songs by");
-    const choices = SORT_CHOICES.map((choice) => {
-      const node = push("fm-sort-option");
-      node.setAttribute("role", "radio");
-      node.textContent = choice.name;
-      node.addEventListener("click", () => {
-        if (sort.key !== choice.key)
-          apply({ key: choice.key, direction: "asc" });
-        close();
-      });
-      group.append(node);
-      return { key: choice.key, node };
-    });
-    const directions = el("div", "", "fm-sort-directions");
-    directions.setAttribute("role", "group");
-    directions.setAttribute("aria-label", "Direction");
-    const flips = (["asc", "desc"] as const).map((direction) => {
-      const node = push("fm-sort-direction");
-      node.addEventListener("click", () => apply({ ...sort, direction }));
-      directions.append(node);
-      return { direction, node };
-    });
-    shell.body.append(group, directions);
-    root.append(shell.dialog);
-
-    const WORDS: Record<string, readonly [string, string]> = {
-      pack: ["Pack order", "Reversed"],
-      title: ["A → Z", "Z → A"],
-      bpm: ["Slowest first", "Fastest first"],
-    };
-    const wordsFor = (key: string): readonly [string, string] =>
-      WORDS[key] ?? ["Easiest first", "Hardest first"];
-
-    function show() {
-      write(triggerLabel, sortLabel(sort));
-      trigger.setAttribute(
-        "aria-label",
-        `Sort songs, now by ${SORT_CHOICES.find((c) => c.key === sort.key)?.name ?? ""}`,
-      );
-      for (const choice of choices) {
-        const on = String(choice.key === sort.key);
-        choice.node.setAttribute("aria-checked", on);
-        choice.node.tabIndex = choice.key === sort.key ? 0 : -1;
-      }
-      const words = wordsFor(sort.key);
-      flips.forEach((flip, index) => {
-        write(
-          flip.node,
-          `${flip.direction === "asc" ? "↑" : "↓"} ${words[index]}`,
-        );
-        flip.node.setAttribute(
-          "aria-pressed",
-          String(flip.direction === sort.direction),
-        );
-      });
-    }
-    /** Reorders the carousel and keeps the selected song in the middle. */
-    function apply(next: SongSort) {
-      sort = next;
-      const sorted = sortSongs(packed, sort);
-      order = sorted.map((song) => rows.get(song.id)!);
-      list.append(...order.map((row) => row.element));
-      syncScrub();
-      if (shown) {
-        place(shown.song);
-        if (shown.host) fetchNear();
-      }
-      show();
-    }
-    /** Whether the dialog was opened from the keyboard: only then does the focus go back to SORT when it closes. */
-    let byKeyboard = false;
-    function close() {
-      if (shell.dialog.open) shell.dialog.close();
-    }
-    shell.dialog.addEventListener("close", () => {
-      // After a mouse or a touch SORT is not left lit: Enter then starts the song, not SORT again.
-      if (byKeyboard) trigger.focus();
-      else trigger.blur();
-    });
-    trigger.addEventListener("click", (event) => {
-      if (!shown?.host) return;
-      byKeyboard = event.detail === 0;
-      show();
-      const dialog = shell.dialog;
-      if (typeof dialog.showModal === "function") dialog.showModal();
-      else dialog.setAttribute("open", "");
-      choices.find((choice) => choice.key === sort.key)?.node.focus();
-    });
-    // The dialog owns every key while it is open: the carousel behind it must not turn.
-    shell.dialog.addEventListener("keydown", (event) => {
-      event.stopPropagation();
-      const at = choices.findIndex((choice) => choice.node === event.target);
-      switch (event.code) {
-        case "ArrowUp":
-        case "ArrowDown":
-        case "KeyW":
-        case "KeyS": {
-          const by = event.code === "ArrowUp" || event.code === "KeyW" ? -1 : 1;
-          const from =
-            at < 0 ? choices.findIndex((c) => c.key === sort.key) : at;
-          choices[(from + by + choices.length) % choices.length]!.node.focus();
-          event.preventDefault();
-          break;
-        }
-        case "ArrowLeft":
-        case "ArrowRight":
-          apply({
-            ...sort,
-            direction: event.code === "ArrowLeft" ? "asc" : "desc",
-          });
-          event.preventDefault();
-          break;
-        default:
-      }
-    });
-    show();
-    return {
-      button: trigger,
-      close,
-      current: () => sort,
-      isOpen: () => shell.dialog.open,
-    };
   }
 
   function stepSong(by: number): boolean {
