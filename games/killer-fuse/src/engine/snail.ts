@@ -42,11 +42,8 @@ export const goalDir = (team: number): -1 | 1 => (team === 0 ? -1 : 1);
 export const mealSteps = (rider: Unit | undefined): number =>
   rider?.speed ? EAT_STEPS_SPEED : EAT_STEPS;
 
-/** Mounting, dismounting, crawling and eating. Returns the team that rode the snail home this step, or -1. */
-export function stepSnail(state: Round, inputs: readonly Input[]): number {
-  const arena = arenaOf(state.mapId);
+function chooseRider(state: Round, inputs: readonly Input[], track: number) {
   const snail = state.snail;
-  const track = arena.snail.y;
   let rider = state.units[snail.rider];
   if (rider && snail.victim < 0 && inputs[rider.slot]!.pressed) {
     // The button hops off at 45 degrees: the held way, or back the way the snail came.
@@ -84,6 +81,85 @@ export function stepSnail(state: Round, inputs: readonly Input[]): number {
         break;
       }
     }
+
+  return rider;
+}
+
+function finishMeal(
+  state: Round,
+  rider: Unit,
+  { mouth, track }: { mouth: number; track: number },
+) {
+  const snail = state.snail;
+  snail.vx = 0;
+  snail.eat -= 1;
+  const victim = state.units[snail.victim]!;
+  victim.x = mouth;
+  victim.y = track;
+  if (snail.eat <= 0) {
+    state.events.push({
+      type: "snailEat",
+      victim: victim.slot,
+      rider: rider.slot,
+    });
+    killUnit(state, victim, rider.slot);
+  }
+}
+
+function catchWorker(
+  state: Round,
+  rider: Unit,
+  { mouth, track, dir }: { mouth: number; track: number; dir: number },
+) {
+  const snail = state.snail;
+  const head = snail.x + dir * (SNAIL_HALF + Math.trunc(MOUTH_REACH / 2));
+  for (const slot of turnOrder(state)) {
+    const unit = state.units[slot]!;
+    // An invulnerable Worker (fresh from a respawn, a gate or a hive hole) walks past the mouth unharmed.
+    if (
+      !freeWorker(unit) ||
+      unit.team === rider.team ||
+      unit.mountWait > 0 ||
+      unit.invuln > 0 ||
+      !boxesTouch(
+        unit.x,
+        unit.y,
+        REACH_HALF,
+        WORKER_HEIGHT,
+        head,
+        track,
+        Math.trunc(MOUTH_REACH / 2),
+        SNAIL_HEIGHT,
+      )
+    )
+      continue;
+    // Caught: it lets go of everything.
+    dropBerry(state, unit);
+    release(state, unit);
+    settle(unit);
+    unit.eaten = true;
+    unit.x = mouth;
+    unit.y = track;
+    unit.ground = -1;
+    snail.victim = slot;
+    snail.eat = mealSteps(rider);
+    snail.vx = 0;
+    state.events.push({
+      type: "snailCatch",
+      victim: slot,
+      rider: rider.slot,
+    });
+    break;
+  }
+}
+
+/** Mounting, dismounting, crawling and eating. Returns the team that rode the snail home this step, or -1. */
+export function stepSnail(state: Round, inputs: readonly Input[]): number {
+  const arena = arenaOf(state.mapId);
+  const snail = state.snail;
+  const track = arena.snail.y;
+
+  const rider = chooseRider(state, inputs, track);
   if (!rider) {
     snail.vx = 0;
     return -1;
@@ -92,59 +168,9 @@ export function stepSnail(state: Round, inputs: readonly Input[]): number {
   snail.facing = dir;
   const mouth = wrapX(snail.x + dir * (SNAIL_HALF + WORKER_HALF));
   if (snail.victim >= 0) {
-    snail.vx = 0;
-    snail.eat -= 1;
-    const victim = state.units[snail.victim]!;
-    victim.x = mouth;
-    victim.y = track;
-    if (snail.eat <= 0) {
-      state.events.push({
-        type: "snailEat",
-        victim: victim.slot,
-        rider: rider.slot,
-      });
-      killUnit(state, victim, rider.slot);
-    }
+    finishMeal(state, rider, { mouth, track });
   } else {
-    const head = snail.x + dir * (SNAIL_HALF + Math.trunc(MOUTH_REACH / 2));
-    for (const slot of turnOrder(state)) {
-      const unit = state.units[slot]!;
-      // An invulnerable Worker (fresh from a respawn, a gate or a hive hole) walks past the mouth unharmed.
-      if (
-        !freeWorker(unit) ||
-        unit.team === rider.team ||
-        unit.mountWait > 0 ||
-        unit.invuln > 0 ||
-        !boxesTouch(
-          unit.x,
-          unit.y,
-          REACH_HALF,
-          WORKER_HEIGHT,
-          head,
-          track,
-          Math.trunc(MOUTH_REACH / 2),
-          SNAIL_HEIGHT,
-        )
-      )
-        continue;
-      // Caught: it lets go of everything.
-      dropBerry(state, unit);
-      release(state, unit);
-      settle(unit);
-      unit.eaten = true;
-      unit.x = mouth;
-      unit.y = track;
-      unit.ground = -1;
-      snail.victim = slot;
-      snail.eat = mealSteps(rider);
-      snail.vx = 0;
-      state.events.push({
-        type: "snailCatch",
-        victim: slot,
-        rider: rider.slot,
-      });
-      break;
-    }
+    catchWorker(state, rider, { mouth, track, dir });
     if (snail.victim < 0) {
       const pushing = dirOf(inputs[rider.slot]!) === dir;
       snail.vx = pushing

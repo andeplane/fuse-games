@@ -6,50 +6,30 @@
  * arithmetic, so every peer derives the same tables; they are not round state.
  */
 import {
-  HEIGHT,
   WIDTH,
   arenaOf,
   wrapDelta,
   wrapX,
   type Arena,
   type MapId,
-  type Point,
 } from "./maps.js";
-import { moveUnit } from "./motion.js";
+import { RUN_SPEED, S, WORKER_HALF, WORKER_HEIGHT, speedy } from "./tuning.js";
 import {
-  HOLE_HALF,
-  PILE_HALF,
-  PILE_HEIGHT,
-  QUEEN_HALF,
-  QUEEN_HEIGHT,
-  RUN_SPEED,
-  S,
-  WORKER_HALF,
-  WORKER_HEIGHT,
-  speedy,
-} from "./tuning.js";
-import type { Input, Unit } from "./types.js";
-import { newUnit, unitTouches } from "./units.js";
+  type Edge,
+  type Box,
+  type Brush,
+  SAMPLE,
+  standable,
+  LAUNCH_SLACK,
+  holeBox,
+  pileBox,
+  fly,
+  touchCost,
+  trialMoves,
+} from "./nav-trials.js";
 
 // --- Worker graph ---------------------------------------------------------------------------------------------------
 
-export const JUMP_NONE = 0,
-  JUMP_SHORT = 1,
-  JUMP_FULL = 2;
-export interface Edge {
-  from: number;
-  to: number;
-  /** Launch point on `from`, subpixels. */
-  x: number;
-  jump: number;
-  /** Direction held from the launch, and from the top of the arc on. */
-  first: -1 | 0 | 1;
-  second: -1 | 0 | 1;
-  /** Steps from a standing launch to the landing. */
-  cost: number;
-  /** Where on `to` it lands, subpixels. */
-  lx: number;
-}
 /** A place to touch a hive hole or a berry pile from. */
 export interface Spot {
   /** The platform to stand on, and where on it. */
@@ -77,120 +57,10 @@ export interface WorkerNav {
   piles: readonly (readonly Spot[])[];
 }
 export const UNREACHABLE = 1_000_000;
-/** Steps a short jump holds the button. */
-const SHORT_HOLD = 6;
-/** Steps before a move may change to its second direction. */
-const TURN_AFTER = 6;
-const TRIAL_STEPS = 170;
-const SAMPLE = 4 * S;
-/** A launch must also work from this far either side: the pilot stops within it. */
-export const LAUNCH_SLACK = Math.trunc((S * 6) / 5);
 const PER_PAIR = 3,
   PER_SPOT = 2;
 /** A walking bot stops within this of where it is going. */
 const STAND_SLACK = 3 * S;
-const DIRS = [-1, 0, 1] as const;
-const LAUNCH_INPUTS = [JUMP_NONE, JUMP_SHORT, JUMP_FULL].flatMap((jump) =>
-  DIRS.flatMap((first) => DIRS.map((second) => ({ jump, first, second }))),
-);
-
-/** The controls that fly `edge`, `k` steps after its launch. The trials and the pilot share this function. */
-export function edgeInput(edge: Edge, unit: Unit, k: number): Input {
-  const turned = unit.ground < 0 && unit.vy >= 0 && k >= TURN_AFTER;
-  const dir = turned ? edge.second : edge.first;
-  return {
-    left: dir < 0,
-    right: dir > 0,
-    down: false,
-    held:
-      edge.jump === JUMP_FULL || (edge.jump === JUMP_SHORT && k < SHORT_HOLD),
-    pressed: k === 0 && edge.jump !== JUMP_NONE,
-    attack: false,
-  };
-}
-
-function trialUnit(
-  arena: Arena,
-  from: number,
-  x: number,
-  speed: boolean,
-): Unit {
-  const unit = newUnit(2, "worker", x, arena.solids[from]!.y, from);
-  unit.speed = speed;
-  return unit;
-}
-
-/** A feet-anchored box a Worker wants to touch: a hive hole or a berry pile. */
-interface Box {
-  x: number;
-  y: number;
-  half: number;
-  height: number;
-}
-const holeBox = (hole: Point): Box => ({
-  x: hole.x,
-  y: hole.y + HOLE_HALF,
-  half: HOLE_HALF,
-  height: 2 * HOLE_HALF,
-});
-const pileBox = (pile: Point): Box => ({
-  x: pile.x,
-  y: pile.y,
-  half: PILE_HALF,
-  height: PILE_HEIGHT,
-});
-
-interface Flight {
-  /** The platform landed on (the launch platform again after a hop on the spot) and after how many steps. */
-  to: number;
-  cost: number;
-  /** Where it landed. */
-  x: number;
-  /** Per box, the step on which the Worker first touched it, or -1. */
-  touched: number[];
-}
-
-/** Flies one move; undefined when it never leaves its platform or never lands. */
-function fly(
-  arena: Arena,
-  edge: Edge,
-  x: number,
-  speed: boolean,
-  boxes: readonly Box[],
-): Flight | undefined {
-  const unit = trialUnit(arena, edge.from, x, speed);
-  const touched = boxes.map(() => -1);
-  let left = false;
-  for (let k = 0; k < TRIAL_STEPS; k += 1) {
-    moveUnit(unit, edgeInput(edge, unit, k), arena);
-    for (let i = 0; i < boxes.length; i += 1) {
-      const box = boxes[i]!;
-      if (
-        touched[i]! < 0 &&
-        unitTouches(unit, box.x, box.y, box.half, box.height)
-      )
-        touched[i] = k + 1;
-    }
-    if (unit.ground < 0) left = true;
-    else if (unit.ground !== edge.from || left)
-      return { to: unit.ground, cost: k + 1, x: unit.x, touched };
-  }
-  return undefined;
-}
-
-/** Latest first contact across the centre and both slack launches, or -1 if any misses. */
-function touchCost(
-  box: number,
-  centre: Flight,
-  left: Flight,
-  right: Flight,
-): number {
-  const a = centre.touched[box]!;
-  const b = left.touched[box]!;
-  const c = right.touched[box]!;
-  return Math.min(a, b, c) < 0 ? -1 : Math.max(a, b, c);
-}
-
 const flip = (dir: -1 | 0 | 1): -1 | 0 | 1 =>
   dir === 0 ? 0 : dir < 0 ? 1 : -1;
 const sameMove = (a: Edge, b: Edge): boolean =>
@@ -229,84 +99,11 @@ function separatedLaunches<T>(
   return selected;
 }
 
-/** Moves that brush a box in flight, with the step of the touch. */
-interface Brush {
-  box: number;
-  edge: Edge;
-  cost: number;
-}
-
-function trialMoves(
-  arena: Arena,
-  speed: boolean,
-  boxes: readonly Box[],
-): {
-  routes: Edge[];
-  brushes: Brush[];
-} {
-  const routes: Edge[] = [];
-  const brushes: Brush[] = [];
-  for (let from = 0; from < arena.solids.length; from += 1) {
-    const solid = arena.solids[from]!;
-    const lo = solid.x + 2 * S,
-      hi = solid.x + solid.w - 2 * S;
-    // Nothing can stand on a platform that reaches the top of the screen or is thinner than a Worker's feet.
-    if (solid.y < WORKER_HEIGHT || hi < lo) continue;
-    for (let x = lo; x <= hi; x += SAMPLE) {
-      if (!standable(arena, x, solid.y)) continue;
-      for (const input of LAUNCH_INPUTS) {
-        // A walk-off needs a direction, and only makes sense from near the end it walks toward.
-        if (input.jump === JUMP_NONE && !walksOff(input.first, x, lo, hi))
-          continue;
-        const edge: Edge = { from, to: -1, x, ...input, cost: 0, lx: x };
-        const centre = fly(arena, edge, x, speed, boxes);
-        if (!centre) continue;
-        edge.to = centre.to;
-        edge.cost = centre.cost;
-        edge.lx = centre.x;
-        const crossesPlatforms = centre.to !== from;
-        const targets = centre.touched.some((step) => step >= 0) ? boxes : [];
-        if (!crossesPlatforms && targets.length === 0) continue;
-        // Contacts only observe the flight, so the same slack trials also check landings.
-        const left = fly(arena, edge, x - LAUNCH_SLACK, speed, targets);
-        if (!left) continue;
-        const right = fly(arena, edge, x + LAUNCH_SLACK, speed, targets);
-        if (!right) continue;
-        targets.forEach((_, box) => {
-          const cost = touchCost(box, centre, left, right);
-          if (cost >= 0) brushes.push({ box, edge, cost });
-        });
-        if (crossesPlatforms && left.to === centre.to && right.to === centre.to)
-          routes.push(edge);
-      }
-    }
-  }
-  return { routes, brushes };
-}
-
-function walksOff(
-  direction: Edge["first"],
-  x: number,
-  lo: number,
-  hi: number,
-): boolean {
-  return (
-    (direction < 0 && x <= lo + SAMPLE) || (direction > 0 && x >= hi - SAMPLE)
-  );
-}
-
-function buildWorkerNav(arena: Arena, speed: boolean): WorkerNav {
-  const count = arena.solids.length;
-  const boxes = [
-    ...arena.holes[0].map(holeBox),
-    ...arena.holes[1].map(holeBox),
-    ...arena.piles.map(pileBox),
-  ];
+function routeEdges(arena: Arena, speed: boolean, candidates: Edge[]) {
   const lands = (edge: Edge): boolean =>
     [edge.x, edge.x - LAUNCH_SLACK, edge.x + LAUNCH_SLACK].every(
       (at) => fly(arena, edge, at, speed, [])?.to === edge.to,
     );
-  const { routes: candidates, brushes } = trialMoves(arena, speed, boxes);
   // The cheapest few per pair of platforms, from launch points well apart.
   candidates.sort(
     (a, b) => a.from - b.from || a.to - b.to || a.cost - b.cost || a.x - b.x,
@@ -352,6 +149,10 @@ function buildWorkerNav(arena: Arena, speed: boolean): WorkerNav {
     add(edge);
     add(mirror);
   }
+
+  return { edges, add, mirrorOf };
+}
+function platforms(count: number, edges: Edge[]) {
   const out: number[][] = Array.from({ length: count }, () => []);
   const dist: number[][] = Array.from({ length: count }, (_, i) =>
     Array.from({ length: count }, (_, j) => (i === j ? 0 : UNREACHABLE)),
@@ -369,6 +170,31 @@ function buildWorkerNav(arena: Arena, speed: boolean): WorkerNav {
         const via = dist[i]![k]! + dist[k]![j]!;
         if (via < dist[i]![j]!) dist[i]![j] = via;
       }
+
+  return { out, dist };
+}
+
+function relaxRoute(row: number[], after: number[], cost: number) {
+  let changed = false;
+  const count = row.length;
+  for (let to = 0; to < count; to += 1) {
+    const via = cost + after[to]!;
+    if (via < row[to]!) {
+      row[to] = via;
+      changed = true;
+    }
+  }
+
+  return changed;
+}
+
+function landingCosts(
+  arena: Arena,
+  speed: boolean,
+  edges: Edge[],
+  out: number[][],
+) {
+  const count = arena.solids.length;
   // The same again from each move's landing, with every walk at its real length. The flat allowance above makes two
   // ledges that meet at the screen edge look closer to everything than they are, and a Worker choosing its next move
   // by it alone would cross from one to the other for ever.
@@ -394,19 +220,18 @@ function buildWorkerNav(arena: Arena, speed: boolean): WorkerNav {
       const row = rest[index]!;
       for (const [next, cost] of links[index]!) {
         const after = rest[next]!;
-        for (let to = 0; to < count; to += 1) {
-          const via = cost + after[to]!;
-          if (via < row[to]!) {
-            row[to] = via;
-            changed = true;
-          }
-        }
+
+        if (relaxRoute(row, after, cost)) changed = true;
       }
     }
   }
 
+  return rest;
+}
+
+function standingSpots(arena: Arena, boxes: Box[]): Spot[][] {
   // Where to touch each box from. Standing spots first: a place on a platform where the Worker's box overlaps it.
-  const spots: Spot[][] = boxes.map((box) => {
+  return boxes.map((box) => {
     const list: Spot[] = [];
     arena.solids.forEach((solid, node) => {
       const lo = solid.x + 2 * S,
@@ -422,6 +247,40 @@ function buildWorkerNav(arena: Arena, speed: boolean): WorkerNav {
     });
     return list;
   });
+}
+
+function mirroredTouch(
+  arena: Arena,
+  mirror: Edge,
+  speed: boolean,
+  target: Box[],
+) {
+  const centre = fly(arena, mirror, mirror.x, speed, target);
+  if (!centre || centre.to !== mirror.to || centre.touched[0]! < 0) return -1;
+  const left = fly(arena, mirror, mirror.x - LAUNCH_SLACK, speed, target);
+  if (!left || left.touched[0]! < 0) return -1;
+  const right = fly(arena, mirror, mirror.x + LAUNCH_SLACK, speed, target);
+  if (!right) return -1;
+  return touchCost(0, centre, left, right);
+}
+
+function addBrushes(
+  arena: Arena,
+  speed: boolean,
+  {
+    brushes,
+    spots,
+    boxes,
+    mirrorOf,
+    add,
+  }: {
+    brushes: Brush[];
+    spots: Spot[][];
+    boxes: Box[];
+    mirrorOf: (edge: Edge) => Edge;
+    add: (edge: Edge) => number;
+  },
+) {
   // Then the moves that brush it in flight, the quickest few per platform, each kept only with its mirror image.
   const holes = arena.holes[0].length;
   const twinBox = (box: number): number => {
@@ -460,17 +319,29 @@ function buildWorkerNav(arena: Arena, speed: boolean): WorkerNav {
     const mirror = mirrorOf(brush.edge),
       other = twinBox(brush.box);
     const target = [boxes[other]!];
-    const centre = fly(arena, mirror, mirror.x, speed, target);
-    if (!centre || centre.to !== mirror.to || centre.touched[0]! < 0) continue;
-    const left = fly(arena, mirror, mirror.x - LAUNCH_SLACK, speed, target);
-    if (!left || left.touched[0]! < 0) continue;
-    const right = fly(arena, mirror, mirror.x + LAUNCH_SLACK, speed, target);
-    if (!right) continue;
-    const cost = touchCost(0, centre, left, right);
+
+    const cost = mirroredTouch(arena, mirror, speed, target);
     if (cost < 0) continue;
     addSpot(brush.box, brush.edge, brush.cost);
     addSpot(other, mirror, cost);
   }
+}
+
+function buildWorkerNav(arena: Arena, speed: boolean): WorkerNav {
+  const count = arena.solids.length;
+  const boxes = [
+    ...arena.holes[0].map(holeBox),
+    ...arena.holes[1].map(holeBox),
+    ...arena.piles.map(pileBox),
+  ];
+  const { routes: candidates, brushes } = trialMoves(arena, speed, boxes);
+
+  const { edges, add, mirrorOf } = routeEdges(arena, speed, candidates);
+  const { out, dist } = platforms(count, edges);
+  const rest = landingCosts(arena, speed, edges, out);
+  const spots = standingSpots(arena, boxes);
+  const holes = arena.holes[0].length;
+  addBrushes(arena, speed, { brushes, spots, boxes, mirrorOf, add });
   return {
     edges,
     out,
@@ -479,19 +350,6 @@ function buildWorkerNav(arena: Arena, speed: boolean): WorkerNav {
     holes: [spots.slice(0, holes), spots.slice(holes, 2 * holes)],
     piles: spots.slice(2 * holes),
   };
-}
-
-/** Whether a Worker standing with its feet at (x, y) is clear of every platform. */
-export function standable(arena: Arena, x: number, y: number): boolean {
-  return !arena.solids.some((solid) =>
-    [0, -WIDTH, WIDTH].some(
-      (shift) =>
-        x + WORKER_HALF > solid.x + shift &&
-        x - WORKER_HALF < solid.x + shift + solid.w &&
-        y > solid.y &&
-        y - WORKER_HEIGHT < solid.y + solid.h,
-    ),
-  );
 }
 
 const workerNavs = new Map<string, WorkerNav>();
@@ -600,209 +458,23 @@ export function route(
   return [best, bestCost];
 }
 
-// --- Flyer grid -----------------------------------------------------------------------------------------------------
+export {
+  CELL,
+  COLS,
+  ROWS,
+  type FlyNav,
+  cellOf,
+  cellCentre,
+  flyNav,
+  flyToward,
+} from "./nav-flyer.js";
 
-export const CELL = 6 * S;
-export const COLS = WIDTH / CELL,
-  ROWS = Math.ceil(HEIGHT / CELL);
-const CELLS = COLS * ROWS;
-export interface FlyNav {
-  free: readonly boolean[];
-  /** For every cell, the nearest free cell (itself when free). */
-  nearest: readonly number[];
-  /** Each cell's free neighbours, in plain order and in mirrored order. */
-  around: readonly [
-    readonly (readonly number[])[],
-    readonly (readonly number[])[],
-  ];
-  /** Per target cell searched so far: for every cell, its neighbour on a shortest way to the target, or -1. */
-  ways: Map<number, Int16Array>;
-}
-
-const cellIndex = (col: number, row: number): number =>
-  row * COLS + (((col % COLS) + COLS) % COLS);
-export const cellOf = (x: number, y: number): number =>
-  cellIndex(
-    Math.floor(wrapX(x) / CELL),
-    Math.max(0, Math.min(ROWS - 1, Math.floor(y / CELL))),
-  );
-/** A cell's centre in subpixels. */
-export const cellCentre = (cell: number): { x: number; y: number } => ({
-  x: (cell % COLS) * CELL + CELL / 2,
-  y: Math.floor(cell / COLS) * CELL + CELL / 2,
-});
-
-const NEIGHBOURS: readonly (readonly [number, number])[] = [
-  [1, 0],
-  [-1, 0],
-  [0, 1],
-  [0, -1],
-  [1, 1],
-  [1, -1],
-  [-1, 1],
-  [-1, -1],
-];
-
-const MIRRORED: readonly (readonly [number, number])[] = NEIGHBOURS.map(
-  ([dc, dr]) => [-dc, dr],
-);
-
-function buildFlyNav(arena: Arena): FlyNav {
-  // A cell is free when a flyer centred in it, with a pixel to spare at each side and half a pixel above and below,
-  // is on the screen and touches no platform.
-  const half = QUEEN_HALF + S,
-    reach = Math.trunc((QUEEN_HEIGHT + S) / 2);
-  const free: boolean[] = [];
-  for (let cell = 0; cell < CELLS; cell += 1) {
-    const { x, y } = cellCentre(cell);
-    free.push(
-      y - reach >= 0 &&
-        y + reach <= HEIGHT &&
-        !arena.solids.some((solid) =>
-          [0, -WIDTH, WIDTH].some(
-            (shift) =>
-              x + half > solid.x + shift &&
-              x - half < solid.x + shift + solid.w &&
-              y + reach > solid.y &&
-              y - reach < solid.y + solid.h,
-          ),
-        ),
-    );
-  }
-  const neighbours = (
-    cell: number,
-    order: readonly (readonly [number, number])[],
-  ): number[] => {
-    const col = cell % COLS,
-      row = Math.floor(cell / COLS);
-    const open = (dc: number, dr: number): boolean =>
-      row + dr >= 0 && row + dr < ROWS && free[cellIndex(col + dc, row + dr)]!;
-    const list: number[] = [];
-    for (const [dc, dr] of order)
-      if (
-        open(dc, dr) &&
-        (dc === 0 || dr === 0 || (open(dc, 0) && open(0, dr)))
-      )
-        list.push(cellIndex(col + dc, row + dr));
-    return list;
-  };
-  const plain = Array.from({ length: CELLS }, (_, cell) =>
-      neighbours(cell, NEIGHBOURS),
-    ),
-    mirror = Array.from({ length: CELLS }, (_, cell) =>
-      neighbours(cell, MIRRORED),
-    );
-  /** Whether the straight line between two cell centres stays out of every platform. */
-  const inSolid = (x: number, y: number): boolean =>
-    arena.solids.some(
-      (solid) =>
-        y > solid.y &&
-        y < solid.y + solid.h &&
-        wrapDelta(x, solid.x + (solid.w >> 1)) * 2 < solid.w &&
-        wrapDelta(x, solid.x + (solid.w >> 1)) * 2 > -solid.w,
-    );
-  const clear = (
-    from: { x: number; y: number },
-    dc: number,
-    dr: number,
-  ): boolean => {
-    const steps = 2 * Math.max(Math.abs(dc), Math.abs(dr));
-    for (let k = 1; k < steps; k += 1)
-      if (
-        inSolid(
-          from.x + Math.trunc((dc * CELL * k) / steps),
-          from.y + Math.trunc((dr * CELL * k) / steps),
-        )
-      )
-        return false;
-    return true;
-  };
-  // The nearest free cell in plain sight, found ring by ring: one on the far side of a platform is no use to a
-  // flyer in the gap under it. A ring is scanned from the cell's own side inward, so a tie resolves the same way on
-  // both halves of the map. Where no free cell is in sight, the nearest of all.
-  const nearest: number[] = [];
-  for (let cell = 0; cell < CELLS; cell += 1) {
-    const col = cell % COLS,
-      row = Math.floor(cell / COLS);
-    const side = col < COLS / 2 ? 1 : -1;
-    const centre = cellCentre(cell);
-    let best = free[cell] ? cell : -1,
-      hidden = -1;
-    for (let ring = 1; best < 0 && ring < COLS; ring += 1)
-      for (let dr = -ring; dr <= ring && best < 0; dr += 1) {
-        const across = ring - Math.abs(dr);
-        for (const dc of across === 0 ? [0] : [-across * side, across * side]) {
-          const other = cellIndex(col + dc, row + dr);
-          if (row + dr < 0 || row + dr >= ROWS || !free[other]) continue;
-          if (clear(centre, dc, dr)) {
-            best = other;
-            break;
-          }
-          if (hidden < 0) hidden = other;
-        }
-      }
-    nearest.push(Math.max(0, best >= 0 ? best : hidden));
-  }
-  return { free, nearest, around: [plain, mirror], ways: new Map() };
-}
-
-const flyNavs = new Map<MapId, FlyNav>();
-export function flyNav(mapId: MapId): FlyNav {
-  let nav = flyNavs.get(mapId);
-  if (!nav) {
-    nav = buildFlyNav(arenaOf(mapId));
-    flyNavs.set(mapId, nav);
-  }
-  return nav;
-}
-
-/**
- * Shortest ways to `target` from every cell, searched once per target and kept. A search from a target on the right
- * half looks at its neighbours in mirrored order, so the ways to two mirrored targets are mirror images and neither
- * team's flyers get the better line.
- */
-function waysTo(nav: FlyNav, target: number): Int16Array {
-  let next = nav.ways.get(target);
-  if (next) return next;
-  next = new Int16Array(CELLS).fill(-1);
-  next[target] = target;
-  const around = nav.around[target % COLS < COLS / 2 ? 0 : 1];
-  const queue = [target];
-  for (let head = 0; head < queue.length; head += 1) {
-    const cell = queue[head]!;
-    for (const other of around[cell]!)
-      if (next[other]! < 0) {
-        next[other] = cell;
-        queue.push(other);
-      }
-  }
-  nav.ways.set(target, next);
-  return next;
-}
-
-/** Cells a flyer looks ahead along its way: far enough to fly a line, near enough not to cut through a platform. */
-const AHEAD = 2;
-
-/**
- * Where a flyer whose centre is at (x, y) should head right now to reach (tx, ty): the target itself when it is in
- * this cell or within the next few, otherwise the centre of a cell a little ahead on the shortest free way round the
- * platforms.
- */
-export function flyToward(
-  mapId: MapId,
-  x: number,
-  y: number,
-  tx: number,
-  ty: number,
-): { x: number; y: number } {
-  const nav = flyNav(mapId);
-  const to = nav.nearest[cellOf(tx, ty)]!;
-  const next = waysTo(nav, to);
-  let cell = nav.nearest[cellOf(x, y)]!;
-  for (let hop = 0; hop < AHEAD; hop += 1) {
-    const step = next[cell]!;
-    if (cell === to || step < 0) return { x: tx, y: ty };
-    cell = step;
-  }
-  return cell === to ? { x: tx, y: ty } : cellCentre(cell);
-}
+export {
+  type Edge,
+  JUMP_NONE,
+  JUMP_SHORT,
+  JUMP_FULL,
+  LAUNCH_SLACK,
+  standable,
+  edgeInput,
+} from "./nav-trials.js";

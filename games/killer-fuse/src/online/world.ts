@@ -150,41 +150,66 @@ function targetFloor(goal: BotGoal): number {
   }
 }
 
-/** The ranges the shape cannot say: indices into the map and the slots, enums, and counters that never go negative. */
-function inRange(world: Round): boolean {
-  const map = MAPS[world.mapId],
-    slot = (value: number) => within(value, -1, MAX_PLAYERS - 1);
-  // The bots' nav: `node` is a platform, as `unit.ground` is, and `edge` indexes the moves built for this map.
-  const edges = world.bots.some((mind) => mind.edge >= 0)
-    ? navEdgeCount(world.mapId)
-    : 0;
+type Fighter = Round["units"][number];
+function validCounters(unit: Fighter) {
   return (
-    within(world.rng, 0, 0xffff_ffff) &&
-    within(world.step, 0, 0xffff_ffff) &&
-    world.units.every(
-      (unit, index) =>
-        unit.slot === index &&
-        unit.team === teamOf(index) &&
-        KINDS.includes(unit.kind) &&
-        (unit.kind === "queen") === isQueenSlot(index) &&
-        (unit.facing === 1 || unit.facing === -1) &&
-        within(unit.ground, -1, map.platforms.length - 1) &&
-        within(unit.gate, -1, map.gates.length - 1) &&
-        within(unit.deposit, -1, map.holes[unit.team]!.length - 1) &&
-        unit.coyote >= 0 &&
-        unit.jumpStep >= -1 &&
-        unit.stun >= 0 &&
-        unit.attack >= 0 &&
-        unit.attackBuffer >= 0 &&
-        unit.buffer >= 0 &&
-        unit.takeoff >= 0 &&
-        unit.depositStep >= 0 &&
-        unit.flaps.every((left) => left >= 0) &&
-        unit.gateProgress >= 0 &&
-        unit.invuln >= 0 &&
-        unit.respawn >= 0 &&
-        unit.mountWait >= 0,
+    unit.coyote >= 0 &&
+    unit.jumpStep >= -1 &&
+    unit.stun >= 0 &&
+    unit.attack >= 0 &&
+    unit.attackBuffer >= 0 &&
+    unit.buffer >= 0 &&
+    unit.takeoff >= 0 &&
+    unit.depositStep >= 0 &&
+    unit.flaps.every((left) => left >= 0) &&
+    unit.gateProgress >= 0 &&
+    unit.invuln >= 0 &&
+    unit.respawn >= 0 &&
+    unit.mountWait >= 0
+  );
+}
+function validUnit(unit: Fighter, index: number, map: MapDef) {
+  return (
+    unit.slot === index &&
+    unit.team === teamOf(index) &&
+    KINDS.includes(unit.kind) &&
+    (unit.kind === "queen") === isQueenSlot(index) &&
+    (unit.facing === 1 || unit.facing === -1) &&
+    within(unit.ground, -1, map.platforms.length - 1) &&
+    within(unit.gate, -1, map.gates.length - 1) &&
+    within(unit.deposit, -1, map.holes[unit.team]!.length - 1) &&
+    validCounters(unit)
+  );
+}
+function validBot(
+  mind: Round["bots"][number],
+  index: number,
+  map: MapDef,
+  edges: number,
+) {
+  return (
+    (GOALS as readonly string[]).includes(mind.goal) &&
+    mind.think >= 0 &&
+    mind.edgeStep >= 0 &&
+    mind.flapWait >= 0 &&
+    mind.idle >= 0 &&
+    mind.strike >= 0 &&
+    mind.plunge >= 0 &&
+    mind.noise >= 0 &&
+    within(
+      mind.target,
+      targetFloor(mind.goal),
+      targetBound(mind.goal, map, teamOf(index)) - 1,
     ) &&
+    within(mind.node, -1, map.platforms.length - 1) &&
+    within(mind.edge, -1, edges - 1)
+  );
+}
+
+const slot = (value: number) => within(value, -1, MAX_PLAYERS - 1);
+
+function validArena(world: Round, map: MapDef) {
+  return (
     world.piles.every((count, index) =>
       within(count, 0, map.piles[index]!.count),
     ) &&
@@ -196,25 +221,31 @@ function inRange(world: Round): boolean {
     slot(world.snail.victim) &&
     world.snail.eat >= 0 &&
     (world.snail.facing === 1 || world.snail.facing === -1) &&
-    world.eggs.every((eggs) => within(eggs, 0, QUEEN_EGGS)) &&
-    world.bots.every(
-      (mind, index) =>
-        (GOALS as readonly string[]).includes(mind.goal) &&
-        mind.think >= 0 &&
-        mind.edgeStep >= 0 &&
-        mind.flapWait >= 0 &&
-        mind.idle >= 0 &&
-        mind.strike >= 0 &&
-        mind.plunge >= 0 &&
-        mind.noise >= 0 &&
-        within(
-          mind.target,
-          targetFloor(mind.goal),
-          targetBound(mind.goal, map, teamOf(index)) - 1,
-        ) &&
-        within(mind.node, -1, map.platforms.length - 1) &&
-        within(mind.edge, -1, edges - 1),
-    )
+    world.eggs.every((eggs) => within(eggs, 0, QUEEN_EGGS))
+  );
+}
+
+/** The ranges the shape cannot say: indices into the map and the slots, enums, and counters that never go negative. */
+function inRange(world: Round): boolean {
+  const map = MAPS[world.mapId];
+  // The bots' nav: `node` is a platform, as `unit.ground` is, and `edge` indexes the moves built for this map.
+  const edges = world.bots.some((mind) => mind.edge >= 0)
+    ? navEdgeCount(world.mapId)
+    : 0;
+  return (
+    within(world.rng, 0, 0xffff_ffff) &&
+    within(world.step, 0, 0xffff_ffff) &&
+    world.units.every((unit, index) => validUnit(unit, index, map)) &&
+    validArena(world, map) &&
+    world.bots.every((mind, index) => validBot(mind, index, map, edges))
+  );
+}
+function validWinner(winner: unknown) {
+  if (winner === null) return true;
+  if (!plain(winner) || Object.keys(winner).length !== 2) return false;
+  return (
+    (winner.team === 0 || winner.team === 1) &&
+    VICTORIES.some((kind) => kind === winner.kind)
   );
 }
 
@@ -243,11 +274,7 @@ export function decodeWorld(
   if (!conforms(template, rest)) return;
   if (!dense(loose) || loose.length > MAX_LOOSE) return;
   if (!loose.every((berry) => conforms(LOOSE, berry))) return;
-  if (winner !== null) {
-    if (!plain(winner) || Object.keys(winner).length !== 2) return;
-    if (winner.team !== 0 && winner.team !== 1) return;
-    if (!VICTORIES.some((kind) => kind === winner.kind)) return;
-  }
+  if (!validWinner(winner)) return;
   // The shape is the template's, so the value is a round: the casts below say what `conforms` checked.
   const world = structuredClone({
     ...rest,

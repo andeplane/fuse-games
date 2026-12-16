@@ -72,6 +72,17 @@ function decision(state: Round, slot: number): BotMind {
 const goalOf = (state: Round, slot: number): BotGoal =>
   decision(state, slot).goal;
 
+test("a Warrior keeps pursuing the last available target when a teammate already claimed it", () => {
+  const state = botRound("hard");
+  put(state, 2, 100, 200, { kind: "warrior" });
+  put(state, 4, 120, 200, { kind: "warrior" });
+  stand(state, 3, 300, FLOOR);
+  wake(state, 2);
+  wake(state, 4, { goal: "hunt", target: 3, think: 999 });
+  const choice = decision(state, 2);
+  assert.deepEqual([choice.goal, choice.target], ["hunt", 3]);
+});
+
 test("the levels get sharper from easy to hard, and never differ in what the rules allow", () => {
   assert.deepEqual(BOT_LEVEL_ORDER, ["easy", "medium", "hard"]);
   const [easy, medium, hard] = BOT_LEVEL_ORDER.map(
