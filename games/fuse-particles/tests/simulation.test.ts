@@ -183,6 +183,26 @@ test("a subpixel position that rounds onto a wall ricochets without claiming the
   assert.ok(decodeBattle(s));
 });
 
+test("the final damage sample uses only time and damage since the last chart point", () => {
+  const s = createBattle(6, "fortress", [false, false]);
+  const core = s.cores[0]!;
+  s.tick = 99;
+  core.damage = 20;
+  tickBattle(s);
+  assert.equal(s.samples.at(-1)!.players[0]!.dps, 4);
+  assert.equal(core.damage, 0);
+
+  core.damage = 7;
+  s.cores[1]!.hp = 0;
+  tickBattle(s);
+  assert.deepEqual(
+    s.samples.map((sample) => sample.timeSec),
+    [0, 5, 5.05],
+  );
+  assert.ok(Math.abs(s.samples.at(-1)!.players[0]!.dps - 140) < 1e-9);
+  assert.equal(core.damage, 0);
+});
+
 test("last surviving core, timeout ties and frozen results", () => {
   const s = createBattle(6, "fortress", [false, false, true]);
   s.cores[0]!.hp = 0;
