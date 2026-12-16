@@ -54,24 +54,7 @@ test("guest keeps signalling and world alive beyond creator grace; returning cre
   await store.create(CODE, HOST);
   const hostConnection = await gateway.connect(CODE, HOST, hostSocket);
   const guestConnection = await gateway.connect(CODE, GUEST, guestSocket);
-  const join = (id: string, name: string) => {
-    const runtime = net.add(id, settings);
-    runtime.start();
-    runtime.command({ type: "join", name });
-    return runtime;
-  };
-  try {
-    const host = join(hostId, "Host");
-    net.step(200);
-    const guest = join(guestId, "Guest");
-    net.step(1200);
-    host.command({ type: "bot", action: "add" });
-    host.command({ type: "action", action: "start" });
-    net.step(1000);
-    const matchId = net.frame(guestId)!.matchId;
-    const initialTick = guest.tick;
-    host.stop();
-    await gateway.disconnect(hostConnection);
+  async function keepGuestConnected() {
     const departedAt = net.now;
     for (let i = 0; i < 7; i++) {
       net.step(20_000);
@@ -86,11 +69,8 @@ test("guest keeps signalling and world alive beyond creator grace; returning cre
       );
     }
     assert.ok(net.now - departedAt > ROOM_TTL_MS);
-    assert.ok(
-      guest.tick > initialTick + ROOM_TTL_MS / 50,
-      "world ticks keep advancing past the creator grace",
-    );
-    assert.equal(net.frame(guestId)!.matchId, matchId);
+  }
+  async function signalReturningHost() {
     const returningSocket = new Socket();
     const returningConnection = await gateway.connect(
       CODE,
@@ -111,6 +91,14 @@ test("guest keeps signalling and world alive beyond creator grace; returning cre
       returningSocket.messages.some((message) => message.type === "signal"),
       "service still routes signalling after original expiry",
     );
+  }
+  const join = (id: string, name: string) => {
+    const runtime = net.add(id, settings);
+    runtime.start();
+    runtime.command({ type: "join", name });
+    return runtime;
+  };
+  function assertRecovered(matchId: string, initialTick: number) {
     const returned = net.reload(hostId, settings);
     returned.command({ type: "join", name: "Host" });
     net.step(3000);
@@ -133,6 +121,31 @@ test("guest keeps signalling and world alive beyond creator grace; returning cre
           message.type === "snapshot",
       ),
     );
+  }
+  async function startAndLeave() {
+    const host = join(hostId, "Host");
+    net.step(200);
+    const guest = join(guestId, "Guest");
+    net.step(1200);
+    host.command({ type: "bot", action: "add" });
+    host.command({ type: "action", action: "start" });
+    net.step(1000);
+    const matchId = net.frame(guestId)!.matchId;
+    const initialTick = guest.tick;
+    host.stop();
+    await gateway.disconnect(hostConnection);
+    return { guest, matchId, initialTick };
+  }
+  try {
+    const { guest, matchId, initialTick } = await startAndLeave();
+    await keepGuestConnected();
+    assert.ok(
+      guest.tick > initialTick + ROOM_TTL_MS / 50,
+      "world ticks keep advancing past the creator grace",
+    );
+    assert.equal(net.frame(guestId)!.matchId, matchId);
+    await signalReturningHost();
+    assertRecovered(matchId, initialTick);
   } finally {
     for (const runtime of net.runtimes.values()) runtime.stop();
     await gateway.stop();

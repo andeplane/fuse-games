@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  MAX_SPEED_EFFECT_STACK,
   NITRO_DURATION_TICKS,
   NITRO_SPEED,
   RIDER_SPEED,
@@ -9,19 +8,20 @@ import {
   SNAIL_SPEED,
   TICK_HZ,
   RIDER_COLORS,
+  riderMotionStep,
+  riderSpeedMultiplier,
+} from "../src/engine/tuning.js";
+import {
   addPlayer,
   createGame,
   eliminatePlayer,
-  riderMotionStep,
-  riderSpeedMultiplier,
   startMatch,
   startNextRound,
   step,
-  toView,
-  type GameState,
-  type InputIntent,
-  type PickupType,
 } from "../src/engine/game.js";
+import { toView } from "../src/engine/view.js";
+import { type GameState, type InputIntent } from "../src/engine/state.js";
+import { type PickupType } from "../src/engine/pickup-types.js";
 import { presentWorld } from "../src/render/time/present.js";
 import {
   decodeGameState,
@@ -31,7 +31,10 @@ import { speedEffectLabel } from "../src/render/power-indicator.js";
 import { POWERUP_GUIDE } from "../src/client/powerup-guide.js";
 import { classicSettings } from "./fixtures/classic-settings.js";
 import { setDeadlines } from "./fixtures/rider-state.ts";
-import { effectDeadlines } from "../src/engine/effects.ts";
+import {
+  MAX_SPEED_EFFECT_STACK,
+  effectDeadlines,
+} from "../src/engine/effects.ts";
 
 // Nitro and Snail are the stacking speed pickups: every collection is its own five-second deadline, so unlike the
 // refreshing effect, two Nitros run at four times speed until the first expires, and a Snail cancels a Nitro one for one.

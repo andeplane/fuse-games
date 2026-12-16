@@ -12,17 +12,19 @@ import {
   INITIAL_BOUNDARY_INSET,
   MAX_GRAVITY_FIELDS,
   RIDER_COLORS,
+  riderMotionStep,
+} from "../src/engine/tuning.js";
+import {
   addPlayer,
   createGame,
   eliminatePlayer,
-  gravityBend,
-  riderMotionStep,
   startMatch,
   startNextRound,
   step,
-  toView,
-  type GameState,
 } from "../src/engine/game.js";
+import { gravityBend } from "../src/engine/gravity.js";
+import { toView } from "../src/engine/view.js";
+import { type GameState } from "../src/engine/state.js";
 import { classicSettings } from "./fixtures/classic-settings.js";
 import { setEffect } from "./fixtures/rider-state.ts";
 
@@ -49,10 +51,12 @@ function playing(seed = 5): GameState {
 }
 const hole = (
   state: GameState,
-  x: number,
-  y: number,
-  radius: number,
-  ticks = GRAVITY_FIELD_TICKS,
+  {
+    x,
+    y,
+    radius,
+    ticks = GRAVITY_FIELD_TICKS,
+  }: { x: number; y: number; radius: number; ticks?: number },
 ) =>
   state.gravityFields.push({ x, y, radius, expiresAtTick: state.tick + ticks });
 const collect = (state: GameState, id = "p0") => {
@@ -66,6 +70,28 @@ const collect = (state: GameState, id = "p0") => {
   step(state, new Map());
 };
 
+function checkGravityFields(state: GameState) {
+  const fields = state.gravityFields;
+  for (const field of fields) {
+    assert.ok(
+      field.radius >= GRAVITY_MIN_RADIUS && field.radius <= GRAVITY_MAX_RADIUS,
+    );
+    assert.ok(
+      field.x >= state.boundaryInset &&
+        field.x <= state.width - state.boundaryInset,
+    );
+    assert.ok(
+      field.y >= state.boundaryInset &&
+        field.y <= state.height - state.boundaryInset,
+    );
+    assert.equal(field.expiresAtTick, state.tick + GRAVITY_FIELD_TICKS);
+  }
+  assert.equal(
+    toView(state).gravityFields.length,
+    fields.length,
+    "the holes reach the snapshot",
+  );
+}
 test("the pickup opens one to three black holes of bounded size inside the walls, for eight seconds", () => {
   const counts = new Set<number>();
   for (let seed = 1; seed <= 40; seed += 1) {
@@ -77,26 +103,7 @@ test("the pickup opens one to three black holes of bounded size inside the walls
       `seed ${seed} opened ${fields.length}`,
     );
     counts.add(fields.length);
-    for (const field of fields) {
-      assert.ok(
-        field.radius >= GRAVITY_MIN_RADIUS &&
-          field.radius <= GRAVITY_MAX_RADIUS,
-      );
-      assert.ok(
-        field.x >= state.boundaryInset &&
-          field.x <= state.width - state.boundaryInset,
-      );
-      assert.ok(
-        field.y >= state.boundaryInset &&
-          field.y <= state.height - state.boundaryInset,
-      );
-      assert.equal(field.expiresAtTick, state.tick + GRAVITY_FIELD_TICKS);
-    }
-    assert.equal(
-      toView(state).gravityFields.length,
-      fields.length,
-      "the holes reach the snapshot",
-    );
+    checkGravityFields(state);
   }
   assert.deepEqual(
     [...counts].sort(),
@@ -116,7 +123,7 @@ test("the same seed opens the same holes, so replicas agree", () => {
 test("more pickups add holes up to the cap, retiring the oldest first", () => {
   const state = playing();
   for (let index = 0; index < MAX_GRAVITY_FIELDS; index += 1)
-    hole(state, 100 + index, 100, 120);
+    hole(state, { x: 100 + index, y: 100, radius: 120 });
   collect(state);
   assert.equal(state.gravityFields.length, MAX_GRAVITY_FIELDS);
   assert.ok(state.gravityFields[0]!.x > 100, "the oldest hole made room");
@@ -124,7 +131,7 @@ test("more pickups add holes up to the cap, retiring the oldest first", () => {
 test("a rider crossing a hole follows the curve: its heading swings toward the centre and its speed is untouched", () => {
   const state = playing(),
     control = playing();
-  hole(state, 500, 330, 250);
+  hole(state, { x: 500, y: 330, radius: 250 });
   const rider = state.players.get("p0")!,
     free = control.players.get("p0")!;
   for (let tick = 0; tick < 20; tick += 1) {
@@ -152,7 +159,7 @@ test("a rider crossing a hole follows the curve: its heading swings toward the c
 test("a rider outside every radius is untouched", () => {
   const state = playing(),
     control = playing();
-  hole(state, 300, 800, 150);
+  hole(state, { x: 300, y: 800, radius: 150 });
   for (let tick = 0; tick < 10; tick += 1) {
     step(state, new Map());
     step(control, new Map());
@@ -206,8 +213,8 @@ test("however many holes overlap, the bend stays under the rider's own steering,
   // Steering flat out against a hole still turns the rider away from it.
   const state = playing();
   const rider = state.players.get("p0")!;
-  hole(state, rider.x, rider.y + 60, 300);
-  hole(state, rider.x, rider.y + 60, 300);
+  hole(state, { x: rider.x, y: rider.y + 60, radius: 300 });
+  hole(state, { x: rider.x, y: rider.y + 60, radius: 300 });
   step(
     state,
     new Map([["p0", { left: true, right: false, bomb: false }]]) as never,
@@ -219,7 +226,7 @@ test("however many holes overlap, the bend stays under the rider's own steering,
 });
 test("a hole expires exactly", () => {
   const state = playing();
-  hole(state, 800, 400, 150, 3);
+  hole(state, { x: 800, y: 400, radius: 150, ticks: 3 });
   for (let tick = 0; tick < 2; tick += 1) {
     step(state, new Map());
     assert.equal(state.gravityFields.length, 1);
@@ -231,7 +238,7 @@ test("a hole caught by the closing wall is moved back inside", () => {
   const state = playing();
   // boundaryInset is recomputed from roundStartedTick on every playing tick, so overtime has to be staged through it.
   state.roundStartedTick = state.tick - 2000;
-  hole(state, 10, 400, 180);
+  hole(state, { x: 10, y: 400, radius: 180 });
   step(state, new Map());
   const field = state.gravityFields[0]!;
   assert.ok(
@@ -245,7 +252,7 @@ test("a hole caught by the closing wall is moved back inside", () => {
 });
 test("holes do not outlive their round", () => {
   const state = playing();
-  hole(state, 800, 400, 150, 100_000);
+  hole(state, { x: 800, y: 400, radius: 150, ticks: 100_000 });
   eliminatePlayer(state, "p1");
   for (
     let tick = 0;
@@ -267,7 +274,11 @@ test("holes do not outlive their round", () => {
 test("a rider that falls into the core dies an ownerless wall death; skimming the hole outside it does not", () => {
   const state = playing();
   const rider = state.players.get("p0")!;
-  hole(state, rider.x + gravityCoreRadius(200) + 4, rider.y, 200);
+  hole(state, {
+    x: rider.x + gravityCoreRadius(200) + 4,
+    y: rider.y,
+    radius: 200,
+  });
   const result = step(state, new Map());
   assert.equal(rider.alive, false);
   assert.deepEqual(
@@ -276,12 +287,11 @@ test("a rider that falls into the core dies an ownerless wall death; skimming th
   );
   assert.equal(state.matchStats.get("p0")!.deathsByCause.wall, 1);
   const safe = playing();
-  hole(
-    safe,
-    safe.players.get("p0")!.x,
-    safe.players.get("p0")!.y + gravityCoreRadius(200) + 20,
-    200,
-  );
+  hole(safe, {
+    x: safe.players.get("p0")!.x,
+    y: safe.players.get("p0")!.y + gravityCoreRadius(200) + 20,
+    radius: 200,
+  });
   step(safe, new Map());
   assert.equal(safe.players.get("p0")!.alive, true);
 });
@@ -289,7 +299,7 @@ test("a Star rides through the core", () => {
   const state = playing();
   const rider = state.players.get("p0")!;
   setEffect(rider, "star", state.tick + STAR_DURATION_TICKS);
-  hole(state, rider.x + 10, rider.y, 200);
+  hole(state, { x: rider.x + 10, y: rider.y, radius: 200 });
   step(state, new Map());
   assert.equal(rider.alive, true);
 });

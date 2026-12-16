@@ -14,18 +14,20 @@ import {
   OVERTIME_START_TICK,
   RIDER_COLORS,
   ROUND_DRAW_TICK,
-  addPlayer,
   arenaSize,
-  createGame,
-  eliminatePlayer,
   isArenaSize,
   overtimeInsetPerTick,
+} from "../src/engine/tuning.ts";
+import {
+  addPlayer,
+  createGame,
+  eliminatePlayer,
   setPlayerConnected,
   startMatch,
   startNextRound,
   step,
-  type GameState,
 } from "../src/engine/game.ts";
+import { type GameState } from "../src/engine/state.ts";
 import {
   decodeGameState,
   encodeGameState,
@@ -212,14 +214,13 @@ test("a checkpoint of an eight-rider round on the grown arena round-trips, and a
   ] as const) {
     const tampered = JSON.parse(encodeGameState(state));
     const patch = (value: unknown): void => {
-      if (value && typeof value === "object") {
-        const record = value as Record<string, unknown>;
-        if (record.width === 1848 && record.height === 1040) {
-          record.width = width;
-          record.height = height;
-        }
-        Object.values(record).forEach(patch);
+      if (!value || typeof value !== "object") return;
+      const record = value as Record<string, unknown>;
+      if (record.width === 1848 && record.height === 1040) {
+        record.width = width;
+        record.height = height;
       }
+      Object.values(record).forEach(patch);
     };
     patch(tampered);
     assert.equal(
