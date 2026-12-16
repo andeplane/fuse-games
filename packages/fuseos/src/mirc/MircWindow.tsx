@@ -279,6 +279,83 @@ function menus(
   ];
 }
 
+function activeDialog(vm: MircViewModel) {
+  const { state } = vm;
+  const dialog = vm.dialog;
+  const closeDialog = () => vm.setDialog(null);
+  return dialog?.type === "about" ? (
+    <AboutDialog days={vm.days} onClose={closeDialog} onNote={vm.showNote} />
+  ) : dialog?.type === "options" ? (
+    <OptionsDialog
+      prefs={vm.prefs}
+      onSave={vm.savePrefs}
+      onConnect={vm.connect}
+      onClose={closeDialog}
+    />
+  ) : dialog?.type === "folder" ? (
+    <ChannelsFolderDialog
+      prefs={vm.prefs}
+      online={state.phase === "online"}
+      onSave={vm.savePrefs}
+      onJoin={(channel) => vm.client.join(channel)}
+      onClose={closeDialog}
+    />
+  ) : dialog?.type === "note" ? (
+    <NoteDialog title={dialog.title} text={dialog.text} onClose={closeDialog} />
+  ) : dialog?.type === "prompt" ? (
+    <PromptDialog
+      title={dialog.title}
+      label={dialog.label}
+      initial={dialog.initial}
+      onSubmit={dialog.submit}
+      onClose={closeDialog}
+    />
+  ) : null;
+}
+
+function chatWindows(
+  vm: MircViewModel,
+  size: { width: number; height: number },
+  close: () => void,
+) {
+  const { state } = vm;
+  return state.windows.map((window, index) => {
+    if (vm.minimized.has(window.id)) return null;
+    const active = window.id === state.activeId;
+    return (
+      <MircChild
+        key={window.id}
+        window={window}
+        title={childTitle(window, state)}
+        active={active}
+        maximized={vm.maximized}
+        rect={vm.rectFor(window.id, index, size)}
+        zIndex={active ? 100 : index + 1}
+        onActivate={() => {
+          if (!active) vm.activateChild(window.id);
+        }}
+        onMove={(rect) => vm.moveChild(window.id, rect)}
+        onMinimize={() => vm.minimizeChild(window.id)}
+        onToggleMaximize={() => vm.setMaximized(!vm.maximized)}
+        onClose={() =>
+          window.id === STATUS_ID ? close() : vm.client.closeWindow(window.id)
+        }
+      >
+        {window.kind === "list" ? (
+          <ListView state={state} client={vm.client} />
+        ) : (
+          <ChatView
+            window={window}
+            client={vm.client}
+            timestamps={vm.prefs.timestamps}
+            active={active}
+          />
+        )}
+      </MircChild>
+    );
+  });
+}
+
 function MircFrame({ windowId, deps }: { windowId: string; deps: MircDeps }) {
   const vm = useMircViewModel(deps);
   const commands = useWindowCommands();
@@ -317,8 +394,6 @@ function MircFrame({ windowId, deps }: { windowId: string; deps: MircDeps }) {
   }, [caption, dispatch, windowId]);
 
   const toolbar = useToolbar(vm, area);
-  const dialog = vm.dialog;
-  const closeDialog = () => vm.setDialog(null);
 
   return (
     <div className="mirc" data-testid="mirc">
@@ -361,43 +436,7 @@ function MircFrame({ windowId, deps }: { windowId: string; deps: MircDeps }) {
         ))}
       </div>
       <div className="mirc-workspace" ref={workspace}>
-        {state.windows.map((window, index) => {
-          if (vm.minimized.has(window.id)) return null;
-          const active = window.id === state.activeId;
-          return (
-            <MircChild
-              key={window.id}
-              window={window}
-              title={childTitle(window, state)}
-              active={active}
-              maximized={vm.maximized}
-              rect={vm.rectFor(window.id, index, size)}
-              zIndex={active ? 100 : index + 1}
-              onActivate={() => {
-                if (!active) vm.activateChild(window.id);
-              }}
-              onMove={(rect) => vm.moveChild(window.id, rect)}
-              onMinimize={() => vm.minimizeChild(window.id)}
-              onToggleMaximize={() => vm.setMaximized(!vm.maximized)}
-              onClose={() =>
-                window.id === STATUS_ID
-                  ? commands.close(windowId)
-                  : vm.client.closeWindow(window.id)
-              }
-            >
-              {window.kind === "list" ? (
-                <ListView state={state} client={vm.client} />
-              ) : (
-                <ChatView
-                  window={window}
-                  client={vm.client}
-                  timestamps={vm.prefs.timestamps}
-                  active={active}
-                />
-              )}
-            </MircChild>
-          );
-        })}
+        {chatWindows(vm, size, () => commands.close(windowId))}
         {vm.maximized && activeWindow ? (
           <div className="mirc-mdi-controls">
             <button
@@ -410,42 +449,7 @@ function MircFrame({ windowId, deps }: { windowId: string; deps: MircDeps }) {
           </div>
         ) : null}
       </div>
-      {dialog?.type === "about" ? (
-        <AboutDialog
-          days={vm.days}
-          onClose={closeDialog}
-          onNote={vm.showNote}
-        />
-      ) : dialog?.type === "options" ? (
-        <OptionsDialog
-          prefs={vm.prefs}
-          onSave={vm.savePrefs}
-          onConnect={vm.connect}
-          onClose={closeDialog}
-        />
-      ) : dialog?.type === "folder" ? (
-        <ChannelsFolderDialog
-          prefs={vm.prefs}
-          online={state.phase === "online"}
-          onSave={vm.savePrefs}
-          onJoin={(channel) => vm.client.join(channel)}
-          onClose={closeDialog}
-        />
-      ) : dialog?.type === "note" ? (
-        <NoteDialog
-          title={dialog.title}
-          text={dialog.text}
-          onClose={closeDialog}
-        />
-      ) : dialog?.type === "prompt" ? (
-        <PromptDialog
-          title={dialog.title}
-          label={dialog.label}
-          initial={dialog.initial}
-          onSubmit={dialog.submit}
-          onClose={closeDialog}
-        />
-      ) : null}
+      {activeDialog(vm)}
     </div>
   );
 }

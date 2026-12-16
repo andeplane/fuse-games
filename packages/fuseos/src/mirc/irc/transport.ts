@@ -49,59 +49,64 @@ export function splitFrame(frame: string): string[] {
   return frame.split(/\r?\n/).filter((part) => part.length > 0);
 }
 
+function messageText(data: unknown, decoder: TextDecoder) {
+  if (typeof data === "string") return data;
+  return data instanceof ArrayBuffer ? decoder.decode(data) : "";
+}
+
+function closeReason(code: number, reason: string): string {
+  if (reason.length > 0) return reason;
+  return code === 1006
+    ? "Connection refused or lost"
+    : `Connection closed (${code})`;
+}
+function connect(
+  factory: WebSocketFactory,
+  url: string,
+  handlers: TransportHandlers,
+): IrcConnection {
+  let closed = false;
+  const finish = (reason: string) => {
+    if (closed) return;
+    closed = true;
+    handlers.onClose(reason);
+  };
+  const decoder = new TextDecoder();
+  let socket: SocketLike;
+  try {
+    socket = factory(url, IRC_SUBPROTOCOLS, {
+      onOpen: () => {
+        if (!closed) handlers.onOpen();
+      },
+      onMessage: (data) => {
+        if (closed) return;
+        const text = messageText(data, decoder);
+        for (const part of splitFrame(text)) handlers.onLine(part);
+      },
+      onClose: (code, reason) => finish(closeReason(code, reason)),
+    });
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    queueMicrotask(() => finish(reason));
+    return { send: () => undefined, close: () => finish("Closed") };
+  }
+  return {
+    send(line) {
+      if (!closed && socket.readyState === OPEN) socket.send(line);
+    },
+    close() {
+      if (closed) return;
+      socket.close(1000, "Client quit");
+      finish("Disconnected");
+    },
+  };
+}
+
 export function createWebSocketTransport(
   factory: WebSocketFactory,
 ): IrcTransport {
   return {
-    connect(url, handlers) {
-      let closed = false;
-      const finish = (reason: string) => {
-        if (closed) return;
-        closed = true;
-        handlers.onClose(reason);
-      };
-      const decoder = new TextDecoder();
-      let socket: SocketLike;
-      try {
-        socket = factory(url, IRC_SUBPROTOCOLS, {
-          onOpen: () => {
-            if (!closed) handlers.onOpen();
-          },
-          onMessage: (data) => {
-            if (closed) return;
-            const text =
-              typeof data === "string"
-                ? data
-                : data instanceof ArrayBuffer
-                  ? decoder.decode(data)
-                  : "";
-            for (const part of splitFrame(text)) handlers.onLine(part);
-          },
-          onClose: (code, reason) =>
-            finish(
-              reason.length > 0
-                ? reason
-                : code === 1006
-                  ? "Connection refused or lost"
-                  : `Connection closed (${code})`,
-            ),
-        });
-      } catch (error) {
-        const reason = error instanceof Error ? error.message : String(error);
-        queueMicrotask(() => finish(reason));
-        return { send: () => undefined, close: () => finish("Closed") };
-      }
-      return {
-        send(line) {
-          if (!closed && socket.readyState === OPEN) socket.send(line);
-        },
-        close() {
-          if (closed) return;
-          socket.close(1000, "Client quit");
-          finish("Disconnected");
-        },
-      };
-    },
+    connect: (url, handlers) => connect(factory, url, handlers),
   };
 }
 

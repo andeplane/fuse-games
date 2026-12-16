@@ -108,6 +108,66 @@ export function switchbarLabel(
   return window.name;
 }
 
+function createClient(
+  deps: MircDeps,
+  prefs: MircPrefs,
+  network: IrcNetwork,
+  brainRef: { current: RegularsBrain },
+) {
+  const brain: RegularsBrain = {
+    describe: () => brainRef.current.describe(),
+    usesModel: () => brainRef.current.usesModel(),
+    prepare: (signal) => brainRef.current.prepare(signal),
+    reply: (request, signal) => brainRef.current.reply(request, signal),
+    dispose: () => undefined,
+  };
+  const sim = createSimTransport(
+    { scheduler: deps.scheduler, now: deps.now, random: deps.random, brain },
+    simNetwork,
+  );
+  const transport: IrcTransport = {
+    connect: (url, handlers) =>
+      url.startsWith(SIM_SCHEME)
+        ? sim.connect(url, handlers)
+        : deps.transport.connect(url, handlers),
+  };
+  const created = new IrcClient(
+    {
+      transport,
+      scheduler: deps.scheduler,
+      now: deps.now,
+      random: deps.random,
+      ...(deps.bridgeUrl ? { bridgeUrl: deps.bridgeUrl } : {}),
+    },
+    {
+      nick: prefs.nick,
+      altNick: prefs.altNick,
+      realName: prefs.realName,
+      ident: identFor(prefs),
+      invisible: prefs.invisible,
+    },
+  );
+  created.print("motd", welcomeBanner(network));
+  return created;
+}
+
+function childRect(
+  existing: ChildRect | undefined,
+  index: number,
+  area: { width: number; height: number },
+): ChildRect {
+  if (existing) return existing;
+  const step = (index % 6) * CASCADE_STEP;
+  if (area.width <= 0 || area.height <= 0)
+    return { x: step, y: step, ...DEFAULT_CHILD };
+  return {
+    x: step,
+    y: step,
+    width: Math.max(240, Math.round(area.width * 0.86)),
+    height: Math.max(160, Math.round(area.height * 0.86)),
+  };
+}
+
 export function useMircViewModel(deps: MircDeps) {
   const [prefs, setPrefsState] = useState<MircPrefs>(
     () => deps.prefs.get() ?? defaultPrefs(deps.random, deps.now()),
@@ -123,43 +183,7 @@ export function useMircViewModel(deps: MircDeps) {
   const brainRef = useRef<RegularsBrain>(deps.brain ?? choice.brain);
   brainRef.current = deps.brain ?? choice.brain;
 
-  const [client] = useState(() => {
-    const brain: RegularsBrain = {
-      describe: () => brainRef.current.describe(),
-      usesModel: () => brainRef.current.usesModel(),
-      prepare: (signal) => brainRef.current.prepare(signal),
-      reply: (request, signal) => brainRef.current.reply(request, signal),
-      dispose: () => undefined,
-    };
-    const sim = createSimTransport(
-      { scheduler: deps.scheduler, now: deps.now, random: deps.random, brain },
-      simNetwork,
-    );
-    const transport: IrcTransport = {
-      connect: (url, handlers) =>
-        url.startsWith(SIM_SCHEME)
-          ? sim.connect(url, handlers)
-          : deps.transport.connect(url, handlers),
-    };
-    const created = new IrcClient(
-      {
-        transport,
-        scheduler: deps.scheduler,
-        now: deps.now,
-        random: deps.random,
-        ...(deps.bridgeUrl ? { bridgeUrl: deps.bridgeUrl } : {}),
-      },
-      {
-        nick: prefs.nick,
-        altNick: prefs.altNick,
-        realName: prefs.realName,
-        ident: identFor(prefs),
-        invisible: prefs.invisible,
-      },
-    );
-    created.print("motd", welcomeBanner(network));
-    return created;
-  });
+  const [client] = useState(() => createClient(deps, prefs, network, brainRef));
   const state = useSyncExternalStore(client.subscribe, client.getState);
 
   // Persist first-run defaults so the Guest nick and the day counter stay put.
@@ -228,17 +252,7 @@ export function useMircViewModel(deps: MircDeps) {
       index: number,
       area: { width: number; height: number },
     ): ChildRect => {
-      const existing = rects[id];
-      if (existing) return existing;
-      const step = (index % 6) * CASCADE_STEP;
-      if (area.width <= 0 || area.height <= 0)
-        return { x: step, y: step, ...DEFAULT_CHILD };
-      return {
-        x: step,
-        y: step,
-        width: Math.max(240, Math.round(area.width * 0.86)),
-        height: Math.max(160, Math.round(area.height * 0.86)),
-      };
+      return childRect(rects[id], index, area);
     },
     [rects],
   );

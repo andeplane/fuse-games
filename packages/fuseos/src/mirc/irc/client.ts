@@ -500,6 +500,50 @@ export class IrcClient {
     }
   }
 
+  private selectNetwork(
+    action: Extract<InputAction, { type: "server" }>,
+    now: number,
+  ) {
+    const network = action.network
+      ? (findNetwork(action.network) ?? networkForHost(action.network))
+      : this.network;
+    if (!network) {
+      this.set(
+        addActiveLine(
+          this.state,
+          "error",
+          "* /server: pick a network in File > Options > Servers",
+          now,
+        ),
+      );
+      return;
+    }
+    this.connect(network);
+  }
+  private changeNick(
+    action: Extract<InputAction, { type: "nick" }>,
+    now: number,
+  ) {
+    if (this.online) this.sendLine(line("NICK", action.nick));
+    else {
+      this.identity = { ...this.identity, nick: action.nick };
+      this.set(
+        addActiveLine(
+          { ...this.state, nick: action.nick, wantedNick: action.nick },
+          "nick",
+          `* Your nick is now ${action.nick}`,
+          now,
+        ),
+      );
+    }
+  }
+  private openConversation(action: Extract<InputAction, { type: "query" }>) {
+    this.openQuery(action.nick);
+    if (action.text !== undefined) {
+      if (this.online) this.say(action.nick, action.text, "own");
+      else this.notConnected("msg");
+    }
+  }
   private perform(action: InputAction, windowId = this.state.activeId) {
     const now = this.deps.now();
     switch (action.type) {
@@ -518,24 +562,8 @@ export class IrcClient {
       case "list":
         this.list();
         return;
-      case "server": {
-        const network = action.network
-          ? (findNetwork(action.network) ?? networkForHost(action.network))
-          : this.network;
-        if (!network) {
-          this.set(
-            addActiveLine(
-              this.state,
-              "error",
-              "* /server: pick a network in File > Options > Servers",
-              now,
-            ),
-          );
-          return;
-        }
-        this.connect(network);
-        return;
-      }
+      case "server":
+        return this.selectNetwork(action, now);
       case "disconnect":
       case "quit":
         if (!this.connection) {
@@ -550,29 +578,34 @@ export class IrcClient {
         );
         return;
       case "nick":
-        if (this.online) this.sendLine(line("NICK", action.nick));
-        else {
-          this.identity = { ...this.identity, nick: action.nick };
-          this.set(
-            addActiveLine(
-              { ...this.state, nick: action.nick, wantedNick: action.nick },
-              "nick",
-              `* Your nick is now ${action.nick}`,
-              now,
-            ),
-          );
-        }
-        return;
+        return this.changeNick(action, now);
       case "query":
-        this.openQuery(action.nick);
-        if (action.text !== undefined) {
-          if (this.online) this.say(action.nick, action.text, "own");
-          else this.notConnected("msg");
-        }
-        return;
+        return this.openConversation(action);
       default:
-        break;
+        this.performOnline(action);
     }
+  }
+
+  private performOnline(
+    action: Extract<
+      InputAction,
+      {
+        type:
+          | "say"
+          | "msg"
+          | "action"
+          | "notice"
+          | "ctcp"
+          | "join"
+          | "part"
+          | "hop"
+          | "whois"
+          | "away"
+          | "topic"
+          | "raw";
+      }
+    >,
+  ) {
     if (!this.online) {
       this.notConnected(action.type === "say" ? "msg" : action.type);
       return;
@@ -607,6 +640,17 @@ export class IrcClient {
           `-> [${action.target}] ${action.command}${action.args ? ` ${action.args}` : ""}`,
         );
         return;
+      default:
+        this.channelCommand(action);
+    }
+  }
+  private channelCommand(
+    action: Extract<
+      InputAction,
+      { type: "join" | "part" | "hop" | "whois" | "away" | "topic" | "raw" }
+    >,
+  ) {
+    switch (action.type) {
       case "join":
         this.sendLine(
           action.key

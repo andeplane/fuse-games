@@ -1,27 +1,31 @@
 import { parseMessage } from "./message";
-import type { SessionState } from "./session";
 import {
-  activate,
-  addLine,
-  addLineEverywhere,
-  channelId,
-  CTCP_VERSION_REPLY,
-  DEFAULT_SUPPORT,
-  displayPrefix,
-  findWindow,
-  guestNick,
-  initialSession,
+  type SessionState,
+  STATUS_ID,
   LIST_ID,
   MAX_LINES,
   MAX_LIST_ENTRIES,
-  nextNickAttempt,
+  DEFAULT_SUPPORT,
+  channelId,
+  queryId,
+  initialSession,
+  findWindow,
+  activate,
+  addLine,
+  addLineEverywhere,
+} from "./windows";
+import {
+  sortMembers,
+  parseNamesEntry,
+  displayPrefix,
   parseISupport,
   parseModeChanges,
-  parseNamesEntry,
-  queryId,
+} from "./members";
+import {
+  CTCP_VERSION_REPLY,
+  guestNick,
+  nextNickAttempt,
   receive,
-  sortMembers,
-  STATUS_ID,
 } from "./session";
 
 const NOW = Date.UTC(2001, 8, 1, 12, 0, 0);
