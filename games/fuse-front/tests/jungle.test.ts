@@ -1,29 +1,27 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  NEUTRAL,
+  MAX_XP,
+  cast,
+  createWorld,
+  spawnWaves,
+  step,
+  type World,
+} from "../src/engine/index.js";
+import { centreOf, tileOf } from "../src/engine/move.js";
+import { decodeWorld, encodeWorld } from "../src/engine/codec.js";
+import {
   CAMP_GUARDS,
   CAMP_RESPAWN,
   GRUNT_ARMOUR,
-  NEUTRAL,
-  MAX_XP,
   STEPS_PER_SECOND,
   TILE,
   UNITS,
   WAVE_EVERY,
   WAVE_FIRST,
-  campOf,
-  cast,
-  centreOf,
-  createWorld,
-  decodeWorld,
-  encodeWorld,
-  nearestLane,
-  spawnWaves,
-  step,
-  tileOf,
-  upgrades,
-  type World,
-} from "../src/engine/index.js";
+} from "../src/engine/tuning.js";
+import { campOf, nearestLane, upgrades } from "../src/engine/jungle.js";
 import { mapById } from "../src/online/maps.js";
 import { addUnit, benchHeroes } from "./fixtures/heroes.js";
 

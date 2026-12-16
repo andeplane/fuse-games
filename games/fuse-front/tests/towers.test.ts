@@ -1,24 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  HERO,
   NO_WINNER,
-  RAZE_WAVES,
-  STEPS_PER_SECOND,
-  TOWER,
   TOWERS_PER_SIDE,
-  WAVE_FIRST,
-  centreOf,
   createWorld,
-  decodeWorld,
-  encodeWorld,
   enemyAt,
-  levelOf,
   ownerOf,
-  respawnSteps,
-  shielded,
   botCommands,
-  hashWorld,
   spawnWaves,
   step,
   stepTick,
@@ -26,6 +14,17 @@ import {
   type CombatEvent,
   type World,
 } from "../src/engine/index.js";
+import { centreOf } from "../src/engine/move.js";
+import { decodeWorld, encodeWorld, hashWorld } from "../src/engine/codec.js";
+import {
+  HERO,
+  RAZE_WAVES,
+  STEPS_PER_SECOND,
+  TOWER,
+  WAVE_FIRST,
+} from "../src/engine/tuning.js";
+import { levelOf, respawnSteps } from "../src/engine/hero.js";
+import { shielded } from "../src/engine/towers.js";
 import { mapById } from "../src/online/maps.js";
 import { addUnit, benchHeroes } from "./fixtures/heroes.js";
 

@@ -25,6 +25,69 @@ const inside = (base: string, target: string) => {
   );
 };
 
+function checkPackage(file: string, specifier: string) {
+  if (under(file, "render3d")) {
+    assert.ok(
+      specifier === "three" || specifier.startsWith("three/addons/"),
+      `${file}: imports ${specifier}`,
+    );
+    return;
+  }
+  assert.ok(
+    !under(file, "engine") && !under(file, "render"),
+    `${file}: imports the package ${specifier}`,
+  );
+  assert.ok(
+    !OTHER_GAMES.some(
+      (name) => specifier === name || specifier.startsWith(`${name}/`),
+    ) &&
+      specifier !== "fuse-riders-game" &&
+      !specifier.startsWith("fuse-riders-game/"),
+    `${file}: imports another game, ${specifier}`,
+  );
+}
+
+function checkRelative(file: string, specifier: string) {
+  const target = path.resolve(path.dirname(file), specifier);
+  assert.ok(
+    inside(game, target) || inside(path.join(repo, "packages"), target),
+    `${file}: ${specifier} leaves the game`,
+  );
+  if (under(file, "engine"))
+    assert.ok(
+      inside(path.join(game, "src/engine"), target),
+      `${file}: the engine leaves its layer`,
+    );
+  const renderer = under(file, "render") || under(file, "render3d");
+  if (under(file, "render"))
+    assert.ok(
+      !inside(path.join(game, "src/render3d"), target),
+      `${file}: the 2D renderer imports the 3D one`,
+    );
+  if (renderer) {
+    assert.ok(
+      !inside(path.join(game, "src/app"), target),
+      `${file}: the renderer imports the app`,
+    );
+    assert.ok(
+      !inside(path.join(game, "src/online"), target),
+      `${file}: the renderer imports the netcode`,
+    );
+    if (inside(path.join(game, "src/engine"), target))
+      assert.ok(
+        ["view.js", "view-kit.js"].includes(path.basename(target)),
+        `${file}: the renderer reaches into the engine's ${path.basename(target)}`,
+      );
+    else
+      assert.ok(
+        inside(path.join(game, "src/render"), target) ||
+          (under(file, "render3d") &&
+            inside(path.join(game, "src/render3d"), target)),
+        `${file}: the renderer imports ${specifier}`,
+      );
+  }
+}
+
 // The walk covers whichever of engine/, render/, render3d/, online/ and app/ exist yet; the rules below apply as each
 // arrives. render3d/ is a renderer too: it may also use three.js and the 2D renderer's presentation helpers.
 test("the engine imports nothing outside itself, and the renderers read only the engine's view", () => {
@@ -32,66 +95,8 @@ test("the engine imports nothing outside itself, and the renderers read only the
   assert.ok(files.some((file) => under(file, "engine")));
   for (const file of files) {
     for (const specifier of imports(syntax(file))) {
-      if (!specifier.startsWith(".")) {
-        if (under(file, "render3d")) {
-          assert.ok(
-            specifier === "three" || specifier.startsWith("three/addons/"),
-            `${file}: imports ${specifier}`,
-          );
-          continue;
-        }
-        assert.ok(
-          !under(file, "engine") && !under(file, "render"),
-          `${file}: imports the package ${specifier}`,
-        );
-        assert.ok(
-          !OTHER_GAMES.some(
-            (name) => specifier === name || specifier.startsWith(`${name}/`),
-          ) &&
-            specifier !== "fuse-riders-game" &&
-            !specifier.startsWith("fuse-riders-game/"),
-          `${file}: imports another game, ${specifier}`,
-        );
-        continue;
-      }
-      const target = path.resolve(path.dirname(file), specifier);
-      assert.ok(
-        inside(game, target) || inside(path.join(repo, "packages"), target),
-        `${file}: ${specifier} leaves the game`,
-      );
-      if (under(file, "engine"))
-        assert.ok(
-          inside(path.join(game, "src/engine"), target),
-          `${file}: the engine leaves its layer`,
-        );
-      const renderer = under(file, "render") || under(file, "render3d");
-      if (under(file, "render"))
-        assert.ok(
-          !inside(path.join(game, "src/render3d"), target),
-          `${file}: the 2D renderer imports the 3D one`,
-        );
-      if (renderer) {
-        assert.ok(
-          !inside(path.join(game, "src/app"), target),
-          `${file}: the renderer imports the app`,
-        );
-        assert.ok(
-          !inside(path.join(game, "src/online"), target),
-          `${file}: the renderer imports the netcode`,
-        );
-        if (inside(path.join(game, "src/engine"), target))
-          assert.ok(
-            ["view.js", "view-kit.js"].includes(path.basename(target)),
-            `${file}: the renderer reaches into the engine's ${path.basename(target)}`,
-          );
-        else
-          assert.ok(
-            inside(path.join(game, "src/render"), target) ||
-              (under(file, "render3d") &&
-                inside(path.join(game, "src/render3d"), target)),
-            `${file}: the renderer imports ${specifier}`,
-          );
-      }
+      if (specifier.startsWith(".")) checkRelative(file, specifier);
+      else checkPackage(file, specifier);
     }
   }
 });

@@ -1,39 +1,42 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { deepFreeze, withHero, withUnit } from "./fixtures/world.js";
+import {
+  KITS,
+  createWorld,
+  div,
+  step,
+  stepTick,
+  type Command,
+  type Hero,
+  type World,
+} from "../src/engine/index.js";
+import { FOLLOW_HERO, centreOf, tileOf } from "../src/engine/move.js";
+import { decodeWorld, encodeWorld, hashWorld } from "../src/engine/codec.js";
 import {
   AURA_DAMAGE,
   CAPTURE_XP,
+  HERO,
+  KILL_XP,
+  UNITS,
+  XP_GROUP,
+  TILE,
+  type UnitKind,
+} from "../src/engine/tuning.js";
+import {
   FLOW_CACHE_SIZE,
   ROAMING_FLOW_CACHE_SIZE,
   cachedFlowFields,
   clearFlowCache,
   flowField,
-  FOLLOW_HERO,
-  HERO,
-  KILL_XP,
-  KITS,
-  UNITS,
-  XP_GROUP,
-  centreOf,
-  createWorld,
-  decodeWorld,
-  div,
-  encodeWorld,
-  hashWorld,
+} from "../src/engine/flow.js";
+import {
   heroShot,
   levelOf,
   levelXp,
   maxHp,
   respawnSteps,
-  step,
-  TILE,
-  stepTick,
-  tileOf,
-  type Command,
-  type Hero,
-  type UnitKind,
-  type World,
-} from "../src/engine/index.js";
+} from "../src/engine/hero.js";
 import { TINY, dustBasin, tiny } from "./fixtures/maps.js";
 import { addUnit, benchHeroes } from "./fixtures/heroes.js";
 import { mapById } from "../src/online/maps.js";
@@ -46,10 +49,6 @@ const HIDDEN_GRUNT = div(
   100,
 );
 
-const withHero = (world: World, seat: number, patch: Partial<Hero>): World => ({
-  ...world,
-  heroes: world.heroes.map((h) => (h.seat === seat ? { ...h, ...patch } : h)),
-});
 /** A spot on the tiny map well out of seat 0's courtyard. */
 const OUT = { x: at(5), y: at(8) };
 const heroOf = (world: World, seat: number): Hero =>
@@ -63,21 +62,7 @@ function add(
   ty: number,
   hp = UNITS[kind].hp,
 ): World {
-  const unit = {
-    id: world.nextId,
-    kind,
-    owner,
-    x: at(tx),
-    y: at(ty),
-    hp,
-    cooldown: 0,
-    goal: -1,
-    stun: 0,
-    rally: 0,
-    lane: -1,
-    wave: 0,
-  };
-  return { ...world, units: [...world.units, unit], nextId: world.nextId + 1 };
+  return withUnit(world, owner, kind, tx, ty, hp);
 }
 
 function run(world: World, steps: number, commands: Command[] = []): World {
@@ -378,14 +363,6 @@ test("a calm hero heals to its most; one that shot or was hit waits until calm",
   assert.equal(heroOf(world, 0).quiet < HERO.calm, true);
   assert.equal(heroOf(world, 0).hp < 500, true);
 });
-
-const deepFreeze = <T>(value: T): T => {
-  if (typeof value === "object" && value !== null) {
-    for (const each of Object.values(value)) deepFreeze(each);
-    Object.freeze(value);
-  }
-  return value;
-};
 
 test("hero steps leave the world they are given untouched and replay to the same hash", () => {
   const world = add(createWorld(map, [0, 1], 1), 1, "grunt", 6, 5);

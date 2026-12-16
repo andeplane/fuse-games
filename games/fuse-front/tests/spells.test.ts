@@ -1,62 +1,28 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { withHero, withUnit as add } from "./fixtures/world.js";
 import {
-  DROP_HP,
-  HERO,
-  KILL_XP,
-  KITS,
-  RALLY_PERCENT,
-  UNITS,
-  centreOf,
   createWorld,
-  decodeWorld,
   div,
-  encodeWorld,
   isqrt,
   levelXp,
   unitCap,
   loadMap,
   step,
-  tileOf,
   type Command,
   type Hero,
-  type UnitKind,
   type World,
 } from "../src/engine/index.js";
+import { centreOf, tileOf } from "../src/engine/move.js";
+import { decodeWorld, encodeWorld } from "../src/engine/codec.js";
+import { DROP_HP, KITS, RALLY_PERCENT } from "../src/engine/spells.js";
+import { HERO, KILL_XP, UNITS } from "../src/engine/tuning.js";
 import { tiny, tinyFile } from "./fixtures/maps.js";
 
 const map = tiny();
 const at = centreOf;
 const [Q, W, E, R] = KITS.brick;
 
-const withHero = (world: World, seat: number, patch: Partial<Hero>): World => ({
-  ...world,
-  heroes: world.heroes.map((h) => (h.seat === seat ? { ...h, ...patch } : h)),
-});
-function add(
-  world: World,
-  owner: number,
-  kind: UnitKind,
-  tx: number,
-  ty: number,
-  hp = 1000,
-): World {
-  const unit = { id: world.nextId, kind, owner, x: at(tx), y: at(ty) };
-  const rest = {
-    hp,
-    cooldown: 0,
-    goal: -1,
-    stun: 0,
-    rally: 0,
-    lane: -1,
-    wave: 0,
-  };
-  return {
-    ...world,
-    units: [...world.units, { ...unit, ...rest }],
-    nextId: world.nextId + 1,
-  };
-}
 const cast = (seat: number, slot: number, x = 0, y = 0): Command => ({
   seat,
   type: "cast",

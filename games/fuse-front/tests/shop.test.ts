@@ -1,40 +1,48 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { deepFreeze } from "./fixtures/world.js";
 import {
-  HERO,
-  HEROES,
-  GOLD,
-  ITEMS,
-  ITEM_CAPS,
-  ITEM_SLOTS,
   KITS,
-  SELL_PERCENT,
-  SHIELD_PERCENT,
-  STEPS_PER_SECOND,
-  TILE,
-  UNITS,
-  BUILDS,
-  activeCommands,
   botCommands,
-  bonusOf,
-  nextBuy,
-  shopCommands,
-  centreOf,
   createWorld,
-  decodeWorld,
   div,
-  encodeWorld,
-  heroGun,
   loadMap,
-  heroMaxEnergy,
-  heroMaxHp,
-  maxEnergy,
-  maxHp,
   step,
   type Command,
   type Hero,
   type World,
 } from "../src/engine/index.js";
+import { centreOf } from "../src/engine/move.js";
+import { decodeWorld, encodeWorld } from "../src/engine/codec.js";
+import {
+  HERO,
+  HEROES,
+  GOLD,
+  STEPS_PER_SECOND,
+  TILE,
+  UNITS,
+} from "../src/engine/tuning.js";
+import {
+  ITEMS,
+  ITEM_CAPS,
+  ITEM_SLOTS,
+  SELL_PERCENT,
+  SHIELD_PERCENT,
+  bonusOf,
+} from "../src/engine/items.js";
+import {
+  BUILDS,
+  activeCommands,
+  nextBuy,
+  shopCommands,
+} from "../src/engine/bot-shop.js";
+import {
+  heroGun,
+  heroMaxEnergy,
+  heroMaxHp,
+  maxEnergy,
+  maxHp,
+} from "../src/engine/hero.js";
 import { addUnit, arena } from "./fixtures/heroes.js";
 import { TINY, tiny, tinyFile } from "./fixtures/maps.js";
 
@@ -321,14 +329,6 @@ test("a checkpoint with a shield on a fallen hero is refused", () => {
   Object.assign(world.heroes[1]!, { hp: 0, respawn: 1, shield: 1 });
   assert.equal(decodeWorld(encodeWorld(world), map), undefined);
 });
-
-const deepFreeze = <T>(value: T): T => {
-  if (typeof value === "object" && value !== null) {
-    for (const each of Object.values(value)) deepFreeze(each);
-    Object.freeze(value);
-  }
-  return value;
-};
 
 test("buying, selling and using items leave the step's input untouched", () => {
   const world = holding(shopper(), COIL, AEGIS);

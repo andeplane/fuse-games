@@ -96,6 +96,48 @@ function takesEffect(board: GameMap, world: World, command: Command): boolean {
   return false;
 }
 
+function recordCasts(
+  board: GameMap,
+  world: World,
+  commands: readonly Command[],
+  kinds: Set<string>,
+) {
+  // Casts are rare enough to check as they come, not only on the sampled moments.
+  for (const command of commands)
+    if (command.type === "cast") {
+      kinds.add(`cast${command.slot}`);
+      assert.ok(takesEffect(board, world, command));
+    }
+}
+
+function sampleLevels(world: World, roll: (count: number) => number): World {
+  return {
+    ...world,
+    heroes: world.heroes.map((hero) =>
+      roll(4) === 0 ? { ...hero, xp: levelXp(6 + roll(5)) } : hero,
+    ),
+  };
+}
+function checkBotOrders(
+  board: GameMap,
+  varied: World,
+  seat: number,
+  difficulty: Difficulty,
+  kinds: Set<string>,
+) {
+  const sent = botCommands(board, varied, seat, difficulty);
+  assert.ok(sent.length <= COMMANDS_PER_SEAT);
+  assert.equal(new Set(sent.map((c) => c.type)).size, sent.length);
+  for (const command of sent) {
+    assert.equal(command.seat, seat);
+    kinds.add(command.type === "cast" ? `cast${command.slot}` : command.type);
+    assert.ok(
+      takesEffect(board, varied, command),
+      `${JSON.stringify(command)} at step ${varied.step}`,
+    );
+  }
+}
+
 test("every command a bot sends is one a player could send, and takes effect", () => {
   let state = 0x5eed;
   const roll = (count: number): number => {
@@ -129,34 +171,11 @@ test("every command a bot sends is one a player could send, and takes effect", (
       const bots = new Map(seats.map((seat) => [seat, DIFFICULTIES[roll(3)]!]));
       // Sample a varied set of moments, with the heroes levelled now and then so every spell comes into play.
       play(board, bots, 2400, (world, commands) => {
-        // Casts are rare enough to check as they come, not only on the sampled moments.
-        for (const command of commands)
-          if (command.type === "cast") {
-            kinds.add(`cast${command.slot}`);
-            assert.ok(takesEffect(board, world, command));
-          }
+        recordCasts(board, world, commands, kinds);
         if (roll(8) !== 0) return;
-        const varied: World = {
-          ...world,
-          heroes: world.heroes.map((hero) =>
-            roll(4) === 0 ? { ...hero, xp: levelXp(6 + roll(5)) } : hero,
-          ),
-        };
-        for (const seat of seats) {
-          const sent = botCommands(board, varied, seat, bots.get(seat)!);
-          assert.ok(sent.length <= COMMANDS_PER_SEAT);
-          assert.equal(new Set(sent.map((c) => c.type)).size, sent.length);
-          for (const command of sent) {
-            assert.equal(command.seat, seat);
-            kinds.add(
-              command.type === "cast" ? `cast${command.slot}` : command.type,
-            );
-            assert.ok(
-              takesEffect(board, varied, command),
-              `${JSON.stringify(command)} at step ${world.step}`,
-            );
-          }
-        }
+        const varied = sampleLevels(world, roll);
+        for (const seat of seats)
+          checkBotOrders(board, varied, seat, bots.get(seat)!, kinds);
         assert.ok(
           commands.every((c) => (seats as readonly number[]).includes(c.seat)),
         );

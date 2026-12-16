@@ -1,5 +1,21 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { deepFreeze } from "./fixtures/world.js";
+import {
+  productionRate,
+  unitCap,
+  createWorld,
+  imul,
+  step,
+  stepTick,
+  teamSectors,
+  viewOf,
+  type Command,
+  type GameMap,
+  type World,
+} from "../src/engine/index.js";
+import { centreOf } from "../src/engine/move.js";
+import { hashWorld } from "../src/engine/codec.js";
 import {
   CLOCK_MAX,
   COMMANDS_PER_SEAT,
@@ -13,22 +29,9 @@ import {
   UNIT_CAP_BASE,
   UNIT_CAP_PER_SECTOR,
   buildSteps,
-  productionRate,
-  unitCap,
-  centreOf,
   clockRate,
-  createWorld,
-  hashWorld,
-  imul,
-  step,
-  stepTick,
-  teamSectors,
-  viewOf,
-  type Command,
-  type GameMap,
   type UnitKind,
-  type World,
-} from "../src/engine/index.js";
+} from "../src/engine/tuning.js";
 import { benchHeroes } from "./fixtures/heroes.js";
 import { TINY, dustBasin, tiny } from "./fixtures/maps.js";
 
@@ -73,14 +76,6 @@ const run = (map: GameMap, world: World, steps: number): World => {
   let next = world;
   for (let index = 0; index < steps; index++) next = step(map, next);
   return next;
-};
-
-const deepFreeze = <T>(value: T): T => {
-  if (typeof value === "object" && value !== null) {
-    for (const each of Object.values(value)) deepFreeze(each);
-    Object.freeze(value);
-  }
-  return value;
 };
 
 test("a fresh world: each seat holds its fort's home sector, everything else is neutral", () => {
