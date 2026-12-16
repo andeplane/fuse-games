@@ -10,6 +10,8 @@ import {
   type RollbackGame,
   type SeatRecord,
   type Stage,
+  type StreamEntries,
+  type Ticker,
 } from "../../src/index.js";
 
 /**
@@ -139,6 +141,18 @@ const record = (value: unknown): value is Record<string, number> =>
   typeof value === "object" &&
   !Array.isArray(value) &&
   Object.entries(value).every(([key, count]) => memberId(key) && uint32(count));
+function validSlot(watcher: boolean, slot: unknown) {
+  return watcher ? slot === -1 : uint32(slot) && slot < CAPACITY;
+}
+
+function validPresence(role: unknown, generation: unknown, away: unknown) {
+  return (
+    (role === "watcher" || typeof role === "boolean") &&
+    (generation === null || uint32(generation)) &&
+    (away === null || typeof away === "boolean")
+  );
+}
+
 function decodeSeat(raw: unknown): SeatRecord | undefined {
   if (!Array.isArray(raw) || raw.length !== 8) return;
   const [id, name, slot, avatarId, connected, role, generation, away] = raw;
@@ -146,12 +160,10 @@ function decodeSeat(raw: unknown): SeatRecord | undefined {
   if (
     !memberId(id) ||
     !nameOf(name) ||
-    !(watcher ? slot === -1 : uint32(slot) && slot < CAPACITY) ||
+    !validSlot(watcher, slot) ||
     typeof avatarId !== "string" ||
     typeof connected !== "boolean" ||
-    (!watcher && typeof role !== "boolean") ||
-    (generation !== null && !uint32(generation)) ||
-    (away !== null && typeof away !== "boolean")
+    !validPresence(role, generation, away)
   )
     return;
   return {
@@ -167,6 +179,64 @@ function decodeSeat(raw: unknown): SeatRecord | undefined {
   };
 }
 const STAGES: readonly Stage[] = ["lobby", "running", "between", "over"];
+
+function decodeCounterSeats(rawSeats: unknown[]) {
+  const seats = new Map<string, SeatRecord>();
+  for (const raw of rawSeats) {
+    const seat = decodeSeat(raw);
+    if (!seat || seats.has(seat.id)) return;
+    seats.set(seat.id, seat);
+  }
+  return seats;
+}
+
+function countInputs(
+  room: CounterRoom,
+  seat: SeatRecord,
+  tick: number,
+  streams: ReadonlyMap<string, StreamEntries<CounterEntry>>,
+): number {
+  let added = 0;
+  if (seat.bot) added = tick % 10 === 0 ? 1 : 0;
+  else if (seat.connected) {
+    const stream = streams.get(seat.id),
+      source =
+        stream?.generation === seat.generation
+          ? stream
+          : stream?.retired?.find((old) => old.generation === seat.generation);
+    for (const entry of source?.entries ?? []) {
+      if (entry[1] !== tick) continue;
+      if (entry[2] === ADD) added += entry[3];
+      if (entry[2] === MARK) room.marks[seat.id] = entry[3];
+    }
+  }
+  return added;
+}
+
+const tickCounter: Ticker<CounterRoom, CounterEntry, CounterEvent> = (
+  room,
+  creatorId,
+  streams,
+) => {
+  const tick = room.tick + 1,
+    events: CounterEvent[] = [];
+  applyManagementTick(room, tick, creatorId, streams, hooks);
+  for (const seat of sortedSeats(room)) {
+    if (room.stage !== "running") break;
+    if (seat.watcher) continue;
+    const added = countInputs(room, seat, tick, streams);
+    if (!added) continue;
+    room.totals[seat.id] = (room.totals[seat.id] ?? 0) + added;
+    events.push({ type: "add", id: seat.id, amount: added });
+    if (room.totals[seat.id]! >= room.settings.target) {
+      room.stage = "over";
+      events.push({ type: "win", id: seat.id });
+    }
+  }
+  room.clock += 2;
+  room.tick = tick;
+  return events;
+};
 
 export const counterGame: RollbackGame<
   CounterRoom,
@@ -190,41 +260,7 @@ export const counterGame: RollbackGame<
     totals: {},
     marks: {},
   }),
-  createTicker: () => (room, creatorId, streams) => {
-    const tick = room.tick + 1,
-      events: CounterEvent[] = [];
-    applyManagementTick(room, tick, creatorId, streams, hooks);
-    for (const seat of sortedSeats(room)) {
-      if (room.stage !== "running") break;
-      if (seat.watcher) continue;
-      let added = 0;
-      if (seat.bot) added = tick % 10 === 0 ? 1 : 0;
-      else if (seat.connected) {
-        const stream = streams.get(seat.id),
-          source =
-            stream?.generation === seat.generation
-              ? stream
-              : stream?.retired?.find(
-                  (old) => old.generation === seat.generation,
-                );
-        for (const entry of source?.entries ?? []) {
-          if (entry[1] !== tick) continue;
-          if (entry[2] === ADD) added += entry[3];
-          if (entry[2] === MARK) room.marks[seat.id] = entry[3];
-        }
-      }
-      if (!added) continue;
-      room.totals[seat.id] = (room.totals[seat.id] ?? 0) + added;
-      events.push({ type: "add", id: seat.id, amount: added });
-      if (room.totals[seat.id]! >= room.settings.target) {
-        room.stage = "over";
-        events.push({ type: "win", id: seat.id });
-      }
-    }
-    room.clock += 2;
-    room.tick = tick;
-    return events;
-  },
+  createTicker: () => tickCounter,
   scope: (room) => ({ matchId: room.matchId, round: room.round }),
   clock: (room) => room.clock,
   steps: () => 2,
@@ -272,12 +308,8 @@ export const counterGame: RollbackGame<
         !record(marks)
       )
         return;
-      const seats = new Map<string, SeatRecord>();
-      for (const raw of rawSeats) {
-        const seat = decodeSeat(raw);
-        if (!seat || seats.has(seat.id)) return;
-        seats.set(seat.id, seat);
-      }
+      const seats = decodeCounterSeats(rawSeats);
+      if (!seats) return;
       return {
         tick,
         clock,

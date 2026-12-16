@@ -90,57 +90,77 @@ export interface ManagementPayloads {
 const matchId = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0 && value.length <= 64;
 
+function acceptedMember(value: unknown, payloads: ManagementPayloads) {
+  return memberId(value) && (payloads.memberKey?.(value) ?? true);
+}
+function validSlot(value: unknown, payloads: ManagementPayloads) {
+  return uint32(value) && value < payloads.capacity;
+}
+function validJoin(raw: LogEntry, payloads: ManagementPayloads) {
+  return (
+    raw.length === 8 &&
+    acceptedMember(raw[3], payloads) &&
+    payloads.name(raw[4]) &&
+    validSlot(raw[5], payloads) &&
+    payloads.avatar(raw[6]) &&
+    uint32(raw[7])
+  );
+}
+function validAction(raw: LogEntry, payloads: ManagementPayloads) {
+  return (
+    raw.length === 5 &&
+    (ROOM_ACTIONS as readonly unknown[]).includes(raw[3]) &&
+    matchId(raw[4]) &&
+    (payloads.matchKey?.(raw[4]) ?? true)
+  );
+}
+function validBot(raw: LogEntry, payloads: ManagementPayloads) {
+  return raw[3] === "add"
+    ? raw.length === 7 &&
+        acceptedMember(raw[4], payloads) &&
+        payloads.name(raw[5]) &&
+        validSlot(raw[6], payloads)
+    : raw[3] === "remove" &&
+        raw.length === 5 &&
+        acceptedMember(raw[4], payloads);
+}
+function validSpectator(raw: LogEntry, payloads: ManagementPayloads) {
+  return raw[3] === "join"
+    ? raw.length === 7 &&
+        acceptedMember(raw[4], payloads) &&
+        payloads.name(raw[5]) &&
+        uint32(raw[6])
+    : raw[3] === "leave" &&
+        raw.length === 5 &&
+        acceptedMember(raw[4], payloads);
+}
+
 /** Shape and bounds of a management entry, seq and tick included: the part of a game's `isEntry` for kinds 10–16. */
 export function isManagementEntry<Settings>(
   raw: unknown,
   payloads: ManagementPayloads,
 ): raw is ManagementEntry<Settings> {
   if (!hasLogPosition(raw) || raw.length < 3 || raw.length > 8) return false;
-  const acceptedMember = (value: unknown) =>
-    memberId(value) && (payloads.memberKey?.(value) ?? true);
-  const slot = (value: unknown) => uint32(value) && value < payloads.capacity;
   switch (raw[2]) {
     case JOIN:
-      return (
-        raw.length === 8 &&
-        acceptedMember(raw[3]) &&
-        payloads.name(raw[4]) &&
-        slot(raw[5]) &&
-        payloads.avatar(raw[6]) &&
-        uint32(raw[7])
-      );
+      return validJoin(raw, payloads);
     case LEAVE:
-      return raw.length === 4 && acceptedMember(raw[3]);
+      return raw.length === 4 && acceptedMember(raw[3], payloads);
     case PRESENCE:
       return (
         raw.length === 6 &&
-        acceptedMember(raw[3]) &&
+        acceptedMember(raw[3], payloads) &&
         typeof raw[4] === "boolean" &&
         uint32(raw[5])
       );
     case SETTINGS:
       return raw.length === 4 && payloads.settings(raw[3]);
     case ACTION:
-      return (
-        raw.length === 5 &&
-        (ROOM_ACTIONS as readonly unknown[]).includes(raw[3]) &&
-        matchId(raw[4]) &&
-        (payloads.matchKey?.(raw[4]) ?? true)
-      );
+      return validAction(raw, payloads);
     case BOT:
-      return raw[3] === "add"
-        ? raw.length === 7 &&
-            acceptedMember(raw[4]) &&
-            payloads.name(raw[5]) &&
-            slot(raw[6])
-        : raw[3] === "remove" && raw.length === 5 && acceptedMember(raw[4]);
+      return validBot(raw, payloads);
     case SPECTATOR:
-      return raw[3] === "join"
-        ? raw.length === 7 &&
-            acceptedMember(raw[4]) &&
-            payloads.name(raw[5]) &&
-            uint32(raw[6])
-        : raw[3] === "leave" && raw.length === 5 && acceptedMember(raw[4]);
+      return validSpectator(raw, payloads);
     default:
       return false;
   }
@@ -252,6 +272,14 @@ export function permitted(
       ahead(all, creatorId, manager, entry[3] as string)
     );
   if (manager === creatorId) return true;
+  return permittedDelegate(all, creatorId, manager, entry);
+}
+function permittedDelegate(
+  all: Seat[],
+  creatorId: string,
+  manager: string,
+  entry: LogEntry,
+): boolean {
   const order = successionOrder(all, creatorId),
     rank = order.indexOf(manager);
   if (rank < 0) return false;
@@ -261,6 +289,7 @@ export function permitted(
   }
   return actingCreator(all, creatorId) === manager;
 }
+
 /** Whether `manager` ranks behind `target` in the order that ranks away members as if present. */
 function ahead(
   seats: readonly Seat[],
@@ -377,142 +406,163 @@ export function applyManagementEntry<
   author?: string,
   generation?: number,
 ): void {
-  const reclaimable = hooks.stage(room) !== "running",
-    all = () => [...room.seats.values()],
-    slotTaken = (slot: number) =>
-      all().some((seat) => !seat.watcher && seat.slot === slot),
-    dropAbsent = (watchersOnly: boolean) => {
-      for (const seat of all())
-        if (!seat.connected && !seat.away && (seat.watcher || !watchersOnly))
-          room.seats.delete(seat.id);
-    };
+  const reclaimable = hooks.stage(room) !== "running";
   switch (entry[2]) {
-    case JOIN: {
-      const [, , , id, name, slot, avatarId, generation] = entry;
-      const existing = room.seats.get(id);
-      // A member is a player or a watcher, never both: it leaves the watching list first.
-      if (existing?.watcher) return;
-      if (existing) {
-        existing.connected = true;
-        existing.generation = generation;
-        delete existing.away;
-        return;
-      }
-      if (slotTaken(slot)) return;
-      room.seats.set(id, {
-        id,
-        name,
-        slot,
-        avatarId,
-        connected: true,
-        bot: false,
-        generation,
-      });
-      return;
-    }
-    case LEAVE: {
-      const seat = room.seats.get(entry[3]);
-      if (!seat) return;
-      // A watcher holds no seat, so leaving frees its place outright in every stage.
-      if (reclaimable || seat.watcher) room.seats.delete(seat.id);
-      else {
-        seat.connected = false;
-        delete seat.away;
-      }
-      return;
-    }
-    case PRESENCE: {
-      const [, , , id, connected, generation] = entry;
-      const seat = room.seats.get(id);
-      if (!seat || seat.bot) return;
-      seat.connected = connected;
-      seat.generation = generation;
-      if (id === author && !connected) seat.away = true;
-      else delete seat.away;
-      return;
-    }
-    case SPECTATOR: {
-      if (entry[3] === "leave") {
-        if (room.seats.get(entry[4])?.watcher) room.seats.delete(entry[4]);
-        return;
-      }
-      const [, , , , id, name, generation] = entry as [
-        number,
-        number,
-        16,
-        "join",
-        string,
-        string,
-        number,
-      ];
-      const existing = room.seats.get(id);
-      if (existing?.watcher) {
-        existing.connected = true;
-        existing.generation = generation;
-        delete existing.away;
-        return;
-      }
-      if (
-        existing ||
-        all().filter((seat) => seat.watcher).length >= hooks.maxWatchers
-      )
-        return;
-      room.seats.set(id, {
-        id,
-        name,
-        slot: -1,
-        avatarId: "",
-        connected: true,
-        bot: false,
-        watcher: true,
-        generation,
-      });
-      return;
-    }
+    case JOIN:
+      return joinPlayer(room, entry);
+    case LEAVE:
+      return leavePlayer(room, entry, reclaimable);
+    case PRESENCE:
+      return setPresence(room, entry, author);
+    case SPECTATOR:
+      return spectate(room, entry, hooks);
+    case BOT:
+      return adjustBot(room, entry, hooks, reclaimable);
     case SETTINGS: {
       const settings = hooks.parseSettings(entry[3]);
       if (settings !== undefined) room.settings = settings;
       return;
     }
     case ACTION: {
-      const [, , , action, matchId] = entry;
       const origin =
         author !== undefined && generation !== undefined
           ? { author, generation, seq: entry[0] }
           : undefined;
-      if (action !== "lobby" && reclaimable) dropAbsent(false);
-      if (action === "lobby") {
-        hooks.lobby(room, matchId);
-        dropAbsent(true);
-      } else if (action === "start") {
-        if (hooks.stage(room) === "lobby") hooks.start(room, matchId, origin);
-      } else if (hooks.stage(room) === "over")
-        hooks.rematch(room, matchId, origin);
-      return;
-    }
-    case BOT: {
-      if (entry[3] === "add") {
-        const [, , , , id, name, slot] = entry as [
-          number,
-          number,
-          15,
-          "add",
-          string,
-          string,
-          number,
-        ];
-        if (room.seats.has(id) || slotTaken(slot)) return;
-        room.seats.set(id, {
-          id,
-          name,
-          slot,
-          avatarId: hooks.botAvatar ?? "robot",
-          connected: true,
-          bot: true,
-        });
-      } else if (room.seats.get(entry[4])?.bot && reclaimable)
-        room.seats.delete(entry[4]);
-      return;
+      return applyAction(room, entry, hooks, reclaimable, origin);
     }
   }
+}
+
+type EntryOf<Kind extends ManagementEntry[2]> = Extract<
+  ManagementEntry,
+  { 2: Kind }
+>;
+function slotTaken(room: ManagedRoom<unknown>, slot: number) {
+  return [...room.seats.values()].some(
+    (seat) => !seat.watcher && seat.slot === slot,
+  );
+}
+function dropAbsent(room: ManagedRoom<unknown>, watchersOnly: boolean) {
+  for (const seat of [...room.seats.values()])
+    if (!seat.connected && !seat.away && (seat.watcher || !watchersOnly))
+      room.seats.delete(seat.id);
+}
+function joinPlayer(room: ManagedRoom<unknown>, entry: EntryOf<typeof JOIN>) {
+  const [, , , id, name, slot, avatarId, generation] = entry;
+  const existing = room.seats.get(id);
+  // A member is a player or a watcher, never both: it leaves the watching list first.
+  if (existing?.watcher) return;
+  if (existing) {
+    existing.connected = true;
+    existing.generation = generation;
+    delete existing.away;
+    return;
+  }
+  if (slotTaken(room, slot)) return;
+  room.seats.set(id, {
+    id,
+    name,
+    slot,
+    avatarId,
+    connected: true,
+    bot: false,
+    generation,
+  });
+}
+function leavePlayer(
+  room: ManagedRoom<unknown>,
+  entry: EntryOf<typeof LEAVE>,
+  reclaimable: boolean,
+) {
+  const seat = room.seats.get(entry[3]);
+  if (!seat) return;
+  // A watcher holds no seat, so leaving frees its place outright in every stage.
+  if (reclaimable || seat.watcher) room.seats.delete(seat.id);
+  else {
+    seat.connected = false;
+    delete seat.away;
+  }
+}
+function setPresence(
+  room: ManagedRoom<unknown>,
+  entry: EntryOf<typeof PRESENCE>,
+  author: string | undefined,
+) {
+  const [, , , id, connected, generation] = entry;
+  const seat = room.seats.get(id);
+  if (!seat || seat.bot) return;
+  seat.connected = connected;
+  seat.generation = generation;
+  if (id === author && !connected) seat.away = true;
+  else delete seat.away;
+}
+function spectate<Room extends ManagedRoom<Settings>, Settings>(
+  room: Room,
+  entry: EntryOf<typeof SPECTATOR>,
+  hooks: LifecycleHooks<Room, Settings>,
+) {
+  if (entry[3] === "leave") {
+    if (room.seats.get(entry[4])?.watcher) room.seats.delete(entry[4]);
+    return;
+  }
+  const [, , , , id, name, generation] = entry;
+  const existing = room.seats.get(id);
+  if (existing?.watcher) {
+    existing.connected = true;
+    existing.generation = generation;
+    delete existing.away;
+    return;
+  }
+  if (
+    existing ||
+    [...room.seats.values()].filter((seat) => seat.watcher).length >=
+      hooks.maxWatchers
+  )
+    return;
+  room.seats.set(id, {
+    id,
+    name,
+    slot: -1,
+    avatarId: "",
+    connected: true,
+    bot: false,
+    watcher: true,
+    generation,
+  });
+}
+function adjustBot<Room extends ManagedRoom<Settings>, Settings>(
+  room: Room,
+  entry: EntryOf<typeof BOT>,
+  hooks: LifecycleHooks<Room, Settings>,
+  reclaimable: boolean,
+) {
+  if (entry[3] === "add") {
+    const [, , , , id, name, slot] = entry;
+    if (room.seats.has(id) || slotTaken(room, slot)) return;
+    room.seats.set(id, {
+      id,
+      name,
+      slot,
+      avatarId: hooks.botAvatar ?? "robot",
+      connected: true,
+      bot: true,
+    });
+  } else if (room.seats.get(entry[4])?.bot && reclaimable)
+    room.seats.delete(entry[4]);
+}
+function applyAction<Room extends ManagedRoom<Settings>, Settings>(
+  room: Room,
+  entry: EntryOf<typeof ACTION>,
+  hooks: LifecycleHooks<Room, Settings>,
+  reclaimable: boolean,
+  origin: ManagementOrigin | undefined,
+) {
+  const [, , , action, matchId] = entry;
+  if (action !== "lobby" && reclaimable) dropAbsent(room, false);
+  if (action === "lobby") {
+    hooks.lobby(room, matchId);
+    dropAbsent(room, true);
+  } else if (action === "start") {
+    if (hooks.stage(room) === "lobby") hooks.start(room, matchId, origin);
+  } else if (hooks.stage(room) === "over") hooks.rematch(room, matchId, origin);
 }

@@ -7,7 +7,6 @@ import {
   actingCreator,
   roomManager,
   successionOrder,
-  type ManagementEntry,
 } from "./management.js";
 import type {
   LogEntry,
@@ -20,6 +19,13 @@ import type { Membership, Member } from "./membership.js";
 import type { InputRecorder } from "./input-recorder.js";
 import type { World } from "./rollback.js";
 import type { StreamLog } from "./stream.js";
+
+import {
+  findSlot,
+  pendingSeats,
+  reclaimableSeat,
+  type PendingSeats,
+} from "./pending-seats.js";
 
 export const DISCONNECT_MS = 1000,
   CREATOR_SILENCE_MS = 5000,
@@ -60,6 +66,15 @@ export interface RoomManagerHost<
   notice(text: string): void;
   /** Deliver a direct message to a member; false when no link could carry it. */
   send(id: string, message: unknown): boolean;
+}
+
+interface SeatRequest {
+  from: string;
+  name: string;
+  generation: number;
+  member: Member | undefined;
+  requestedSlot: unknown;
+  avatarId: string | undefined;
 }
 
 /**
@@ -139,61 +154,85 @@ export class RoomManager<
     // written, so a retried join (`sendJoin` retries on its own timer) never writes a second switch.
     if (this.pending().ids.has(from)) return;
     const seated = this.room.game.seat(this.room.world.state, from);
+    const request = { from, name, generation, member, requestedSlot, avatarId };
+    if (seated && !seated.watcher) return this.rejoin(seated, request);
+    return this.takeSeat(request, seated);
+  }
+
+  private rejoin(seated: Seat, request: SeatRequest): string | undefined {
+    const { from, name, member, requestedSlot } = request;
     if (
-      seated &&
-      !seated.watcher &&
       typeof requestedSlot === "number" &&
       requestedSlot !== seated.slot &&
       // A new name is a rename, whatever seat the request still carries from the click that first seated it.
       (name === seated.name || !this.room.game.seating.renameable) &&
       // Only in the lobby: between rounds a seat carries what its player has won, and `LEAVE` would drop it. Anywhere
       // else the request is what it always was, a reconnection.
-      this.room.game.stage(this.room.world.state) === "lobby"
+      this.room.game.stage(this.room.world!.state) === "lobby"
     ) {
-      // A seated member asking for another seat is moving to it: `LEAVE` frees the seat it holds and `JOIN` takes the
-      // one it asked for, a pair at one tick like a side switch, with no new entry kind for any game's fold to learn.
-      // The rules are a side switch's too (`switchable`): `LEAVE` frees a seat only outside a running round, and the
-      // writer is never the member that is between seats.
-      const refusal = this.switchable(from, this.room.text.takeSeatInRound);
-      if (refusal) return refusal;
-      const slot = this.claimSlot(requestedSlot);
-      if (slot < 0) return this.room.text.full;
-      const tick = this.room.recorder.next();
-      this.room.recorder.at(tick, [LEAVE, from]);
-      this.room.recorder.at(tick, [
-        JOIN,
-        from,
-        seated.name,
-        slot,
-        seated.avatarId ?? avatarId ?? this.room.game.seating.defaultAvatar,
-        generation,
-      ]);
-      return;
+      return this.moveSeat(seated, request, requestedSlot);
     }
-    if (seated && !seated.watcher) {
-      // A join from a member the room already seats is its reconnection — unless the name differs, which makes it a
-      // rename. The fold takes the name from this same entry and keeps it unique, so the whole of a rename is one
-      // ordinary `JOIN` over the seat the member already holds: no new kind, and no seat, colour or head disturbed.
-      if (name !== seated.name && this.room.game.seating.renameable) {
-        const refusal = this.room.game.seating.renameable(
-          this.room.world.state,
-          from,
-        );
-        if (refusal) return refusal;
-        this.room.recorder.append([
-          JOIN,
-          from,
-          name,
-          seated.slot,
-          seated.avatarId ?? this.room.game.seating.defaultAvatar,
-          generation,
-        ]);
-        return;
-      }
-      if (from === this.room.id) this.ensurePresence(from, this.selfMember());
-      else this.ensurePresence(from, member!);
-      return;
-    }
+    if (name !== seated.name && this.room.game.seating.renameable)
+      return this.rename(seated, request);
+    if (from === this.room.id) this.ensurePresence(from, this.selfMember());
+    else this.ensurePresence(from, member!);
+    return;
+  }
+
+  private rename(
+    seated: Seat,
+    { from, name, generation }: SeatRequest,
+  ): string | undefined {
+    // A join from a member the room already seats is its reconnection — unless the name differs, which makes it a
+    // rename. The fold takes the name from this same entry and keeps it unique, so the whole of a rename is one
+    // ordinary `JOIN` over the seat the member already holds: no new kind, and no seat, colour or head disturbed.
+
+    const refusal = this.room.game.seating.renameable!(
+      this.room.world!.state,
+      from,
+    );
+    if (refusal) return refusal;
+    this.room.recorder.append([
+      JOIN,
+      from,
+      name,
+      seated.slot,
+      seated.avatarId ?? this.room.game.seating.defaultAvatar,
+      generation,
+    ]);
+    return;
+  }
+
+  private moveSeat(
+    seated: Seat,
+    { from, generation, avatarId }: SeatRequest,
+    requestedSlot: number,
+  ): string | undefined {
+    // A seated member asking for another seat is moving to it: `LEAVE` frees the seat it holds and `JOIN` takes the
+    // one it asked for, a pair at one tick like a side switch, with no new entry kind for any game's fold to learn.
+    // The rules are a side switch's too (`switchable`): `LEAVE` frees a seat only outside a running round, and the
+    // writer is never the member that is between seats.
+    const refusal = this.switchable(from, this.room.text.takeSeatInRound);
+    if (refusal) return refusal;
+    const slot = this.claimSlot(requestedSlot);
+    if (slot < 0) return this.room.text.full;
+    const tick = this.room.recorder.next();
+    this.room.recorder.at(tick, [LEAVE, from]);
+    this.room.recorder.at(tick, [
+      JOIN,
+      from,
+      seated.name,
+      slot,
+      seated.avatarId ?? avatarId ?? this.room.game.seating.defaultAvatar,
+      generation,
+    ]);
+    return;
+  }
+
+  private takeSeat(
+    { from, name, avatarId, generation, requestedSlot }: SeatRequest,
+    seated: Seat | undefined,
+  ): string | undefined {
     // A watcher taking a seat keeps its place in the room: the switch is refused, not the member.
     if (seated) {
       const refusal = this.switchable(from, this.room.text.takeSeatInRound);
@@ -241,6 +280,17 @@ export class RoomManager<
       );
       return;
     }
+    return this.watch({ from, name, generation }, seated, pending.watchers);
+  }
+  private watch(
+    {
+      from,
+      name,
+      generation,
+    }: Pick<SeatRequest, "from" | "name" | "generation">,
+    seated: Seat | undefined,
+    pendingWatchers: number,
+  ): string | undefined {
     // A rider starting to watch gives its seat up in the same tick. Outside the reclaimable phases `LEAVE` only marks
     // the rider absent, it stays in the game's players, and the `SPECTATOR join` behind it would be dropped for that —
     // leaving the member seated but absent. So this direction waits for the pause, exactly as a kick does.
@@ -248,10 +298,10 @@ export class RoomManager<
       const refusal = this.switchable(from, this.room.text.watchInRound);
       if (refusal) return refusal;
     }
-    const watching = [...this.room.game.members(this.room.world.state)].filter(
+    const watching = [...this.room.game.members(this.room.world!.state)].filter(
       (seat) => seat.watcher,
     ).length;
-    if (watching + pending.watchers >= this.room.game.seating.maxWatchers)
+    if (watching + pendingWatchers >= this.room.game.seating.maxWatchers)
       return this.room.text.watchersFull;
     const tick = this.room.recorder.next();
     // `SPECTATOR join` refuses an id the game still seats, so the seat goes first.
@@ -334,54 +384,12 @@ export class RoomManager<
    * in the same tick) with `SPECTATOR join` (one watcher more). `ids` holds whoever a logged entry is about to place,
    * which is what stops a retried request writing a second transition over one still in flight.
    */
-  pending(): {
-    slots: Set<number>;
-    freed: Set<string>;
-    ids: Set<string>;
-    seats: number;
-    /** Net watchers this replica has logged but not yet folded, so one past the limit is refused before the last applies. */
-    watchers: number;
-  } {
-    const slots = new Set<number>(),
-      freed = new Set<string>(),
-      ids = new Set<string>();
-    let seats = 0,
-      watchers = 0;
-    for (const own of this.room.own().entries.values()) {
-      if (own[1] <= this.room.world!.tick) continue;
-      // The own stream took only entries its game's `isEntry` accepts, so a management kind has the management shape.
-      const entry = own as LogEntry as ManagementEntry;
-      const seated =
-        entry[2] === JOIN &&
-        this.room.game.seat(this.room.world!.state, entry[3]);
-      // A `JOIN` naming another seat than the one its member holds is the second half of a seat move.
-      if (
-        entry[2] === JOIN &&
-        (!seated || seated.watcher || seated.slot !== entry[5])
-      ) {
-        slots.add(entry[5]);
-        ids.add(entry[3]);
-        seats++;
-      } else if (entry[2] === BOT && entry[3] === "add") {
-        slots.add(entry[6]);
-        ids.add(entry[4]);
-        seats++;
-      } else if (entry[2] === LEAVE) {
-        // `LEAVE` is also how a watcher is removed (`kick`), and a watcher holds no seat. Only a member the fold
-        // still seats as a rider frees one, for the count here and for the slot `claimSlot` may reclaim.
-        const leaving = this.room.game.seat(this.room.world!.state, entry[3]);
-        if (leaving && !leaving.watcher) {
-          freed.add(entry[3]);
-          seats--;
-        }
-      } else if (entry[2] === SPECTATOR) {
-        if (entry[3] === "join") {
-          ids.add(entry[4]);
-          watchers++;
-        } else watchers--;
-      }
-    }
-    return { slots, freed, ids, seats, watchers };
+  pending(): PendingSeats {
+    return pendingSeats(
+      this.room.own().entries.values(),
+      () => this.room.world!.tick,
+      (id) => this.room.game.seat(this.room.world!.state, id),
+    );
   }
   /** A free seat, freeing a disconnected member's seat between rounds first. */
   claimSlot(requestedSlot?: unknown): number {
@@ -393,37 +401,10 @@ export class RoomManager<
     const seats = [...this.room.game.members(room)].filter(
       (player) => !player.watcher,
     );
-    const taken = new Set([
-      ...seats
-        .filter((player) => !pending.freed.has(player.id))
-        .map((player) => player.slot),
-      ...pending.slots,
-    ]);
-    if (requestedSlot !== undefined) {
-      if (
-        typeof requestedSlot !== "number" ||
-        !Number.isInteger(requestedSlot) ||
-        requestedSlot < 0 ||
-        requestedSlot >= capacity ||
-        taken.has(requestedSlot)
-      )
-        return -1;
-      return requestedSlot;
-    }
-    const free = Array.from({ length: capacity }, (_, slot) => slot).find(
-      (slot) => !taken.has(slot),
-    );
+    const free = findSlot(capacity, seats, pending, requestedSlot);
     if (free !== undefined || this.room.game.stage(room) === "running")
       return free ?? -1;
-    // An absent seat first, then an away one: a hidden page keeps its seat unless the room is full and a joiner asks
-    // for it outside a running round (§12), which bounds how long one can hold a seat.
-    const reclaimable = (player: Seat) =>
-      player.slot < capacity &&
-      !player.connected &&
-      !pending.freed.has(player.id);
-    const seat =
-      seats.find((player) => reclaimable(player) && !player.away) ??
-      seats.find(reclaimable);
+    const seat = reclaimableSeat(capacity, seats, pending);
     if (!seat) return -1;
     this.room.recorder.append([LEAVE, seat.id]);
     return seat.slot;
@@ -452,14 +433,7 @@ export class RoomManager<
     ]);
     for (const seat of seats) {
       if (seat.slot < capacity) continue;
-      if (pending.ids.has(seat.id) || pending.freed.has(seat.id)) continue;
-      if (seat.id === this.room.id && !this.room.creator) continue;
-      // Only a member that is here: a `JOIN` marks its seat present, which an absent or away one is not.
-      const live =
-        seat.bot ||
-        seat.id === this.room.id ||
-        this.room.members.get(seat.id) !== undefined;
-      if (!live || (!seat.bot && (!seat.connected || seat.away))) continue;
+      if (!this.canRelocate(seat, pending)) continue;
       const slot = Array.from({ length: capacity }, (_, i) => i).find(
         (free) => !taken.has(free),
       );
@@ -470,21 +444,39 @@ export class RoomManager<
           : this.room.members.get(seat.id)?.generation;
       if (!seat.bot && generation === undefined) continue;
       taken.add(slot);
-      const tick = this.room.recorder.next();
-      if (seat.bot) {
-        this.room.recorder.at(tick, [BOT, "remove", seat.id]);
-        this.room.recorder.at(tick, [BOT, "add", seat.id, seat.name, slot]);
-      } else {
-        this.room.recorder.at(tick, [LEAVE, seat.id]);
-        this.room.recorder.at(tick, [
-          JOIN,
-          seat.id,
-          seat.name,
-          slot,
-          seat.avatarId ?? this.room.game.seating.defaultAvatar,
-          generation!,
-        ]);
-      }
+      this.relocate(seat, slot, generation);
+    }
+  }
+
+  private canRelocate(
+    seat: Seat,
+    pending: { ids: ReadonlySet<string>; freed: ReadonlySet<string> },
+  ): boolean {
+    if (pending.ids.has(seat.id) || pending.freed.has(seat.id)) return false;
+    if (seat.id === this.room.id && !this.room.creator) return false;
+    // Only a member that is here: a `JOIN` marks its seat present, which an absent or away one is not.
+    const live =
+      seat.bot ||
+      seat.id === this.room.id ||
+      this.room.members.get(seat.id) !== undefined;
+    if (!live || (!seat.bot && (!seat.connected || seat.away))) return false;
+    return true;
+  }
+  private relocate(seat: Seat, slot: number, generation: number | undefined) {
+    const tick = this.room.recorder.next();
+    if (seat.bot) {
+      this.room.recorder.at(tick, [BOT, "remove", seat.id]);
+      this.room.recorder.at(tick, [BOT, "add", seat.id, seat.name, slot]);
+    } else {
+      this.room.recorder.at(tick, [LEAVE, seat.id]);
+      this.room.recorder.at(tick, [
+        JOIN,
+        seat.id,
+        seat.name,
+        slot,
+        seat.avatarId ?? this.room.game.seating.defaultAvatar,
+        generation!,
+      ]);
     }
   }
   selfMember(): Member {
@@ -531,35 +523,39 @@ export class RoomManager<
     if (own?.away) return;
     this.seatWithinCapacity();
     for (const [id, member] of this.room.members) {
-      const player = this.room.game.seat(room, id);
-      if (!player) continue;
-      // An away member is judged by nobody while its page says it is hidden: its silence is expected, and its throttled
-      // packets are not a return (they would flap a seat whose away entry went missing). Once its hello says the page
-      // is visible again and its packets are heard, this is where the return is logged — every loop pass until the seat
-      // is present, so a lost entry is simply logged again. The member's own return would be on a stream nobody waits
-      // for, which is why the manager owns it (§12).
-      if (member.hidden) continue;
-      if (player.away) {
-        if (now - member.lastPacketAt <= DISCONNECT_MS)
-          this.ensurePresence(id, member);
-        continue;
-      }
-      // Present again only on a packet; absent only on silence this runtime could have heard. In between — a link
-      // just up and no packet yet — nothing is logged either way.
-      const heard = now - member.lastPacketAt <= DISCONNECT_MS;
-      // A creator whose own loop just stalled cannot tell silence from its own absence.
-      if (
-        player.connected &&
-        !stalled &&
-        this.silent(member, now, DISCONNECT_MS)
-      )
-        this.logPresence(id, member, false);
-      else if (!player.connected && heard) this.ensurePresence(id, member);
+      this.judgePresence({ room, now, stalled }, id, member);
     }
     const self = this.room.game.seat(room, this.room.id);
     if (self && !self.connected && !self.away)
       this.ensurePresence(this.room.id, this.selfMember());
   }
+  private judgePresence(
+    { room, now, stalled }: { room: Room; now: number; stalled: boolean },
+    id: string,
+    member: Member,
+  ): void {
+    const player = this.room.game.seat(room, id);
+    if (!player) return;
+    // An away member is judged by nobody while its page says it is hidden: its silence is expected, and its throttled
+    // packets are not a return (they would flap a seat whose away entry went missing). Once its hello says the page
+    // is visible again and its packets are heard, this is where the return is logged — every loop pass until the seat
+    // is present, so a lost entry is simply logged again. The member's own return would be on a stream nobody waits
+    // for, which is why the manager owns it (§12).
+    if (member.hidden) return;
+    if (player.away) {
+      if (now - member.lastPacketAt <= DISCONNECT_MS)
+        this.ensurePresence(id, member);
+      return;
+    }
+    // Present again only on a packet; absent only on silence this runtime could have heard. In between — a link
+    // just up and no packet yet — nothing is logged either way.
+    const heard = now - member.lastPacketAt <= DISCONNECT_MS;
+    // A creator whose own loop just stalled cannot tell silence from its own absence.
+    if (player.connected && !stalled && this.silent(member, now, DISCONNECT_MS))
+      this.logPresence(id, member, false);
+    else if (!player.connected && heard) this.ensurePresence(id, member);
+  }
+
   /**
    * Succession: the lowest connected member that is still heard marks absent everyone ahead of it in the succession order
    * (the creator, then the lower-sorted members) once they have been silent for five seconds, so play continues whoever
