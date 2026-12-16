@@ -1,7 +1,7 @@
 /**
  * Browser smoke for Fuse Bombers' online rooms against a running service (`pnpm build`, then `service/dev.ts`):
  *
- *   node games/fuse-bombers/preview/smoke.mjs http://localhost:PORT/ [screenshot-dir]
+ *   pnpm exec tsx games/fuse-bombers/preview/smoke.mjs http://localhost:PORT/ [screenshot-dir]
  *
  * 1. Online: one page creates a room, a second types its code on the landing page and joins, the host adds a bot
  *    and starts; both fly (A or D held) and fire (Space), and the round ends with the same winner on both.
@@ -9,7 +9,7 @@
  *    seat, a phone joins, and once the host starts the TV draws the round while the phone is a controller (its game
  *    asleep, no way out of the room but LEAVE) whose D-pad steers and whose FIRE fires, that lets go of the D-pad when
  *    the page loses focus and keeps its header clear of the pads when turned on its side.
- * Run by hand; not in CI. Screenshots go to the directory given, and nowhere else. Every page opens muted. Headless
+ * The release suite supplies ONLINE_URL. Screenshots go to the directory given. Every page opens muted. Headless
  * Chrome's software GL draws these pages at a few frames a second: `--enable-gpu --use-angle=gl` makes them usable.
  * Waits are for conditions with a timeout, never for a fixed time, so a slow machine fails only by timing out.
  */
@@ -17,8 +17,14 @@ import { chromium } from "playwright";
 import assert from "node:assert/strict";
 import { mkdirSync } from "node:fs";
 import { join as path } from "node:path";
+import { resizeSmokeViewport } from "../../../scripts/lib/browser.js";
+import { startGameCoverage } from "../../../scripts/lib/game-browser-coverage.js";
+import {
+  openPlayOptions,
+  takeHostSeat as join,
+} from "../../../scripts/lib/main-menu.js";
 
-const base = process.argv[2];
+const base = process.argv[2] ?? process.env.ONLINE_URL;
 if (!/^http:\/\/(localhost|127\.0\.0\.1):\d+\/$/.test(base ?? ""))
   throw new Error("Pass the local service URL, e.g. http://localhost:8787/");
 const shots = process.argv[3];
@@ -33,12 +39,17 @@ const browser = await chromium.launch({
   args: ["--enable-gpu", "--use-angle=gl"],
 });
 const errors = [];
+const collectors = new Map();
 const open = async (path, options = {}) => {
   const context = await browser.newContext({
     viewport: { width: 1280, height: 720 },
     ...options,
   });
   const page = await context.newPage();
+  collectors.set(
+    page,
+    await startGameCoverage(page, { gameId: "fuse-bombers" }),
+  );
   page.on("pageerror", (error) => errors.push(error.message));
   page.on("console", (message) => {
     if (
@@ -50,14 +61,14 @@ const open = async (path, options = {}) => {
   await page.goto(base + path);
   return page;
 };
-const join = async (page, name) => {
-  const input = page.locator(".fui-name-entry input").first();
-  await input.waitFor({ timeout: 20_000 });
-  await input.fill(name);
-  await page.getByRole("button", { name: "JOIN", exact: true }).click();
+const finish = async (page) => {
+  await collectors.get(page)();
+  collectors.delete(page);
+  await page.context().close();
 };
 const create = async (page) => {
-  await page.getByRole("button", { name: "CREATE ROOM" }).click();
+  await openPlayOptions(page);
+  await page.getByRole("button", { name: "Host room", exact: true }).click();
   await page.waitForURL(/room=[A-Z0-9]+/);
   return new URL(page.url()).searchParams.get("room");
 };
@@ -87,12 +98,16 @@ try {
   const code = await create(host);
   await join(host, "Host");
   const guest = await open("fuse-bombers/?mute");
+  await openPlayOptions(guest, "join");
   await guest.getByPlaceholder("Room code").fill(code);
   await guest.getByPlaceholder("Room code").press("Enter");
   await guest.waitForURL(new RegExp(`room=${code}`));
   await join(guest, "Guest");
   await host.locator(".fui-roster-row").nth(1).waitFor({ timeout: 30_000 });
-  await host.getByRole("button", { name: "+ ADD BOT" }).click();
+  await host
+    .getByRole("button", { name: /^Add AI$/i })
+    .first()
+    .click();
   await guest.locator(".fui-roster-row").nth(2).waitFor({ timeout: 10_000 });
   await snap(host, "online-lobby");
   await host.getByRole("button", { name: "START" }).click();
@@ -107,8 +122,8 @@ try {
   assert.equal(hostEnd, guestEnd, "host and guest agree on the round");
   await snap(guest, "online-result");
   console.log(`online ${code}: the round ended "${hostEnd}" on both`);
-  await host.context().close();
-  await guest.context().close();
+  await finish(host);
+  await finish(guest);
 
   // ---- a shared TV with a phone as the controller ----
   const creator = await open("fuse-bombers/?mute");
@@ -231,7 +246,7 @@ try {
   assert.ok(!(await lit("◀")) && !(await lit("▲")), "blur lets go");
   await touch(dpad, 0.05, 0.05, "pointerup", 3);
   // Turned on its side, the pads move with the phone and the header stays clear of them.
-  await phone.setViewportSize({ width: 667, height: 375 });
+  await resizeSmokeViewport(phone, { width: 667, height: 375 });
   await phone.waitForFunction(
     () => {
       const first = document.querySelector('[data-input="touch-pads"] > div');
@@ -258,7 +273,7 @@ try {
   console.log(
     `shared ${sharedCode}: the TV draws the round, the phone's game sleeps, it steers (x ${Math.round(from.x)} → ${Math.round(to.x)}) and fires`,
   );
-  for (const page of [creator, tv, phone]) await page.context().close();
+  for (const page of [creator, tv, phone]) await finish(page);
   assert.deepEqual(errors, [], "no page errors");
   console.log("fuse-bombers smoke: ok");
 } finally {
