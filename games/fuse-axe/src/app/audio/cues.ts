@@ -195,19 +195,21 @@ export class CueTracker {
     return [...cues];
   }
 
+  private stageChange(frame: Heard, run: string, cues: Set<Cue>) {
+    // A run's round is the stage it plays.
+    if (frame.stage === "running")
+      this.first(`go:${run}`, STAGE_STINGS[frame.round] ?? "go", cues);
+    if (frame.stage === "between") this.first(`clear:${run}`, "fanfare", cues);
+    if (frame.stage === "over" && frame.outcome === "victory")
+      this.first(`won:${run}`, "victory", cues);
+    if (frame.stage === "over" && frame.outcome === "defeat")
+      this.first(`over:${run}`, "gameover", cues);
+  }
   private stageCues(frame: Heard, run: string, cues: Set<Cue>): void {
     const was = this.stage;
     this.stage = frame.stage;
     if (was !== undefined && was !== frame.stage) {
-      // A run's round is the stage it plays.
-      if (frame.stage === "running")
-        this.first(`go:${run}`, STAGE_STINGS[frame.round] ?? "go", cues);
-      if (frame.stage === "between")
-        this.first(`clear:${run}`, "fanfare", cues);
-      if (frame.stage === "over" && frame.outcome === "victory")
-        this.first(`won:${run}`, "victory", cues);
-      if (frame.stage === "over" && frame.outcome === "defeat")
-        this.first(`over:${run}`, "gameover", cues);
+      this.stageChange(frame, run, cues);
     }
     // The continue countdown ticks each whole second; a stage has one countdown at most.
     if (frame.stage === "running" && frame.countdown > 0)
@@ -225,6 +227,18 @@ export class CueTracker {
     cues: Set<Cue>,
   ): void {
     const step = world.step;
+    this.heroCues(world, cues);
+    this.enemyCues(world, run, cues);
+    this.mountCues(world, cues);
+    this.sparkCues(world, cues);
+    this.spellCues(before, world, cues);
+    this.sigilCues(before, world, cues);
+    this.waveCues(before, world, run, cues);
+    if (world.camp) this.crackle(before.step, step, cues);
+  }
+
+  private heroCues(world: WorldView, cues: Set<Cue>) {
+    const step = world.step;
     for (const hero of world.heroes) {
       const key = `h${hero.id}`,
         was = this.figures.get(key);
@@ -241,24 +255,37 @@ export class CueTracker {
         this.fresh(`${key}:hp${hero.hp}`, step)
       )
         cues.add("hurt");
-      // Each level a Magic charge reaches chimes (`charge` is 0 but in one), the charge's start marking the moment.
-      const level = Math.min(hero.charge, CHARGE_TICKS.length);
-      if (
-        level > was.charge &&
-        this.fresh(`${key}:charge${level}`, step - hero.animStep)
-      )
-        cues.add(CHARGE_TICKS[level - 1]!);
-      // A pot picked up off the floor (one drunk for magic takes one away), or meat eaten at camp.
-      const pots = hero.pots;
-      if (pots > was.pots && this.fresh(`${key}:pot${pots}`, step))
-        cues.add("pot");
-      if (
-        world.camp &&
-        hero.hp > was.hp &&
-        this.fresh(`${key}:meat${hero.hp}`, step)
-      )
-        cues.add("munch");
+      this.pickupCues(hero, was, world, cues);
     }
+  }
+  private pickupCues(
+    hero: WorldView["heroes"][number],
+    was: Figure,
+    world: WorldView,
+    cues: Set<Cue>,
+  ) {
+    const step = world.step,
+      key = `h${hero.id}`;
+    // Each level a Magic charge reaches chimes (`charge` is 0 but in one), the charge's start marking the moment.
+    const level = Math.min(hero.charge, CHARGE_TICKS.length);
+    if (
+      level > was.charge &&
+      this.fresh(`${key}:charge${level}`, step - hero.animStep)
+    )
+      cues.add(CHARGE_TICKS[level - 1]!);
+    // A pot picked up off the floor (one drunk for magic takes one away), or meat eaten at camp.
+    const pots = hero.pots;
+    if (pots > was.pots && this.fresh(`${key}:pot${pots}`, step))
+      cues.add("pot");
+    if (
+      world.camp &&
+      hero.hp > was.hp &&
+      this.fresh(`${key}:meat${hero.hp}`, step)
+    )
+      cues.add("munch");
+  }
+  private enemyCues(world: WorldView, run: string, cues: Set<Cue>) {
+    const step = world.step;
     for (const enemy of world.enemies) {
       const key = `e${enemy.id}`,
         was = this.figures.get(key);
@@ -266,21 +293,28 @@ export class CueTracker {
       const cue =
         this.began(key, enemy, was, step) && enemyCue(enemy, was?.anim);
       if (cue) cues.add(cue);
-      this.landed(key, enemy, was, step, ENEMY_BLOWS, cues);
+      this.landed({ key, figure: enemy, was, step }, ENEMY_BLOWS, cues);
       // An ogre whose twin has fallen bellows, once.
       if (enemy.kind === "ogre" && enemy.enraged && was && !was.enraged)
         this.first(`enraged:${run}:${enemy.id}`, "enrage", cues);
     }
+  }
+  private mountCues(world: WorldView, cues: Set<Cue>) {
+    const step = world.step;
     for (const mount of world.mounts) {
       const key = `m${mount.id}`,
         was = this.figures.get(key);
       const cue = this.began(key, mount, was, step) && MOUNT_CUES[mount.anim];
       if (cue) cues.add(cue);
-      this.landed(key, mount, was, step, MOUNT_BLOWS, cues);
+      this.landed({ key, figure: mount, was, step }, MOUNT_BLOWS, cues);
     }
-    this.sparkCues(world, cues);
-    this.spellCues(before, world, cues);
-    this.sigilCues(before, world, cues);
+  }
+  private waveCues(
+    before: WorldView,
+    world: WorldView,
+    run: string,
+    cues: Set<Cue>,
+  ) {
     const wave = `${run}:${world.wave}`;
     if (world.locked && !before.locked)
       this.first(`locked:${wave}`, "locked", cues);
@@ -288,9 +322,7 @@ export class CueTracker {
       this.first(`cleared:${wave}`, "cleared", cues);
     if (world.go && !before.go) this.first(`go:${wave}`, "go", cues);
     if (world.boss && !before.boss) this.first(`boss:${wave}`, "boss", cues);
-    if (world.camp) this.crackle(before.step, step, cues);
   }
-
   /**
    * Whether a figure's anim began since the frame before (it changed, started over, or the figure first shows), as
    * news: not long ago, and not the same anim begun within `ECHO_STEPS` of when it was last heard to, which a
@@ -315,10 +347,17 @@ export class CueTracker {
    * `ECHO_STEPS` of when it landed. An anim first shown past its blow (a rollback's correction) is silent.
    */
   private landed(
-    key: string,
-    figure: { anim: string; animStep: number },
-    was: Figure | undefined,
-    step: number,
+    {
+      key,
+      figure,
+      was,
+      step,
+    }: {
+      key: string;
+      figure: { anim: string; animStep: number };
+      was: Figure | undefined;
+      step: number;
+    },
     blows: readonly Blow[],
     cues: Set<Cue>,
   ): void {
