@@ -100,91 +100,119 @@ export type ServerMessage =
     }
   | { type: "error"; code: ErrorCode };
 
+type Fields = Record<string, unknown>;
+const MAX_CLIENT_MESSAGE_CHARS = 2048;
+const MAX_BOT_ID_CHARS = 128;
+const keys = (v: Fields, ...allowed: string[]) =>
+  Object.keys(v).every((k) => allowed.includes(k));
+const token = (x: unknown) =>
+  typeof x === "string" && /^[a-f0-9]{32,64}$/.test(x);
+function joinMessage(v: Fields): ClientMessage | null {
+  if (
+    !keys(v, "type", "name", "playerToken", "avatarId") ||
+    trimmedRiderName(v.name) === undefined ||
+    (v.playerToken !== undefined && !token(v.playerToken)) ||
+    (v.avatarId !== undefined && !isAvatarId(v.avatarId))
+  )
+    return null;
+  return {
+    type: "join",
+    name: trimmedRiderName(v.name)!,
+    ...(v.playerToken ? { playerToken: v.playerToken as string } : {}),
+    ...(isAvatarId(v.avatarId) ? { avatarId: v.avatarId } : {}),
+  };
+}
+function validGesture({ bombAction, bomb }: Fields) {
+  switch (bombAction) {
+    case undefined:
+      return true;
+    case "press":
+      return bomb === true;
+    case "release":
+    case "cancel":
+      return bomb === false;
+    default:
+      return false;
+  }
+}
+function inputMessage(v: Fields): ClientMessage | null {
+  if (
+    !keys(v, "type", "seq", "left", "right", "bomb", "bombAction") ||
+    !Number.isSafeInteger(v.seq) ||
+    (v.seq as number) < 0 ||
+    !["left", "right", "bomb"].every((k) => typeof v[k] === "boolean")
+  )
+    return null;
+  if (!validGesture(v)) return null;
+  return v as Extract<ClientMessage, { type: "input" }>;
+}
+function pingMessage(v: Fields): ClientMessage | null {
+  return keys(v, "type", "id", "sentAt") &&
+    Number.isSafeInteger(v.id) &&
+    (v.id as number) >= 0 &&
+    typeof v.sentAt === "number" &&
+    Number.isFinite(v.sentAt) &&
+    v.sentAt >= 0
+    ? (v as ClientMessage)
+    : null;
+}
+function botMessage(v: Fields): ClientMessage | null {
+  return keys(v, "type", "action", "id") &&
+    (v.action === "add"
+      ? v.id === undefined
+      : v.action === "remove" &&
+        typeof v.id === "string" &&
+        /^bot:[0-9]+$/.test(v.id) &&
+        v.id.length <= MAX_BOT_ID_CHARS)
+    ? (v as ClientMessage)
+    : null;
+}
+
+function hostMessage(v: Fields): ClientMessage | null {
+  switch (v.type) {
+    case "hostAuth":
+      return keys(v, "type", "token") && token(v.token)
+        ? (v as ClientMessage)
+        : null;
+    case "hostBot":
+      return botMessage(v);
+    case "hostAction":
+      return keys(v, "type", "action") &&
+        ["start", "nextRound", "rematch", "lobby"].includes(v.action as string)
+        ? (v as ClientMessage)
+        : null;
+    default:
+      return null;
+  }
+}
 // Reject extra fields as well as invalid values: a message is an intent, never game state.
 export function parseClientMessage(raw: string): ClientMessage | null {
-  if (raw.length > 2048) return null;
-  let v: Record<string, unknown>;
+  if (raw.length > MAX_CLIENT_MESSAGE_CHARS) return null;
+  let v: Fields;
   try {
     v = JSON.parse(raw);
   } catch {
     return null;
   }
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-  const keys = (...allowed: string[]) =>
-    Object.keys(v).every((k) => allowed.includes(k));
-  const token = (x: unknown) =>
-    typeof x === "string" && /^[a-f0-9]{32,64}$/.test(x);
+  return decodeClientMessage(v);
+}
+function decodeClientMessage(v: Fields): ClientMessage | null {
   switch (v.type) {
     case "join":
-      if (
-        !keys("type", "name", "playerToken", "avatarId") ||
-        trimmedRiderName(v.name) === undefined ||
-        (v.playerToken !== undefined && !token(v.playerToken)) ||
-        (v.avatarId !== undefined && !isAvatarId(v.avatarId))
-      )
-        return null;
-      return {
-        type: "join",
-        name: trimmedRiderName(v.name)!,
-        ...(v.playerToken ? { playerToken: v.playerToken as string } : {}),
-        ...(isAvatarId(v.avatarId) ? { avatarId: v.avatarId } : {}),
-      };
+      return joinMessage(v);
     case "input":
-      if (
-        !keys("type", "seq", "left", "right", "bomb", "bombAction") ||
-        !Number.isSafeInteger(v.seq) ||
-        (v.seq as number) < 0 ||
-        !["left", "right", "bomb"].every((k) => typeof v[k] === "boolean")
-      )
-        return null;
-      if (
-        v.bombAction !== undefined &&
-        !["press", "release", "cancel"].includes(v.bombAction as string)
-      )
-        return null;
-      if (
-        (v.bombAction === "press" && v.bomb !== true) ||
-        ((v.bombAction === "release" || v.bombAction === "cancel") &&
-          v.bomb !== false)
-      )
-        return null;
-      return v as Extract<ClientMessage, { type: "input" }>;
+      return inputMessage(v);
     case "setAvatar":
-      return keys("type", "avatarId") && isAvatarId(v.avatarId)
+      return keys(v, "type", "avatarId") && isAvatarId(v.avatarId)
         ? (v as ClientMessage)
         : null;
     case "heartbeat":
     case "leave":
-      return keys("type") ? (v as ClientMessage) : null;
+      return keys(v, "type") ? (v as ClientMessage) : null;
     case "ping":
-      return keys("type", "id", "sentAt") &&
-        Number.isSafeInteger(v.id) &&
-        (v.id as number) >= 0 &&
-        typeof v.sentAt === "number" &&
-        Number.isFinite(v.sentAt) &&
-        v.sentAt >= 0
-        ? (v as ClientMessage)
-        : null;
-    case "hostAuth":
-      return keys("type", "token") && token(v.token)
-        ? (v as ClientMessage)
-        : null;
-    case "hostBot":
-      return keys("type", "action", "id") &&
-        (v.action === "add"
-          ? v.id === undefined
-          : v.action === "remove" &&
-            typeof v.id === "string" &&
-            /^bot:[0-9]+$/.test(v.id) &&
-            v.id.length <= 128)
-        ? (v as ClientMessage)
-        : null;
-    case "hostAction":
-      return keys("type", "action") &&
-        ["start", "nextRound", "rematch", "lobby"].includes(v.action as string)
-        ? (v as ClientMessage)
-        : null;
+      return pingMessage(v);
     default:
-      return null;
+      return hostMessage(v);
   }
 }

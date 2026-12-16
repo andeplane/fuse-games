@@ -68,6 +68,79 @@ export function matchWinnerName(snapshot: WorldView): string | undefined {
   )?.name;
 }
 
+function playAnnouncement(snapshot: WorldView): Announcement {
+  const elapsed =
+    snapshot.roundStartedTick === undefined
+      ? 0
+      : snapshot.tick - snapshot.roundStartedTick;
+  if (elapsed >= OVERTIME_START_TICK)
+    return {
+      kind: "overtime",
+      text: `OVERTIME // WALLS CLOSING · DRAW IN ${Math.max(0, Math.ceil((ROUND_DRAW_TICK - elapsed) / TICK_HZ))}s`,
+    };
+  // Open edges close when overtime starts, and a rider heading out through one on that tick meets a wall instead.
+  if (mapWraps(snapshot.map) && elapsed >= OVERTIME_START_TICK - 3 * TICK_HZ)
+    return {
+      kind: "overtime",
+      text: `EDGES CLOSE IN ${Math.ceil((OVERTIME_START_TICK - elapsed) / TICK_HZ)}s`,
+    };
+  return { kind: "hidden" };
+}
+function roundAnnouncement(
+  snapshot: WorldView,
+  selfId: string,
+  left: number,
+): Announcement {
+  const last = snapshot.phase === "matchOver";
+  const winner = roundWinnerName(snapshot);
+  const title =
+    winner === undefined
+      ? "DRAW"
+      : snapshot.roundWinnerId === selfId
+        ? "YOU WIN THE ROUND"
+        : `${winner} WINS THE ROUND`;
+  const placements = snapshot.roundPlacements.map(
+    (entry) =>
+      `#${entry.place} ${entry.playerId === selfId ? "YOU" : entry.name}  +${points(entry.scoreUnits)}`,
+  );
+  const seconds = Math.ceil(
+    (last ? left - MATCH_WINNER_TICKS : left) / TICK_HZ,
+  );
+  return {
+    kind: "round",
+    round: snapshot.round,
+    last,
+    title,
+    placements,
+    next: last
+      ? `MATCH RESULT IN ${seconds}`
+      : left > 0
+        ? `NEXT ROUND IN ${seconds}`
+        : "NEXT ROUND",
+  };
+}
+function finalAnnouncement(
+  snapshot: WorldView,
+  selfId: string,
+  left: number,
+): Announcement {
+  const winner = matchWinnerName(snapshot);
+  return {
+    kind: "final",
+    title:
+      winner === undefined
+        ? "SHARED VICTORY"
+        : snapshot.matchWinnerId === selfId
+          ? "YOU WIN THE MATCH"
+          : `${winner} WINS THE MATCH`,
+    subtitle:
+      left > 0
+        ? winner === undefined
+          ? "MATCH RESULT"
+          : "MATCH WINNER"
+        : "MATCH COMPLETE",
+  };
+}
 export function announcementFor(
   snapshot: WorldView,
   selfId: string,
@@ -85,71 +158,11 @@ export function announcementFor(
         : "← → OR A / D TO STEER · HOLD SPACE TO CHARGE, RELEASE TO FIRE",
     };
   }
-  if (snapshot.phase === "playing") {
-    const elapsed =
-      snapshot.roundStartedTick === undefined
-        ? 0
-        : snapshot.tick - snapshot.roundStartedTick;
-    if (elapsed >= OVERTIME_START_TICK)
-      return {
-        kind: "overtime",
-        text: `OVERTIME // WALLS CLOSING · DRAW IN ${Math.max(0, Math.ceil((ROUND_DRAW_TICK - elapsed) / TICK_HZ))}s`,
-      };
-    // Open edges close when overtime starts, and a rider heading out through one on that tick meets a wall instead.
-    if (mapWraps(snapshot.map) && elapsed >= OVERTIME_START_TICK - 3 * TICK_HZ)
-      return {
-        kind: "overtime",
-        text: `EDGES CLOSE IN ${Math.ceil((OVERTIME_START_TICK - elapsed) / TICK_HZ)}s`,
-      };
-    return { kind: "hidden" };
-  }
-  const last = snapshot.phase === "matchOver";
-  if (showsRoundResult(snapshot)) {
-    const winner = roundWinnerName(snapshot);
-    const title =
-      winner === undefined
-        ? "DRAW"
-        : snapshot.roundWinnerId === selfId
-          ? "YOU WIN THE ROUND"
-          : `${winner} WINS THE ROUND`;
-    const placements = snapshot.roundPlacements.map(
-      (entry) =>
-        `#${entry.place} ${entry.playerId === selfId ? "YOU" : entry.name}  +${points(entry.scoreUnits)}`,
-    );
-    const seconds = Math.ceil(
-      (last ? left - MATCH_WINNER_TICKS : left) / TICK_HZ,
-    );
-    return {
-      kind: "round",
-      round: snapshot.round,
-      last,
-      title,
-      placements,
-      next: last
-        ? `MATCH RESULT IN ${seconds}`
-        : left > 0
-          ? `NEXT ROUND IN ${seconds}`
-          : "NEXT ROUND",
-    };
-  }
-  if (last) {
-    const winner = matchWinnerName(snapshot);
-    return {
-      kind: "final",
-      title:
-        winner === undefined
-          ? "SHARED VICTORY"
-          : snapshot.matchWinnerId === selfId
-            ? "YOU WIN THE MATCH"
-            : `${winner} WINS THE MATCH`,
-      subtitle:
-        left > 0
-          ? winner === undefined
-            ? "MATCH RESULT"
-            : "MATCH WINNER"
-          : "MATCH COMPLETE",
-    };
-  }
+  if (snapshot.phase === "playing") return playAnnouncement(snapshot);
+  if (showsRoundResult(snapshot))
+    return roundAnnouncement(snapshot, selfId, left);
+  if (snapshot.phase === "matchOver")
+    return finalAnnouncement(snapshot, selfId, left);
   return { kind: "hidden" };
 }
 
