@@ -75,6 +75,114 @@ export interface Funnel {
   onFrame(view: FunnelView, device: FunnelDevice): void;
 }
 
+function observeRounds(
+  observeRound: ReturnType<typeof createRoundMetrics>,
+  view: FunnelView,
+  device: FunnelDevice,
+  botCount: number,
+) {
+  observeRound({
+    matchId: view.matchId,
+    round: view.round,
+    active: view.phase === "playing",
+    ended: view.phase === "matchOver",
+    roundActive: view.phase === "playing",
+    playerCount: view.players.length,
+    botCount,
+    seated:
+      device.playerId !== "" &&
+      view.players.some((player) => player.id === device.playerId),
+    mode: device.rules.mode,
+  });
+  const final = device.confirmedRoundFrame;
+  if (final?.decidedRound && final.decidedRound.matchId === final.matchId)
+    observeRound({
+      matchId: final.matchId,
+      round: final.decidedRound.round,
+      active: false,
+      ended: false,
+      roundEnded: true,
+      playerCount: final.players.length,
+      botCount: final.players.filter((player) =>
+        player.id.startsWith(BOT_ID_PREFIX),
+      ).length,
+      seated:
+        device.playerId !== "" &&
+        final.players.some((player) => player.id === device.playerId),
+      mode: device.rules.mode,
+    });
+  return final;
+}
+
+function recapReady(
+  view: FunnelView,
+  device: FunnelDevice,
+  final: FunnelView | undefined,
+) {
+  return (
+    view.phase === "matchOver" &&
+    (device.party
+      ? final?.matchId === view.matchId && final.phase === "matchOver"
+      : view.tick >= (view.phaseEndsAtTick ?? 0))
+  );
+}
+
+function trackMatches(track: Track, now: () => number) {
+  let matchStartedAt = 0,
+    matchNumber = 0,
+    startedMatch = "",
+    endedRecap = "";
+  return {
+    start(view: FunnelView, device: FunnelDevice, botCount: number) {
+      const startKey = matchStartKey(view.matchId, view.phase, view.round);
+      // Every once-only flag below is set after its event has been handed to `track`, never before: a throw while
+      // the properties are being built must cost a frame, not the event.
+      if (startKey && startedMatch !== startKey) {
+        const startedAt = now();
+        track("Match Started", {
+          played:
+            device.playerId !== "" &&
+            view.players.some((player) => player.id === device.playerId),
+          matchNumber: matchNumber + 1,
+          playerCount: view.players.length,
+          botCount,
+          mode: device.rules.mode,
+          match: device.rules.match,
+          matchLength: device.rules.length,
+          powerupTypes: Object.values(device.rules.weights ?? {}).filter(
+            (weight) => weight > 0,
+          ).length,
+          host: device.host,
+        });
+        startedMatch = startKey;
+        matchStartedAt = startedAt;
+        matchNumber += 1;
+      }
+    },
+    end(view: FunnelView, device: FunnelDevice, final: FunnelView | undefined) {
+      // The Cup advances immediately on confirmation. Ordinary games stay for
+      // the closing pause and record the end on their native recap.
+      if (view.phase === "lobby") endedRecap = "";
+      if (
+        recapReady(view, device, final) &&
+        endedRecap !== String(view.phaseEndsAtTick)
+      ) {
+        const sawStart =
+          startedMatch === matchStartKey(view.matchId, "countdown", 1);
+        track("Match Ended", {
+          ...matchEndedProps(view.matchStats, device.playerId),
+          ...(sawStart && matchStartedAt
+            ? {
+                durationSeconds: Math.round((now() - matchStartedAt) / 1000),
+              }
+            : {}),
+        });
+        endedRecap = String(view.phaseEndsAtTick);
+      }
+    },
+  };
+}
+
 export function createFunnel(
   track: Track,
   {
@@ -86,74 +194,16 @@ export function createFunnel(
   const observeRound = createRoundMetrics(track);
   // The in-memory copies are the real guard: storage can refuse, and a round-over snapshot arrives twenty times a second.
   let seatTracked = false,
-    matchStartedAt = 0,
-    matchNumber = 0,
-    startedMatch = "",
-    endedRecap = "",
     reportedShots = storage.getItem(SHOTS_REPORTED_KEY) ?? "",
     warned = false;
-
+  const matches = trackMatches(track, now);
   const frame = (view: FunnelView, device: FunnelDevice) => {
     const botCount = view.players.filter((player) =>
       player.id.startsWith(BOT_ID_PREFIX),
     ).length;
 
-    observeRound({
-      matchId: view.matchId,
-      round: view.round,
-      active: view.phase === "playing",
-      ended: view.phase === "matchOver",
-      roundActive: view.phase === "playing",
-      playerCount: view.players.length,
-      botCount,
-      seated:
-        device.playerId !== "" &&
-        view.players.some((player) => player.id === device.playerId),
-      mode: device.rules.mode,
-    });
-    const final = device.confirmedRoundFrame;
-    if (final?.decidedRound && final.decidedRound.matchId === final.matchId)
-      observeRound({
-        matchId: final.matchId,
-        round: final.decidedRound.round,
-        active: false,
-        ended: false,
-        roundEnded: true,
-        playerCount: final.players.length,
-        botCount: final.players.filter((player) =>
-          player.id.startsWith(BOT_ID_PREFIX),
-        ).length,
-        seated:
-          device.playerId !== "" &&
-          final.players.some((player) => player.id === device.playerId),
-        mode: device.rules.mode,
-      });
-
-    const startKey = matchStartKey(view.matchId, view.phase, view.round);
-    // Every once-only flag below is set after its event has been handed to `track`, never before: a throw while
-    // the properties are being built must cost a frame, not the event.
-    if (startKey && startedMatch !== startKey) {
-      const startedAt = now();
-      track("Match Started", {
-        played:
-          device.playerId !== "" &&
-          view.players.some((player) => player.id === device.playerId),
-        matchNumber: matchNumber + 1,
-        playerCount: view.players.length,
-        botCount,
-        mode: device.rules.mode,
-        match: device.rules.match,
-        matchLength: device.rules.length,
-        powerupTypes: Object.values(device.rules.weights ?? {}).filter(
-          (weight) => weight > 0,
-        ).length,
-        host: device.host,
-      });
-      startedMatch = startKey;
-      matchStartedAt = startedAt;
-      matchNumber += 1;
-    }
-
+    const final = observeRounds(observeRound, view, device, botCount);
+    matches.start(view, device, botCount);
     const shotReport = decidedRoundReport(
       view.decidedRound,
       device.playerId,
@@ -181,27 +231,7 @@ export function createFunnel(
       seatTracked = true;
     }
 
-    // The Cup advances immediately on confirmation. Ordinary games stay for
-    // the closing pause and record the end on their native recap.
-    if (view.phase === "lobby") endedRecap = "";
-    const recapReady =
-      view.phase === "matchOver" &&
-      (device.party
-        ? final?.matchId === view.matchId && final.phase === "matchOver"
-        : view.tick >= (view.phaseEndsAtTick ?? 0));
-    if (recapReady && endedRecap !== String(view.phaseEndsAtTick)) {
-      const sawStart =
-        startedMatch === matchStartKey(view.matchId, "countdown", 1);
-      track("Match Ended", {
-        ...matchEndedProps(view.matchStats, device.playerId),
-        ...(sawStart && matchStartedAt
-          ? {
-              durationSeconds: Math.round((now() - matchStartedAt) / 1000),
-            }
-          : {}),
-      });
-      endedRecap = String(view.phaseEndsAtTick);
-    }
+    matches.end(view, device, final);
   };
 
   return {
