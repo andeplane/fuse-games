@@ -1,27 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import * as codec from "../src/engine/codec.js";
 import {
-  INPUT_ATTACK,
-  INPUT_DOWN,
-  INPUT_HELD,
-  INPUT_LEFT,
-  INPUT_MASK,
-  INPUT_PRESSED,
-  INPUT_RIGHT,
   MAX_PLAYERS,
-  NEUTRAL,
   QUEEN_EGGS,
   RULES,
   TICK_HZ,
-  cloneRound,
-  createRound,
-  hashRound,
-  packInput,
-  stepRound,
-  unpackInput,
-  type Input,
-  type Round,
-} from "../src/engine/index.js";
+} from "../src/engine/tuning.js";
+import { NEUTRAL } from "../src/engine/index.js";
+import { createRound } from "../src/engine/round.js";
+import { stepRound } from "../src/engine/step.js";
+import { type Input, type Round } from "../src/engine/types.js";
 import {
   chance,
   hashSeed,
@@ -55,7 +44,11 @@ test("the same seed and inputs give the identical game, step for step", () => {
   for (let i = 0; i < 12; i += 1) {
     play(a, 100);
     play(b, 100);
-    assert.equal(hashRound(a), hashRound(b), `after ${a.step} steps`);
+    assert.equal(
+      codec.hashRound(a),
+      codec.hashRound(b),
+      `after ${a.step} steps`,
+    );
   }
   assert.deepEqual(a, b);
   assert.ok(a.step > 0);
@@ -71,26 +64,28 @@ test("a person's inputs are part of the game: the same script replays, a differe
     stepRound(b, scripted(step));
     stepRound(c, []);
   }
-  assert.equal(hashRound(a), hashRound(b));
-  assert.notEqual(hashRound(a), hashRound(c));
+  assert.equal(codec.hashRound(a), codec.hashRound(b));
+  assert.notEqual(codec.hashRound(a), codec.hashRound(c));
 });
 
 test("a copy taken mid-game continues exactly like the original, as a structured clone and through JSON", () => {
   const original = play(createRound({ seed: 9, botLevel: "hard" }), 500);
-  const copy = cloneRound(original);
+  const copy = codec.cloneRound(original);
   const parsed: unknown = JSON.parse(JSON.stringify(original));
-  const decoded = cloneRound(original);
+  const decoded = codec.cloneRound(original);
   assert.deepEqual(parsed, decoded);
   assert.notEqual(copy.units, original.units);
   play(original, 700);
   play(copy, 700);
-  assert.equal(hashRound(copy), hashRound(original));
+  assert.equal(codec.hashRound(copy), codec.hashRound(original));
   assert.deepEqual(copy, original);
 });
 
 test("different seeds play different games", () => {
   const hashes = new Set(
-    [1, 2, 3, 4].map((seed) => hashRound(play(createRound({ seed }), 600))),
+    [1, 2, 3, 4].map((seed) =>
+      codec.hashRound(play(createRound({ seed }), 600)),
+    ),
   );
   assert.equal(hashes.size, 4);
 });
@@ -124,36 +119,41 @@ test("the state is plain data and every number in it is an integer, all game lon
 
 test("the hash is 16 hex characters over the state, without the last step's events", () => {
   const state = play(createRound({ seed: 3 }), 50);
-  const hash = hashRound(state);
+  const hash = codec.hashRound(state);
   assert.match(hash, /^[0-9a-f]{16}$/);
   state.events = [{ type: "berryRegrow" }];
-  assert.equal(hashRound(state), hash);
+  assert.equal(codec.hashRound(state), hash);
   const unit = state.units[4];
   assert.ok(unit);
   unit.x += 1;
-  assert.notEqual(hashRound(state), hash);
+  assert.notEqual(codec.hashRound(state), hash);
 });
 
 test("an input packs into six bits and back", () => {
-  for (let bits = 0; bits <= INPUT_MASK; bits += 1)
-    assert.equal(packInput(unpackInput(bits)), bits);
-  assert.equal(packInput(NEUTRAL), 0);
-  assert.deepEqual(unpackInput(0), NEUTRAL);
+  for (let bits = 0; bits <= codec.INPUT_MASK; bits += 1)
+    assert.equal(codec.packInput(codec.unpackInput(bits)), bits);
+  assert.equal(codec.packInput(NEUTRAL), 0);
+  assert.deepEqual(codec.unpackInput(0), NEUTRAL);
   assert.equal(
-    packInput(control({ left: true, down: true, pressed: true, attack: true })),
-    INPUT_LEFT | INPUT_DOWN | INPUT_PRESSED | INPUT_ATTACK,
+    codec.packInput(
+      control({ left: true, down: true, pressed: true, attack: true }),
+    ),
+    codec.INPUT_LEFT |
+      codec.INPUT_DOWN |
+      codec.INPUT_PRESSED |
+      codec.INPUT_ATTACK,
   );
   assert.equal(
-    INPUT_LEFT |
-      INPUT_RIGHT |
-      INPUT_DOWN |
-      INPUT_HELD |
-      INPUT_PRESSED |
-      INPUT_ATTACK,
-    INPUT_MASK,
+    codec.INPUT_LEFT |
+      codec.INPUT_RIGHT |
+      codec.INPUT_DOWN |
+      codec.INPUT_HELD |
+      codec.INPUT_PRESSED |
+      codec.INPUT_ATTACK,
+    codec.INPUT_MASK,
   );
   // Bits above the mask are ignored.
-  assert.deepEqual(unpackInput(INPUT_MASK + 1), NEUTRAL);
+  assert.deepEqual(codec.unpackInput(codec.INPUT_MASK + 1), NEUTRAL);
 });
 
 test("a new round: six units on their team's side, three eggs each, bots unless told otherwise", () => {
