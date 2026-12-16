@@ -1,4 +1,8 @@
-import type { PointerEvent as ReactPointerEvent, ReactNode } from "react";
+import type {
+  KeyboardEvent as ReactKeyboardEvent,
+  PointerEvent as ReactPointerEvent,
+  ReactNode,
+} from "react";
 import { useLayoutEffect, useRef, useState } from "react";
 
 import { ContextMenu } from "../windows/ContextMenu";
@@ -161,6 +165,55 @@ export function completeNick(value: string, nicks: readonly string[]): string {
   return `${head}${found}${head.length === 0 ? ": " : " "}`;
 }
 
+interface ChatEdit {
+  draft: string;
+  submit: () => void;
+  setDraft: (draft: string) => void;
+  window: ChatWindow;
+  history: { current: string[] };
+  historyIndex: { current: number };
+}
+
+function editKey(
+  event: ReactKeyboardEvent<HTMLInputElement>,
+  { draft, submit, setDraft, window, history, historyIndex }: ChatEdit,
+) {
+  if (event.key === "Enter") {
+    event.preventDefault();
+    submit();
+    return;
+  }
+  if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+    event.preventDefault();
+    const next = historyIndex.current + (event.key === "ArrowUp" ? 1 : -1);
+    if (next < -1 || next >= history.current.length) return;
+    historyIndex.current = next;
+    setDraft(next === -1 ? "" : (history.current[next] ?? ""));
+    return;
+  }
+  if (event.key === "Tab" && window.kind === "channel") {
+    event.preventDefault();
+    setDraft(
+      completeNick(
+        draft,
+        window.members.map((m) => m.nick),
+      ),
+    );
+    return;
+  }
+  const code =
+    event.ctrlKey && !event.altKey && !event.metaKey
+      ? formattingKey(event.key)
+      : undefined;
+  if (code) {
+    event.preventDefault();
+    const input = event.currentTarget;
+    const at = input.selectionStart ?? draft.length;
+    const end = input.selectionEnd ?? at;
+    setDraft(draft.slice(0, at) + code + draft.slice(end));
+  }
+}
+
 /** The Status, channel and query body: text buffer, nicklist (channels) and the editbox. */
 export function ChatView({
   window,
@@ -261,43 +314,16 @@ export function ChatView({
         spellCheck={false}
         autoComplete="off"
         onChange={(event) => setDraft(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            submit();
-            return;
-          }
-          if (event.key === "ArrowUp" || event.key === "ArrowDown") {
-            event.preventDefault();
-            const next =
-              historyIndex.current + (event.key === "ArrowUp" ? 1 : -1);
-            if (next < -1 || next >= history.current.length) return;
-            historyIndex.current = next;
-            setDraft(next === -1 ? "" : (history.current[next] ?? ""));
-            return;
-          }
-          if (event.key === "Tab" && window.kind === "channel") {
-            event.preventDefault();
-            setDraft(
-              completeNick(
-                draft,
-                window.members.map((m) => m.nick),
-              ),
-            );
-            return;
-          }
-          const code =
-            event.ctrlKey && !event.altKey && !event.metaKey
-              ? formattingKey(event.key)
-              : undefined;
-          if (code) {
-            event.preventDefault();
-            const input = event.currentTarget;
-            const at = input.selectionStart ?? draft.length;
-            const end = input.selectionEnd ?? at;
-            setDraft(draft.slice(0, at) + code + draft.slice(end));
-          }
-        }}
+        onKeyDown={(event) =>
+          editKey(event, {
+            draft,
+            setDraft,
+            submit,
+            window,
+            history,
+            historyIndex,
+          })
+        }
       />
       {menu ? (
         <ContextMenu

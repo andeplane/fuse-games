@@ -61,6 +61,34 @@ function paletteIndex(value: number | undefined): number | undefined {
   return value !== undefined && value < MIRC_PALETTE.length ? value : undefined;
 }
 
+function readColor(
+  text: string,
+  index: number,
+  style: TextStyle,
+): [TextStyle, number] {
+  const [fg, afterFg] = readNumber(text, index + 1);
+  if (fg === undefined) {
+    // A bare ^C ends colouring.
+    const { fg: _fg, bg: _bg, ...rest } = style;
+    return [rest, index];
+  }
+  let next = afterFg;
+  let bg = style.bg;
+  if (text[afterFg] === ",") {
+    const [maybeBg, afterBg] = readNumber(text, afterFg + 1);
+    if (maybeBg !== undefined) {
+      bg = paletteIndex(maybeBg);
+      next = afterBg;
+    }
+  }
+  const { fg: _fg, bg: _bg, ...rest } = style;
+  style = { ...rest };
+  const fgIndex = paletteIndex(fg);
+  if (fgIndex !== undefined) style.fg = fgIndex;
+  if (bg !== undefined) style.bg = bg;
+  return [style, next - 1];
+}
+
 /** Splits text into runs of one style each. Unknown control characters are dropped. */
 export function parseFormatting(text: string): StyledRun[] {
   const runs: StyledRun[] = [];
@@ -96,28 +124,7 @@ export function parseFormatting(text: string): StyledRun[] {
         break;
       case COLOR: {
         flush();
-        const [fg, afterFg] = readNumber(text, index + 1);
-        if (fg === undefined) {
-          // A bare ^C ends colouring.
-          const { fg: _fg, bg: _bg, ...rest } = style;
-          style = rest;
-          break;
-        }
-        let next = afterFg;
-        let bg = style.bg;
-        if (text[afterFg] === ",") {
-          const [maybeBg, afterBg] = readNumber(text, afterFg + 1);
-          if (maybeBg !== undefined) {
-            bg = paletteIndex(maybeBg);
-            next = afterBg;
-          }
-        }
-        const { fg: _fg, bg: _bg, ...rest } = style;
-        style = { ...rest };
-        const fgIndex = paletteIndex(fg);
-        if (fgIndex !== undefined) style.fg = fgIndex;
-        if (bg !== undefined) style.bg = bg;
-        index = next - 1;
+        [style, index] = readColor(text, index, style);
         break;
       }
       default:

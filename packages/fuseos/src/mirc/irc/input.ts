@@ -62,25 +62,18 @@ function channelArg(
   return undefined;
 }
 
-export function parseInput(
-  raw: string,
-  context: InputContext,
-): InputAction | undefined {
-  const text = raw.replace(/[\r\n]+/g, " ");
-  if (text.trim().length === 0) return undefined;
-  if (!text.startsWith("/")) {
-    if (context.kind === "channel" || context.kind === "query")
-      return { type: "say", target: context.name, text };
-    return {
-      type: "error",
-      text: "* You're not on a channel. Type /join #channel to join one.",
-    };
-  }
-  // `//cmd` was mIRC's "evaluate identifiers" form; with no scripting here it is just `/cmd`.
-  const words = text.replace(/^\/+/, "").split(" ");
-  const command = (words[0] ?? "").toLowerCase();
-  const args = words.slice(1).filter((word) => word.length > 0);
-  const argText = rest(words, 1).replace(/^ +/, "");
+interface SlashCommand {
+  command: string;
+  args: readonly string[];
+  argText: string;
+  context: InputContext;
+}
+
+function messageAction({
+  command,
+  argText,
+  context,
+}: SlashCommand): InputAction | undefined {
   switch (command) {
     case "me":
     case "action":
@@ -90,16 +83,17 @@ export function parseInput(
       return { type: "action", target: context.name, text: argText };
     case "msg":
     case "privmsg":
-    case "m": {
-      const [target, body] = splitFirst(argText);
-      if (target.length === 0 || body.length === 0) return needs("msg");
-      return { type: "msg", target, text: body };
-    }
+    case "m":
     case "notice": {
+      const type = command === "notice" ? "notice" : "msg";
       const [target, body] = splitFirst(argText);
-      if (target.length === 0 || body.length === 0) return needs(command);
-      return { type: "notice", target, text: body };
+      if (target.length === 0 || body.length === 0) return needs(type);
+      return { type, target, text: body };
     }
+  }
+}
+function queryAction({ command, args }: SlashCommand): InputAction | undefined {
+  switch (command) {
     case "query":
     case "q": {
       const nick = args[0];
@@ -120,6 +114,15 @@ export function parseInput(
         args: rest(args, 2),
       };
     }
+  }
+}
+
+function channelAction({
+  command,
+  args,
+  context,
+}: SlashCommand): InputAction | undefined {
+  switch (command) {
     case "join":
     case "j": {
       const channel = args[0];
@@ -142,6 +145,15 @@ export function parseInput(
       if (context.kind !== "channel") return needs(command);
       return { type: "hop", channel: context.name };
     }
+  }
+}
+
+function identityAction({
+  command,
+  args,
+  context,
+}: SlashCommand): InputAction | undefined {
+  switch (command) {
     case "nick":
       if (args[0] === undefined) return needs(command);
       return { type: "nick", nick: args[0] };
@@ -153,6 +165,15 @@ export function parseInput(
         return needs("whois");
       }
       return { type: "whois", nick: args[0] };
+  }
+}
+
+function sessionAction({
+  command,
+  args,
+  argText,
+}: SlashCommand): InputAction | undefined {
+  switch (command) {
     case "quit":
     case "exit":
       return argText.length > 0
@@ -178,6 +199,29 @@ export function parseInput(
         : { type: "away" };
     case "back":
       return { type: "away" };
+  }
+}
+
+function kick(args: readonly string[], context: InputContext): InputAction {
+  const target = channelArg(args, context);
+  const victims = target ? args.slice(target.used ? 1 : 0) : [];
+  const victim = victims[0];
+  if (!target || victim === undefined) return needs("kick");
+  const reason = rest(victims, 1);
+  return {
+    type: "raw",
+    line: `KICK ${target.channel} ${victim} :${reason || victim}`,
+  };
+}
+function moderationAction({
+  command,
+  args,
+  context,
+}: SlashCommand): InputAction | undefined {
+  switch (command) {
+    case "kick":
+      return kick(args, context);
+
     case "topic": {
       const target = channelArg(args, context);
       if (!target) return needs(command);
@@ -199,17 +243,45 @@ export function parseInput(
         line: `MODE ${context.name} ${sign}${letter.repeat(args.length)} ${args.join(" ")}`,
       };
     }
-    case "kick": {
-      const target = channelArg(args, context);
-      const victims = target ? args.slice(target.used ? 1 : 0) : [];
-      const victim = victims[0];
-      if (!target || victim === undefined) return needs(command);
-      const reason = rest(victims, 1);
-      return {
-        type: "raw",
-        line: `KICK ${target.channel} ${victim} :${reason || victim}`,
-      };
-    }
+  }
+}
+
+export function parseInput(
+  raw: string,
+  context: InputContext,
+): InputAction | undefined {
+  const text = raw.replace(/[\r\n]+/g, " ");
+  if (text.trim().length === 0) return undefined;
+  if (!text.startsWith("/")) {
+    if (context.kind === "channel" || context.kind === "query")
+      return { type: "say", target: context.name, text };
+    return {
+      type: "error",
+      text: "* You're not on a channel. Type /join #channel to join one.",
+    };
+  }
+  // `//cmd` was mIRC's "evaluate identifiers" form; with no scripting here it is just `/cmd`.
+  const words = text.replace(/^\/+/, "").split(" ");
+  const command = (words[0] ?? "").toLowerCase();
+  const args = words.slice(1).filter((word) => word.length > 0);
+  const argText = rest(words, 1).replace(/^ +/, "");
+  const parsed = { command, args, argText, context };
+  return (
+    messageAction(parsed) ??
+    queryAction(parsed) ??
+    channelAction(parsed) ??
+    identityAction(parsed) ??
+    sessionAction(parsed) ??
+    moderationAction(parsed) ??
+    serverAction(parsed)
+  );
+}
+
+function serverAction({
+  command,
+  argText,
+}: SlashCommand): InputAction | undefined {
+  switch (command) {
     case "raw":
     case "quote":
       if (argText.length === 0) return needs(command);
