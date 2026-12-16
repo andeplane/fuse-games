@@ -41,34 +41,106 @@ interface LobbyOptions {
   };
 }
 
-export function createFuseParticlesLobby(options: LobbyOptions) {
+// Bot commands may synchronously replace the roster between slot checks.
+function prepareSolo(
+  count: number,
+  roster: () => readonly Player[],
+  command: LobbyOptions["command"],
+) {
+  // Queue roster changes before Start so the logged match matches the preview.
+  for (const { id, bot, slot } of roster()) {
+    if (bot && slot > count && !command({ type: "bot", action: "remove", id }))
+      return false;
+  }
+  for (let slot = 1; slot <= count; slot++) {
+    if (
+      !roster().some((seat) => seat.slot === slot) &&
+      !command({ type: "bot", action: "add", slot })
+    )
+      return false;
+  }
+  return true;
+}
+
+function updateRoster(
+  roster: ReturnType<typeof createRoster>,
+  frame: Frame<FuseParticlesView>,
+  canConfigure: boolean,
+  options: LobbyOptions,
+) {
+  const { teamColors, command } = options;
+  const doc = options.element.ownerDocument;
+  const players = frame.players;
+  roster.update(
+    players.map((seat) => ({
+      ...seat,
+      status: seat.bot ? "AI" : seat.connected ? "READY" : "AWAY",
+      color: teamColors[seat.slot],
+      host: seat.id === frame.managerId,
+    })),
+  );
+  for (const [id, row] of roster.entries()) {
+    let remove = row.querySelector<HTMLButtonElement>(".fp-remove");
+    const removable =
+      canConfigure && players.some((seat) => seat.id === id && seat.bot);
+    if (removable && !remove) {
+      remove = button("Remove AI", "fui-button fp-remove", doc);
+      remove.onclick = () => command({ type: "bot", action: "remove", id });
+      row.append(remove);
+    }
+    if (remove) remove.hidden = !removable;
+  }
+}
+
+function createSeatInvite(element: HTMLElement, display: boolean) {
+  const doc = element.ownerDocument;
+  let invited = display;
+  return function invite(
+    ownSeat: Player | undefined,
+    joinForm: HTMLFormElement,
+  ) {
+    if (ownSeat) invited = true;
+    else if (!invited && !joinForm.hidden) {
+      const join = element.querySelector<HTMLButtonElement>(
+        ".fui-room-open-slot:not(.fui-slot-occupied) .fui-slot-join:not([hidden]):not(:disabled)",
+      );
+      if (join && !doc.querySelector("dialog[open]")) {
+        invited = true;
+        join.click();
+      }
+    }
+  };
+}
+
+function updateStart(
+  usable: readonly Player[],
+  solo: boolean,
+  canConfigure: boolean,
+  starting: boolean,
+  start: HTMLButtonElement,
+  lobbyNote: HTMLElement,
+) {
+  start.hidden = !canConfigure;
+  start.disabled =
+    starting ||
+    !usable.some((seat) => !seat.bot) ||
+    (!solo && usable.length < 2);
+  lobbyNote.hidden = solo || !canConfigure || usable.length >= 2;
+}
+
+function createConfiguration(
+  options: LobbyOptions,
+  pendingSettings: ReturnType<
+    typeof createPendingSettings<FuseParticlesSettings>
+  >,
+  readSettings: () => FuseParticlesSettings,
+  readyPlayers: () => readonly Player[],
+) {
   const { element, online, preview, command, teamColors } = options;
   const doc = element.ownerDocument;
   const el = elementsFor(doc);
   const solo = !online;
-  const display = online?.display === true;
-  const pendingSettings = createPendingSettings<FuseParticlesSettings>(
-    options.now,
-  );
-  let settings = options.settings;
-  let players: readonly Player[] = [];
-  let ownSeat: Player | undefined;
-  let invited = display;
-  let starting = false;
   let mapKey = "";
-
-  const addBot = button("Add AI", "fuseParticles-add-bot", doc);
-  addBot.hidden = true;
-  addBot.onclick = () =>
-    command({ type: "bot", action: "add", slot: requestedRoomSlot(addBot) });
-  const start = button(
-    "Start match",
-    "fui-button-primary fuseParticles-start",
-    doc,
-  );
-  start.hidden = !solo;
-  start.disabled = true;
-
   const soloSetup = el("div", "", "fp-solo-setup");
   const cores = el("ul", "", "fp-solo-cores");
   cores.setAttribute("aria-label", "Core colors");
@@ -95,7 +167,7 @@ export function createFuseParticlesLobby(options: LobbyOptions) {
   const sendSettings = (patch: Partial<FuseParticlesSettings>) => {
     const accepted = command({
       type: "settings",
-      settings: pendingSettings.with(settings, patch),
+      settings: pendingSettings.with(readSettings(), patch),
     });
     if (accepted) {
       pendingSettings.sent(patch);
@@ -134,7 +206,7 @@ export function createFuseParticlesLobby(options: LobbyOptions) {
   const regenerate = button("New map", "fui-button", doc);
   regenerate.hidden = true;
   regenerate.onclick = () => {
-    const { seed } = pendingSettings.with(settings, {});
+    const { seed } = pendingSettings.with(readSettings(), {});
     sendSettings({ seed: (seed + 1) >>> 0 });
   };
   const mapTools = el("div", "", "fp-map-tools");
@@ -150,11 +222,9 @@ export function createFuseParticlesLobby(options: LobbyOptions) {
     "fui-lobby-note",
   );
   lobbyNote.hidden = true;
-  const readyPlayers = () =>
-    players.filter((seat) => seat.connected || seat.bot);
 
   function renderPreview() {
-    const { map, seed } = pendingSettings.with(settings, {});
+    const { map, seed } = pendingSettings.with(readSettings(), {});
     const count = solo
       ? Number(opponents.selected()) + 1
       : Math.max(2, readyPlayers().length);
@@ -172,6 +242,27 @@ export function createFuseParticlesLobby(options: LobbyOptions) {
     );
   }
 
+  return {
+    roster,
+    sharedTv,
+    mapChoice,
+    mapPanel,
+    lobbyNote,
+    regenerate,
+    opponents,
+    soloSetup,
+    renderPreview,
+  };
+}
+
+function bindStart(
+  start: HTMLButtonElement,
+  solo: boolean,
+  opponents: ReturnType<typeof createConfiguration>["opponents"],
+  players: () => readonly Player[],
+  command: LobbyOptions["command"],
+  onStart: (pending: boolean) => void,
+) {
   start.onclick = () => {
     if (start.disabled || start.hidden) return;
     if (!solo) {
@@ -179,25 +270,67 @@ export function createFuseParticlesLobby(options: LobbyOptions) {
       return;
     }
     const count = Number(opponents.selected());
-    // Queue roster changes before Start so the logged match matches the preview.
-    for (const { id, bot, slot } of players) {
-      if (
-        bot &&
-        slot > count &&
-        !command({ type: "bot", action: "remove", id })
-      )
-        return;
-    }
-    for (let slot = 1; slot <= count; slot++) {
-      if (
-        !players.some((seat) => seat.slot === slot) &&
-        !command({ type: "bot", action: "add", slot })
-      )
-        return;
-    }
-    starting = command({ type: "action", action: "start" });
+    if (!prepareSolo(count, players, command)) return;
+    const starting = command({ type: "action", action: "start" });
+    onStart(starting);
     start.disabled = starting;
   };
+}
+export function createFuseParticlesLobby(options: LobbyOptions) {
+  const { element, online, command, teamColors } = options;
+  const doc = element.ownerDocument;
+
+  const solo = !online;
+  const display = online?.display === true;
+  const pendingSettings = createPendingSettings<FuseParticlesSettings>(
+    options.now,
+  );
+  let settings = options.settings;
+  let players: readonly Player[] = [];
+  let ownSeat: Player | undefined;
+  const invite = createSeatInvite(element, display);
+  let starting = false;
+  const readyPlayers = () =>
+    players.filter((seat) => seat.connected || seat.bot);
+
+  const addBot = button("Add AI", "fuseParticles-add-bot", doc);
+  addBot.hidden = true;
+  addBot.onclick = () =>
+    command({ type: "bot", action: "add", slot: requestedRoomSlot(addBot) });
+  const start = button(
+    "Start match",
+    "fui-button-primary fuseParticles-start",
+    doc,
+  );
+  start.hidden = !solo;
+  start.disabled = true;
+
+  const {
+    roster,
+    sharedTv,
+    mapChoice,
+    mapPanel,
+    lobbyNote,
+    regenerate,
+    opponents,
+    soloSetup,
+    renderPreview,
+  } = createConfiguration(
+    options,
+    pendingSettings,
+    () => settings,
+    readyPlayers,
+  );
+  bindStart(
+    start,
+    solo,
+    opponents,
+    () => players,
+    command,
+    (pending) => {
+      starting = pending;
+    },
+  );
 
   element.classList.toggle("fp-lobby--solo", solo);
   const layout = createRoomLayout({
@@ -254,45 +387,18 @@ export function createFuseParticlesLobby(options: LobbyOptions) {
       }
       if (online) {
         addBot.hidden = !canConfigure || players.length >= CAPACITY;
-        roster.update(
-          players.map((seat) => ({
-            ...seat,
-            status: seat.bot ? "AI" : seat.connected ? "READY" : "AWAY",
-            color: teamColors[seat.slot],
-            host: seat.id === frame.managerId,
-          })),
-        );
-        for (const [id, row] of roster.entries()) {
-          let remove = row.querySelector<HTMLButtonElement>(".fp-remove");
-          const removable =
-            canConfigure && players.some((seat) => seat.id === id && seat.bot);
-          if (removable && !remove) {
-            remove = button("Remove AI", "fui-button fp-remove", doc);
-            remove.onclick = () =>
-              command({ type: "bot", action: "remove", id });
-            row.append(remove);
-          }
-          if (remove) remove.hidden = !removable;
-        }
-        if (ownSeat) invited = true;
-        else if (!invited && !online.join.hidden) {
-          const join = element.querySelector<HTMLButtonElement>(
-            ".fui-room-open-slot:not(.fui-slot-occupied) .fui-slot-join:not([hidden]):not(:disabled)",
-          );
-          if (join && !doc.querySelector("dialog[open]")) {
-            invited = true;
-            join.click();
-          }
-        }
+        updateRoster(roster, frame, canConfigure, options);
+        invite(ownSeat, online.join);
         sharedTv?.update(settings.display, canConfigure);
       }
-      const usable = readyPlayers();
-      start.hidden = !canConfigure;
-      start.disabled =
-        starting ||
-        !usable.some((seat) => !seat.bot) ||
-        (!solo && usable.length < 2);
-      lobbyNote.hidden = solo || !canConfigure || usable.length >= 2;
+      updateStart(
+        readyPlayers(),
+        solo,
+        canConfigure,
+        starting,
+        start,
+        lobbyNote,
+      );
       mapChoice.disabled = !canConfigure;
       regenerate.hidden = !canConfigure;
       renderPreview();
