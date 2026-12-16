@@ -205,15 +205,14 @@ function random(seed: number): () => number {
   };
 }
 
-export function layoutBoard(input: LayoutInput): BoardLayout {
-  const { width, height, layoutSeed } = input;
-  const count = Math.max(0, Math.floor(input.count));
-  const limits = input.compact ? COMPACT : NORMAL;
+type Bounds = {
+  width: number;
+  height: number;
+  limits: typeof NORMAL | typeof COMPACT;
+};
+
+function roomiestFit(count: number, { width, height, limits }: Bounds) {
   const gap = limits.gap;
-  if (count === 0 || !(width > 0) || !(height > 0)) {
-    return { frogs: [], hitR: limits.min, scale: limits.min / BASE_R, gap };
-  }
-  const first = preferred(count, input.shape, layoutSeed);
   // The roomiest plain arrangement, with jitter only where it still reaches the target.
   let roomiest: Fit | undefined;
   for (const cells of fallbacks(count)) {
@@ -230,6 +229,15 @@ export function layoutBoard(input: LayoutInput): BoardLayout {
         roomiest = option;
     }
   }
+  return roomiest;
+}
+
+function chooseFit(
+  first: Cell[],
+  roomiest: Fit | undefined,
+  { width, height, limits }: Bounds,
+) {
+  const gap = limits.gap;
   // Keep the silhouette, giving up jitter first, while its frogs reach the target and are not much smaller than the
   // roomiest arrangement's; otherwise change the arrangement before shrinking the frogs.
   let chosen: Fit | undefined;
@@ -243,7 +251,20 @@ export function layoutBoard(input: LayoutInput): BoardLayout {
       break;
     }
   }
-  chosen ??= roomiest;
+  return chosen ?? roomiest;
+}
+
+export function layoutBoard(input: LayoutInput): BoardLayout {
+  const { width, height, layoutSeed } = input;
+  const count = Math.max(0, Math.floor(input.count));
+  const limits = input.compact ? COMPACT : NORMAL;
+  const gap = limits.gap;
+  if (count === 0 || !(width > 0) || !(height > 0)) {
+    return { frogs: [], hitR: limits.min, scale: limits.min / BASE_R, gap };
+  }
+  const first = preferred(count, input.shape, layoutSeed);
+  const bounds = { width, height, limits };
+  const chosen = chooseFit(first, roomiestFit(count, bounds), bounds);
   const { cells, jitter } =
     chosen ?? fit(first, 0, width, height, limits.max, gap);
   const r = Math.max(

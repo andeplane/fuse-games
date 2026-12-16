@@ -137,14 +137,7 @@ const payloads = {
   capacity: CAPACITY,
 };
 /** The wire boundary for every entry: the shared management entries, and TAP with integer bounds. */
-export function isFuseFrogsEntry(raw: unknown): raw is FuseFrogsEntry {
-  if (isManagementEntry(raw, payloads)) {
-    if (raw[2] === ACTION) return validMatchId(raw[4]);
-    // Member ids become record keys: one of Object.prototype's names never does.
-    const at =
-      raw[2] === BOT || raw[2] === SPECTATOR ? 4 : raw[2] <= PRESENCE ? 3 : -1;
-    return at < 0 || playerKey((raw as unknown[])[at]);
-  }
+function isTapEntry(raw: unknown): raw is TapEntry {
   return (
     Array.isArray(raw) &&
     raw.length === 6 &&
@@ -159,6 +152,17 @@ export function isFuseFrogsEntry(raw: unknown): raw is FuseFrogsEntry {
     raw[4] < 16 &&
     uint32(raw[5])
   );
+}
+
+export function isFuseFrogsEntry(raw: unknown): raw is FuseFrogsEntry {
+  if (isManagementEntry(raw, payloads)) {
+    if (raw[2] === ACTION) return validMatchId(raw[4]);
+    // Member ids become record keys: one of Object.prototype's names never does.
+    const at =
+      raw[2] === BOT || raw[2] === SPECTATOR ? 4 : raw[2] <= PRESENCE ? 3 : -1;
+    return at < 0 || playerKey((raw as unknown[])[at]);
+  }
+  return isTapEntry(raw);
 }
 
 /** FNV-1a over a string: the match seed every replica derives alike. */
@@ -344,6 +348,70 @@ function endMatch(
   if (room.winner) events.push({ type: "match", id: room.winner });
 }
 
+interface TickWindow {
+  tick: number;
+  low: number;
+  high: number;
+  streams: ReadonlyMap<string, StreamEntries<FuseFrogsEntry>>;
+}
+function tapsFor(
+  room: FuseFrogsRoom,
+  id: string,
+  seat: SeatRecord | undefined,
+  { tick, low, high, streams }: TickWindow,
+): Tap[] {
+  return !seat || seat.watcher
+    ? []
+    : seat.bot
+      ? [botTap(room, id, tick)].filter((tap) => tap !== undefined)
+      : seat.connected
+        ? tapEntries(seat, streams, tick).map(([, , , board, frog, at]) => ({
+            board,
+            frog,
+            atMs: Math.max(low, Math.min(high, at)),
+          }))
+        : [];
+}
+
+function advanceRun(
+  room: FuseFrogsRoom,
+  id: string,
+  window: TickWindow,
+  events: FuseFrogsEvent[],
+) {
+  const { tick } = window;
+  let run = room.runs[id]!;
+  const seat = room.seats.get(id);
+  const taps = tapsFor(room, id, seat, window);
+  for (const tap of taps) {
+    if (tap.atMs < room.startMs) continue;
+    const result = applyTap(run, tap, room.seed);
+    if (result.run === run) continue;
+    run = result.run;
+    if (result.cleared)
+      events.push({
+        type: "clear",
+        id,
+        swarms: run.swarms,
+        bonusMs: run.lastBonusMs,
+      });
+    if (seat?.bot)
+      room.botNext[id] =
+        tick +
+        botDelay(
+          room,
+          id,
+          run,
+          result.cleared ? BOT_READ_TICKS : BOT_TAP_TICKS,
+        );
+  }
+  if (!run.done && run.deadlineMs <= tick * TICK_MS) {
+    run = { ...run, done: true };
+    events.push({ type: "done", id, swarms: run.swarms });
+  }
+  room.runs[id] = run;
+}
+
 /**
  * One log tick: management first, then each run in slot order — that tick's taps (a bot's own), each with `atMs`
  * clamped into the tick, then the deadline — and the match ends once every run still here is done.
@@ -360,51 +428,8 @@ export function foldTick(
   if (room.stage === "running") {
     const low = (tick - 1) * TICK_MS,
       high = tick * TICK_MS - 1;
-    for (const id of runOrder(room)) {
-      let run = room.runs[id]!;
-      const seat = room.seats.get(id);
-      const taps: Tap[] =
-        !seat || seat.watcher
-          ? []
-          : seat.bot
-            ? [botTap(room, id, tick)].filter((tap) => tap !== undefined)
-            : seat.connected
-              ? tapEntries(seat, streams, tick).map(
-                  ([, , , board, frog, at]) => ({
-                    board,
-                    frog,
-                    atMs: Math.max(low, Math.min(high, at)),
-                  }),
-                )
-              : [];
-      for (const tap of taps) {
-        if (tap.atMs < room.startMs) continue;
-        const result = applyTap(run, tap, room.seed);
-        if (result.run === run) continue;
-        run = result.run;
-        if (result.cleared)
-          events.push({
-            type: "clear",
-            id,
-            swarms: run.swarms,
-            bonusMs: run.lastBonusMs,
-          });
-        if (seat?.bot)
-          room.botNext[id] =
-            tick +
-            botDelay(
-              room,
-              id,
-              run,
-              result.cleared ? BOT_READ_TICKS : BOT_TAP_TICKS,
-            );
-      }
-      if (!run.done && run.deadlineMs <= tick * TICK_MS) {
-        run = { ...run, done: true };
-        events.push({ type: "done", id, swarms: run.swarms });
-      }
-      room.runs[id] = run;
-    }
+    const window = { tick, low, high, streams };
+    for (const id of runOrder(room)) advanceRun(room, id, window, events);
     if (
       Object.entries(room.runs).every(
         ([id, run]) => run.done || !here(room, id),
