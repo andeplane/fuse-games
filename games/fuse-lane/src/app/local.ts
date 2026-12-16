@@ -1,26 +1,22 @@
 import { ACTION, BOT, JOIN, type StreamEntries } from "fuse-netcode";
+import { CAPACITY } from "../game/basics.js";
+import { decodeRoom, encodeRoom } from "../game/checkpoint.js";
+import { fuseLaneView, type FuseLaneView } from "../game/game.js";
+import { BRIEFING, HANDOFF, type FuseLaneRoom } from "../game/room.js";
 import {
   AVATARS,
-  BRIEFING,
-  CAPACITY,
   DEFAULT_SETTINGS,
   GOALS,
-  HANDOFF,
   READY,
   createRoom,
-  decodeRoom,
-  encodeRoom,
   foldTick,
-  fuseLaneView,
   seatName,
   validGoal,
   validMatchId,
   type FuseLaneEntry,
   type FuseLaneEvent,
-  type FuseLaneRoom,
-  type FuseLaneView,
-  type Goals,
-} from "../game/index.js";
+} from "../game/rules.js";
+import { type Goals } from "../game/state.js";
 
 /**
  * A match played on one device: solo against bots, or hot-seat with up to four people passing the phone. It is the

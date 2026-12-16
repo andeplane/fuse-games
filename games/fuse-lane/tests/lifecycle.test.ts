@@ -9,33 +9,36 @@ import {
   SPECTATOR,
   type StreamEntries,
 } from "fuse-netcode";
+import { APPLY } from "../src/game/action-ids.js";
+import { JOBS } from "../src/game/data/jobs.js";
+import { JOBHUB } from "../src/game/data/places.js";
+import { fuseLaneGame, fuseLaneView } from "../src/game/game.js";
+import { matchResult } from "../src/game/result.js";
 import {
-  APPLY,
   BRIEFING,
   HANDOFF,
-  JOBHUB,
-  JOBS,
+  WEEK,
+  nameOf,
+  playerOrder,
+  type FuseLaneRoom,
+} from "../src/game/room.js";
+import {
   READY,
   WALK,
-  WEEK,
-  createPlayer,
   createRoom,
-  defaultGoals,
-  employer,
   foldTick,
-  fuseLaneGame,
-  fuseLaneView,
-  hasDegree,
   isFuseLaneEntry,
-  matchResult,
-  nameOf,
   parseSettings,
-  playerOrder,
-  progress,
   seatName,
   type FuseLaneEntry,
-  type FuseLaneRoom,
-} from "../src/game/index.js";
+} from "../src/game/rules.js";
+import {
+  createPlayer,
+  defaultGoals,
+  employer,
+  hasDegree,
+  progress,
+} from "../src/game/state.js";
 import {
   FAST,
   TURNS,

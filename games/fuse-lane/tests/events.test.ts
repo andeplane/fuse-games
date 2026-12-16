@@ -1,39 +1,39 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { DEPOSIT, BUY, WORK } from "../src/game/action-ids.js";
+import { botMove } from "../src/game/bot.js";
+import { decodeRoom, encodeRoom, hashRoom } from "../src/game/checkpoint.js";
 import {
-  DEPOSIT,
-  EMPLOYERS,
   EVENT_COUNT,
   EVENT_ODDS,
   FESTIVAL,
   FLU,
-  GADGET,
-  ITEMS,
   JOB_FAIR,
-  JOBS,
-  MEGAMART,
-  MONO,
-  NEOBANK,
   NO_EVENT,
   OPEN_WEEK,
   OVERTIME,
   PICKPOCKETS,
   SALE,
-  BUY,
-  WORK,
+} from "../src/game/data/events.js";
+import { ITEMS } from "../src/game/data/items.js";
+import { JOBS } from "../src/game/data/jobs.js";
+import {
+  EMPLOYERS,
+  GADGET,
+  MEGAMART,
+  MONO,
+  NEOBANK,
   WORKPLACE,
-  botMove,
+} from "../src/game/data/places.js";
+import {
   createEconomy,
-  decodeRoom,
-  encodeRoom,
   enrollFee,
-  hashRoom,
   hiring,
   marketWage,
   shelfPrice,
   stepEconomy,
-  type FuseLaneRoom,
-} from "../src/game/index.js";
+} from "../src/game/economy.js";
+import { type FuseLaneRoom } from "../src/game/room.js";
 import { fuseLaneView } from "../src/game/game.js";
 import { present } from "../src/app/presenter.js";
 import { tips } from "../src/app/tips.js";
