@@ -5,7 +5,10 @@ import { Mesh } from "./fixtures/mesh.js";
 import { hash, stepsPerTick } from "../src/online/game.js";
 import { ChopperRuntime } from "../src/online/runtime.js";
 
-test("solo seats the selected pilot portrait", () => {
+function soloPilot() {
+  let now = 0;
+  let hidden = false;
+  let visibility: (() => void) | undefined;
   const runtime = new ChopperRuntime(
     "SOLO",
     DEFAULT_SETTINGS,
@@ -18,18 +21,59 @@ test("solo seats the selected pilot portrait", () => {
     {
       humanAvatar: "mushroom",
       dependencies: {
-        now: () => 0,
-        hidden: () => false,
+        now: () => now,
+        hidden: () => hidden,
         token: () => "match",
         generation: () => 1,
         schedule: () => () => {},
-        onVisibilityChange: () => () => {},
+        onVisibilityChange(callback) {
+          visibility = callback;
+          return () => {
+            visibility = undefined;
+          };
+        },
       },
     },
   );
   runtime.start();
+  return {
+    runtime,
+    advance(ms: number) {
+      now += ms;
+      runtime.tickLoop();
+    },
+    setHidden(value: boolean) {
+      hidden = value;
+      assert.ok(visibility);
+      visibility();
+    },
+  };
+}
+
+test("solo seats the selected pilot portrait", () => {
+  const { runtime } = soloPilot();
   assert.equal(runtime.roomState()!.seats.get("solo")?.avatarId, "mushroom");
   runtime.stop();
+});
+
+test("hiding solo clears lift in both the local controls and frozen room", (t) => {
+  const { runtime, advance, setHidden } = soloPilot();
+  t.after(() => runtime.stop());
+  runtime.input(UP);
+  advance(150);
+  assert.equal(runtime.heldNow, UP);
+  assert.equal(runtime.roomState()!.held.solo, UP);
+
+  setHidden(true);
+  assert.equal(runtime.heldNow, 0);
+  assert.equal(runtime.roomState()!.held.solo, undefined);
+  const frozen = runtime.roomState()!.tick;
+  advance(1_000);
+  assert.equal(runtime.roomState()!.tick, frozen);
+  setHidden(false);
+  advance(150);
+  assert.ok(runtime.roomState()!.tick > frozen);
+  assert.equal(runtime.roomState()!.held.solo, undefined);
 });
 
 test("accelerated bot play converges over loss and reordering and survives peer recovery", () => {
