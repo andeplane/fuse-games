@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { VoiceChat } from "../src/online/voice-chat.js";
-import { installGlobals, riderDom } from "./fixtures/rider-dom.js";
+import { withVoiceChat } from "./fixtures/voice-chat.js";
 
 function device() {
   const requests: MediaStreamConstraints[] = [];
@@ -36,11 +35,8 @@ const deskCapture: MediaStreamConstraints = {
 };
 
 test("a failed microphone selection releases every unused track before a retry", async (t) => {
-  riderDom(t);
   const { requests, closed, microphone, mediaDevices } = device();
-  installGlobals(t, { navigator: { mediaDevices } });
-  const chat = new VoiceChat();
-  try {
+  await withVoiceChat(t, mediaDevices, async (chat) => {
     chat.setRoster("me", []);
     assert.deepEqual(requests, []);
     await chat.session.microphone();
@@ -61,7 +57,5 @@ test("a failed microphone selection releases every unused track before a retry",
       chat.controls.querySelector('[role="status"]')!.textContent!,
       /disconnected/,
     );
-  } finally {
-    chat.close();
-  }
+  });
 });
