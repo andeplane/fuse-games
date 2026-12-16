@@ -1,31 +1,42 @@
 /** Extract the canonical campaign from an original Elma.res (QOPEN.CPP / TOPOL.CPP loadbelso). */
 import { readFileSync, writeFileSync } from "node:fs";
 
+const WORD_BYTES = 4;
+const RESOURCE_LIMIT = 150;
+const NAME_BYTES = 16;
+const ENTRY_BYTES = NAME_BYTES + 2 * WORD_BYTES;
+const TABLE_END = WORD_BYTES + RESOURCE_LIMIT * ENTRY_BYTES;
+const DATA_START = TABLE_END + WORD_BYTES;
+const KEY_MODULUS = 3391;
 const data = readFileSync(process.argv[2]!);
-const table = Buffer.from(data.subarray(4, 3604));
+const table = Buffer.from(data.subarray(WORD_BYTES, TABLE_END));
 const signed = (n: number) => (n << 16) >> 16;
 let a = 23,
   b = 9982;
 for (let i = 0; i < table.length; i++) {
   table[i] = table[i]! ^ (a & 255);
-  a %= 3391;
-  b = signed(b + a * 3391);
-  a = signed(31 * b + 3391);
+  a %= KEY_MODULUS;
+  b = signed(b + a * KEY_MODULUS);
+  a = signed(31 * b + KEY_MODULUS);
 }
 const files = new Map<string, Buffer>();
 const count = data.readInt32LE(0);
-if (count < 54 || count > 150 || data.readInt32LE(3604) !== 1347839)
+if (
+  count < 54 ||
+  count > RESOURCE_LIMIT ||
+  data.readInt32LE(TABLE_END) !== 1347839
+)
   throw new Error("Invalid resource header");
 for (let i = 0; i < count; i++) {
-  const at = i * 24;
+  const at = i * ENTRY_BYTES;
   const name = table
-    .subarray(at, at + 16)
+    .subarray(at, at + NAME_BYTES)
     .toString("latin1")
     .split("\0")[0]!
     .toLowerCase();
-  const size = table.readInt32LE(at + 16),
-    offset = table.readInt32LE(at + 20);
-  if (offset < 3608 || size < 0 || offset + size > data.length)
+  const size = table.readInt32LE(at + NAME_BYTES),
+    offset = table.readInt32LE(at + NAME_BYTES + WORD_BYTES);
+  if (offset < DATA_START || size < 0 || offset + size > data.length)
     throw new Error("Invalid resource entry");
   files.set(name, data.subarray(offset, offset + size));
 }
@@ -39,21 +50,10 @@ const names = files
   .toString("latin1")
   .trim()
   .split(/\r?\n/);
-const levels = order.map((id, index) => {
-  const raw = files.get(`${id}.leb`);
-  if (!raw || raw.subarray(0, 5).toString() !== "@@^!@")
-    throw new Error(`Missing level ${id}`);
-  // The original getleveldescription() fixes this typo in DESCLIST.TXT too.
-  const name = index === 30 ? "Animal Farm" : names[index]!;
-  const polygonCount = Math.trunc(raw.readDoubleLE(130));
-  const objectCount = Math.trunc(raw.readDoubleLE(138));
-  if (
-    polygonCount < 1 ||
-    polygonCount > 300 ||
-    objectCount < 1 ||
-    objectCount > 64
-  )
-    throw new Error(`Invalid counts ${id}`);
+function campaignPolygons(
+  raw: Buffer,
+  { id, polygonCount }: { id: string; polygonCount: number },
+) {
   let at = 146;
   const polygons: { x: number; y: number }[][] = [];
   for (let p = 0; p < polygonCount; p++) {
@@ -68,6 +68,13 @@ const levels = order.map((id, index) => {
     });
     if (!grass) polygons.push(points);
   }
+  return { polygons, nextOffset: at };
+}
+
+function campaignObjects(
+  raw: Buffer,
+  { id, objectCount, at }: { id: string; objectCount: number; at: number },
+) {
   let start: { x: number; y: number } | undefined;
   const objects = [];
   for (let o = 0; o < objectCount; o++) {
@@ -89,6 +96,30 @@ const levels = order.map((id, index) => {
     }
   }
   if (!start) throw new Error(`Missing start ${id}`);
+  return { start, objects };
+}
+
+const levels = order.map((id, index) => {
+  const raw = files.get(`${id}.leb`);
+  if (!raw || raw.subarray(0, 5).toString() !== "@@^!@")
+    throw new Error(`Missing level ${id}`);
+  // The original getleveldescription() fixes this typo in DESCLIST.TXT too.
+  const name = index === 30 ? "Animal Farm" : names[index]!;
+  const polygonCount = Math.trunc(raw.readDoubleLE(130));
+  const objectCount = Math.trunc(raw.readDoubleLE(138));
+  if (
+    polygonCount < 1 ||
+    polygonCount > 300 ||
+    objectCount < 1 ||
+    objectCount > 64
+  )
+    throw new Error(`Invalid counts ${id}`);
+  const { polygons, nextOffset } = campaignPolygons(raw, { id, polygonCount });
+  const { start, objects } = campaignObjects(raw, {
+    id,
+    objectCount,
+    at: nextOffset,
+  });
   return { id: `elma-${id}`, name, polygons, start, faceLeft: true, objects };
 });
 writeFileSync(
