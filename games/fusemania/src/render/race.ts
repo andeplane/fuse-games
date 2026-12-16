@@ -96,21 +96,12 @@ const TRACK = hexA(LINE, 0.5),
   FLAG_DARK = hexA(TEXT, 0.25);
 const QUARTERS = [0.25, 0.5, 0.75] as const;
 
-export function drawRace(
+function frontOfRace(
   frame: Frame,
-  race: Race,
   view: WorldView,
   riders: readonly RiderFeedback[],
   steps: readonly (Steps | undefined)[],
-  local: number,
-): void {
-  const g = frame.pen,
-    unit = frame.unit;
-  const { left, width } = raceTrack(race, unit, track);
-  const y = Math.round(race.y + race.height / 2);
-  const scale = raceScale(race, unit);
-  const thick = Math.max(2, Math.round(4 * unit * scale));
-
+) {
   // The pace: the furthest any rider could be by now, and never behind the one who is furthest.
   let pace = 0;
   for (let slot = 0; slot < view.players.length; slot++) {
@@ -120,6 +111,14 @@ export function drawRace(
     else if (chart) pace = Math.max(pace, paceAt(chart, frame.songMs));
     if (rider) pace = Math.max(pace, raceShare(rider.score));
   }
+  return pace;
+}
+
+function drawTrack(frame: Frame, y: number, scale: number, pace: number) {
+  const { left, width } = track;
+  const g = frame.pen,
+    unit = frame.unit;
+  const thick = Math.max(2, Math.round(4 * unit * scale));
 
   g.globalAlpha = 1;
   g.fillStyle = TRACK;
@@ -153,6 +152,21 @@ export function drawRace(
       tick * 2,
     );
   }
+}
+export function drawRace(
+  frame: Frame,
+  race: Race,
+  view: WorldView,
+  riders: readonly RiderFeedback[],
+  steps: readonly (Steps | undefined)[],
+  local: number,
+): void {
+  const g = frame.pen,
+    unit = frame.unit;
+  const { left, width } = raceTrack(race, unit, track);
+  const y = Math.round(race.y + race.height / 2);
+  const scale = raceScale(race, unit);
+  drawTrack(frame, y, scale, frontOfRace(frame, view, riders, steps));
 
   // The riders: the local rider's big marker first, then the others' small ones over it from last place up, so a
   // rival level with the local rider still shows on its marker and the leader is on top.

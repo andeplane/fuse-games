@@ -208,6 +208,11 @@ function minedColumn(player: PlayerView, steps: Steps | undefined): number {
       if (wasHit(player.hits, id)) return column;
     }
   }
+  return turnedMineColumn(player, steps);
+}
+
+function turnedMineColumn(player: PlayerView, steps: Steps): number {
+  const at = player.judgedAt;
   // A tap a mine attack turned: the lane's newest settled note, hit at that moment.
   for (let column = 0; column < COLUMNS; column++) {
     const id = steps.lanes[column]?.[(player.next[column] ?? 0) - 1];
@@ -244,6 +249,16 @@ function adopt(rider: RiderFeedback, player: PlayerView, songMs: number): void {
   rider.mined = player.counts[MINED] ?? 0;
   rider.blocked = player.blocked;
   rider.blockedAt = player.blocked > 0 ? player.blocked : NEVER;
+  adoptEffects(rider, player, songMs);
+  rider.place = player.place;
+  rider.rowFrom = rider.rowTo = player.place - 1;
+  rider.score = player.rating;
+}
+function adoptEffects(
+  rider: RiderFeedback,
+  player: PlayerView,
+  songMs: number,
+) {
   for (const effect of player.effects) {
     const kind = effect[0];
     if (kind < 0 || kind >= ITEM_KINDS) continue;
@@ -251,9 +266,6 @@ function adopt(rider: RiderFeedback, player: PlayerView, songMs: number): void {
     if (songMs >= effect[1] && effect[1] > rider.took[kind]!)
       rider.took[kind] = effect[1];
   }
-  rider.place = player.place;
-  rider.rowFrom = rider.rowTo = player.place - 1;
-  rider.score = player.rating;
 }
 
 export interface Feedback {
@@ -271,6 +283,286 @@ export interface Feedback {
   ): void;
 }
 
+function updateLanes(
+  rider: RiderFeedback,
+  player: PlayerView,
+  steps: Steps | undefined,
+  songMs: number,
+  mine: boolean,
+) {
+  // Lanes: a cursor that moved on over a note that was hit is a burst on that column's target.
+  if (player.judged >= MARVELOUS && player.judged <= BOO)
+    rider.tap = player.judged;
+  for (let column = 0; column < COLUMNS; column++) {
+    const next = player.next[column] ?? 0,
+      before = rider.next[column]!;
+    if (next > before) {
+      rider.next[column] = next;
+      const hit = crossedHit(player, steps?.lanes[column], before, next);
+      // With a mine going off this frame, the hit tap is the mine.
+      if (hit && !(mine && player.judged === MINED)) {
+        rider.burstAt[column] = songMs;
+        rider.burstJudgment[column] = rider.tap;
+      }
+    }
+    const hold = player.hold[column] ?? -1,
+      was = rider.hold[column]!;
+    if (hold !== was) {
+      if (was >= 0 && wasHit(player.hits, was)) rider.heldAt[column] = songMs;
+      rider.hold[column] = hold;
+    }
+  }
+}
+
+function crossedHit(
+  player: PlayerView,
+  lane: readonly number[] | undefined,
+  before: number,
+  next: number,
+) {
+  if (!lane) return false;
+  for (let i = before; i < next; i++) {
+    const id = lane[i];
+    if (id !== undefined && wasHit(player.hits, id)) return true;
+  }
+  return false;
+}
+
+function updateJudgment(
+  rider: RiderFeedback,
+  player: PlayerView,
+  songMs: number,
+) {
+  // The judgment word. A judgment further back than the one shown is a rollback's, not news.
+  if (
+    player.judged >= MARVELOUS &&
+    player.judged <= MINED &&
+    (player.judged !== rider.judged || player.judgedAt !== rider.judgedAt) &&
+    player.judgedAt >= rider.judgedAt - 250
+  ) {
+    rider.popAt = songMs;
+    rider.popJudgment = player.judged;
+    rider.popOff = player.judgedOff;
+  }
+  rider.judged = player.judged;
+  rider.judgedAt = player.judgedAt;
+}
+
+function updateCombo(rider: RiderFeedback, player: PlayerView, songMs: number) {
+  if (player.combo === rider.combo) return;
+  if (player.combo > rider.combo) {
+    rider.comboAt = songMs;
+    if (Math.floor(player.combo / 100) > Math.floor(rider.combo / 100))
+      rider.comboFlashAt = songMs;
+  } else if (rider.combo >= 4) {
+    rider.brokenCombo = rider.combo;
+    rider.brokenAt = songMs;
+  }
+  rider.combo = player.combo;
+}
+
+function updateMistakes(
+  rider: RiderFeedback,
+  player: PlayerView,
+  steps: Steps | undefined,
+  songMs: number,
+  mine: boolean,
+) {
+  const misses = player.counts[MISS] ?? 0;
+  if (misses > rider.misses) {
+    rider.misses = misses;
+    rider.missAt = songMs;
+  }
+  if (mine) {
+    rider.mined = player.counts[MINED] ?? 0;
+    rider.mineAt = songMs;
+    rider.mineColumn = minedColumn(player, steps);
+    rider.hitAt = songMs;
+    rider.hitKind = HIT_MINE;
+  }
+}
+
+function updateBlocked(
+  rider: RiderFeedback,
+  player: PlayerView,
+  songMs: number,
+) {
+  if (player.blocked !== rider.blocked) {
+    if (player.blocked > rider.blocked) {
+      rider.blockedAt = songMs;
+      rider.hitAt = songMs;
+      rider.hitKind = HIT_BLOCKED;
+    }
+    rider.blocked = player.blocked;
+  }
+}
+
+function updateEffects(
+  rider: RiderFeedback,
+  player: PlayerView,
+  songMs: number,
+) {
+  // Attacks: thrown (seen before it takes hold), then taking hold.
+  for (let i = 0; i < player.effects.length; i++) {
+    const effect = player.effects[i]!,
+      kind = effect[0];
+    if (kind < 0 || kind >= ITEM_KINDS || !isAttack(kind)) continue;
+    observeEffect(rider, effect, songMs);
+  }
+}
+function observeEffect(
+  rider: RiderFeedback,
+  effect: PlayerView["effects"][number],
+  songMs: number,
+) {
+  const kind = effect[0],
+    from = effect[1];
+  if (from > rider.zapped[kind]!) {
+    rider.zapped[kind] = from;
+    if (songMs < from + 300) {
+      rider.zapAt = songMs;
+      rider.zapBy = effect[3];
+      rider.zapKind = kind;
+    }
+  }
+  if (songMs >= from && from > rider.took[kind]!) {
+    rider.took[kind] = from;
+    if (songMs - from < 1500) {
+      rider.hitAt = songMs;
+      rider.hitKind = kind;
+    }
+  }
+}
+
+function update(
+  rider: RiderFeedback,
+  player: PlayerView,
+  steps: Steps | undefined,
+  songMs: number,
+  roll: number,
+): void {
+  const mine = (player.counts[MINED] ?? 0) > rider.mined;
+  updateLanes(rider, player, steps, songMs, mine);
+  updateJudgment(rider, player, songMs);
+  updateCombo(rider, player, songMs);
+  updateMistakes(rider, player, steps, songMs, mine);
+  updateBlocked(rider, player, songMs);
+  updateEffects(rider, player, songMs);
+  updatePlace(rider, player, songMs, roll);
+}
+
+function updatePlace(
+  rider: RiderFeedback,
+  player: PlayerView,
+  songMs: number,
+  roll: number,
+) {
+  // The leaderboard: a new place starts a slide from wherever the box is.
+  if (player.place !== rider.place) {
+    rider.rowFrom = rowOf(rider, songMs);
+    rider.rowTo = player.place - 1;
+    rider.rowAt = songMs;
+    if (player.place < rider.place) rider.roseAt = songMs;
+    else rider.passedAt = songMs;
+    rider.place = player.place;
+  }
+  const gap = player.rating - rider.score;
+  rider.score = Math.abs(gap) < 2 ? player.rating : rider.score + gap * roll;
+}
+
+function updateRiders(
+  view: WorldView,
+  riders: RiderFeedback[],
+  steps: readonly Steps[],
+  songMs: number,
+  passed: number,
+) {
+  const roll = 1 - Math.exp(-passed / SCORE_ROLL_MS);
+  let best = 0;
+  for (let slot = 0; slot < view.players.length; slot++) {
+    const player = view.players[slot]!,
+      rider = riders[slot]!;
+    if (player.rating > best) best = player.rating;
+    if (!rider.seen) adopt(rider, player, songMs);
+    else {
+      update(rider, player, steps[slot], songMs, roll);
+      // Each note's points count toward the rate for a while and then fade out of it.
+      rider.rate =
+        rider.rate * Math.exp(-passed / RATE_MS) +
+        ((player.rating - rider.rated) * 1000) / RATE_MS;
+    }
+    rider.rated = player.rating;
+  }
+  return best;
+}
+
+function updatePressure(
+  view: WorldView,
+  riders: RiderFeedback[],
+  live: boolean,
+  elapsed: number | undefined,
+) {
+  // On the first frame of a match nothing fades in: the place's light is simply on.
+  const first = elapsed === undefined;
+  const passed = elapsed ?? 0;
+  const ease = first ? 0 : 1 - Math.exp(-passed / PRESSURE_EASE_MS),
+    turn = first ? 1 : 1 - Math.exp(-passed / PLACE_EASE_MS);
+  for (let slot = 0; slot < view.players.length; slot++) {
+    const player = view.players[slot]!,
+      rider = riders[slot]!;
+    const lit = placeLight(player.place);
+    for (let light = 0; light < PLACE_LIGHTS; light++)
+      rider.lights[light]! +=
+        ((light === lit ? 1 : 0) - rider.lights[light]!) * turn;
+    observePressure(view, riders, slot, live, ease);
+  }
+}
+function observePressure(
+  view: WorldView,
+  riders: RiderFeedback[],
+  slot: number,
+  live: boolean,
+  ease: number,
+) {
+  const player = view.players[slot]!,
+    rider = riders[slot]!;
+  let chase = 0,
+    threat = 0;
+  if (live)
+    for (let other = 0; other < view.players.length; other++) {
+      const rival = view.players[other]!,
+        theirs = riders[other]!;
+      if (rival.place === player.place - 1)
+        chase = pressure(
+          rival.rating - player.rating,
+          rider.rate - theirs.rate,
+        );
+      else if (rival.place === player.place + 1)
+        threat = pressure(
+          player.rating - rival.rating,
+          theirs.rate - rider.rate,
+        );
+    }
+  rider.chase += (chase - rider.chase) * ease;
+  rider.threat += (threat - rider.threat) * ease;
+}
+
+function bannerChanged(
+  view: WorldView,
+  local: number,
+  led: boolean | undefined,
+  best: number,
+) {
+  const own = view.players[local];
+  return Boolean(
+    own &&
+    led !== undefined &&
+    view.players.length > 1 &&
+    led !== (own.place === 1) &&
+    best >= BANNER_MIN_RATING,
+  );
+}
+
 export function createFeedback(): Feedback {
   let riders: RiderFeedback[] = [];
   let seed = -1,
@@ -279,124 +571,21 @@ export function createFeedback(): Feedback {
     banner = NO_BANNER,
     bannerAt = NEVER;
 
-  function update(
-    rider: RiderFeedback,
-    player: PlayerView,
-    steps: Steps | undefined,
-    songMs: number,
-    roll: number,
-  ): void {
-    // Lanes: a cursor that moved on over a note that was hit is a burst on that column's target.
-    const mine = (player.counts[MINED] ?? 0) > rider.mined;
-    if (player.judged >= MARVELOUS && player.judged <= BOO)
-      rider.tap = player.judged;
-    for (let column = 0; column < COLUMNS; column++) {
-      const next = player.next[column] ?? 0,
-        before = rider.next[column]!;
-      if (next > before) {
-        rider.next[column] = next;
-        const lane = steps?.lanes[column];
-        let hit = false;
-        if (lane)
-          for (let i = before; i < next && !hit; i++) {
-            const id = lane[i];
-            hit = id !== undefined && wasHit(player.hits, id);
-          }
-        // With a mine going off this frame, the hit tap is the mine.
-        if (hit && !(mine && player.judged === MINED)) {
-          rider.burstAt[column] = songMs;
-          rider.burstJudgment[column] = rider.tap;
-        }
-      }
-      const hold = player.hold[column] ?? -1,
-        was = rider.hold[column]!;
-      if (hold !== was) {
-        if (was >= 0 && wasHit(player.hits, was)) rider.heldAt[column] = songMs;
-        rider.hold[column] = hold;
-      }
-    }
-
-    // The judgment word. A judgment further back than the one shown is a rollback's, not news.
+  function resetFor(view: WorldView, songMs: number) {
+    // Another match, or the song wound back: start over.
     if (
-      player.judged >= MARVELOUS &&
-      player.judged <= MINED &&
-      (player.judged !== rider.judged || player.judgedAt !== rider.judgedAt) &&
-      player.judgedAt >= rider.judgedAt - 250
+      view.seed !== seed ||
+      view.song !== song ||
+      view.players.length !== riders.length ||
+      songMs < lastMs - 2000
     ) {
-      rider.popAt = songMs;
-      rider.popJudgment = player.judged;
-      rider.popOff = player.judgedOff;
+      seed = view.seed;
+      song = view.song;
+      riders = view.players.map(createRider);
+      banner = NO_BANNER;
+      bannerAt = NEVER;
+      lastMs = NEVER;
     }
-    rider.judged = player.judged;
-    rider.judgedAt = player.judgedAt;
-
-    if (player.combo !== rider.combo) {
-      if (player.combo > rider.combo) {
-        rider.comboAt = songMs;
-        if (Math.floor(player.combo / 100) > Math.floor(rider.combo / 100))
-          rider.comboFlashAt = songMs;
-      } else if (rider.combo >= 4) {
-        rider.brokenCombo = rider.combo;
-        rider.brokenAt = songMs;
-      }
-      rider.combo = player.combo;
-    }
-
-    const misses = player.counts[MISS] ?? 0;
-    if (misses > rider.misses) {
-      rider.misses = misses;
-      rider.missAt = songMs;
-    }
-    if (mine) {
-      rider.mined = player.counts[MINED] ?? 0;
-      rider.mineAt = songMs;
-      rider.mineColumn = minedColumn(player, steps);
-      rider.hitAt = songMs;
-      rider.hitKind = HIT_MINE;
-    }
-    if (player.blocked !== rider.blocked) {
-      if (player.blocked > rider.blocked) {
-        rider.blockedAt = songMs;
-        rider.hitAt = songMs;
-        rider.hitKind = HIT_BLOCKED;
-      }
-      rider.blocked = player.blocked;
-    }
-
-    // Attacks: thrown (seen before it takes hold), then taking hold.
-    for (let i = 0; i < player.effects.length; i++) {
-      const effect = player.effects[i]!,
-        kind = effect[0],
-        from = effect[1];
-      if (kind < 0 || kind >= ITEM_KINDS || !isAttack(kind)) continue;
-      if (from > rider.zapped[kind]!) {
-        rider.zapped[kind] = from;
-        if (songMs < from + 300) {
-          rider.zapAt = songMs;
-          rider.zapBy = effect[3];
-          rider.zapKind = kind;
-        }
-      }
-      if (songMs >= from && from > rider.took[kind]!) {
-        rider.took[kind] = from;
-        if (songMs - from < 1500) {
-          rider.hitAt = songMs;
-          rider.hitKind = kind;
-        }
-      }
-    }
-
-    // The leaderboard: a new place starts a slide from wherever the box is.
-    if (player.place !== rider.place) {
-      rider.rowFrom = rowOf(rider, songMs);
-      rider.rowTo = player.place - 1;
-      rider.rowAt = songMs;
-      if (player.place < rider.place) rider.roseAt = songMs;
-      else rider.passedAt = songMs;
-      rider.place = player.place;
-    }
-    const gap = player.rating - rider.score;
-    rider.score = Math.abs(gap) < 2 ? player.rating : rider.score + gap * roll;
   }
 
   return {
@@ -410,82 +599,19 @@ export function createFeedback(): Feedback {
       return bannerAt;
     },
     observe(view, steps, songMs, local) {
-      // Another match, or the song wound back: start over.
-      if (
-        view.seed !== seed ||
-        view.song !== song ||
-        view.players.length !== riders.length ||
-        songMs < lastMs - 2000
-      ) {
-        seed = view.seed;
-        song = view.song;
-        riders = view.players.map(createRider);
-        banner = NO_BANNER;
-        bannerAt = NEVER;
-        lastMs = NEVER;
-      }
+      resetFor(view, songMs);
       const passed = Math.max(0, Math.min(250, songMs - lastMs));
-      const roll = 1 - Math.exp(-passed / SCORE_ROLL_MS);
       const led = riders[local]?.seen ? riders[local]!.place === 1 : undefined;
-      let best = 0;
-      for (let slot = 0; slot < view.players.length; slot++) {
-        const player = view.players[slot]!,
-          rider = riders[slot]!;
-        if (player.rating > best) best = player.rating;
-        if (!rider.seen) adopt(rider, player, songMs);
-        else {
-          update(rider, player, steps[slot], songMs, roll);
-          // Each note's points count toward the rate for a while and then fade out of it.
-          rider.rate =
-            rider.rate * Math.exp(-passed / RATE_MS) +
-            ((player.rating - rider.rated) * 1000) / RATE_MS;
-        }
-        rider.rated = player.rating;
-      }
+      const best = updateRiders(view, riders, steps, songMs, passed);
       // The chase and the threat: how near an overtake is, with the rider a place ahead and with the one behind.
       // Not at the first notes, where the places change with every arrow, and not once the song is over.
       const live =
         view.phase !== "over" &&
         view.players.length > 1 &&
         best >= BANNER_MIN_RATING;
-      // On the first frame of a match nothing fades in: the place's light is simply on.
-      const first = lastMs === NEVER;
-      const ease = first ? 0 : 1 - Math.exp(-passed / PRESSURE_EASE_MS),
-        turn = first ? 1 : 1 - Math.exp(-passed / PLACE_EASE_MS);
-      for (let slot = 0; slot < view.players.length; slot++) {
-        const player = view.players[slot]!,
-          rider = riders[slot]!;
-        let chase = 0,
-          threat = 0;
-        if (live)
-          for (let other = 0; other < view.players.length; other++) {
-            const rival = view.players[other]!,
-              theirs = riders[other]!;
-            if (rival.place === player.place - 1)
-              chase = pressure(
-                rival.rating - player.rating,
-                rider.rate - theirs.rate,
-              );
-            else if (rival.place === player.place + 1)
-              threat = pressure(
-                player.rating - rival.rating,
-                theirs.rate - rider.rate,
-              );
-          }
-        const lit = placeLight(player.place);
-        for (let light = 0; light < PLACE_LIGHTS; light++)
-          rider.lights[light]! +=
-            ((light === lit ? 1 : 0) - rider.lights[light]!) * turn;
-        rider.chase += (chase - rider.chase) * ease;
-        rider.threat += (threat - rider.threat) * ease;
-      }
-      const own = view.players[local];
+      updatePressure(view, riders, live, lastMs === NEVER ? undefined : passed);
       if (
-        own &&
-        led !== undefined &&
-        view.players.length > 1 &&
-        led !== (own.place === 1) &&
-        best >= BANNER_MIN_RATING &&
+        bannerChanged(view, local, led, best) &&
         !(songMs >= bannerAt && songMs < bannerAt + BANNER_GAP_MS)
       ) {
         banner = led ? OVERTAKEN_BANNER : LEAD_BANNER;

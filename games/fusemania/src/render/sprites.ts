@@ -341,12 +341,10 @@ const X2 = ["....###", "......#", "#.#.###", ".#..#..", "#.#.###"];
 export const itemColor = (kind: number): string =>
   isAttack(kind) ? PINK : kind === SHIELD ? CYAN : GOLD;
 
-function glyph(g: Pen, kind: number, s: number): void {
-  g.strokeStyle = WHITE;
-  g.fillStyle = WHITE;
-  g.lineWidth = Math.max(1, s * 0.07);
-  switch (kind) {
-    case DRUNK: {
+const glyphs = new Map<number, (g: Pen, s: number) => void>([
+  [
+    DRUNK,
+    (g, s) => {
       g.beginPath();
       for (let i = 0; i <= 16; i++) {
         const x = (-0.22 + (0.44 * i) / 16) * s,
@@ -355,13 +353,18 @@ function glyph(g: Pen, kind: number, s: number): void {
         else g.lineTo(x, y);
       }
       g.stroke();
-      break;
-    }
-    case WAVE:
+    },
+  ],
+  [
+    WAVE,
+    (g, s) => {
       for (const y of [-0.2, -0.14, -0.02, 0.14, 0.2])
         line(g, [-0.18 * s, y * s, 0.18 * s, y * s]);
-      break;
-    case BOOMERANG:
+    },
+  ],
+  [
+    BOOMERANG,
+    (g, s) => {
       g.beginPath();
       g.moveTo(-0.12 * s, 0.2 * s);
       g.lineTo(-0.12 * s, -0.08 * s);
@@ -369,8 +372,11 @@ function glyph(g: Pen, kind: number, s: number): void {
       g.lineTo(0.12 * s, 0.14 * s);
       g.stroke();
       line(g, [0.03 * s, 0.08 * s, 0.12 * s, 0.2 * s, 0.21 * s, 0.08 * s]);
-      break;
-    case TORNADO:
+    },
+  ],
+  [
+    TORNADO,
+    (g, s) => {
       for (const [y, half, lean] of [
         [-0.2, 0.22, 0],
         [-0.07, 0.15, 0.04],
@@ -378,8 +384,11 @@ function glyph(g: Pen, kind: number, s: number): void {
         [0.19, 0.04, 0.03],
       ] as const)
         line(g, [(lean - half) * s, y * s, (lean + half) * s, y * s]);
-      break;
-    case HIDDEN:
+    },
+  ],
+  [
+    HIDDEN,
+    (g, s) => {
       g.beginPath();
       g.arc(0, 0, 0.17 * s, 0, Math.PI * 2);
       g.stroke();
@@ -387,26 +396,38 @@ function glyph(g: Pen, kind: number, s: number): void {
       g.arc(0, 0, 0.05 * s, 0, Math.PI * 2);
       g.fill();
       line(g, [-0.22 * s, 0.22 * s, 0.22 * s, -0.22 * s]);
-      break;
-    case FLIP:
+    },
+  ],
+  [
+    FLIP,
+    (g, s) => {
       line(g, [-0.2 * s, -0.1 * s, 0.2 * s, -0.1 * s]);
       line(g, [0.1 * s, -0.19 * s, 0.2 * s, -0.1 * s, 0.1 * s, -0.01 * s]);
       line(g, [0.2 * s, 0.1 * s, -0.2 * s, 0.1 * s]);
       line(g, [-0.1 * s, 0.01 * s, -0.2 * s, 0.1 * s, -0.1 * s, 0.19 * s]);
-      break;
-    case TURBO:
+    },
+  ],
+  [
+    TURBO,
+    (g, s) => {
       for (const x of [-0.16, 0.04])
         line(g, [x * s, -0.18 * s, (x + 0.16) * s, 0, x * s, 0.18 * s]);
-      break;
-    case BLACKOUT:
+    },
+  ],
+  [
+    BLACKOUT,
+    (g, s) => {
       g.beginPath();
       g.arc(0, 0, 0.19 * s, 0, Math.PI * 2);
       g.stroke();
       g.beginPath();
       g.arc(0, 0, 0.19 * s, Math.PI / 2, (Math.PI * 3) / 2);
       g.fill();
-      break;
-    case MINES:
+    },
+  ],
+  [
+    MINES,
+    (g, s) => {
       g.beginPath();
       g.arc(0, 0, 0.1 * s, 0, Math.PI * 2);
       g.fill();
@@ -415,17 +436,26 @@ function glyph(g: Pen, kind: number, s: number): void {
           y = Math.sin((spoke * Math.PI) / 4);
         line(g, [x * 0.1 * s, y * 0.1 * s, x * 0.22 * s, y * 0.22 * s]);
       }
-      break;
-    case LAG:
+    },
+  ],
+  [
+    LAG,
+    (g, s) => {
       g.beginPath();
       g.arc(0, 0, 0.2 * s, 0, Math.PI * 2);
       g.stroke();
       line(g, [0, -0.13 * s, 0, 0, 0.1 * s, 0.06 * s]);
-      break;
-    case DOUBLE:
+    },
+  ],
+  [
+    DOUBLE,
+    (g, s) => {
       pixels(g, X2, Math.max(1, Math.round(s * 0.06)), 0, 0);
-      break;
-    case STAR: {
+    },
+  ],
+  [
+    STAR,
+    (g, s) => {
       g.beginPath();
       for (let point = 0; point < 10; point++) {
         const radius = s * (point % 2 ? 0.1 : 0.24),
@@ -437,9 +467,11 @@ function glyph(g: Pen, kind: number, s: number): void {
       }
       g.closePath();
       g.fill();
-      break;
-    }
-    case SHIELD:
+    },
+  ],
+  [
+    SHIELD,
+    (g, s) => {
       g.beginPath();
       g.moveTo(-0.18 * s, -0.2 * s);
       g.lineTo(0.18 * s, -0.2 * s);
@@ -448,8 +480,11 @@ function glyph(g: Pen, kind: number, s: number): void {
       g.lineTo(-0.18 * s, 0.02 * s);
       g.closePath();
       g.stroke();
-      break;
-    case FADE:
+    },
+  ],
+  [
+    FADE,
+    (g, s) => {
       // A speaker, and bars that get shorter: the sound going away.
       g.beginPath();
       g.moveTo(-0.24 * s, -0.07 * s);
@@ -466,8 +501,11 @@ function glyph(g: Pen, kind: number, s: number): void {
         [0.22, 0.04],
       ] as const)
         line(g, [x * s, -h * s, x * s, h * s]);
-      break;
-    case PINGPONG:
+    },
+  ],
+  [
+    PINGPONG,
+    (g, s) => {
       // A ball between two ears.
       for (const side of [-1, 1]) {
         g.beginPath();
@@ -477,8 +515,14 @@ function glyph(g: Pen, kind: number, s: number): void {
       g.beginPath();
       g.arc(0, 0, 0.05 * s, 0, Math.PI * 2);
       g.fill();
-      break;
-  }
+    },
+  ],
+]);
+function glyph(g: Pen, kind: number, s: number): void {
+  g.strokeStyle = WHITE;
+  g.fillStyle = WHITE;
+  g.lineWidth = Math.max(1, s * 0.07);
+  glyphs.get(kind)?.(g, s);
 }
 
 /** A power-up's icon `size` pixels across: a glowing box in its colour with its sign inside. */
