@@ -6,6 +6,7 @@ import {
   type Frame,
   type WindowTime,
   type WorldEvent,
+  type WorldReceive,
 } from "./rollback.js";
 import { StreamLog } from "./stream.js";
 import {
@@ -22,7 +23,8 @@ import {
   SnapshotAssembler,
   decodeSnapshot,
   encodeSnapshot,
-  replaySnapshotTail,
+  restoreStreams,
+  type DecodedSnapshot,
   type SnapshotStream,
 } from "./snapshot.js";
 import {
@@ -207,6 +209,20 @@ export const browserDependencies: RuntimeDependencies = {
   },
 };
 
+interface TickPass {
+  tick: number;
+  now: number;
+}
+interface PendingJoin {
+  name: string;
+  slot?: number;
+  avatarId?: string;
+  /** Whether this asks for the watching list rather than a seat. */
+  spectator: boolean;
+  /** Whether this asks to move the name of a seat this member already holds, which is what it then waits on. */
+  rename: boolean;
+  sentAt: number;
+}
 interface RoomMessageFields {
   type?: unknown;
   generation?: unknown;
@@ -252,16 +268,7 @@ export class RoomRuntime<
   protected readonly recorder: InputRecorder<Entry>;
   /** The frame last handed to `state`: a rollback's re-run replaces the frames with new ones at the same tick. */
   private lastFrame: Frame<View> | undefined;
-  private pendingJoin?: {
-    name: string;
-    slot?: number;
-    avatarId?: string;
-    /** Whether this asks for the watching list rather than a seat. */
-    spectator: boolean;
-    /** Whether this asks to move the name of a seat this member already holds, which is what it then waits on. */
-    rename: boolean;
-    sentAt: number;
-  };
+  private pendingJoin?: PendingJoin;
   private full = true;
   protected hiddenState = false;
   /**
@@ -284,21 +291,7 @@ export class RoomRuntime<
     private readonly options: RuntimeOptions = {},
   ) {
     this.timing = logTiming(game.tickMs);
-    if (
-      options.localPlayers &&
-      (options.transport ||
-        options.localPlayers.length < 1 ||
-        options.localPlayers.length > game.seating.capacity ||
-        options.localPlayers.some((name) => !game.seating.seatName(name)))
-    )
-      throw new Error(
-        "Local players require 1 to capacity valid names and no transport",
-      );
-    this.localPlayerIds = Object.freeze(
-      options.localPlayers?.map((_, index) =>
-        index === 0 ? "solo" : `local-${index + 1}`,
-      ) ?? [],
-    );
+    this.localPlayerIds = this.localRoster(options);
     this.text = game.text;
     this.deps = options.dependencies ?? browserDependencies;
     this.members = new Membership(() => this.deps.now());
@@ -309,9 +302,37 @@ export class RoomRuntime<
       () => this.world?.tick ?? 0,
     );
     this.generation = this.deps.generation();
+    this.management = this.createRoomManager();
+    this.status = new StatusNotices(
+      () => this.deps.now(),
+      (text) => this.deliver("status", () => callbacks.status(text)),
+    );
+    this.clock = new TickClock(() => this.deps.now(), this.timing.tickMs);
+    if (options.transport)
+      this.transport = options.transport(this.transportEvents());
+  }
+  private localRoster(options: RuntimeOptions) {
+    const { game } = this;
+    if (
+      options.localPlayers &&
+      (options.transport ||
+        options.localPlayers.length < 1 ||
+        options.localPlayers.length > game.seating.capacity ||
+        options.localPlayers.some((name) => !game.seating.seatName(name)))
+    )
+      throw new Error(
+        "Local players require 1 to capacity valid names and no transport",
+      );
+    return Object.freeze(
+      options.localPlayers?.map((_, index) =>
+        index === 0 ? "solo" : `local-${index + 1}`,
+      ) ?? [],
+    );
+  }
+  private createRoomManager() {
     const runtime = this;
-    this.management = new RoomManager({
-      game,
+    return new RoomManager<Room, Entry, View, Event, Settings>({
+      game: this.game,
       members: this.members,
       recorder: this.recorder,
       text: this.text,
@@ -342,32 +363,29 @@ export class RoomRuntime<
       notice: (text) => this.status.notice(text),
       send: (id, message) => this.transport?.send(id, message) ?? false,
     });
-    this.status = new StatusNotices(
-      () => this.deps.now(),
-      (text) => this.deliver("status", () => callbacks.status(text)),
-    );
-    this.clock = new TickClock(() => this.deps.now(), this.timing.tickMs);
-    if (options.transport)
-      this.transport = options.transport({
-        welcome: (id, hostId) => this.welcome(id, hostId),
-        peer: (id, online) => this.peer(id, online),
-        link: (id, open) => this.link(id, open),
-        message: (id, data) => this.message(id, data),
-        fast: (id, bytes) => this.fast(id, bytes),
-        status: (text) => this.status.recurring(text),
-        revoked: () => {
-          this.halt();
-          this.status.terminal(this.text.hostReplaced);
-        },
-        ended: () => {
-          this.halt();
-          this.deliver("ended", () => this.callbacks.ended?.());
-        },
-        terminated: (text) => {
-          this.halt();
-          this.status.terminal(text);
-        },
-      });
+  }
+  private revoke(): void {
+    this.halt();
+    this.status.terminal(this.text.hostReplaced);
+  }
+  private transportEvents(): TransportEvents {
+    return {
+      welcome: (id, hostId) => this.welcome({ id, hostId }),
+      peer: (id, online) => this.peer(id, online),
+      link: (id, open) => this.link(id, open),
+      message: (id, data) => this.message(id, data),
+      fast: (id, bytes) => this.fast(id, bytes),
+      status: (text) => this.status.recurring(text),
+      revoked: () => this.revoke(),
+      ended: () => {
+        this.halt();
+        this.deliver("ended", () => this.callbacks.ended?.());
+      },
+      terminated: (text) => {
+        this.halt();
+        this.status.terminal(text);
+      },
+    };
   }
   /** The world this replica folds the log into, once it has one: `WorldSync` owns when that is and how it changes. */
   protected get world(): World<Room, Entry, View, Event, Settings> | undefined {
@@ -407,30 +425,40 @@ export class RoomRuntime<
       self: this.id,
       tick: this.tick,
       stage: this.partyStage,
-      seats: room
-        ? [...this.game.members(room)].map(
-            ({ id, slot, connected, bot, watcher }) => ({
-              id,
-              slot,
-              connected,
-              bot,
-              watcher,
-            }),
-          )
-        : [],
-      displayReady:
-        !displayPeerId ||
-        displayPeerId === this.id ||
-        !!(
-          display &&
-          display.helloed &&
-          !display.refused &&
-          !display.hidden &&
-          display.clockTick !== undefined &&
-          this.deps.now() - display.lastPacketAt < 2000 &&
-          this.transport?.linked(displayPeerId)
-        ),
+      seats: this.partySeats(room),
+      displayReady: this.displayReady(displayPeerId, display),
     };
+  }
+  private partySeats(room: Room | undefined) {
+    return room
+      ? [...this.game.members(room)].map(
+          ({ id, slot, connected, bot, watcher }) => ({
+            id,
+            slot,
+            connected,
+            bot,
+            watcher,
+          }),
+        )
+      : [];
+  }
+  private displayReady(
+    displayPeerId: string | undefined,
+    display: Member | "" | undefined,
+  ): boolean {
+    return (
+      !displayPeerId ||
+      displayPeerId === this.id ||
+      !!(
+        display &&
+        display.helloed &&
+        !display.refused &&
+        !display.hidden &&
+        display.clockTick !== undefined &&
+        this.deps.now() - display.lastPacketAt < 2000 &&
+        this.transport?.linked(displayPeerId)
+      )
+    );
   }
   /** Where a joiner sends its join: the creator, or whoever manages while the creator is absent. */
   private managerId(): string {
@@ -442,55 +470,60 @@ export class RoomRuntime<
   start(): void {
     if (this.cancelTick) return;
     if (this.transport) this.transport.connect();
-    else {
-      this.id = this.hostId = "solo";
-      this.room = roomHash("solo");
-      const seating = this.game.seating;
-      this.createWorld(seating.soloSettings(this.settings));
-      this.deliver("ready", () => this.callbacks.ready("solo", true));
-      this.status.recurring(this.text.solo);
-      const name =
-        seating.seatName(
-          this.options.localPlayers?.[0] ?? this.options.humanName ?? "",
-        ) ?? seating.solo.name;
-      this.management.join("solo", name, this.options.humanAvatar);
-      if (this.options.localPlayers) {
-        // Each local human is an ordinary seat with its own input stream, sharing this browser's clock.
-        for (let index = 1; index < this.localPlayerIds.length; index++) {
-          const id = this.localPlayerIds[index]!;
-          this.world!.stream(id, this.generation);
-          this.append(
-            JOIN,
-            id,
-            seating.seatName(this.options.localPlayers[index]!)!,
-            index,
-            seating.defaultAvatar,
-            this.generation,
-          );
-        }
-      }
-      for (
-        let index = 0;
-        index <
-        Math.max(
-          0,
-          seating.solo.bots - Math.max(0, this.localPlayerIds.length - 1),
-        );
-        index++
-      )
-        this.command({ type: "bot", action: "add" });
-      if (this.options.autoStartSolo !== false)
-        this.command({ type: "action", action: "start" });
-      this.world!.refill(Infinity);
-      this.world!.advance(this.recorder.tick); // The first frame already seats everyone; the clock catches up within a tick.
-      this.publish();
-    }
+    else this.startSolo();
     this.hiddenState = this.deps.hidden();
     if (this.hiddenState && this.solo) this.clock.pause();
     this.cancelVisibility = this.deps.onVisibilityChange(() =>
       this.visibilityChanged(),
     );
     this.cancelTick = this.deps.schedule(() => this.tickLoop(), LOOP_MS);
+  }
+  private startSolo(): void {
+    this.id = this.hostId = "solo";
+    this.room = roomHash("solo");
+    const seating = this.game.seating;
+    this.createWorld(seating.soloSettings(this.settings));
+    this.deliver("ready", () => this.callbacks.ready("solo", true));
+    this.status.recurring(this.text.solo);
+    this.seatLocalPlayers();
+    if (this.options.autoStartSolo !== false)
+      this.command({ type: "action", action: "start" });
+    this.world!.refill(Infinity);
+    this.world!.advance(this.recorder.tick); // The first frame already seats everyone; the clock catches up within a tick.
+    this.publish();
+  }
+  private seatLocalPlayers(): void {
+    const seating = this.game.seating;
+    const name =
+      seating.seatName(
+        this.options.localPlayers?.[0] ?? this.options.humanName ?? "",
+      ) ?? seating.solo.name;
+    this.management.join("solo", name, this.options.humanAvatar);
+    if (this.options.localPlayers)
+      this.joinLocalPlayers(this.options.localPlayers);
+    const extraPlayers = Math.max(0, this.localPlayerIds.length - 1);
+    for (
+      let index = 0;
+      index < Math.max(0, seating.solo.bots - extraPlayers);
+      index++
+    )
+      this.command({ type: "bot", action: "add" });
+  }
+  private joinLocalPlayers(names: readonly string[]): void {
+    const { seating } = this.game;
+    // Each local human is an ordinary seat with its own input stream, sharing this browser's clock.
+    for (let index = 1; index < this.localPlayerIds.length; index++) {
+      const id = this.localPlayerIds[index]!;
+      this.world!.stream(id, this.generation);
+      this.append(
+        JOIN,
+        id,
+        seating.seatName(names[index]!)!,
+        index,
+        seating.defaultAvatar,
+        this.generation,
+      );
+    }
   }
   stop(): void {
     this.halt();
@@ -503,7 +536,7 @@ export class RoomRuntime<
   }
 
   // ---- transport events -------------------------------------------------------------------------------------------
-  private welcome(id: string, hostId: string): void {
+  private welcome({ id, hostId }: { id: string; hostId: string }): void {
     this.id = id;
     this.hostId = hostId;
     this.room = roomHash(`${this.code}:${hostId}`);
@@ -535,13 +568,16 @@ export class RoomRuntime<
       this.game.seat(state!, this.id)?.away === true
     )
       return;
+    this.logDeparture(id, player, state!);
+  }
+  private logDeparture(id: string, player: Seat, state: Room): void {
     // A reload reaches here too: the service retires the old socket before it admits the new page. In the lobby that
     // frees the seat, and the page confirms its name on the join card. Mid-match it is absence, not departure: `LEAVE`
     // frees a seat at once in `roundOver` and `matchOver`, so a reload that landed just after the round ended lost the
     // seat inside that round. Absent members are pruned when the next round starts, which leaves the page the whole
     // pause to come back, and they are logged present again once heard (`creatorDuties`). A watcher holds no seat, so
     // the lobby frees its place outright and a live match keeps it listed but absent, as for a player.
-    if (this.game.stage(state!) === "lobby")
+    if (this.game.stage(state) === "lobby")
       if (player.watcher) this.append(SPECTATOR, "leave", id);
       else this.append(LEAVE, id);
     else if (player.connected || player.away)
@@ -580,36 +616,42 @@ export class RoomRuntime<
       if (data.type === "join") this.replyToMismatchedJoin(id, member);
       return;
     }
+    this.dispatchRoomMessage(id, member, data);
+  }
+  private dispatchRoomMessage(
+    id: string,
+    member: Member,
+    data: RoomMessageFields,
+  ): void {
     switch (data.type) {
       case "hello":
-        this.receiveHello(id, member, data);
-        return;
+        return this.receiveHello(id, member, data);
       case "join":
-        this.receiveJoin(id, data);
-        return;
+        return this.receiveJoin(id, data);
       case "snapshotRequest":
-        this.serveSnapshot(id, member);
-        return;
+        return this.serveSnapshot(id, member);
       case "noWorld":
-        this.sync.noteNoWorld(id, this.deps.now());
-        if (this.sync.request?.to === id) this.sync.abandonRequest();
-        return;
+        return this.receiveNoWorld(id);
       case "snapshot":
-        this.acceptSnapshotChunk(id, raw);
-        return;
-      // Only from whoever manages the room, and only about this device: a peer cannot talk anyone else out of its seat.
+        return this.acceptSnapshotChunk(id, data);
       case "kicked":
-        if (id !== this.hostId && id !== this.managerId()) return;
-        this.pendingJoin = undefined;
-        this.status.notice(this.text.kicked);
-        this.deliver("kicked", () => this.callbacks.kicked?.());
-        return;
+        return this.receiveKick(id);
       case "error":
-        this.receiveJoinError(id, data.error);
-        return;
+        return this.receiveJoinError(id, data.error);
       default:
         return;
     }
+  }
+  private receiveNoWorld(id: string): void {
+    this.sync.noteNoWorld(id, this.deps.now());
+    if (this.sync.request?.to === id) this.sync.abandonRequest();
+  }
+  // Only from whoever manages the room, and only about this device: a peer cannot talk anyone else out of its seat.
+  private receiveKick(id: string): void {
+    if (id !== this.hostId && id !== this.managerId()) return;
+    this.pendingJoin = undefined;
+    this.status.notice(this.text.kicked);
+    this.deliver("kicked", () => this.callbacks.kicked?.());
   }
   private replyToMismatchedJoin(id: string, member: Member): void {
     const age = rulesAge(this.game.rules, member.rules),
@@ -653,6 +695,13 @@ export class RoomRuntime<
       return;
     }
     member.refused = false;
+    this.updateHello(id, member, data);
+  }
+  private updateHello(
+    id: string,
+    member: Member,
+    data: RoomMessageFields,
+  ): void {
     member.rules = undefined;
     if (
       typeof data.generation === "number" &&
@@ -671,15 +720,17 @@ export class RoomRuntime<
       if (!member.hidden && wasUnavailable) this.sync.releaseCatchUp();
     }
   }
-  private receiveJoin(id: string, data: RoomMessageFields): void {
-    if (
+  private mayAdmitPeer(): boolean {
+    return (
       this.manager &&
       !this.hiddenState &&
       // A manager whose own seat is away seats nobody: the `JOIN` would be discarded and the joiner left waiting.
       (this.world === undefined ||
-        this.game.seat(this.world.state, this.id)?.away !== true) &&
-      typeof data.name === "string"
-    ) {
+        this.game.seat(this.world.state, this.id)?.away !== true)
+    );
+  }
+  private receiveJoin(id: string, data: RoomMessageFields): void {
+    if (this.mayAdmitPeer() && typeof data.name === "string") {
       const error =
         data.role === "spectator"
           ? this.management.spectate(id, data.name)
@@ -714,14 +765,31 @@ export class RoomRuntime<
       this.receiveNack(id, member, decoded.nack, now);
       return;
     }
-    const packet = decoded.packet;
+    this.receivePacket(id, member, decoded.packet, now);
+  }
+
+  private receivePacket(
+    id: string,
+    member: Member,
+    packet: Packet<Entry>,
+    now: number,
+  ): void {
     if (packet.room !== this.room || packet.from !== id) return;
     if (packet.generation < member.generation) return;
     if (!this.world && !this.validBootstrap(packet)) {
       member.rejected++;
       return;
     }
-    const result = this.world?.receive(
+    const result = this.foldEntries(id, packet);
+    if (result?.status === "invalid") {
+      this.rejectPacket(member, result, now);
+      return;
+    }
+    this.recordPacket(id, member, packet, now);
+    if (this.world && result) this.foldPacket(id, member, packet, now, result);
+  }
+  private foldEntries(id: string, packet: Packet<Entry>) {
+    return this.world?.receive(
       id,
       packet.entries,
       packet.lastSeq,
@@ -729,17 +797,27 @@ export class RoomRuntime<
       Math.floor(this.clock.tick()),
       packet.generation,
     );
-    if (result?.status === "invalid") {
-      member.rejected++;
-      // Out-of-window traffic may be honest: keep its bounded recovery grace, but never adopt its
-      // generation, clock, RTT or echo timestamps. A protocol violation is not a sign of life.
-      if (result.refusal === "window") {
-        if (member.windowSince === -Infinity) member.windowSince = now;
-        if (now - member.windowSince <= WINDOW_GRACE_MS)
-          member.lastPacketAt = now;
-      }
-      return;
+  }
+  private rejectPacket(
+    member: Member,
+    result: WorldReceive<Entry, Event>,
+    now: number,
+  ): void {
+    member.rejected++;
+    // Out-of-window traffic may be honest: keep its bounded recovery grace, but never adopt its
+    // generation, clock, RTT or echo timestamps. A protocol violation is not a sign of life.
+    if (result.refusal === "window") {
+      if (member.windowSince === -Infinity) member.windowSince = now;
+      if (now - member.windowSince <= WINDOW_GRACE_MS)
+        member.lastPacketAt = now;
     }
+  }
+  private recordPacket(
+    id: string,
+    member: Member,
+    packet: Packet<Entry>,
+    now: number,
+  ): void {
     // Commit peer metadata only after the stream has accepted this packet. In particular, a refused
     // replacement generation must not retire the healthy stream or poison the authority clock.
     this.bump(id, member, packet.generation);
@@ -749,20 +827,41 @@ export class RoomRuntime<
     member.clockTick =
       packet.clockTick + (member.rttMs ?? 0) / 2 / this.timing.tickMs;
     this.receiveEcho(id, member, packet, now);
-    if (!this.world || !result) return;
+  }
+  private foldPacket(
+    id: string,
+    member: Member,
+    packet: Packet<Entry>,
+    now: number,
+    result: WorldReceive<Entry, Event>,
+  ): void {
     member.windowSince = -Infinity;
     if (result.status === "unrepairable") {
       this.requestSnapshot();
       return;
     }
     this.deliverEvents(result.events);
-    const stream = this.world.streams.get(id);
-    if (stream?.gap && now - member.nackAt >= NACK_INTERVAL_MS) {
-      this.sendNack(id, member, stream.firstMissing()!, now);
-    }
+    this.requestMissing(id, member, this.world!.streams.get(id), now);
     if (packet.hash && id === this.authority())
       this.compareHash(packet.hash[0], packet.hash[1], now);
     if (result.rollbackTicks > 0) this.publish();
+  }
+  private requestMissing(
+    id: string,
+    member: Member,
+    stream: StreamLog<Entry> | undefined,
+    now: number,
+    transport?: RoomTransport,
+  ): void {
+    if (
+      stream?.gap &&
+      now - member.nackAt >= NACK_INTERVAL_MS &&
+      (!transport || transport.linked(id))
+    )
+      this.sendNack(id, member, {
+        firstMissingSeq: stream.firstMissing()!,
+        now,
+      });
   }
   private receiveNack(
     id: string,
@@ -774,7 +873,13 @@ export class RoomRuntime<
     const entries = this.own().repairEntries(nack.firstMissingSeq);
     // Keep the requested entry if the repair tail needs to be trimmed to fit.
     if (entries.length)
-      this.sendPacket(id, member, entries, now, undefined, "oldest");
+      this.sendPacket(
+        id,
+        member,
+        entries,
+        { now, tick: Math.floor(this.clock.tick()) },
+        "oldest",
+      );
   }
   private validBootstrap(packet: Packet<Entry>): boolean {
     // Bootstrap has no retained prefix yet. Validate the bounded slice it carries before trusting
@@ -817,8 +922,7 @@ export class RoomRuntime<
   private sendNack(
     id: string,
     member: Member,
-    firstMissingSeq: number,
-    now: number,
+    { firstMissingSeq, now }: { firstMissingSeq: number; now: number },
   ): void {
     member.nackAt = now;
     this.transport!.sendFast(
@@ -935,6 +1039,16 @@ export class RoomRuntime<
    */
   requestSnapshot(preferred?: string): void {
     if (!this.transport) return;
+    const to = this.snapshotSource(preferred);
+    if (to === undefined) return;
+    this.sync.requestFrom(
+      to,
+      this.deps.now(),
+      new SnapshotAssembler(this.game, this.room),
+    );
+    this.transport.send(to, { type: "snapshotRequest" });
+  }
+  private snapshotSource(preferred?: string): string | undefined {
     const all = this.sources(),
       holders = all.filter((id) => !this.saidNoWorld(id));
     const linked = holders.length ? holders : all;
@@ -945,20 +1059,13 @@ export class RoomRuntime<
     // The authority first, then round the others in order on each retry: preferring the authority on every retry
     // alternated between it and the member after it, so a third holder was never asked while those two could not answer
     // (a hidden page, whose reliable sends lapse, among them).
-    const to =
-      preferred && linked.includes(preferred)
-        ? preferred
-        : authority !== this.id &&
-            linked.includes(authority) &&
-            previous === undefined
-          ? authority
-          : next;
-    this.sync.requestFrom(
-      to,
-      this.deps.now(),
-      new SnapshotAssembler(this.game, this.room),
-    );
-    this.transport.send(to, { type: "snapshotRequest" });
+    return preferred && linked.includes(preferred)
+      ? preferred
+      : authority !== this.id &&
+          linked.includes(authority) &&
+          previous === undefined
+        ? authority
+        : next;
   }
   private snapshotRevision = 0;
   private acceptSnapshotChunk(id: string, raw: unknown): void {
@@ -967,54 +1074,69 @@ export class RoomRuntime<
     const complete = request.assembler.accept(raw);
     if (!complete) return;
     const decoded = decodeSnapshot(this.game, complete.bytes, this.room);
-    const reject = () =>
+    // A snapshot that fails validation is retried on the timer, rotating peers; asking again at once would storm a peer that keeps serving the same bad state.
+    const tick = decoded ? this.installSnapshot(decoded) : undefined;
+    if (tick === undefined) {
       this.sync.restartAssembly(
         this.deps.now(),
         new SnapshotAssembler(this.game, this.room),
       );
-    // A snapshot that fails validation is retried on the timer, rotating peers; asking again at once would storm a peer that keeps serving the same bad state.
-    if (!decoded) {
-      reject();
       return;
     }
+    this.startClockFromSnapshot({ tick, requestedAt: request.at });
+    this.sync.clearNoWorld();
+    this.status.recurring(this.text.connected);
+    if (this.pendingJoin) this.sendJoin();
+    this.publish();
+  }
+  private installSnapshot(
+    decoded: DecodedSnapshot<Room, Entry>,
+  ): number | undefined {
     const tick = decoded.state.tick,
       existing = this.sync.world,
       previous = existing?.streams.get(this.id);
     // Build the complete candidate, including replay tails and own continuity, before replacing healthy state.
     const world = new World(this.game, decoded.state, this.hostId, this.id);
     world.refill(CATCHUP_STEPS, this.windowTime);
-    if (!this.replayPeerTails(world, decoded.streams, tick)) {
-      reject();
-      return;
-    }
-    // The own stream keeps its seq numbering: peers already hold everything up to lastSeq, and entries after the
-    // snapshot tick are re-applied here so this replica and its peers keep folding the same log.
-    const base =
-      previous?.generation === this.generation
-        ? previous.baseAt(tick)
-        : { seq: 0, tick, ordinal: 0 };
-    const own = world.stream(this.id, this.generation, {
-      seq: base.seq,
-      tick,
-      ordinal: base.ordinal,
-    });
-    const carried =
-      previous?.generation === this.generation
-        ? previous.entriesAfter(base.seq, tick)
-        : [];
-    if (
-      !replaySnapshotTail(own, carried, tick, {
-        localTick: () => Math.max(tick, Math.floor(this.clock.tick())),
-        lastSeq: previous?.lastSeq,
-      })
-    ) {
-      reject();
-      return;
-    }
-    own.lastSeq = Math.max(own.lastSeq, previous?.lastSeq ?? 0);
+    const replay = this.replayStreams(world, tick, decoded.streams, previous);
+    if (!replay) return undefined;
+    this.resumeWorld(world, existing, decoded.state, tick);
+    this.sync.installed(world);
+    this.snapshotRevision++;
+    this.restoreMembership(decoded.streams);
+    this.recorder.resumeAfter(tick);
+    if (!replay.hasLocalTail) this.resetControls();
+    this.lastFrame = undefined;
+    return tick;
+  }
+  private replayStreams(
+    world: World<Room, Entry, View, Event, Settings>,
+    tick: number,
+    streams: readonly SnapshotStream<Entry>[],
+    previous: StreamLog<Entry> | undefined,
+  ) {
+    return restoreStreams(
+      {
+        world,
+        tick,
+        id: this.id,
+        generation: this.generation,
+        replayLeadTicks: this.timing.replayLeadTicks,
+        clockTick: () => this.clock.tick(),
+      },
+      streams,
+      previous,
+    );
+  }
+  private resumeWorld(
+    world: World<Room, Entry, View, Event, Settings>,
+    existing: World<Room, Entry, View, Event, Settings> | undefined,
+    state: Room,
+    tick: number,
+  ): void {
     // A peer may be only marginally ahead while the room is behind the clock. Preserve bounded local catch-up.
     const stillBehind =
-      (Math.floor(this.clock.tick()) - tick) * this.game.steps(decoded.state) >
+      (Math.floor(this.clock.tick()) - tick) * this.game.steps(state) >
       BEHIND_STEPS;
     if (existing !== undefined && (tick <= existing.tick || stillBehind))
       this.sync.holdCatchUp(this.deps.now() + CATCH_UP_HOLD_MS);
@@ -1025,69 +1147,44 @@ export class RoomRuntime<
       world.revision = existing.revision;
       world.steps = existing.steps;
     } else this.members.judgingSince = this.deps.now();
-    this.sync.installed(world);
-    this.snapshotRevision++;
-    for (const stream of decoded.streams) {
+  }
+  private restoreMembership(streams: readonly SnapshotStream<Entry>[]): void {
+    for (const stream of streams) {
       const member = this.members.get(stream.id);
       if (member && member.generation < stream.generation)
         member.generation = stream.generation;
     }
     for (const [id, member] of this.members) this.ensureStream(id, member);
-    this.recorder.resumeAfter(tick);
-    if (!carried.length) this.resetControls();
-    this.lastFrame = undefined;
-    this.startClockFromSnapshot(tick, request.at);
-    this.sync.clearNoWorld();
-    this.status.recurring(this.text.connected);
-    if (this.pendingJoin) this.sendJoin();
-    this.publish();
   }
-  private replayPeerTails(
-    world: World<Room, Entry, View, Event, Settings>,
-    streams: readonly SnapshotStream<Entry>[],
-    tick: number,
-  ): boolean {
-    for (const stream of streams) {
-      // My own current stream is rebuilt below with its continuity; my retired generations (the previous page's entries before
-      // its presence switched) install like anyone else's, and the own-stream creation then retires them in order.
-      if (stream.id === this.id && stream.generation >= this.generation)
-        continue;
-      const log = world.stream(stream.id, stream.generation, {
-        seq: stream.seq,
-        tick,
-        ordinal: stream.ordinal,
-      });
-      if (
-        !replaySnapshotTail(log, stream.entries, tick, {
-          localTick: () => tick + this.timing.replayLeadTicks,
-        })
-      )
-        return false;
-    }
-    return true;
-  }
-  private startClockFromSnapshot(tick: number, requestedAt: number): void {
+  private startClockFromSnapshot({
+    tick,
+    requestedAt,
+  }: {
+    tick: number;
+    requestedAt: number;
+  }): void {
     // A clock with no samples yet (the returning creator, whose clock nobody else corrects) joins the room's running
     // clock: the freshest peer clock reading, projected to now, else the snapshot tick plus half the request round trip.
     if (!this.clock.started) {
       const now = this.deps.now(),
-        readings = [...this.members.values()]
-          .filter(
-            (member) =>
-              member.clockTick !== undefined &&
-              now - member.lastPacketAt < 2000,
-          )
-          .map(
-            (member) =>
-              member.clockTick! +
-              (now - member.lastPacketAt) / this.timing.tickMs,
-          );
+        readings = this.projectPeerClocks(now);
       this.clock.start(
         readings.length
           ? Math.max(...readings)
           : tick + (now - requestedAt) / 2 / this.timing.tickMs,
       );
     }
+  }
+  private projectPeerClocks(now: number) {
+    return [...this.members.values()]
+      .filter(
+        (member) =>
+          member.clockTick !== undefined && now - member.lastPacketAt < 2000,
+      )
+      .map(
+        (member) =>
+          member.clockTick! + (now - member.lastPacketAt) / this.timing.tickMs,
+      );
   }
   /** What the authority's hash for `tick` said about this replica's own fold, and the status and resync that follow. */
   private compareHash(tick: number, hash: string, now: number): void {
@@ -1141,6 +1238,13 @@ export class RoomRuntime<
     // The first slot request may already be logged by the manager. Keep it stable until admission or refusal.
     if (slot !== undefined && this.pendingJoin && !this.pendingJoin.spectator)
       return this.pendingJoin.slot === slot;
+    if (!this.canRequestSeat(joining, slot)) return false;
+    this.pendingJoin = this.seatRequest(command, slot);
+    if (this.creator || this.solo) return this.sendJoin();
+    this.sendJoin();
+    return true;
+  }
+  private canRequestSeat(joining: boolean, slot: number | undefined): boolean {
     // A member the room already lists, asking for the other side, is switching rather than arriving. Whether it may
     // is answered here as well as at the writer, because the one refusal no writer can deliver is the one about
     // having nobody to write it: that request would be addressed to this device itself and answered by nobody.
@@ -1155,6 +1259,13 @@ export class RoomRuntime<
         return false;
       }
     }
+    return true;
+  }
+  private seatRequest(
+    command: Extract<RoomCommand<Settings>, { type: "join" | "spectate" }>,
+    slot: number | undefined,
+  ): PendingJoin {
+    const joining = command.type === "join";
     // A rename moves something the seat already has, so the "am I seated on the right side?" test that admits an
     // arrival cannot see whether it landed: a request the manager never heard would never be retried and the name
     // would quietly snap back. A rename waits on the name itself instead. Only a request that really does move the
@@ -1162,25 +1273,31 @@ export class RoomRuntime<
     // normaliser rejects is never logged, so either would wait for something that is not coming.
     const seated = this.world && this.game.seat(this.world.state, this.id);
     const wanted = this.game.seating.seatName(command.name);
-    this.pendingJoin = {
+    const join: PendingJoin = {
       name: command.name,
       slot,
       avatarId: joining ? command.avatarId : undefined,
       spectator: !joining,
-      rename:
-        joining &&
-        seated !== undefined &&
-        seated.watcher !== true &&
-        this.game.seating.renameable !== undefined &&
-        !!wanted &&
-        wanted !== seated.name,
+      rename: this.isRename(joining, seated, wanted),
       sentAt: -Infinity,
     };
     // A rename is not a move: the seat its form still carries from the click that first seated it is not asked for.
-    if (this.pendingJoin.rename) this.pendingJoin.slot = undefined;
-    if (this.creator || this.solo) return this.sendJoin();
-    this.sendJoin();
-    return true;
+    if (join.rename) join.slot = undefined;
+    return join;
+  }
+  private isRename(
+    joining: boolean,
+    seated: Seat | undefined,
+    wanted: string | undefined,
+  ) {
+    return (
+      joining &&
+      seated !== undefined &&
+      seated.watcher !== true &&
+      this.game.seating.renameable !== undefined &&
+      !!wanted &&
+      wanted !== seated.name
+    );
   }
   command(command: RoomCommand<Settings>): boolean {
     if (!command || typeof command !== "object") return false;
@@ -1197,7 +1314,12 @@ export class RoomRuntime<
       this.status.notice(this.text.hostOnly);
       return false;
     }
-    const room = this.world.state;
+    return this.executeManagement(this.world.state, command);
+  }
+  private executeManagement(
+    room: Room,
+    command: RoomCommand<Settings>,
+  ): boolean {
     switch (command.type) {
       case "settings":
         return this.applySettings(command.settings);
@@ -1228,47 +1350,38 @@ export class RoomRuntime<
     room: Room,
     command: Extract<RoomCommand<Settings>, { type: "action" }>,
   ): boolean {
-    const stage = this.game.stage(room);
-    const required = this.game.seating.minPlayers ?? 2;
-    const connected =
-      [...this.game.members(room)].filter(
-        (player) => player.connected && !player.watcher,
-      ).length + this.management.pending().seats;
-    if (
-      command.action === "start" &&
-      (stage !== "lobby" || connected < required)
-    ) {
-      this.status.notice(
-        stage !== "lobby" ? this.text.matchRunning : this.text.needTwo,
-      );
-      return false;
-    }
-    if (
-      command.action === "rematch" &&
-      (stage !== "over" || connected < required)
-    ) {
-      this.status.notice(this.text.rematchLater);
+    const refusal = this.actionRefusal(room, command);
+    if (refusal !== undefined) {
+      this.status.notice(refusal);
       return false;
     }
     if (!ROOM_ACTIONS.includes(command.action)) return false;
     this.append(ACTION, command.action, this.deps.token());
     return true;
   }
+  private actionRefusal(
+    room: Room,
+    command: Extract<RoomCommand<Settings>, { type: "action" }>,
+  ): string | undefined {
+    const stage = this.game.stage(room);
+    const required = this.game.seating.minPlayers ?? 2;
+    const insufficient =
+      [...this.game.members(room)].filter(
+        (player) => player.connected && !player.watcher,
+      ).length +
+        this.management.pending().seats <
+      required;
+    if (command.action === "start" && (stage !== "lobby" || insufficient))
+      return stage !== "lobby" ? this.text.matchRunning : this.text.needTwo;
+    if (command.action === "rematch" && (stage !== "over" || insufficient))
+      return this.text.rematchLater;
+    return undefined;
+  }
   private applyBotCommand(
     room: Room,
     command: Extract<RoomCommand<Settings>, { type: "bot" }>,
   ): boolean {
-    const seating = this.game.seating;
-    if (command.action === "add") {
-      const slot = this.management.claimSlot(command.slot);
-      if (slot < 0) {
-        this.status.notice(this.text.fullWithBots);
-        return false;
-      }
-      const id = seating.botId(room, this.management.pending().ids);
-      this.append(BOT, "add", id, seating.botName(slot), slot);
-      return true;
-    }
+    if (command.action === "add") return this.addBot(room, command.slot);
     if (
       typeof command.id !== "string" ||
       !this.game.seat(room, command.id)?.bot
@@ -1283,23 +1396,34 @@ export class RoomRuntime<
     this.append(BOT, "remove", command.id);
     return true;
   }
+  private addBot(room: Room, requestedSlot: number | undefined): boolean {
+    const { seating } = this.game;
+    const slot = this.management.claimSlot(requestedSlot);
+    if (slot < 0) {
+      this.status.notice(this.text.fullWithBots);
+      return false;
+    }
+    const id = seating.botId(room, this.management.pending().ids);
+    this.append(BOT, "add", id, seating.botName(slot), slot);
+    return true;
+  }
+  private writeJoin(join: PendingJoin): boolean {
+    if (!this.world) return true;
+    const error = join.spectator
+      ? this.management.spectate(this.id, join.name)
+      : this.management.join(this.id, join.name, join.avatarId, join.slot);
+    if (error) {
+      this.status.notice(error);
+      this.pendingJoin = undefined;
+      return false;
+    }
+    return true;
+  }
   private sendJoin(): boolean {
     const join = this.pendingJoin;
     if (!join) return false;
     join.sentAt = this.deps.now();
-    const write = (): boolean => {
-      if (!this.world) return true;
-      const error = join.spectator
-        ? this.management.spectate(this.id, join.name)
-        : this.management.join(this.id, join.name, join.avatarId, join.slot);
-      if (error) {
-        this.status.notice(error);
-        this.pendingJoin = undefined;
-        return false;
-      }
-      return true;
-    };
-    if (this.creator || this.solo) return write();
+    if (this.creator || this.solo) return this.writeJoin(join);
     // A member already in the room asking for the other side goes to whoever may write its pair, which is not always
     // whoever a joiner would ask (`switchWriter`). An arrival keeps asking the manager, whose id is "" until the room
     // says otherwise — the send fails and the join timer tries again, as it always has.
@@ -1314,7 +1438,10 @@ export class RoomRuntime<
     // This device manages the room and is asking about itself — a rename, or a reconnection it can log on its own
     // stream. Writing it here rather than addressing a request to our own inbox, where nobody would answer it. A side
     // switch never reaches this: it is refused above, because the entry pair needs a writer that is not the subject.
-    if (to === this.id) return write();
+    if (to === this.id) return this.writeJoin(join);
+    return this.sendRemoteJoin(to, join);
+  }
+  private sendRemoteJoin(to: string, join: PendingJoin): boolean {
     // A manager refused for its rules would only answer with an error this replica drops: the status says what to do.
     if (this.members.get(to)?.refused) return false;
     return this.transport!.send(to, {
@@ -1347,19 +1474,7 @@ export class RoomRuntime<
     const hidden = this.deps.hidden();
     if (hidden === this.hiddenState) return;
     this.hiddenState = hidden;
-    if (hidden) {
-      if (this.world && this.player()) this.releaseControls();
-      if (this.transport) this.stepAway();
-      // Solo freezes the clock, so the released controls are folded in now rather than when the tab returns.
-      if (this.solo && this.world) {
-        // Solo has no peers to roll back for and is at most a tick behind: this fold is not paced.
-        this.world.refill(Infinity);
-        this.world.advance(this.recorder.tick);
-        this.clock.pause();
-        this.publish();
-      }
-      return;
-    }
+    if (hidden) return this.hideWorld();
     if (this.solo) {
       this.clock.resume();
       return;
@@ -1367,6 +1482,18 @@ export class RoomRuntime<
     this.stepBack();
     if (this.world && this.behind(Math.floor(this.clock.tick())))
       this.requestSnapshot();
+  }
+  private hideWorld(): void {
+    if (this.world && this.player()) this.releaseControls();
+    if (this.transport) this.stepAway();
+    // Solo freezes the clock, so the released controls are folded in now rather than when the tab returns.
+    if (this.solo && this.world) {
+      // Solo has no peers to roll back for and is at most a tick behind: this fold is not paced.
+      this.world.refill(Infinity);
+      this.world.advance(this.recorder.tick);
+      this.clock.pause();
+      this.publish();
+    }
   }
   /**
    * The hidden-member policy (ADR-047 §12, `docs/design/hidden-tab-policy.md`). A member that is present in the room logs
@@ -1464,15 +1591,15 @@ export class RoomRuntime<
       this.passEnded = this.deps.now();
     }
   }
+  private hasWorldCandidate(candidates: readonly string[]): boolean {
+    return candidates.some(
+      (id) => this.transport!.linked(id) && !this.saidNoWorld(id),
+    );
+  }
   private recoverWorld(now: number): void {
     // Creator included: a room whose members all connected together has no world anywhere until every linked peer has said so.
     const candidates = this.members.compatible();
-    if (
-      !this.sync.requesting &&
-      candidates.some(
-        (id) => this.transport!.linked(id) && !this.saidNoWorld(id),
-      )
-    )
+    if (!this.sync.requesting && this.hasWorldCandidate(candidates))
       this.requestSnapshot();
     if (this.creator && this.transport && !this.sync.requesting)
       this.openOrAwaitWorld(candidates, this.transport, now);
@@ -1482,23 +1609,23 @@ export class RoomRuntime<
       !this.creator &&
       now - this.welcomeAt > SNAPSHOT_RETRY_MS
     ) {
-      // Nobody compatible can serve the game and a linked member was refused for its rules: that is why this page
-      // waits, and it stays on screen (the notice at the hello is gone after a few seconds).
-      const refused = [...this.members].some(
-        ([id, member]) => member.refused && this.transport!.linked(id),
-      );
-      this.status.recurring(
-        refused &&
-          !candidates.some(
-            (id) => this.transport!.linked(id) && !this.saidNoWorld(id),
-          )
-          ? this.mismatchStatus(true)
-          : fill(this.text.waitingForHost, {
-              peer: this.transport!.explain(this.hostId),
-            }),
-      );
+      this.waitForHost(candidates);
     }
     this.retryJoin(now);
+  }
+  private waitForHost(candidates: readonly string[]): void {
+    // Nobody compatible can serve the game and a linked member was refused for its rules: that is why this page
+    // waits, and it stays on screen (the notice at the hello is gone after a few seconds).
+    const refused = [...this.members].some(
+      ([id, member]) => member.refused && this.transport!.linked(id),
+    );
+    this.status.recurring(
+      refused && !this.hasWorldCandidate(candidates)
+        ? this.mismatchStatus(true)
+        : fill(this.text.waitingForHost, {
+            peer: this.transport!.explain(this.hostId),
+          }),
+    );
   }
   private openOrAwaitWorld(
     candidates: string[],
@@ -1516,25 +1643,27 @@ export class RoomRuntime<
       this.createWorld(this.settings);
       this.publish();
     } else if (now - this.welcomeAt > FRESH_WORLD_WAIT_MS)
-      this.status.recurring(
-        fill(this.text.recovering, {
-          who: linked.length
-            ? this.text.recoverFromOne
-            : this.text.recoverFromAll,
-          peer: transport.explain(candidates.sort()[0]!),
-        }),
-      );
+      this.showRecovery(candidates, linked, transport);
+  }
+  private showRecovery(
+    candidates: string[],
+    linked: string[],
+    transport: RoomTransport,
+  ) {
+    this.status.recurring(
+      fill(this.text.recovering, {
+        who: linked.length
+          ? this.text.recoverFromOne
+          : this.text.recoverFromAll,
+        peer: transport.explain(candidates.sort()[0]!),
+      }),
+    );
   }
   private tickPass(): void {
     const now = this.deps.now();
     this.status.refresh();
     if (this.transport && this.id === "") return;
-    for (const [id, member] of this.members) {
-      // Once per connection: a link that flaps cannot keep restarting the wait for a member that never sends.
-      if (member.linkedAt === -Infinity && this.transport!.linked(id))
-        member.linkedAt = now;
-      this.greet(id, member);
-    }
+    this.greetLinkedPeers(now);
     if (this.needsWorld()) {
       this.recoverWorld(now);
       return;
@@ -1542,20 +1671,34 @@ export class RoomRuntime<
     const world = this.world!;
     const tick = Math.floor(this.clock.tick());
     if (this.staleRequest(now)) this.retrySnapshot();
+    this.advanceLocalStreams(world, tick);
+    const pass = { tick, now };
+    this.advanceWorld(world, pass);
+    this.settleAdmission(world);
+    if (this.transport) this.serviceLinks(world, pass, this.transport);
+    this.publish();
+  }
+  private advanceLocalStreams(
+    world: World<Room, Entry, View, Event, Settings>,
+    tick: number,
+  ): void {
     this.own().through = Math.max(this.own().through, tick);
     for (const id of this.localPlayerIds) {
       const stream = world.streams.get(id)!;
       stream.through = Math.max(stream.through, tick);
     }
-    this.advanceWorld(world, tick, now);
-    this.settleAdmission(world);
-    if (this.transport) this.serviceLinks(world, tick, now, this.transport);
-    this.publish();
+  }
+  private greetLinkedPeers(now: number): void {
+    for (const [id, member] of this.members) {
+      // Once per connection: a link that flaps cannot keep restarting the wait for a member that never sends.
+      if (member.linkedAt === -Infinity && this.transport!.linked(id))
+        member.linkedAt = now;
+      this.greet(id, member);
+    }
   }
   private advanceWorld(
     world: World<Room, Entry, View, Event, Settings>,
-    tick: number,
-    now: number,
+    { tick, now }: TickPass,
   ): void {
     if (this.hiddenState) {
       // A hidden world completes rollback history it already reached without advancing.
@@ -1563,6 +1706,25 @@ export class RoomRuntime<
       return;
     }
     if (!(tick > world.tick || !world.settled)) return;
+    if (this.shouldFetchBacklog(world, { tick, now })) {
+      if (!this.sync.requesting) this.requestSnapshot();
+      return;
+    }
+    // The budget window (CATCHUP_STEPS, refilled after each pass) paces how far it gets.
+    const result = world.advance(tick);
+    this.deliverEvents(result.events);
+    this.showProgress(result.waitingFor, now);
+  }
+  private showProgress(waitingFor: string | undefined, now: number) {
+    if (waitingFor !== undefined) {
+      this.status.recurring(fill(this.text.waitingFor, { name: waitingFor }));
+    } else if (!this.sync.diverged)
+      this.status.recurring(this.solo ? this.text.solo : this.lagging(now));
+  }
+  private shouldFetchBacklog(
+    world: World<Room, Entry, View, Event, Settings>,
+    { tick, now }: TickPass,
+  ): boolean {
     // Only ticks the stall rule lets us reach count as a backlog: a world waiting on a member is not behind, and a
     // long stall must end by catching up, never by fetching a snapshot from a peer that waited just as long.
     const reachable = Math.min(tick, world.stallBound().tick),
@@ -1572,24 +1734,12 @@ export class RoomRuntime<
     if (!this.behind(tick)) this.sync.releaseCatchUp();
     // Fetched only from someone who can have a newer world: with every source hidden or without one, or after a
     // resync that brought nothing newer, the backlog is caught up here at the step budget.
-    if (
-      this.transport &&
+    return (
+      !!this.transport &&
       behind &&
       this.sync.mayFetchBacklog(now) &&
       this.sources().some((id) => !this.saidNoWorld(id))
-    ) {
-      if (!this.sync.requesting) this.requestSnapshot();
-      return;
-    }
-    // The budget window (CATCHUP_STEPS, refilled after each pass) paces how far it gets.
-    const result = world.advance(tick);
-    this.deliverEvents(result.events);
-    if (result.waitingFor !== undefined) {
-      this.status.recurring(
-        fill(this.text.waitingFor, { name: result.waitingFor }),
-      );
-    } else if (!this.sync.diverged)
-      this.status.recurring(this.solo ? this.text.solo : this.lagging(now));
+    );
   }
   private retryJoin(now: number): void {
     if (this.pendingJoin && now - this.pendingJoin.sentAt > JOIN_RETRY_MS)
@@ -1616,8 +1766,7 @@ export class RoomRuntime<
   }
   private serviceLinks(
     world: World<Room, Entry, View, Event, Settings>,
-    tick: number,
-    now: number,
+    { tick, now }: TickPass,
     transport: RoomTransport,
   ): void {
     this.repeatPresence(world, now);
@@ -1630,9 +1779,14 @@ export class RoomRuntime<
     const player = this.player();
     if (player && !player.connected) this.absentControls();
     this.retryJoin(now);
+    this.updateScreenMode(world.state, player);
+    if (this.recorder.owes(tick)) this.sendPackets(now);
+    this.repairStreams(world, now, transport);
+  }
+  private updateScreenMode(room: Room, player: Seat | undefined): void {
     const full =
       this.options.displayOnly === true ||
-      !this.game.seating.sharedScreen(this.game.settings(world.state)) ||
+      !this.game.seating.sharedScreen(this.game.settings(room)) ||
       !player;
     if (full !== this.full) {
       this.full = full;
@@ -1641,8 +1795,6 @@ export class RoomRuntime<
         this.greet(id, member);
       }
     }
-    if (this.recorder.owes(tick)) this.sendPackets(now);
-    this.repairStreams(world, now, transport);
   }
   private repeatPresence(
     world: World<Room, Entry, View, Event, Settings>,
@@ -1671,35 +1823,37 @@ export class RoomRuntime<
   ): void {
     for (const [id, member] of this.members) {
       const stream = world.streams.get(id);
-      // A stream whose owner is out of reach (`ahead`) has no gap to nack, but needs the same snapshot: it takes the
-      // same throttled path. Once the member no longer counts as heard the asking backs off, but never stops: a
-      // replica whose links could not carry a request inside the grace would otherwise be wedged for good.
-      const ahead = stream?.ahead === true,
-        pace =
-          !stream?.gap && now - member.windowSince > WINDOW_GRACE_MS
-            ? WINDOW_GRACE_MS
-            : STALLED_GAP_MS;
-      if (!stream?.gap && !ahead) {
+      if (!stream || (!stream.gap && !stream.ahead)) {
         member.gapSince = -Infinity;
         continue;
       }
-      if (member.gapSince === -Infinity) member.gapSince = now;
-      // Nack repairs a gap within a round trip. One that outlives the owner's retained window (an entry logged
-      // before that peer's links could carry packets) can only be closed by a snapshot from a peer that has it.
-      else if (now - member.gapSince > pace && !this.sync.requesting) {
-        this.requestSnapshot();
-        // Only a request that went out uses up the wait: with no link fit to carry one, the next tick tries again.
-        if (this.sync.requesting) member.gapSince = now;
-        continue;
-      }
-      if (
-        stream.gap &&
-        now - member.nackAt >= NACK_INTERVAL_MS &&
-        transport.linked(id)
-      ) {
-        this.sendNack(id, member, stream.firstMissing()!, now);
-      }
+      if (this.needsStreamSnapshot(member, stream, now)) continue;
+      this.requestMissing(id, member, stream, now, transport);
     }
+  }
+
+  private needsStreamSnapshot(
+    member: Member,
+    stream: StreamLog<Entry>,
+    now: number,
+  ): boolean {
+    // A stream whose owner is out of reach (`ahead`) has no gap to nack, but needs the same snapshot: it takes the
+    // same throttled path. Once the member no longer counts as heard the asking backs off, but never stops: a
+    // replica whose links could not carry a request inside the grace would otherwise be wedged for good.
+    const pace =
+      !stream.gap && now - member.windowSince > WINDOW_GRACE_MS
+        ? WINDOW_GRACE_MS
+        : STALLED_GAP_MS;
+    if (member.gapSince === -Infinity) member.gapSince = now;
+    // Nack repairs a gap within a round trip. One that outlives the owner's retained window (an entry logged
+    // before that peer's links could carry packets) can only be closed by a snapshot from a peer that has it.
+    else if (now - member.gapSince > pace && !this.sync.requesting) {
+      this.requestSnapshot();
+      // Only a request that went out uses up the wait: with no link fit to carry one, the next tick tries again.
+      if (this.sync.requesting) member.gapSince = now;
+      return true;
+    }
+    return false;
   }
   private lagging(now: number): string {
     const room = this.world!.state;
@@ -1714,7 +1868,12 @@ export class RoomRuntime<
       )
         return fill(this.text.lagging, { name: player.name });
     }
-    if (
+    return this.waitingForDisplay(room, now)
+      ? this.text.waitingForDisplay
+      : this.text.connected;
+  }
+  private waitingForDisplay(room: Room, now: number): boolean {
+    return (
       this.game.seating.sharedScreen(
         this.game.matchSettings
           ? this.game.matchSettings(room)
@@ -1724,9 +1883,7 @@ export class RoomRuntime<
       ![...this.members.values()].some(
         (member) => member.full && now - member.lastPacketAt <= DISCONNECT_MS,
       )
-    )
-      return this.text.waitingForDisplay;
-    return this.text.connected;
+    );
   }
   private retrySnapshot(): void {
     const request = this.sync.request!;
@@ -1743,22 +1900,29 @@ export class RoomRuntime<
     // Nothing is sent to a member refused for its rules: a build without the refusal would take this replica's clock
     // and entries for its own room's, so it must see silence and carry on by its own succession instead.
     for (const [id, member] of this.members)
-      if (!member.refused) this.sendPacket(id, member, entries, now, tick);
+      if (!member.refused) this.sendPacket(id, member, entries, { now, tick });
   }
   private sendPacket(
     id: string,
     member: Member,
     entries: Packet<Entry>["entries"],
-    now: number,
-    tick = Math.floor(this.clock.tick()),
+    { now, tick }: TickPass,
     keep: "newest" | "oldest" = "newest",
   ): void {
-    const hash =
-      tick % this.timing.hashInterval === 0 &&
-      tick - this.timing.hashLag <= this.world!.completeTick()
-        ? this.world!.hashAt(tick - this.timing.hashLag)
-        : undefined;
-    const packet: Packet = {
+    const packet = this.makePacket(member, entries, { now, tick });
+    try {
+      this.transport!.sendFast(id, encodePacketTrimmed(packet, keep));
+    } catch {
+      /* Even a single entry over the cap is a bug in the entry validator, never a crash. */
+    }
+  }
+  private makePacket(
+    member: Member,
+    entries: Packet<Entry>["entries"],
+    { now, tick }: TickPass,
+  ): Packet {
+    const hash = this.packetHash(tick);
+    return {
       room: this.room,
       from: this.id,
       generation: this.generation,
@@ -1766,18 +1930,26 @@ export class RoomRuntime<
       lastSeq: this.own().lastSeq,
       entries,
       sentAt: wrapMs(now),
+      ...this.echoFor(member, now),
+      clockTick: Math.max(0, this.clock.tick()),
+      hash,
+    };
+  }
+  private packetHash(tick: number): Packet["hash"] {
+    const hash =
+      tick % this.timing.hashInterval === 0 &&
+      tick - this.timing.hashLag <= this.world!.completeTick()
+        ? this.world!.hashAt(tick - this.timing.hashLag)
+        : undefined;
+    return hash === undefined ? null : [tick - this.timing.hashLag, hash];
+  }
+  private echoFor(member: Member, now: number) {
+    return {
       echoSentAt: member.lastSentAt,
       echoHeld: member.lastSentAt
         ? Math.max(0, Math.round(now - member.lastSentReceivedAt)) >>> 0
         : 0,
-      clockTick: Math.max(0, this.clock.tick()),
-      hash: hash === undefined ? null : [tick - this.timing.hashLag, hash],
     };
-    try {
-      this.transport!.sendFast(id, encodePacketTrimmed(packet, keep));
-    } catch {
-      /* Even a single entry over the cap is a bug in the entry validator, never a crash. */
-    }
   }
   /** Consumer failures never abort simulation, peer delivery or the rest of an event batch. */
   private deliver(kind: keyof Callbacks, callback: () => void): boolean {
@@ -1824,8 +1996,22 @@ export class RoomRuntime<
     const newer = frames?.[0];
     if (!newer) return undefined;
     const older = frames[1],
-      clock = this.clock.tick(),
-      at = Math.max(
+      clock = this.clock.tick();
+    const { at, presentation } = this.presentationTime(newer, older, clock);
+    return {
+      revision: this.snapshotRevision + this.world!.revision,
+      ...(older ? { older } : {}),
+      newer,
+      tick: presentation,
+      lead: Math.max(0, Math.min(1, clock - at)),
+    };
+  }
+  private presentationTime(
+    newer: Frame<View>,
+    older: Frame<View> | undefined,
+    clock: number,
+  ) {
+    const at = Math.max(
         older?.logTick ?? newer.logTick,
         Math.min(newer.logTick, clock - 1),
       ),
@@ -1835,13 +2021,7 @@ export class RoomRuntime<
           ? older.tick +
             ((at - older.logTick) / span) * (newer.tick - older.tick)
           : newer.tick;
-    return {
-      revision: this.snapshotRevision + this.world!.revision,
-      ...(older ? { older } : {}),
-      newer,
-      tick: presentation,
-      lead: Math.max(0, Math.min(1, clock - at)),
-    };
+    return { at, presentation };
   }
   /**
    * The game's clock (what the frames carry) at the newest log tick every connected member's input is confirmed
@@ -1854,8 +2034,8 @@ export class RoomRuntime<
   confirmedFrame(): Frame<View> | undefined {
     return this.world?.confirmedFrame();
   }
-  metrics(): RuntimeMetrics {
-    const streams = Object.fromEntries(
+  private streamMetrics(): RuntimeMetrics["streams"] {
+    return Object.fromEntries(
       [...(this.world?.streams ?? [])].map(([id, stream]) => [
         id,
         {
@@ -1870,14 +2050,9 @@ export class RoomRuntime<
         },
       ]),
     );
-    const now = this.deps.now();
+  }
+  private peerMetrics(now: number) {
     return {
-      tick: this.tick,
-      clockTick: this.clock.tick(),
-      rollbacks: this.world?.rollbacks ?? 0,
-      rollbackTicks: this.world?.rollbackTicks ?? 0,
-      steps: this.world?.steps ?? 0,
-      settled: this.world?.settled ?? true,
       rtt: Object.fromEntries(
         [...this.members]
           .filter(([, member]) => member.rttMs !== undefined)
@@ -1888,17 +2063,38 @@ export class RoomRuntime<
           .filter(([, member]) => member.lastPacketAt !== -Infinity)
           .map(([id, member]) => [id, Math.round(now - member.lastPacketAt)]),
       ),
+    };
+  }
+  metrics(): RuntimeMetrics {
+    const streams = this.streamMetrics();
+    const now = this.deps.now();
+    return {
+      tick: this.tick,
+      clockTick: this.clock.tick(),
+      ...this.worldMetrics(),
+      ...this.peerMetrics(now),
       clock: this.clock.diagnostics(),
       sentBytes: this.transport?.sentBytes ?? 0,
       snapshotRequest: this.sync.requesting,
       mismatches: this.sync.mismatchCount,
       hashChecks: this.sync.hashChecks,
-      refused: [...this.members]
-        .filter(([, member]) => member.refused)
-        .map(([id]) => id)
-        .sort(),
+      refused: this.refusedPeers(),
       stall: this.world?.stallBound() ?? { tick: Infinity },
       streams,
     };
+  }
+  private worldMetrics() {
+    return {
+      rollbacks: this.world?.rollbacks ?? 0,
+      rollbackTicks: this.world?.rollbackTicks ?? 0,
+      steps: this.world?.steps ?? 0,
+      settled: this.world?.settled ?? true,
+    };
+  }
+  private refusedPeers() {
+    return [...this.members]
+      .filter(([, member]) => member.refused)
+      .map(([id]) => id)
+      .sort();
   }
 }
