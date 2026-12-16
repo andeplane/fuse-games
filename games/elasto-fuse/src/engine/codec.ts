@@ -82,15 +82,41 @@ function decodeBike(raw: unknown): Bike | undefined {
   return validBike(bike) ? bike : undefined;
 }
 
+function validStatus(
+  { status, wait, finish, taken }: Rider,
+  allApples: bigint,
+): boolean {
+  return (
+    (status === DEAD) === wait > 0 &&
+    (status === FINISHED) === finish > 0 &&
+    (status !== FINISHED || taken === allApples)
+  );
+}
+
+function decodeRiderClock(raw: unknown[], worldStep: number) {
+  const [run, wait, deaths, finish, step] = raw;
+  // A rider's own clock stays within reach of the race's.
+  if (
+    !int(step, 0, Math.min(T.RACE_LIMIT, worldStep + T.RIDER_AHEAD)) ||
+    !int(run, 0, step) ||
+    !int(wait, 0, T.RESPAWN) ||
+    !int(deaths, 0, MOST) ||
+    !int(finish, 0, step)
+  )
+    return;
+  return { run, wait, deaths, finish, step };
+}
+
 function decodeRider(
   raw: unknown,
   worldStep: number,
   allApples: bigint,
 ): Rider | undefined {
   if (!Array.isArray(raw) || raw.length !== RIDER_FIELDS) return;
-  const [id, status, taken, prev, run, wait, deaths, finish, own, rawBike] =
-    raw as unknown[];
-  const bike = decodeBike(rawBike);
+  const fields = raw as unknown[];
+  const [id, status, taken, prev] = fields;
+  const bike = decodeBike(fields[RIDER_FIELDS - 1]);
+  const clock = decodeRiderClock(fields.slice(4, 9), worldStep);
   const apples = decodeApples(taken);
   if (
     !riderId(id) ||
@@ -98,46 +124,28 @@ function decodeRider(
     apples === undefined ||
     apples > allApples ||
     !isInput(prev) ||
-    // A rider's own clock stays within reach of the race's.
-    !int(own, 0, Math.min(T.RACE_LIMIT, worldStep + T.RIDER_AHEAD)) ||
-    !int(run, 0, own) ||
-    !int(wait, 0, T.RESPAWN) ||
-    !int(deaths, 0, MOST) ||
-    !int(finish, 0, own) ||
+    !clock ||
     !bike
   )
     return;
-  if (
-    (status === DEAD) !== wait > 0 ||
-    (status === FINISHED) !== finish > 0 ||
-    (status === FINISHED && apples !== allApples)
-  )
-    return;
-  return {
+  const rider: Rider = {
     id,
     status: status as Status,
     bike,
     taken: apples,
     prev,
-    run,
-    wait,
-    deaths,
-    finish,
-    step: own,
+    ...clock,
   };
+  return validStatus(rider, allApples) ? rider : undefined;
 }
 
-export function decodeWorld(raw: unknown): World | undefined {
+function decodeClock(
+  phaseIndex: unknown,
+  go: unknown,
+  step: unknown,
+  close: unknown,
+) {
   if (
-    !Array.isArray(raw) ||
-    raw.length < HEAD_FIELDS + 1 ||
-    raw.length > HEAD_FIELDS + T.CAPACITY
-  )
-    return;
-  const [version, level, phaseIndex, go, step, close] = raw as unknown[];
-  if (
-    version !== VERSION ||
-    !isLevel(level) ||
     !int(phaseIndex, 0, PHASES.length - 1) ||
     !int(go, 0, T.COUNTDOWN) ||
     !int(step, 0, T.RACE_LIMIT + T.CLOSE_LAG) ||
@@ -151,12 +159,26 @@ export function decodeWorld(raw: unknown): World | undefined {
     (phase === "racing" && step >= close + T.CLOSE_LAG)
   )
     return;
+  return { phase, go, step, close };
+}
+
+export function decodeWorld(raw: unknown): World | undefined {
+  if (
+    !Array.isArray(raw) ||
+    raw.length < HEAD_FIELDS + 1 ||
+    raw.length > HEAD_FIELDS + T.CAPACITY
+  )
+    return;
+  const [version, level, phaseIndex, go, step, close] = raw as unknown[];
+  if (version !== VERSION || !isLevel(level)) return;
+  const clock = decodeClock(phaseIndex, go, step, close);
+  if (!clock) return;
   const { allApples } = compile(LEVELS[level]!);
   const riders: Rider[] = [];
   for (const item of raw.slice(HEAD_FIELDS)) {
-    const rider = decodeRider(item, step, allApples);
+    const rider = decodeRider(item, clock.step, allApples);
     if (!rider || riders.some((other) => other.id === rider.id)) return;
     riders.push(rider);
   }
-  return { level, phase, go, step, close, riders };
+  return { level, ...clock, riders };
 }

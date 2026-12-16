@@ -300,6 +300,15 @@ test("a king-of-the-court world survives the codec mid-rally, mid-settle and ben
   );
 });
 
+test("a sparse checkpoint cannot omit a player or a team's points", () => {
+  const world = kings();
+  for (const field of [19, 26]) {
+    const raw = encodeWorld(world);
+    delete raw[field];
+    assert.equal(decodeWorld(raw), undefined, `missing field ${field}`);
+  }
+});
+
 test("king-of-the-court bots play a whole match and every team gets on court", () => {
   const world = match([1, 1, 1, 1, 1, 1], 21, kings);
   assert.equal(world.phase, "over");
