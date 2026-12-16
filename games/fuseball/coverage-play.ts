@@ -3,6 +3,11 @@ import assert from "node:assert/strict";
 import type { Page } from "playwright";
 import { launchSelected } from "../../scripts/lib/browser.js";
 import { startGameCoverage } from "../../scripts/lib/game-browser-coverage.js";
+import {
+  configureRoom,
+  testPhonePad,
+  endRoomMatch,
+} from "./coverage-controls.js";
 import { openPlayOptions, takeHostSeat } from "../../scripts/lib/main-menu.js";
 
 const ROOM_PARAM = "room";
@@ -97,6 +102,7 @@ async function playRoom(host: Page, phone: Page) {
   await host.getByRole("button", { name: "Host room", exact: true }).click();
   await host.waitForURL(/room=/);
   await takeHostSeat(host, "Blue");
+  await configureRoom(host);
   const invitation = new URL(host.url());
   invitation.searchParams.set("probe", "");
   invitation.searchParams.set("mute", "");
@@ -112,6 +118,8 @@ async function playRoom(host: Page, phone: Page) {
   await position(phone);
   assert.equal(new URL(phone.url()).searchParams.get(ROOM_PARAM), room);
   await position(host);
+  await testPhonePad(phone);
+  await endRoomMatch(host, phone);
 }
 
 async function captureRoom(host: Page, errors: string[]) {
