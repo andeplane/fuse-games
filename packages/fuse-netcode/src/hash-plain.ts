@@ -46,6 +46,10 @@ class PlainHash {
       for (let i = 0; i < items.length; i++) this.feed(items[i]);
       return;
     }
+    return this.keyed(v);
+  }
+
+  private keyed(v: unknown) {
     if (v instanceof Map) {
       this.word(8);
       const keys = [...v.keys()];
@@ -55,6 +59,7 @@ class PlainHash {
     }
     if (
       typeof v === "object" &&
+      v !== null &&
       Object.getPrototypeOf(v) === Object.prototype
     ) {
       const record = v as Record<string, unknown>;

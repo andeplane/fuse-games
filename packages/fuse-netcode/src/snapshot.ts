@@ -158,6 +158,17 @@ export function encodeSnapshot<
   }));
 }
 
+function validChunkData(message: SnapshotChunk): boolean {
+  return (
+    uint32(message.chunk) &&
+    uint32(message.total) &&
+    message.total > 0 &&
+    message.chunk < message.total &&
+    typeof message.data === "string" &&
+    message.data.length <= SNAPSHOT_CHUNK_BYTES * 2
+  );
+}
+
 /** Reassembles one snapshot at a time; any inconsistency drops the partial transfer. */
 export class SnapshotAssembler {
   private parts: string[] = [];
@@ -180,12 +191,7 @@ export class SnapshotAssembler {
       message.rules !== this.game.rules ||
       message.room !== this.room ||
       !uint32(message.tick) ||
-      !uint32(message.chunk) ||
-      !uint32(message.total) ||
-      message.total === 0 ||
-      message.chunk >= message.total ||
-      typeof message.data !== "string" ||
-      message.data.length > SNAPSHOT_CHUNK_BYTES * 2
+      !validChunkData(message)
     );
   }
   accept(raw: unknown): { tick: number; bytes: Uint8Array } | undefined {
@@ -318,10 +324,18 @@ function decodeStream<Entry extends LogEntry>(
     entries.length > MAX_SNAPSHOT_ENTRIES
   )
     return;
-  let previous = seq;
+  if (!orderedEntries(game, entries, seq)) return;
+  return { id, generation, seq, ordinal, entries };
+}
+
+function orderedEntries<Entry extends LogEntry>(
+  game: EntryRules<Entry>,
+  entries: unknown[],
+  previous: number,
+): entries is Entry[] {
   for (const entry of entries) {
-    if (!game.isEntry(entry) || entry[0] <= previous) return;
+    if (!game.isEntry(entry) || entry[0] <= previous) return false;
     previous = entry[0];
   }
-  return { id, generation, seq, ordinal, entries: entries as Entry[] };
+  return true;
 }

@@ -111,37 +111,43 @@ function immediateValue(tag: number) {
   );
 }
 
+function skipPayload(
+  tag: number,
+  reader: ReturnType<typeof messageReader>,
+): void {
+  const { skip, length } = reader;
+  if (immediateValue(tag)) return;
+  if (tag >= 0xa0 && tag <= 0xbf) {
+    skip(tag & 31);
+    return;
+  }
+
+  const stringLength = STRING_LENGTH_BYTES[tag];
+  if (stringLength) {
+    skip(length(stringLength));
+    return;
+  }
+  const width = SCALAR_PAYLOAD_BYTES[tag];
+  if (!width) throw new Error("Unsupported MessagePack type");
+  skip(width);
+}
+
 function preflight(bytes: Uint8Array): void {
-  const { length, skip, atEnd } = messageReader(bytes);
+  const reader = messageReader(bytes);
   let nodes = 0,
     capacity = 0;
   const visit = (depth: number): void => {
     if (depth > 32 || ++nodes > 200_000)
       throw new Error("Message complexity limit");
-    const tag = length(1);
-    if (immediateValue(tag)) return;
-    if (tag >= 0xa0 && tag <= 0xbf) {
-      skip(tag & 31);
-      return;
-    }
-    const count = childCount(tag, length);
-    if (count === undefined) {
-      const stringLength = STRING_LENGTH_BYTES[tag];
-      if (stringLength) {
-        skip(length(stringLength));
-        return;
-      }
-      const width = SCALAR_PAYLOAD_BYTES[tag];
-      if (!width) throw new Error("Unsupported MessagePack type");
-      skip(width);
-      return;
-    }
+    const tag = reader.length(1);
+    const count = childCount(tag, reader.length);
+    if (count === undefined) return skipPayload(tag, reader);
     capacity += count;
     if (capacity > 200_000) throw new Error("Allocation limit");
     for (let index = 0; index < count; index++) visit(depth + 1);
   };
   visit(0);
-  if (!atEnd()) throw new Error("Trailing MessagePack data");
+  if (!reader.atEnd()) throw new Error("Trailing MessagePack data");
 }
 
 export function encodePacket(packet: Packet): Uint8Array {
@@ -202,6 +208,17 @@ function decodeNack(value: unknown[]): { nack: Nack } | undefined {
     ? { nack: { room: value[1], from: value[2], firstMissingSeq: value[3] } }
     : undefined;
 }
+function packetHash(value: unknown): value is Packet["hash"] {
+  return (
+    value === null ||
+    (Array.isArray(value) &&
+      value.length === 2 &&
+      uint32(value[0]) &&
+      typeof value[1] === "string" &&
+      /^[0-9a-f]{16}$/.test(value[1]))
+  );
+}
+
 function decodeTiming(
   sentAt: unknown,
   echoSentAt: unknown,
@@ -217,23 +234,13 @@ function decodeTiming(
     clockTick < 0
   )
     return;
-  if (
-    hash !== null &&
-    !(
-      Array.isArray(hash) &&
-      hash.length === 2 &&
-      uint32(hash[0]) &&
-      typeof hash[1] === "string" &&
-      /^[0-9a-f]{16}$/.test(hash[1])
-    )
-  )
-    return;
+  if (!packetHash(hash)) return;
   return {
     sentAt,
     echoSentAt,
     echoHeld,
     clockTick,
-    hash: hash as Packet["hash"],
+    hash,
   };
 }
 
@@ -261,6 +268,17 @@ export function decodePacket<Entry extends LogEntry>(
   return decodeTickPacket(rules, value);
 }
 
+function packetEntries<Entry extends LogEntry>(
+  entries: unknown,
+  rules: Pick<EntryRules<Entry>, "isEntry">,
+): entries is Entry[] {
+  return (
+    Array.isArray(entries) &&
+    entries.length <= MAX_PACKET_ENTRIES &&
+    entries.every((entry) => rules.isEntry(entry))
+  );
+}
+
 function decodeTickPacket<Entry extends LogEntry>(
   rules: Pick<EntryRules<Entry>, "isEntry">,
   value: unknown[],
@@ -286,9 +304,7 @@ function decodeTickPacket<Entry extends LogEntry>(
     !uint32(generation) ||
     !uint32(through) ||
     !uint32(lastSeq) ||
-    !Array.isArray(entries) ||
-    entries.length > MAX_PACKET_ENTRIES ||
-    !entries.every((entry) => rules.isEntry(entry))
+    !packetEntries(entries, rules)
   )
     return;
   const timing = decodeTiming(sentAt, echoSentAt, echoHeld, clockTick, hash);
@@ -300,7 +316,7 @@ function decodeTickPacket<Entry extends LogEntry>(
       generation,
       through,
       lastSeq,
-      entries: entries as Entry[],
+      entries,
       ...timing,
     },
   };

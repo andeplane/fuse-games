@@ -53,12 +53,23 @@ interface IncomingBatch<Entry extends LogEntry> {
   tail: number;
   lastSeq: number;
   localTick: number;
+  through: number;
+  currentTick: number;
+}
+
+function exceedsBuffer(
+  seen: ReadonlyMap<number, LogEntry>,
+  contiguous: number,
+): boolean {
+  let buffered = 0;
+  for (const seq of seen.keys())
+    if (seq > contiguous && ++buffered > BUFFERED_ENTRIES) return true;
+  return false;
 }
 
 function orderedTick(
   seen: ReadonlyMap<number, LogEntry>,
-  seq: number,
-  tick: number,
+  [seq, tick]: LogEntry,
 ): boolean {
   for (const [otherSeq, other] of seen)
     if (
@@ -201,15 +212,15 @@ export class StreamLog<Entry extends LogEntry = LogEntry> {
       tail: this.latestTick(),
       lastSeq,
       localTick,
+      through,
+      currentTick,
     };
     for (const candidate of raw) {
       const failure = this.stage(candidate, batch);
       if (failure) return failure;
     }
-    let buffered = 0;
-    for (const seq of batch.seen.keys()) if (seq > this.contiguous) buffered++;
-    if (buffered > BUFFERED_ENTRIES) return refused("window");
-    return this.commit(batch.seen, lastSeq, through, currentTick);
+    if (exceedsBuffer(batch.seen, this.contiguous)) return refused("window");
+    return this.commit(batch);
   }
 
   /** Only the temporary map changes as entries are validated against one another. */
@@ -239,7 +250,7 @@ export class StreamLog<Entry extends LogEntry = LogEntry> {
     // every replica was told were final (the owner saw two seconds of play before committing to them).
     if (tick <= this.promisedBefore(seq)) return refused("violation");
     if (
-      !orderedTick(seen, seq, tick) ||
+      !orderedTick(seen, candidate) ||
       !this.orderedOrdinal(seen, candidate, ordinalFloor)
     )
       return refused("violation");
@@ -269,12 +280,12 @@ export class StreamLog<Entry extends LogEntry = LogEntry> {
     return true;
   }
 
-  private commit(
-    seen: ReadonlyMap<number, Entry>,
-    lastSeq: number,
-    through: number,
-    currentTick: number,
-  ): ReceiveResult<Entry> {
+  private commit({
+    seen,
+    lastSeq,
+    through,
+    currentTick,
+  }: IncomingBatch<Entry>): ReceiveResult<Entry> {
     for (const [seq, entry] of seen) this.entries.set(seq, entry);
     this.ahead = false;
     this.lastSeq = Math.max(this.lastSeq, lastSeq);
