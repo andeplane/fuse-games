@@ -1,3 +1,4 @@
+import { status } from "./party-status.js";
 import { RoomError } from "fuse-network-be";
 import {
   defaultPlaylist,
@@ -18,9 +19,6 @@ const OFFLINE_MS = 36_000;
 const RESERVE_SEAT_MS = 120_000;
 const RENEW_MS = 16_000;
 
-const BAD_REQUEST = 400;
-const FORBIDDEN = 403;
-const CONFLICT = 409;
 type Guest = Pick<PartyMember, "id" | "name">;
 const lobbyConfig = (players: number) => ({
   picks: defaultPlaylist(Math.max(2, players)),
@@ -43,7 +41,7 @@ export function createParty(
   now: number,
 ): StoredParty {
   if (!validPlayerName(name))
-    throw new RoomError(BAD_REQUEST, "Choose a player name");
+    throw new RoomError(status.badRequest, "Choose a player name");
   return {
     version: 1,
     expiresAt: now + PARTY_LIFETIME_MS,
@@ -68,7 +66,7 @@ export function requireLobby(
   phase: StoredParty["phase"],
 ): asserts phase is "lobby" {
   if (phase !== partyPhase.lobby)
-    throw new RoomError(CONFLICT, "Cup already started");
+    throw new RoomError(status.conflict, "Cup already started");
 }
 function resetReady(p: StoredParty) {
   p.lobbyGeneration++;
@@ -95,7 +93,7 @@ function joinPlayer(p: StoredParty, guest: Guest & { abandoned: boolean }) {
   const { id, name } = guest;
   requireLobby(p.phase);
   if (!validPlayerName(name))
-    throw new RoomError(BAD_REQUEST, "Choose a player name");
+    throw new RoomError(status.badRequest, "Choose a player name");
   const previous = p.players.length;
   if (guest.abandoned) {
     for (const player of p.players) delete p.seen[player.id];
@@ -103,7 +101,7 @@ function joinPlayer(p: StoredParty, guest: Guest & { abandoned: boolean }) {
     p.hostId = id;
   }
   if (p.players.length >= PARTY_CAPACITY)
-    throw new RoomError(CONFLICT, "Party full");
+    throw new RoomError(status.conflict, "Party full");
   let slot = 0;
   while (p.players.some((m) => m.slot === slot)) slot++;
   p.players.push(member(guest, slot));
@@ -115,15 +113,16 @@ function seat(
 ) {
   const { id, display } = guest;
   if (!wireField.isBoolean(display))
-    throw new RoomError(BAD_REQUEST, "Invalid party role");
+    throw new RoomError(status.badRequest, "Invalid party role");
   const seated = p.players.some((m) => m.id === id);
   if (seated || p.tvId === id) {
     if (display !== (p.tvId === id))
-      throw new RoomError(CONFLICT, "Device role is already set");
+      throw new RoomError(status.conflict, "Device role is already set");
     return;
   }
   if (display) {
-    if (p.tvId) throw new RoomError(CONFLICT, "A display is already connected");
+    if (p.tvId)
+      throw new RoomError(status.conflict, "A display is already connected");
     requireLobby(p.phase);
     p.tvId = id;
     p.tvOnline = true;
@@ -205,7 +204,8 @@ export function visit(
   const abandoned = releaseLobbySlots(p, id, now);
   if (command.type === "join")
     seat(p, { id, name: command.name, display: command.display, abandoned });
-  if (!isMember(p, id)) throw new RoomError(FORBIDDEN, "Join the party first");
+  if (!isMember(p, id))
+    throw new RoomError(status.forbidden, "Join the party first");
   // Renew only periodically. A switch or result already wakes all parked requests.
   // Idle clients poll every twelve seconds. Renew on the second poll and
   // leave another full poll before the 36-second offline threshold.
@@ -229,7 +229,7 @@ export function configure(
       !wireField.isBoolean(command.clearHomes)) ||
     !validPartyConfig(command.config, Math.max(2, p.players.length))
   )
-    throw new RoomError(BAD_REQUEST, "Invalid party settings");
+    throw new RoomError(status.badRequest, "Invalid party settings");
   p.config = command.config;
   for (const m of p.players)
     if (
@@ -249,9 +249,9 @@ export function pickHome(p: StoredParty, player: PartyMember, pick: PartyPick) {
     !validPick(pick, Math.max(2, p.players.length)) ||
     !p.config.picks.some((entry) => entry.gameId === pick.gameId)
   )
-    throw new RoomError(BAD_REQUEST, "Select an available game");
+    throw new RoomError(status.badRequest, "Select an available game");
   if (p.players.some((m) => m.id !== id && m.home?.gameId === pick.gameId))
-    throw new RoomError(CONFLICT, "That game has already been picked");
+    throw new RoomError(status.conflict, "That game has already been picked");
   player.home = pick;
   player.ready = player.id === p.hostId;
 }
@@ -259,11 +259,11 @@ export function pickHome(p: StoredParty, player: PartyMember, pick: PartyPick) {
 export function setReady(p: StoredParty, player: PartyMember, ready: boolean) {
   requireLobby(p.phase);
   if (player.id === p.hostId)
-    throw new RoomError(CONFLICT, "The host starts the Cup");
+    throw new RoomError(status.conflict, "The host starts the Cup");
   if (!wireField.isBoolean(ready))
-    throw new RoomError(BAD_REQUEST, "Invalid ready state");
+    throw new RoomError(status.badRequest, "Invalid ready state");
   if (ready && p.config.homePicks && !player.home)
-    throw new RoomError(CONFLICT, "Choose a home game first");
+    throw new RoomError(status.conflict, "Choose a home game first");
   player.ready = ready;
 }
 

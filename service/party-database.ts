@@ -2,6 +2,10 @@ import { Timestamp } from "@google-cloud/firestore";
 import { RoomError } from "fuse-network-be";
 import type { StoredParty } from "./party-state.js";
 import { parseStoredParty } from "./party-storage.js";
+import { status } from "./party-status.js";
+
+const MAX_MEMORY_PARTIES = 1_000;
+const TRANSACTION_ATTEMPTS = 5;
 
 /** A transaction may run more than once. No child rooms or other I/O inside it. */
 type Change<T> = (party: StoredParty | undefined) => {
@@ -24,17 +28,20 @@ export class MemoryPartyDatabase implements PartyDatabase {
   private readonly parties = new Map<string, StoredParty>();
   private readonly watchers = new Map<string, Set<Listener>>();
   constructor(private readonly now: () => number) {}
+  private reserveSpace(code: string) {
+    if (this.parties.has(code) || this.parties.size < MAX_MEMORY_PARTIES)
+      return;
+    const now = this.now();
+    for (const [id, party] of this.parties)
+      if (party.expiresAt <= now) this.parties.delete(id);
+    if (this.parties.size >= MAX_MEMORY_PARTIES)
+      throw new RoomError(status.unavailable, "Party capacity reached");
+  }
   async transact<T>(code: string, change: Change<T>): Promise<T> {
     // Everything through the store is synchronous, including the private copy.
     const next = change(structuredClone(this.parties.get(code)));
     if (next.save) {
-      if (!this.parties.has(code) && this.parties.size >= 1_000) {
-        const now = this.now();
-        for (const [id, party] of this.parties)
-          if (party.expiresAt <= now) this.parties.delete(id);
-        if (this.parties.size >= 1_000)
-          throw new RoomError(503, "Party capacity reached");
-      }
+      this.reserveSpace(code);
       this.parties.set(code, structuredClone(next.save));
       for (const listener of this.watchers.get(code) ?? [])
         listener(structuredClone(next.save));
@@ -98,7 +105,7 @@ export class FirestorePartyDatabase<
           });
         return next.result;
       },
-      { maxAttempts: 5 },
+      { maxAttempts: TRANSACTION_ATTEMPTS },
     );
   }
   watch(code: string, update: Listener, failed: (error: Error) => void) {

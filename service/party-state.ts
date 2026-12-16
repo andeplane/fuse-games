@@ -1,3 +1,4 @@
+import { status } from "./party-status.js";
 import { votes } from "./party-projection.js";
 export { childToken, assignment, snapshot } from "./party-projection.js";
 import { RoomError } from "fuse-network-be";
@@ -58,9 +59,6 @@ const CHOOSER_MS = 10_000;
 const MAX_ROUND_MS = 3_600_000;
 const DRAW_HEX_DIGITS = 8;
 const HEX_RADIX = 16;
-const BAD_REQUEST = 400;
-const FORBIDDEN = 403;
-const CONFLICT = 409;
 
 function beginRound(
   p: StoredParty,
@@ -90,22 +88,22 @@ function beginGame(p: StoredParty, pick: PartyPick, draw: PartyDraw) {
 
 function requireOnline(p: StoredParty) {
   if (p.players.some((m) => !m.online))
-    throw new RoomError(CONFLICT, "Wait for everyone to reconnect");
+    throw new RoomError(status.conflict, "Wait for everyone to reconnect");
   if (p.config.shared && !p.tvOnline)
-    throw new RoomError(CONFLICT, "Connect the TV first");
+    throw new RoomError(status.conflict, "Connect the TV first");
 }
 
 function requireReady(p: StoredParty) {
   roster.requireLobby(p.phase);
   if (p.players.length < 2)
-    throw new RoomError(CONFLICT, "Invite another player");
+    throw new RoomError(status.conflict, "Invite another player");
   if (!validPartyConfig(p.config, p.players.length))
-    throw new RoomError(CONFLICT, "Adjust the playlist for this group");
+    throw new RoomError(status.conflict, "Adjust the playlist for this group");
   requireOnline(p);
   if (p.players.some((m) => !m.ready))
-    throw new RoomError(CONFLICT, "Wait for everyone to be ready");
+    throw new RoomError(status.conflict, "Wait for everyone to be ready");
   if (p.config.homePicks && p.players.some((m) => !m.home))
-    throw new RoomError(CONFLICT, "Everyone needs a home game");
+    throw new RoomError(status.conflict, "Everyone needs a home game");
 }
 
 function start(p: StoredParty, draw: PartyDraw) {
@@ -130,7 +128,7 @@ export function canonicalReceipt(
   receipt: PartyReceipt,
 ): PartyReceipt {
   if (!receipt || receipt.attempt !== active.attempt)
-    throw new RoomError(CONFLICT, "This round has ended");
+    throw new RoomError(status.conflict, "This round has ended");
   if (
     !Number.isSafeInteger(receipt.elapsedMs) ||
     receipt.elapsedMs < 1 ||
@@ -138,7 +136,7 @@ export function canonicalReceipt(
     !Array.isArray(receipt.places) ||
     receipt.places.length !== players.length
   )
-    throw new RoomError(BAD_REQUEST, "Invalid round result");
+    throw new RoomError(status.badRequest, "Invalid round result");
   const places = canonicalPlaces(players, receipt);
   return { attempt: active.attempt, elapsedMs: receipt.elapsedMs, places };
 }
@@ -152,11 +150,11 @@ function canonicalPlaces(players: PartyMember[], receipt: PartyReceipt) {
       place < 1 ||
       place > players.length
     )
-      throw new RoomError(BAD_REQUEST, "Invalid round places");
+      throw new RoomError(status.badRequest, "Invalid round places");
     return { id, place };
   });
   if (!places.some((m) => m.place === 1))
-    throw new RoomError(BAD_REQUEST, "Missing first place");
+    throw new RoomError(status.badRequest, "Missing first place");
   return places;
 }
 
@@ -169,17 +167,20 @@ function report(
 ) {
   const active = p.active;
   if (!receipt || typeof receipt.attempt !== "string")
-    throw new RoomError(BAD_REQUEST, "Invalid round report");
+    throw new RoomError(status.badRequest, "Invalid round report");
   // An HTTP response can be lost after the final vote committed. A duplicate
   // must observe the new snapshot without applying any vote to this attempt.
   if (active?.attempt !== receipt.attempt) return;
   if (!active.provisioned)
-    throw new RoomError(CONFLICT, "Round is still being prepared");
+    throw new RoomError(status.conflict, "Round is still being prepared");
   const vote = canonicalReceipt(p.players, active, receipt);
   const previous = active.reports[id];
   if (previous) {
     if (JSON.stringify(previous) !== JSON.stringify(vote))
-      throw new RoomError(CONFLICT, "Already reported a different result");
+      throw new RoomError(
+        status.conflict,
+        "Already reported a different result",
+      );
     return;
   }
   active.reports[id] = vote;
@@ -231,16 +232,16 @@ function nextGame(
   now: number,
 ) {
   if (p.phase !== partyPhase.results)
-    throw new RoomError(CONFLICT, "No game waiting");
+    throw new RoomError(status.conflict, "No game waiting");
   requireOnline(p);
   if (p.chooserId && p.chooserUntil && now < p.chooserUntil) {
     if (player.id !== p.chooserId)
-      throw new RoomError(FORBIDDEN, "Waiting for the next pick");
+      throw new RoomError(status.forbidden, "Waiting for the next pick");
   } else if (p.hostId !== player.id)
-    throw new RoomError(FORBIDDEN, "Only the host can do this");
+    throw new RoomError(status.forbidden, "Only the host can do this");
   const pick = p.remaining.find((m) => m.gameId === gameId);
   if (!pick || (!p.config.trailingPicks && pick !== p.remaining[0]))
-    throw new RoomError(BAD_REQUEST, "Choose the next available game");
+    throw new RoomError(status.badRequest, "Choose the next available game");
   beginGame(p, pick, draw);
 }
 
@@ -261,7 +262,7 @@ function checkSelection(p: StoredParty, command: PartyCommand) {
       command.lobbyGeneration !== p.lobbyGeneration)
   )
     throw new RoomError(
-      CONFLICT,
+      status.conflict,
       "The group or settings changed. Review the Cup first.",
     );
   if (
@@ -269,7 +270,7 @@ function checkSelection(p: StoredParty, command: PartyCommand) {
     (!("revision" in command) || command.revision !== p.revision)
   )
     throw new RoomError(
-      CONFLICT,
+      status.conflict,
       "Party changed. Check the current selection.",
     );
 }
@@ -280,7 +281,7 @@ function retry(
   draw: PartyDraw,
 ) {
   if (!p.active || p.active.attempt !== command.attempt)
-    throw new RoomError(CONFLICT, "This round has ended");
+    throw new RoomError(status.conflict, "This round has ended");
   beginRound(p, p.active.pick, p.active.round, draw);
 }
 
@@ -293,7 +294,7 @@ function act(
 ) {
   function hostOnly(action: () => void) {
     if (p.hostId !== player.id)
-      throw new RoomError(FORBIDDEN, "Only the host can do this");
+      throw new RoomError(status.forbidden, "Only the host can do this");
     action();
   }
   switch (command.type) {
@@ -312,7 +313,7 @@ function act(
     case "lobby":
       return hostOnly(() => roster.returnToLobby(p));
     default:
-      throw new RoomError(BAD_REQUEST, "Unknown party action");
+      throw new RoomError(status.badRequest, "Unknown party action");
   }
 }
 
@@ -335,7 +336,7 @@ export function updateParty(
       return true;
   }
   const player = p.players.find((m) => m.id === id);
-  if (!player) throw new RoomError(FORBIDDEN, "The TV is display only");
+  if (!player) throw new RoomError(status.forbidden, "The TV is display only");
   if (command.type === "report") {
     report(p, id, command.receipt, draw, now);
     return renew;
