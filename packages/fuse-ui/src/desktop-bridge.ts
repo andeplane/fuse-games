@@ -48,37 +48,38 @@ const id = (value: unknown): value is string =>
   typeof value === "string" && /^[a-zA-Z0-9-]{1,80}$/.test(value);
 export const bridgeRoomCode = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Z0-9]{6}$/.test(value);
+function validInvitation(v: Record<string, unknown>) {
+  return (
+    id(v.requestId) &&
+    typeof v.publicId === "string" &&
+    /^[0-9a-f]{20}$/.test(v.publicId) &&
+    typeof v.accountId === "string" &&
+    /^[0-9a-f]{20}$/.test(v.accountId) &&
+    bridgeRoomCode(v.room)
+  );
+}
+function validPayload(v: Record<string, unknown>) {
+  switch (v.type) {
+    case "connect":
+    case "friends":
+      return true;
+    case "ready":
+      return id(v.gameId);
+    case "status":
+      return id(v.gameId) && (v.room === null || bridgeRoomCode(v.room));
+    case "invite":
+      return validInvitation(v);
+    case "invited":
+      return id(v.requestId) && typeof v.ok === "boolean";
+    default:
+      return false;
+  }
+}
 export function desktopMessage(value: unknown): DesktopMessage | undefined {
   if (!value || typeof value !== "object") return;
   const v = value as Record<string, unknown>;
   if (v.channel !== DESKTOP_CHANNEL || !id(v.session)) return;
-  switch (v.type) {
-    case "connect":
-    case "friends":
-      break;
-    case "ready":
-      if (!id(v.gameId)) return;
-      break;
-    case "status":
-      if (!id(v.gameId) || (v.room !== null && !bridgeRoomCode(v.room))) return;
-      break;
-    case "invite":
-      if (
-        !id(v.requestId) ||
-        typeof v.publicId !== "string" ||
-        !/^[0-9a-f]{20}$/.test(v.publicId) ||
-        typeof v.accountId !== "string" ||
-        !/^[0-9a-f]{20}$/.test(v.accountId) ||
-        !bridgeRoomCode(v.room)
-      )
-        return;
-      break;
-    case "invited":
-      if (!id(v.requestId) || typeof v.ok !== "boolean") return;
-      break;
-    default:
-      return;
-  }
+  if (!validPayload(v)) return;
   return v as unknown as DesktopMessage;
 }
 export interface GameBridgeDeps {
@@ -94,13 +95,93 @@ export interface GameDesktopBridge {
   openFriends(): boolean;
   dispose(): void;
 }
+type Invitation = Extract<DesktopMessage, { type: "invite" }>;
+async function invite(deps: GameBridgeDeps, message: Invitation) {
+  try {
+    await deps.invite(message.publicId, message.accountId);
+    return true;
+  } catch {
+    return false;
+  }
+}
+function createInvitationInbox(
+  deps: GameBridgeDeps,
+  post: (message: DesktopMessage) => void,
+  current: (generation: string) => boolean,
+) {
+  const requests = new Map<string, Promise<boolean>>();
+  function onInvite(
+    message: Invitation,
+    generation: string,
+    room: string | undefined,
+  ) {
+    let result = requests.get(message.requestId);
+    if (!result) {
+      if (!room || message.room !== room) {
+        post({
+          channel: DESKTOP_CHANNEL,
+          type: "invited",
+          session: generation,
+          requestId: message.requestId,
+          ok: false,
+        });
+        return;
+      }
+      if (requests.size >= 32) requests.delete(requests.keys().next().value!);
+      result = invite(deps, message);
+      requests.set(message.requestId, result);
+    }
+    void result.then((ok) => {
+      if (current(generation))
+        post({
+          channel: DESKTOP_CHANNEL,
+          type: "invited",
+          session: generation,
+          requestId: message.requestId,
+          ok,
+        });
+    });
+  }
+  return { onInvite, clear: () => requests.clear() };
+}
+function subscribeDesktop(
+  deps: GameBridgeDeps,
+  post: (message: DesktopMessage) => void,
+  handlers: {
+    disposed: () => boolean;
+    connect: (generation: string) => void;
+    onInvite: (message: Invitation) => void;
+  },
+) {
+  function receive(event: BridgeEvent) {
+    if (
+      handlers.disposed() ||
+      event.origin !== deps.origin ||
+      event.source !== deps.parent
+    )
+      return;
+    const message = desktopMessage(event.data);
+    if (!message) return;
+    if (message.type === "connect") handlers.connect(message.session);
+    else if (message.type === "invite") handlers.onInvite(message);
+  }
+  const stop = deps.parent ? deps.subscribe(receive) : () => undefined;
+  if (deps.parent)
+    post({
+      channel: DESKTOP_CHANNEL,
+      type: "ready",
+      session: "ready",
+      gameId: deps.gameId,
+    });
+
+  return stop;
+}
 export function createGameDesktopBridge(
   deps: GameBridgeDeps,
 ): GameDesktopBridge {
   let session: string | undefined;
   let room: string | undefined;
   let disposed = false;
-  const requests = new Map<string, Promise<boolean>>();
   const post = (message: DesktopMessage) =>
     deps.parent?.postMessage(message, deps.origin);
   const status = () => {
@@ -113,70 +194,26 @@ export function createGameDesktopBridge(
         room: room ?? null,
       });
   };
-  const stop = deps.parent
-    ? deps.subscribe((event) => {
-        if (
-          disposed ||
-          event.origin !== deps.origin ||
-          event.source !== deps.parent
-        )
-          return;
-        const message = desktopMessage(event.data);
-        if (!message) return;
-        if (message.type === "connect") {
-          if (session !== message.session) requests.clear();
-          session = message.session;
-          status();
-        } else if (message.type === "invite" && message.session === session) {
-          const generation = session;
-          let result = requests.get(message.requestId);
-          if (!result) {
-            if (!room || message.room !== room) {
-              post({
-                channel: DESKTOP_CHANNEL,
-                type: "invited",
-                session,
-                requestId: message.requestId,
-                ok: false,
-              });
-              return;
-            }
-            if (requests.size >= 32)
-              requests.delete(requests.keys().next().value!);
-            result = (async () => {
-              try {
-                await deps.invite(message.publicId, message.accountId);
-                return true;
-              } catch {
-                return false;
-              }
-            })();
-            requests.set(message.requestId, result);
-          }
-          void result.then((ok) => {
-            if (!disposed && session === generation)
-              post({
-                channel: DESKTOP_CHANNEL,
-                type: "invited",
-                session: generation,
-                requestId: message.requestId,
-                ok,
-              });
-          });
-        }
-      })
-    : () => undefined;
-  if (deps.parent)
-    post({
-      channel: DESKTOP_CHANNEL,
-      type: "ready",
-      session: "ready",
-      gameId: deps.gameId,
-    });
+  const inbox = createInvitationInbox(
+    deps,
+    post,
+    (generation) => !disposed && session === generation,
+  );
+  const stop = subscribeDesktop(deps, post, {
+    disposed: () => disposed,
+    connect(generation) {
+      if (session !== generation) inbox.clear();
+      session = generation;
+      status();
+    },
+    onInvite(message) {
+      if (message.session === session) inbox.onInvite(message, session, room);
+    },
+  });
   return {
     setRoom(code) {
       const next = bridgeRoomCode(code) ? code : undefined;
-      if (room !== next) requests.clear();
+      if (room !== next) inbox.clear();
       room = next;
       status();
     },
@@ -191,7 +228,7 @@ export function createGameDesktopBridge(
       status();
       disposed = true;
       stop();
-      requests.clear();
+      inbox.clear();
     },
   };
 }

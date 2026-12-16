@@ -1,23 +1,26 @@
-import type {
-  TelemetryEvent,
-  TelemetryProperty,
-} from "fuse-telemetry/contracts";
 import type { SafeStorage } from "./safe-storage.js";
-
-export const ANALYTICS_QUEUE_KEY = "fuse-metrics-outbox";
-export const ANALYTICS_USER_KEY = "fuse-metrics-user";
-export const ANALYTICS_SESSION_KEY = "fuse-metrics-session";
-export const ANALYTICS_LEDGER_KEY = "fuse-metrics-rounds";
-export const SESSION_IDLE_MS = 30 * 60 * 1000;
-export const MAX_QUEUED_EVENTS = 200;
-const MAX_AGE = 7 * 24 * 60 * 60 * 1000;
-const UUID =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+import {
+  type TelemetryEvent,
+  createAnalyticsStorage,
+  recordScope,
+  type LocalScope,
+  boundedProperties,
+  ANALYTICS_QUEUE_KEY,
+  validGameId,
+  validEventName,
+} from "./analytics-storage.js";
+export {
+  ANALYTICS_QUEUE_KEY,
+  ANALYTICS_USER_KEY,
+  ANALYTICS_SESSION_KEY,
+  ANALYTICS_LEDGER_KEY,
+  SESSION_IDLE_MS,
+  MAX_QUEUED_EVENTS,
+  boundedProperties,
+} from "./analytics-storage.js";
 // Birds appends its semantic round to the shared runtime UUID.
 const SHARED_PLAY_SCOPE =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}(?::\d{1,8})?$/i;
-const FORBIDDEN =
-  /^(?:gameId|userId|sessionId|room|roomCode|matchId|playerId|playerName|name|email|url|token|authorization|password)$/i;
 export interface DeliveryEnvironment {
   accountUid?(): Promise<string | undefined>;
   /** One-way, domain-separated play correlation. Never returns the original simulation scope. */
@@ -50,87 +53,22 @@ export function createPlayCorrelation(
       .join("-")}`;
   };
 }
-export function boundedProperties(
-  properties: Record<string, unknown>,
-): Record<string, TelemetryProperty> {
-  const result: Record<string, TelemetryProperty> = {};
-  for (const [key, value] of Object.entries(properties)) {
-    if (Object.keys(result).length >= 24) break;
-    if (
-      !/^[_a-zA-Z][_a-zA-Z0-9]{0,47}$/.test(key) ||
-      FORBIDDEN.test(key) ||
-      ["__proto__", "constructor", "prototype"].includes(key)
-    )
-      continue;
-    if (
-      value === null ||
-      typeof value === "boolean" ||
-      (typeof value === "number" &&
-        Number.isFinite(value) &&
-        Math.abs(value) <= Number.MAX_SAFE_INTEGER)
-    )
-      result[key] = value;
-    else if (typeof value === "string") result[key] = value.slice(0, 160);
-  }
-  return result;
-}
-export function createAnalyticsDelivery(
-  environment: DeliveryEnvironment,
-  enabled: () => boolean,
-) {
-  const { storage, now } = environment;
+type Delivery = {
+  environment: DeliveryEnvironment;
+  enabled: () => boolean;
+  storage: SafeStorage;
+  outbox: ReturnType<typeof createAnalyticsStorage>;
+};
+function createDispatch({
+  environment,
+  storage,
+  outbox: { read, write },
+  enabled,
+}: Delivery) {
   let pending = Promise.resolve();
   let sending = false;
   let cancel: (() => void) | undefined;
   let delay = 1000;
-  let touchedAt = -Infinity;
-  const read = (): TelemetryEvent[] => {
-    try {
-      const text = storage.getItem(ANALYTICS_QUEUE_KEY) ?? "[]";
-      if (text.length > 2 * 1024 * 1024) return [];
-      const raw: unknown = JSON.parse(text);
-      if (!Array.isArray(raw)) return [];
-      return raw
-        .slice(-MAX_QUEUED_EVENTS)
-        .filter((item): item is TelemetryEvent => {
-          if (!item || typeof item !== "object") return false;
-          const event = item as Partial<TelemetryEvent>;
-          return (
-            event.v === 1 &&
-            typeof event.id === "string" &&
-            UUID.test(event.id) &&
-            typeof event.userId === "string" &&
-            UUID.test(event.userId) &&
-            (event.accountUid === undefined ||
-              (typeof event.accountUid === "string" &&
-                /^[A-Za-z0-9_-]{1,128}$/.test(event.accountUid))) &&
-            typeof event.sessionId === "string" &&
-            UUID.test(event.sessionId) &&
-            typeof event.gameId === "string" &&
-            /^[a-z][a-z0-9-]{0,31}$/.test(event.gameId) &&
-            typeof event.name === "string" &&
-            /^fuse\.[A-Za-z][A-Za-z0-9 ._-]{0,89}$/.test(event.name) &&
-            typeof event.occurredAt === "number" &&
-            event.occurredAt > now() - MAX_AGE &&
-            event.occurredAt <= now() + 300000 &&
-            !!event.properties &&
-            !Array.isArray(event.properties) &&
-            typeof event.properties === "object"
-          );
-        })
-        .map((event) => ({
-          ...event,
-          properties: boundedProperties(event.properties),
-        }));
-    } catch {
-      return [];
-    }
-  };
-  const write = (events: TelemetryEvent[]) =>
-    storage.setItem(
-      ANALYTICS_QUEUE_KEY,
-      JSON.stringify(events.slice(-MAX_QUEUED_EVENTS)),
-    );
   const locked = (operation: () => Promise<void>, ready?: Promise<unknown>) => {
     pending = pending
       // Restoring account state can load the SDK; never hold a cross-tab lock for that.
@@ -138,34 +76,21 @@ export function createAnalyticsDelivery(
       .then(() => environment.exclusive(operation))
       .catch(() => undefined);
   };
-  const session = () => {
-    let userId = storage.getItem(ANALYTICS_USER_KEY);
-    if (!userId || !UUID.test(userId)) {
-      userId = environment.uuid();
-      storage.setItem(ANALYTICS_USER_KEY, userId);
+  const acknowledge = (
+    events: TelemetryEvent[],
+    acknowledged: ReadonlySet<string>,
+  ) => {
+    if (!enabled()) {
+      storage.removeItem(ANALYTICS_QUEUE_KEY);
+      return;
     }
-    let previous: { id?: string; at?: number } = {};
-    try {
-      const raw: unknown = JSON.parse(
-        storage.getItem(ANALYTICS_SESSION_KEY) ?? "{}",
-      );
-      if (raw && typeof raw === "object") previous = raw;
-    } catch {
-      /* corrupt local state */
-    }
-    const sessionId =
-      typeof previous.id === "string" &&
-      UUID.test(previous.id) &&
-      typeof previous.at === "number" &&
-      now() >= previous.at &&
-      now() - previous.at < SESSION_IDLE_MS
-        ? previous.id
-        : environment.uuid();
-    storage.setItem(
-      ANALYTICS_SESSION_KEY,
-      JSON.stringify({ id: sessionId, at: now() }),
+    const sent = new Set(events.map((event) => event.id));
+    write(
+      read().filter(
+        (event) => !(sent.has(event.id) && acknowledged.has(event.id)),
+      ),
     );
-    return { userId, sessionId };
+    delay = acknowledged.size ? 1000 : Math.min(60000, delay * 2);
   };
   const schedule = () => {
     if (!cancel)
@@ -192,17 +117,7 @@ export function createAnalyticsDelivery(
         try {
           const acknowledged = new Set(await environment.send(events, enabled));
           locked(async () => {
-            if (!enabled()) {
-              storage.removeItem(ANALYTICS_QUEUE_KEY);
-              return;
-            }
-            const sent = new Set(events.map((event) => event.id));
-            write(
-              read().filter(
-                (event) => !(sent.has(event.id) && acknowledged.has(event.id)),
-              ),
-            );
-            delay = acknowledged.size ? 1000 : Math.min(60000, delay * 2);
+            acknowledge(events, acknowledged);
           });
         } catch {
           delay = Math.min(60000, delay * 2);
@@ -217,113 +132,9 @@ export function createAnalyticsDelivery(
     void work;
   };
   return {
-    enqueue(
-      gameId: string,
-      name: string,
-      properties: Record<string, unknown>,
-      localScope?: {
-        key: string;
-        requires?: string;
-        match?: string;
-        round?: number;
-      },
-    ) {
-      if (
-        !enabled() ||
-        !/^[a-z][a-z0-9-]{0,31}$/.test(gameId) ||
-        !/^fuse\.[A-Za-z][A-Za-z0-9 ._-]{0,89}$/.test(name)
-      )
-        return;
-      const id = environment.uuid(),
-        occurredAt = now();
-      // Capture before waiting for the shared outbox lock; never assign the send-time account.
-      const account = environment.accountUid?.().catch(() => undefined);
-      locked(async () => {
-        if (!enabled()) return;
-        const identity = session();
-        const accountUid = await account;
-        if (localScope) {
-          if (localScope.key.length > 512) return;
-          let ledger: string[] = [];
-          try {
-            const raw: unknown = JSON.parse(
-              storage.getItem(ANALYTICS_LEDGER_KEY) ?? "[]",
-            );
-            if (Array.isArray(raw))
-              ledger = raw
-                .filter((key): key is string => typeof key === "string")
-                .slice(-512);
-          } catch {
-            /* corrupt ledger */
-          }
-          const prefix = `${identity.sessionId}/${gameId}/${localScope.key}/`;
-          const key = prefix + name;
-          if (
-            ledger.includes(key) ||
-            (localScope.requires &&
-              !ledger.includes(prefix + "fuse." + localScope.requires))
-          )
-            return;
-          storage.setItem(
-            ANALYTICS_LEDGER_KEY,
-            JSON.stringify([...ledger, key].slice(-512)),
-          );
-        }
-        const context: Record<string, string> = {};
-        // Shared runtime IDs are random UUIDs. Seed-derived local IDs can recur across visits;
-        // correlating those would invent multiplayer participants from unrelated solo runs.
-        if (
-          localScope?.match &&
-          SHARED_PLAY_SCOPE.test(localScope.match) &&
-          environment.correlate
-        ) {
-          try {
-            context.matchRef = await environment.correlate(
-              JSON.stringify(["match", gameId, localScope.match]),
-            );
-            if (localScope.round !== undefined)
-              context.roundRef = await environment.correlate(
-                JSON.stringify([
-                  "round",
-                  gameId,
-                  localScope.match,
-                  localScope.round,
-                ]),
-              );
-          } catch {
-            /* Unsupported crypto must not suppress ordinary participation metrics. */
-          }
-        }
-        if (!enabled()) return;
-        const dimensions = Object.fromEntries(
-          Object.entries(boundedProperties(properties)).slice(
-            0,
-            24 - Object.keys(context).length,
-          ),
-        );
-        write([
-          ...read(),
-          {
-            v: 1,
-            id,
-            gameId,
-            ...identity,
-            ...(accountUid ? { accountUid } : {}),
-            name,
-            occurredAt,
-            properties: { ...dimensions, ...context },
-          },
-        ]);
-        schedule();
-      }, account);
-    },
-    touch() {
-      if (now() - touchedAt < 30000) return;
-      touchedAt = now();
-      locked(async () => {
-        if (enabled()) session();
-      });
-    },
+    locked,
+    schedule,
+    flush,
     clear() {
       cancel?.();
       cancel = undefined;
@@ -331,6 +142,122 @@ export function createAnalyticsDelivery(
         storage.removeItem(ANALYTICS_QUEUE_KEY);
       });
     },
+  };
+}
+
+type EventClaim = {
+  gameId: string;
+  name: string;
+  properties: Record<string, unknown>;
+  localScope: LocalScope | undefined;
+  id: string;
+  occurredAt: number;
+  account: Promise<string | undefined> | undefined;
+};
+async function recordEvent(
+  { enabled, storage, environment, outbox: { session, read, write } }: Delivery,
+  { gameId, name, properties, localScope, id, occurredAt, account }: EventClaim,
+  schedule: () => void,
+) {
+  if (!enabled()) return;
+  const identity = session();
+  const accountUid = await account;
+  if (localScope) {
+    if (localScope.key.length > 512) return;
+    if (
+      !recordScope(storage, localScope, {
+        sessionId: identity.sessionId,
+        gameId,
+        name,
+      })
+    )
+      return;
+  }
+  const context: Record<string, string> = {};
+  // Shared runtime IDs are random UUIDs. Seed-derived local IDs can recur across visits;
+  // correlating those would invent multiplayer participants from unrelated solo runs.
+  if (
+    localScope?.match &&
+    SHARED_PLAY_SCOPE.test(localScope.match) &&
+    environment.correlate
+  ) {
+    try {
+      context.matchRef = await environment.correlate(
+        JSON.stringify(["match", gameId, localScope.match]),
+      );
+      if (localScope.round !== undefined)
+        context.roundRef = await environment.correlate(
+          JSON.stringify(["round", gameId, localScope.match, localScope.round]),
+        );
+    } catch {
+      /* Unsupported crypto must not suppress ordinary participation metrics. */
+    }
+  }
+  if (!enabled()) return;
+  const dimensions = Object.fromEntries(
+    Object.entries(boundedProperties(properties)).slice(
+      0,
+      24 - Object.keys(context).length,
+    ),
+  );
+  write([
+    ...read(),
+    {
+      v: 1,
+      id,
+      gameId,
+      ...identity,
+      ...(accountUid ? { accountUid } : {}),
+      name,
+      occurredAt,
+      properties: { ...dimensions, ...context },
+    },
+  ]);
+  schedule();
+}
+export function createAnalyticsDelivery(
+  environment: DeliveryEnvironment,
+  enabled: () => boolean,
+) {
+  const { storage, now } = environment;
+  let touchedAt = -Infinity;
+  const delivery = {
+    environment,
+    storage,
+    enabled,
+    outbox: createAnalyticsStorage(environment, storage, now),
+  };
+  const { locked, schedule, flush, clear } = createDispatch(delivery);
+  return {
+    enqueue(
+      gameId: string,
+      name: string,
+      properties: Record<string, unknown>,
+      localScope?: LocalScope,
+    ) {
+      if (!enabled() || !validGameId(gameId) || !validEventName(name)) return;
+      const id = environment.uuid(),
+        occurredAt = now();
+      // Capture before waiting for the shared outbox lock; never assign the send-time account.
+      const account = environment.accountUid?.().catch(() => undefined);
+      locked(
+        () =>
+          recordEvent(
+            delivery,
+            { gameId, name, properties, localScope, id, occurredAt, account },
+            schedule,
+          ),
+        account,
+      );
+    },
+    touch() {
+      if (now() - touchedAt < 30000) return;
+      touchedAt = now();
+      locked(async () => {
+        if (enabled()) delivery.outbox.session();
+      });
+    },
+    clear,
     flush,
   };
 }

@@ -87,6 +87,26 @@ export interface Analytics {
   reportBootFailure(error: unknown): void;
   reportGraphics(event: GraphicsReport): void;
 }
+function subscribeToEnvironment(
+  environment: AnalyticsEnvironment,
+  sync: () => void,
+  delivery: ReturnType<typeof createAnalyticsDelivery>,
+  started: () => boolean,
+) {
+  try {
+    environment.onStorage?.((key) => {
+      if (key === null || key === OPT_OUT_KEY) sync();
+    });
+    environment.onFlush?.(() => delivery.flush());
+    environment.onActivity?.(() => {
+      // Runs on every key and pointer press: `touch` throttles first and
+      // checks consent itself, so the status is not read per keystroke.
+      if (started()) delivery.touch();
+    });
+  } catch {
+    /* unavailable browser surfaces do not break startup */
+  }
+}
 export function createAnalytics(
   gameId: string,
   environment: AnalyticsEnvironment,
@@ -125,19 +145,7 @@ export function createAnalytics(
       }
     }
   };
-  try {
-    environment.onStorage?.((key) => {
-      if (key === null || key === OPT_OUT_KEY) sync();
-    });
-    environment.onFlush?.(() => delivery.flush());
-    environment.onActivity?.(() => {
-      // Runs on every key and pointer press: `touch` throttles first and
-      // checks consent itself, so the status is not read per keystroke.
-      if (started) delivery.touch();
-    });
-  } catch {
-    /* unavailable browser surfaces do not break startup */
-  }
+  subscribeToEnvironment(environment, sync, delivery, () => started);
   const analytics: Analytics = {
     status,
     start(properties) {
