@@ -82,39 +82,46 @@ function cpuTrigger(
   );
 }
 
-/** Apply actions at pre-movement coordinates. The caller owns this tick's shallow truck array. */
-export function stepBattle(
+interface Actions {
+  trucks: Truck[];
+  inputs: readonly TruckInput[];
+  tick: number;
+  itemPresses: readonly boolean[] | undefined;
+  active: BattleBomb[];
+}
+function useItem(
   state: BattleState,
-  trucks: Truck[],
-  inputs: readonly TruckInput[],
-  tick: number,
-  itemPresses?: readonly boolean[],
-): BattleState {
-  const slots = state.slots.map((slot) => ({ ...slot }));
-  const bombs = state.bombs.filter((bomb) => tick < bomb.expiresAt);
-  for (const truck of trucks) {
-    const slot = slots[truck.slot]!;
-    const down = truck.cpu
-      ? cpuTrigger(slot, truck, trucks, state.bombs, tick)
-      : !!inputs[truck.slot]?.item;
-    const pressed =
-      (down && !slot.itemDown) || (!truck.cpu && itemPresses?.[truck.slot]);
-    slot.itemDown = down;
-    if (!pressed || !slot.held || truck.finishedTick) continue;
-    if (slot.held === "firebomb") {
-      if (bombs.some((b) => b.owner === truck.slot)) continue;
-      bombs.push({
-        owner: truck.slot,
-        x: truck.motion.x,
-        y: truck.motion.y,
-        detonateAt: tick + BATTLE.fuseTicks,
-        expiresAt: tick + BATTLE.fuseTicks + BATTLE.flameTicks,
-      });
-    } else {
-      slot.shieldUntil = tick + BATTLE.shieldTicks;
-    }
-    slot.held = null;
+  truck: Truck,
+  slot: BattleSlot,
+  { trucks, inputs, tick, itemPresses, active: bombs }: Actions,
+) {
+  const down = truck.cpu
+    ? cpuTrigger(slot, truck, trucks, state.bombs, tick)
+    : !!inputs[truck.slot]?.item;
+  const pressed =
+    (down && !slot.itemDown) || (!truck.cpu && itemPresses?.[truck.slot]);
+  slot.itemDown = down;
+  if (!pressed || !slot.held || truck.finishedTick) return;
+  if (slot.held === "firebomb") {
+    if (bombs.some((b) => b.owner === truck.slot)) return;
+    bombs.push({
+      owner: truck.slot,
+      x: truck.motion.x,
+      y: truck.motion.y,
+      detonateAt: tick + BATTLE.fuseTicks,
+      expiresAt: tick + BATTLE.fuseTicks + BATTLE.flameTicks,
+    });
+  } else {
+    slot.shieldUntil = tick + BATTLE.shieldTicks;
   }
+  slot.held = null;
+}
+function applyHits(
+  trucks: Truck[],
+  slots: BattleSlot[],
+  bombs: BattleBomb[],
+  tick: number,
+) {
   for (const truck of trucks) {
     const slot = slots[truck.slot]!;
     if (truck.finishedTick || tick < slot.shieldUntil || tick < slot.hitUntil)
@@ -140,27 +147,49 @@ export function stepBattle(
       slot.hitUntil = tick + BATTLE.recoveryTicks;
     }
   }
-  const crates = state.crates.map((crate) => {
-    if (tick < crate.readyAt) return crate;
-    let best = BATTLE.crateRadius ** 2 + 1,
-      winner: BattleSlot | undefined;
-    for (const truck of trucks) {
-      const slot = slots[truck.slot]!;
-      const distance = distance2(truck.motion, crate);
-      if (slot.held === null && !truck.finishedTick && distance < best) {
-        best = distance;
-        winner = slot;
-      }
+}
+function collect(
+  crate: BattleCrate,
+  trucks: Truck[],
+  slots: BattleSlot[],
+  tick: number,
+) {
+  if (tick < crate.readyAt) return crate;
+  let best = BATTLE.crateRadius ** 2 + 1,
+    winner: BattleSlot | undefined;
+  for (const truck of trucks) {
+    const slot = slots[truck.slot]!;
+    const distance = distance2(truck.motion, crate);
+    if (slot.held === null && !truck.finishedTick && distance < best) {
+      best = distance;
+      winner = slot;
     }
-    if (!winner) return crate;
-    winner.held = crate.kind;
-    return {
-      ...crate,
-      kind:
-        crate.kind === "shield" ? ("firebomb" as const) : ("shield" as const),
-      readyAt: tick + BATTLE.respawnTicks,
-    };
-  });
+  }
+  if (!winner) return crate;
+  winner.held = crate.kind;
+  return {
+    ...crate,
+    kind: crate.kind === "shield" ? ("firebomb" as const) : ("shield" as const),
+    readyAt: tick + BATTLE.respawnTicks,
+  };
+}
+/** Apply actions at pre-movement coordinates. The caller owns this tick's shallow truck array. */
+export function stepBattle(
+  state: BattleState,
+  trucks: Truck[],
+  inputs: readonly TruckInput[],
+  tick: number,
+  itemPresses?: readonly boolean[],
+): BattleState {
+  const slots = state.slots.map((slot) => ({ ...slot }));
+  const bombs = state.bombs.filter((bomb) => tick < bomb.expiresAt);
+  const actions = { trucks, inputs, tick, itemPresses, active: bombs };
+  for (const truck of trucks)
+    useItem(state, truck, slots[truck.slot]!, actions);
+  applyHits(trucks, slots, bombs, tick);
+  const crates = state.crates.map((crate) =>
+    collect(crate, trucks, slots, tick),
+  );
   return { slots, bombs, crates };
 }
 
@@ -182,37 +211,16 @@ export function encodeBattle(state: BattleState) {
   ];
 }
 
-export function decodeBattle(
-  raw: unknown,
-  track: string,
-  count: number,
-  tick: number,
-): BattleState | undefined {
-  if (!Array.isArray(raw) || raw.length !== 3) return;
-  const [rawSlots, rawCrates, rawBombs] = raw;
-  if (
-    !Array.isArray(rawSlots) ||
-    rawSlots.length !== count ||
-    !Array.isArray(rawCrates) ||
-    rawCrates.length !== 3 ||
-    !Array.isArray(rawBombs) ||
-    rawBombs.length > count
-  )
-    return;
-  const state = createBattle(track, count);
+function restoreSlots(state: BattleState, rawSlots: unknown[], tick: number) {
   // No action or pickup can precede the first green simulation frame.
   const countdown = tick < config.countdownTicks;
-  const timer = (value: unknown, duration: number): value is number =>
-    value === 0 ||
-    (bounded(value, tick + duration) &&
-      value >= config.countdownTicks + duration);
   for (const [i, s] of rawSlots.entries()) {
     if (
       !Array.isArray(s) ||
       s.length !== 4 ||
       !(s[0] === null || item(s[0])) ||
-      !timer(s[1], BATTLE.shieldTicks) ||
-      !timer(s[2], BATTLE.recoveryTicks) ||
+      !timer(tick, s[1], BATTLE.shieldTicks) ||
+      !timer(tick, s[2], BATTLE.recoveryTicks) ||
       typeof s[3] !== "boolean" ||
       (countdown && (s[0] !== "firebomb" || s[3]))
     )
@@ -224,17 +232,24 @@ export function decodeBattle(
       itemDown: s[3],
     };
   }
+  return true;
+}
+function restoreCrates(state: BattleState, rawCrates: unknown[], tick: number) {
   for (const [i, c] of rawCrates.entries()) {
     if (
       !Array.isArray(c) ||
       c.length !== 2 ||
       !item(c[0]) ||
-      !timer(c[1], BATTLE.respawnTicks) ||
+      !timer(tick, c[1], BATTLE.respawnTicks) ||
       (c[1] === 0 && c[0] !== state.crates[i]!.kind)
     )
       return;
     Object.assign(state.crates[i]!, { kind: c[0], readyAt: c[1] });
   }
+  return true;
+}
+function restoreBombs(state: BattleState, rawBombs: unknown[], tick: number) {
+  const count = state.slots.length;
   for (const b of rawBombs) {
     if (!Array.isArray(b) || b.length !== 4) return;
     const [owner, x, y, detonateAt] = b;
@@ -256,5 +271,39 @@ export function decodeBattle(
       expiresAt: detonateAt + BATTLE.flameTicks,
     });
   }
+  return true;
+}
+const timer = (
+  tick: number,
+  value: unknown,
+  duration: number,
+): value is number =>
+  value === 0 ||
+  (bounded(value, tick + duration) &&
+    value >= config.countdownTicks + duration);
+export function decodeBattle(
+  raw: unknown,
+  track: string,
+  count: number,
+  tick: number,
+): BattleState | undefined {
+  if (!Array.isArray(raw) || raw.length !== 3) return;
+  const [rawSlots, rawCrates, rawBombs] = raw;
+  if (
+    !Array.isArray(rawSlots) ||
+    rawSlots.length !== count ||
+    !Array.isArray(rawCrates) ||
+    rawCrates.length !== 3 ||
+    !Array.isArray(rawBombs) ||
+    rawBombs.length > count
+  )
+    return;
+  const state = createBattle(track, count);
+  if (
+    !restoreSlots(state, rawSlots, tick) ||
+    !restoreCrates(state, rawCrates, tick) ||
+    !restoreBombs(state, rawBombs, tick)
+  )
+    return;
   return state;
 }

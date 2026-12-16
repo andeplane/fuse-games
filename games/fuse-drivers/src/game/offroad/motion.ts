@@ -139,6 +139,31 @@ export function advanceOffroadMotion(
   };
 }
 
+function applyTraction(
+  state: OffroadMotion,
+  driving: number,
+  stats: Readonly<OffroadDriveStats>,
+) {
+  const { backwards, throttle, speed } = state;
+  const limit = state.nitroTicks
+    ? Math.min(240, stats.speedLimit + (stats.speedLimit >>> 1))
+    : stats.speedLimit;
+  const target = backwards ? 0 : (limit * throttle) >>> 8;
+  if (!backwards && speed < target) {
+    const gain = driving === 3 ? state.acceleration : state.acceleration >> 1;
+    state.speed = Math.min(target, speed + gain);
+  } else if (backwards || speed > target) {
+    const loss = driving === 3 ? stats.deceleration : stats.deceleration >> 1;
+    if (speed <= loss) {
+      state.speed = 0;
+      state.throttle = 0;
+      state.momentum = state.heading;
+      state.backwards = false;
+    } else {
+      state.speed = Math.max(target, speed - loss);
+    }
+  }
+}
 /**
  * Run after wheel sampling and terrain response. Ground bits follow 0x1c8b.
  * Low two bits are the steering wheels and bits 2–3 are the driving wheels.
@@ -149,11 +174,11 @@ export function steerOffroadMotion(
   groundMask = 15,
   stats: Readonly<OffroadDriveStats> = STOCK,
 ): OffroadMotion {
-  let { speed, heading, momentum, throttle } = state;
+  let { heading, momentum } = state;
   const steering = groundMask & 3;
   const driving = (groundMask >>> 2) & 3;
   const error = ((heading - momentum) & WORD) >>> 8;
-  let backwards = ((error + 64) & 128) !== 0;
+  const backwards = ((error + 64) & 128) !== 0;
   const folded = ((error + (backwards ? 128 : 0) + 128) & 255) - 128;
   if (steering) {
     const turn = stats.turn * input.steer;
@@ -163,27 +188,9 @@ export function steerOffroadMotion(
         (momentum + folded * stats.grip * (driving === 3 ? 2 : 1)) & WORD;
     }
   }
-  if (driving) {
-    const limit = state.nitroTicks
-      ? Math.min(240, stats.speedLimit + (stats.speedLimit >>> 1))
-      : stats.speedLimit;
-    const target = backwards ? 0 : (limit * throttle) >>> 8;
-    if (!backwards && speed < target) {
-      const gain = driving === 3 ? state.acceleration : state.acceleration >> 1;
-      speed = Math.min(target, speed + gain);
-    } else if (backwards || speed > target) {
-      const loss = driving === 3 ? stats.deceleration : stats.deceleration >> 1;
-      if (speed <= loss) {
-        speed = 0;
-        throttle = 0;
-        momentum = heading;
-        backwards = false;
-      } else {
-        speed = Math.max(target, speed - loss);
-      }
-    }
-  }
-  return { ...state, heading, momentum, speed, throttle, backwards };
+  const next = { ...state, heading, momentum, backwards };
+  if (driving) applyTraction(next, driving, stats);
+  return next;
 }
 
 /** One horizontal truck step when no intervening terrain response is needed. */

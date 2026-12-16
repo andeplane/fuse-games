@@ -110,41 +110,36 @@ interface Collision<T extends Motion> {
   randomSeed: number;
 }
 
-/** A second wheel encountering a barrier sees the response already applied by the first. */
-function hitBarrier<T extends Motion>(
+function repeatedHit<T extends Motion>(hit: Collision<T>, direction: number) {
+  const m = hit.motion;
+  const angle = ((m.momentum >>> 8) - direction) & 255;
+  if (i8(angle + 64) < 0) {
+    m.momentum = u16(m.momentum + ((angle >>> 1) << 8));
+    hit.flags = 0x83;
+  }
+}
+function headOn<T extends Motion>(hit: Collision<T>, topSpeed: number) {
+  const m = hit.motion;
+  m.speed = (160 * topSpeed) >>> 8;
+  m.throttle = 0;
+  m.nitroTicks = 0;
+  // The shared DOS random routine at 0434:063e returns its next state minus one.
+  hit.randomSeed = nextOffroadSeed(hit.randomSeed);
+  const turn = ((hit.randomSeed - 1) & 32) !== 0 ? 8192 : -8192;
+  m.heading = u16(m.heading + turn);
+  m.backwards = !m.backwards;
+  const directionByte = (m.heading >>> 8) ^ (m.backwards ? 128 : 0);
+  m.momentum = (directionByte << 8) | (m.momentum & 255);
+  hit.flags = 3;
+}
+function deflect<T extends Motion>(
   hit: Collision<T>,
   direction: number,
   topSpeed: number,
-): void {
+  incidence: number,
+  reverse: number,
+) {
   const m = hit.motion;
-  if (hit.flags) {
-    const angle = ((m.momentum >>> 8) - direction) & 255;
-    if (i8(angle + 64) < 0) {
-      m.momentum = u16(m.momentum + ((angle >>> 1) << 8));
-      hit.flags = 0x83;
-    }
-    return;
-  }
-  const reverse = m.backwards ? 128 : 0;
-  const incidence = i8(((m.heading >>> 8) ^ reverse) - direction - 64);
-  if (incidence < 0) {
-    m.momentum = m.heading ^ (reverse << 8);
-    return;
-  }
-  if (incidence >= 56 && incidence < 72) {
-    m.speed = (160 * topSpeed) >>> 8;
-    m.throttle = 0;
-    m.nitroTicks = 0;
-    // The shared DOS random routine at 0434:063e returns its next state minus one.
-    hit.randomSeed = nextOffroadSeed(hit.randomSeed);
-    const turn = ((hit.randomSeed - 1) & 32) !== 0 ? 8192 : -8192;
-    m.heading = u16(m.heading + turn);
-    m.backwards = !m.backwards;
-    const directionByte = (m.heading >>> 8) ^ (m.backwards ? 128 : 0);
-    m.momentum = (directionByte << 8) | (m.momentum & 255);
-    hit.flags = 3;
-    return;
-  }
   const left = incidence < 56;
   m.heading = u16(m.heading + (left ? -4096 : 4096));
   m.momentum = (((direction + (left ? 64 : 192)) ^ reverse) & 255) << 8;
@@ -158,6 +153,23 @@ function hitBarrier<T extends Motion>(
   const limit =
     m.nitroTicks > 0 ? Math.min(240, topSpeed + (topSpeed >>> 1)) : topSpeed;
   m.speed = (limit * m.throttle) >>> 8;
+}
+/** A second wheel encountering a barrier sees the response already applied by the first. */
+function hitBarrier<T extends Motion>(
+  hit: Collision<T>,
+  direction: number,
+  topSpeed: number,
+): void {
+  const m = hit.motion;
+  if (hit.flags) return repeatedHit(hit, direction);
+  const reverse = m.backwards ? 128 : 0;
+  const incidence = i8(((m.heading >>> 8) ^ reverse) - direction - 64);
+  if (incidence < 0) {
+    m.momentum = m.heading ^ (reverse << 8);
+    return;
+  }
+  if (incidence >= 56 && incidence < 72) return headOn(hit, topSpeed);
+  deflect(hit, direction, topSpeed, incidence, reverse);
 }
 
 function contact(

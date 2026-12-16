@@ -111,10 +111,12 @@ export function offroadStartingLevel(
   const earlierInOrder = botSlots.slice(slot + 1).filter(Boolean).length;
   return Math.max(0, top - earlierInOrder);
 }
+
 /** CS:3848 replaces the previous raw checkpoint progress in place, saturating on a repeat. */
 export function offroadPaceProgress(raw: number, lapDistance: number) {
   return raw >= lapDistance ? 65535 : Math.floor((raw * 65536) / lapDistance);
 }
+
 /** CS:2353 ranks the last DOS CPU against the first human in the standings. */
 export function offroadCatchupLevel(
   base: number,
@@ -177,6 +179,91 @@ function direction(dx: number, dy: number) {
   );
 }
 
+interface Interpreter {
+  nodes: readonly Instruction[];
+  state: OffroadCpuState;
+  frame: CpuFrame;
+  seed: number;
+  paceCount: number;
+}
+
+function branch(run: Interpreter, p: Instruction) {
+  const { frame, state } = run;
+  switch (p.op) {
+    case "jump":
+      state.pc = p.a;
+      break;
+    case "region":
+      if (inRange(frame.region, p.a, p.b)) state.pc = p.c;
+      break;
+    case "level":
+      if (inRange(state.level, p.a, p.b)) state.pc = p.c;
+      break;
+    case "chance":
+      run.seed = (((run.seed + 1) & 65535) * 171) % 30323;
+      if (p.a < ((run.seed - 1) & 65535) >>> 8) state.pc = p.b;
+      break;
+    case "boosting":
+      if (frame.nitroTicks !== 0) state.pc = p.a;
+      break;
+  }
+}
+
+function nextPoint(run: Interpreter) {
+  const { nodes, state, frame } = run;
+  for (let n = 0; n <= nodes.length; n++) {
+    const p = nodes[state.pc++]!;
+    switch (p.op) {
+      case "point":
+        return state.pc - 1;
+      case "pedal":
+        state.pedal = p.a;
+        break;
+      case "radius":
+        state.radius = p.a;
+        break;
+      case "pace":
+        if (frame.catchupLevel !== undefined) {
+          state.level =
+            run.paceCount === 0
+              ? frame.catchupLevel
+              : (frame.repeatedCatchupLevel ?? frame.catchupLevel);
+          run.paceCount++;
+        }
+        break;
+      default:
+        branch(run, p);
+      // The eligible directive affects nearest-point searches only. Nitro sets
+      // the truck's old control byte, overwritten by CS:1778 on this call.
+    }
+  }
+  throw new Error("Off Road CPU route did not yield a waypoint");
+}
+
+function acquire(run: Interpreter) {
+  const { nodes, state, frame } = run;
+  let best = 65535,
+    radius = 0,
+    pedal = 0,
+    eligible = true;
+  for (const [i, p] of nodes.entries()) {
+    if (p.op === "eligible") eligible = inRange(frame.region, p.a, p.b);
+    else if (p.op === "radius") radius = p.a;
+    else if (p.op === "pedal") pedal = p.a;
+    if (p.op !== "point" || !eligible) continue;
+    const d = distance(p, frame);
+    if (d < best) {
+      best = d;
+      state.current = i;
+      state.pc = i + 1;
+      state.pedal = pedal;
+      state.radius = radius;
+    }
+  }
+  state.radius = Math.max(state.radius, best);
+  state.next = nextPoint(run);
+}
+
 /** Original route interpreter (CS:2189–2467). Per-call state belongs to the authoritative race. */
 function cpuDecision(
   course: string,
@@ -199,84 +286,18 @@ function cpuDecision(
         level: frame.difficulty ?? 6,
       };
 
-  let paceCount = 0;
-  function nextPoint() {
-    for (let n = 0; n <= nodes.length; n++) {
-      const p = nodes[state.pc++]!;
-      switch (p.op) {
-        case "point":
-          return state.pc - 1;
-        case "pedal":
-          state.pedal = p.a;
-          break;
-        case "radius":
-          state.radius = p.a;
-          break;
-        case "pace":
-          if (frame.catchupLevel !== undefined) {
-            state.level =
-              paceCount === 0
-                ? frame.catchupLevel
-                : (frame.repeatedCatchupLevel ?? frame.catchupLevel);
-            paceCount++;
-          }
-          break;
-        case "jump":
-          state.pc = p.a;
-          break;
-        case "region":
-          if (inRange(frame.region, p.a, p.b)) state.pc = p.c;
-          break;
-        case "level":
-          if (inRange(state.level, p.a, p.b)) state.pc = p.c;
-          break;
-        case "chance":
-          seed = (((seed + 1) & 65535) * 171) % 30323;
-          if (p.a < ((seed - 1) & 65535) >>> 8) state.pc = p.b;
-          break;
-        case "boosting":
-          if (frame.nitroTicks !== 0) state.pc = p.a;
-          break;
-        // The eligible directive affects nearest-point searches only. Nitro sets
-        // the truck's old control byte, overwritten by CS:1778 on this call.
-      }
-    }
-    throw new Error("Off Road CPU route did not yield a waypoint");
-  }
-  function acquire() {
-    let best = 65535,
-      radius = 0,
-      pedal = 0,
-      eligible = true;
-    for (const [i, p] of nodes.entries()) {
-      if (p.op === "eligible") eligible = inRange(frame.region, p.a, p.b);
-      else if (p.op === "radius") radius = p.a;
-      else if (p.op === "pedal") pedal = p.a;
-      else if (p.op === "point" && eligible) {
-        const d = distance(p, frame);
-        if (d < best) {
-          best = d;
-          state.current = i;
-          state.pc = i + 1;
-          state.pedal = pedal;
-          state.radius = radius;
-        }
-      }
-    }
-    state.radius = Math.max(state.radius, best);
-    state.next = nextPoint();
-  }
-  if (!previous) acquire();
+  const run = { nodes, state, frame, seed, paceCount: 0 };
+  if (!previous) acquire(run);
   if (initializeOnly)
     return {
       input: { steer: 0 as const, gas: false, nitro: false },
-      paceCount,
+      paceCount: run.paceCount,
       state,
-      seed,
+      seed: run.seed,
     };
   let currentDistance = distance(nodes[state.current]!, frame);
   if (currentDistance >= state.radius) {
-    acquire();
+    acquire(run);
     // CS:219e leaves the packed waypoint word in AX on reacquisition.
     const next = nodes[state.next]!;
     currentDistance = (next.a >>> 8) | next.b;
@@ -284,7 +305,7 @@ function cpuDecision(
   const target = nodes[state.next]!;
   if (distance(target, frame) <= currentDistance) {
     state.current = state.next;
-    state.next = nextPoint();
+    state.next = nextPoint(run);
   }
   const error =
     ((direction(target.a - frame.x, target.b - frame.y) -
@@ -294,9 +315,9 @@ function cpuDecision(
   const steer: -1 | 0 | 1 = error < -8 ? -1 : error > 8 ? 1 : 0;
   return {
     input: { steer, gas: state.pedal > frame.throttle, nitro: false },
-    paceCount,
+    paceCount: run.paceCount,
     state,
-    seed,
+    seed: run.seed,
   };
 }
 
