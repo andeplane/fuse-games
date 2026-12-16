@@ -15,6 +15,22 @@ const PRODUCTS: readonly [OffroadPurchase, string][] = [
 ];
 const cash = (units: number) => "$" + (units * 10_000).toLocaleString("en-US");
 
+function productLabel(driver: OffroadDriver, kind: OffroadPurchase) {
+  const { cost, cap } = OFFROAD_SHOP[kind];
+  const n = driver[kind];
+  const full = n >= cap;
+  const description =
+    kind === "nitros" ? `${n}/${cap} bottles` : `Level ${n}/${cap}`;
+  const quote = full
+    ? "Full"
+    : cash(cost) +
+      (driver.cash < cost
+        ? driver.credits
+          ? " · uses 1 credit"
+          : " · insufficient funds"
+        : "");
+  return { description, quote };
+}
 /** The controls survive wallet changes, so buying twice keeps the same scroll position and focus. */
 export function createPitShop(
   doc: Document,
@@ -59,19 +75,7 @@ export function createPitShop(
       const summary = `${cash(driver.cash)} · ${driver.credits} ${driver.credits === 1 ? "credit" : "credits"}`;
       if (balance.textContent !== summary) balance.textContent = summary;
       for (const { kind, control, owned, price } of offers) {
-        const { cost, cap } = OFFROAD_SHOP[kind];
-        const n = driver[kind];
-        const full = n >= cap;
-        const description =
-          kind === "nitros" ? `${n}/${cap} bottles` : `Level ${n}/${cap}`;
-        const quote = full
-          ? "Full"
-          : cash(cost) +
-            (driver.cash < cost
-              ? driver.credits
-                ? " · uses 1 credit"
-                : " · insufficient funds"
-              : "");
+        const { description, quote } = productLabel(driver, kind);
         if (owned.textContent !== description) owned.textContent = description;
         if (price.textContent !== quote) price.textContent = quote;
         control.disabled = buyOffroadUpgrade(driver, kind) === null;

@@ -38,6 +38,32 @@ const DECIDES: ReadonlySet<RaceEvent["type"]> = new Set([
   "pickup",
 ]);
 
+function heldControls(room: FuseDriversRoom, me: string, live: number) {
+  return room.grid.map((id) => {
+    const seat = room.seats.get(id);
+    if (seat?.bot) return 0;
+    if (seat && !seat.connected) return 0;
+    return id === me && seat && !seat.watcher ? live : (room.controls[id] ?? 0);
+  });
+}
+/** Forward interpolation must stop at an item, shield, hit or blast decided by a future fold. */
+function battleChanged(before: RaceState, after: RaceState): boolean {
+  const oldBattle = before.battle,
+    battle = after.battle;
+  if (!battle || !oldBattle) return false;
+  return (
+    battle.bombs.length !== oldBattle.bombs.length ||
+    battle.slots.some((slot, i) => {
+      const old = oldBattle.slots[i]!;
+      return (
+        slot.held !== old.held ||
+        slot.shieldUntil !== old.shieldUntil ||
+        slot.hitUntil !== old.hitUntil
+      );
+    })
+  );
+}
+
 /** A run of the room's race `ahead` log ticks (0–2, fractional) past its newest fold. `live` is this device's controls now. */
 export function forward(
   room: FuseDriversRoom,
@@ -49,28 +75,13 @@ export function forward(
   if (!folded) return undefined;
   const track = trackFor(folded.trackName);
   const botSlots = room.grid.map((id) => room.seats.get(id)?.bot === true);
-  const held = room.grid.map((id) => {
-    const seat = room.seats.get(id);
-    if (seat?.bot) return 0;
-    if (seat && !seat.connected) return 0;
-    return id === me && seat && !seat.watcher ? live : (room.controls[id] ?? 0);
-  });
+  const held = heldControls(room, me, live);
   /** One step as the fold takes it, or undefined when the step decides something. */
   const advance = (race: RaceState): RaceState | undefined => {
     const result = step(race, held.map(unpackControls), track, botSlots);
     if (
       result.state.phase !== race.phase ||
-      (result.state.battle &&
-        race.battle &&
-        (result.state.battle.bombs.length !== race.battle.bombs.length ||
-          result.state.battle.slots.some((slot, i) => {
-            const old = race.battle!.slots[i]!;
-            return (
-              slot.held !== old.held ||
-              slot.shieldUntil !== old.shieldUntil ||
-              slot.hitUntil !== old.hitUntil
-            );
-          }))) ||
+      battleChanged(race, result.state) ||
       result.events.some((event) => DECIDES.has(event.type))
     )
       return undefined;

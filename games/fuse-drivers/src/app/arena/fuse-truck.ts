@@ -21,14 +21,7 @@ export function truckFrame(heading: number): number {
   );
 }
 
-/** World-up stays vertical as the pickup turns. Each heading is baked once, including
- * the sidewalls, axles and daylight below the lifted chassis. */
-export function fuseTruckTexture(scene: Phaser.Scene, slot: number): string {
-  const key = `fd-monster-${slot}`;
-  if (scene.textures.exists(key)) return key;
-  const texture = scene.textures.createCanvas(key, CELL * 8, CELL * 6);
-  if (!texture) throw new Error("Could not create monster truck atlas");
-  const ctx = texture.getContext();
+function bodyFaces(slot: number): Face[] {
   const color = STADIUM_LIVERIES[slot % STADIUM_LIVERIES.length]!;
   const flankColor =
     "#" +
@@ -213,6 +206,10 @@ export function fuseTruckTexture(scene: Phaser.Scene, slot: number): string {
       [-28.1, s * 10, 21],
     );
   }
+  addWheels(face);
+  return faces;
+}
+function addWheels(face: (paint: string, ...points: Vertex[]) => void): void {
   for (const axle of [-18, 18])
     for (const side of [-1, 1]) {
       const segments = 16;
@@ -244,6 +241,16 @@ export function fuseTruckTexture(scene: Phaser.Scene, slot: number): string {
         );
       }
     }
+}
+/** World-up stays vertical as the pickup turns. Each heading is baked once, including
+ * the sidewalls, axles and daylight below the lifted chassis. */
+export function fuseTruckTexture(scene: Phaser.Scene, slot: number): string {
+  const key = `fd-monster-${slot}`;
+  if (scene.textures.exists(key)) return key;
+  const texture = scene.textures.createCanvas(key, CELL * 8, CELL * 6);
+  if (!texture) throw new Error("Could not create monster truck atlas");
+  const ctx = texture.getContext();
+  const faces = bodyFaces(slot);
   for (let i = 0; i < HEADINGS; i++) {
     const a = (i * 2 * Math.PI) / HEADINGS,
       c = Math.cos(a),

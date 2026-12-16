@@ -101,14 +101,11 @@ export interface TableModel {
 const marked = (name: string, you: boolean): string =>
   you ? `${name} (you)` : name;
 
-export function presentTable(
+function lobbyFor(
   view: FuseDriversView,
   viewer: Viewer,
-): TableModel {
-  const seated = view.drivers.some((driver) => driver.id === viewer.me);
-  const racing = view.phase === "running";
-  const over = view.phase === "over";
-
+  playing: boolean,
+): LobbyModel {
   const members: RosterMember[] = view.drivers.map((driver) => ({
     id: driver.id,
     slot: driver.slot,
@@ -119,95 +116,111 @@ export function presentTable(
   }));
 
   const own = view.drivers.find((driver) => driver.id === viewer.me);
-  const lobby: LobbyModel = {
+  return {
     members,
     ...(own ? { own: { name: own.name, slot: own.slot } } : {}),
     canStart: view.drivers.length >= 2,
-    showStart: viewer.host && !racing && !over,
+    showStart: viewer.host && !playing,
     note:
       view.drivers.length >= 2
         ? ""
         : `Waiting for drivers: 2 to ${String(CAPACITY)} race.`,
     track: view.track,
   };
+}
+type Race = NonNullable<FuseDriversView["race"]>;
+function raceFor(view: FuseDriversView, viewer: Viewer, race: Race): RaceModel {
+  const rows: DriverRow[] = view.drivers.map((driver) => {
+    const car = driver.truck >= 0 ? race.trucks[driver.truck] : undefined;
+    const place =
+      driver.truck >= 0 ? race.placements.indexOf(driver.truck) + 1 : 0;
+    return {
+      id: driver.id,
+      slot: driver.slot,
+      name: driver.name,
+      label: marked(driver.name, driver.id === viewer.me),
+      truck: driver.truck,
+      place,
+      lap: Math.min((car?.laps ?? 0) + 1, config.laps),
+      laps: config.laps,
+      nitros: car?.nitros ?? 0,
+      finished: (car?.finishedTick ?? 0) > 0,
+      you: driver.id === viewer.me,
+      bot: driver.bot,
+      away: !driver.connected && !driver.bot,
+    };
+  });
+  rows.sort((a, b) => (a.place || 99) - (b.place || 99));
+  const mine = rows.find((row) => row.you);
+  return {
+    lap: mine?.lap ?? rows[0]?.lap ?? 1,
+    laps: config.laps,
+    place: mine?.place ?? 0,
+    drivers: rows,
+    countdown: Math.max(0, race.countdownEndTick - race.tick),
+    finished: view.phase === "over",
+  };
+}
+function resultsFor(
+  view: FuseDriversView,
+  viewer: Viewer,
+  race: Race,
+): ResultModel {
+  const results: ResultRow[] = [];
+  for (const row of view.finishers ?? []) {
+    const car = race.trucks[row.truck];
+    if (!car) continue;
+    results.push({
+      id: row.id,
+      truck: row.truck,
+      name: row.name,
+      you: row.id === viewer.me,
+      bot: row.bot,
+      place: row.place,
+      time: car.finishedTick
+        ? Math.max(0, car.finishedTick - race.countdownEndTick) / TICK_RATE
+        : 0,
+      laps: Math.min(car.laps, config.laps),
+      lapsLed: car.lapsLed,
+      nitros: car.nitrosUsed,
+    });
+  }
+  const winner = results.find((row) => row.place === 1);
+  return {
+    seriesRace: view.seriesRace,
+    seriesLength: view.seriesLength,
+    seriesComplete: view.seriesComplete,
+    title: winner
+      ? winner.you
+        ? "YOU WIN"
+        : `${winner.name} WINS`
+      : "RACE COMPLETE",
+    track: view.track,
+    laps: config.laps,
+    rows: results,
+    winnerTruck: winner?.truck ?? -1,
+    host: viewer.host,
+    waiting: viewer.host ? "" : "Waiting for the host",
+  };
+}
+export function presentTable(
+  view: FuseDriversView,
+  viewer: Viewer,
+): TableModel {
+  const seated = view.drivers.some((driver) => driver.id === viewer.me);
+  const racing = view.phase === "running";
+  const over = view.phase === "over";
 
   const model: TableModel = {
     screen: racing ? "race" : over ? "results" : "lobby",
     askName: !seated && !viewer.display && !viewer.solo,
-    lobby,
+    lobby: lobbyFor(view, viewer, racing || over),
   };
 
   const race = view.race;
   if (race && (racing || over)) {
-    const rows: DriverRow[] = view.drivers.map((driver) => {
-      const car = driver.truck >= 0 ? race.trucks[driver.truck] : undefined;
-      const place =
-        driver.truck >= 0 ? race.placements.indexOf(driver.truck) + 1 : 0;
-      return {
-        id: driver.id,
-        slot: driver.slot,
-        name: driver.name,
-        label: marked(driver.name, driver.id === viewer.me),
-        truck: driver.truck,
-        place,
-        lap: Math.min((car?.laps ?? 0) + 1, config.laps),
-        laps: config.laps,
-        nitros: car?.nitros ?? 0,
-        finished: (car?.finishedTick ?? 0) > 0,
-        you: driver.id === viewer.me,
-        bot: driver.bot,
-        away: !driver.connected && !driver.bot,
-      };
-    });
-    rows.sort((a, b) => (a.place || 99) - (b.place || 99));
-    const mine = rows.find((row) => row.you);
-    model.race = {
-      lap: mine?.lap ?? rows[0]?.lap ?? 1,
-      laps: config.laps,
-      place: mine?.place ?? 0,
-      drivers: rows,
-      countdown: Math.max(0, race.countdownEndTick - race.tick),
-      finished: over,
-    };
-    if (over) {
-      const results: ResultRow[] = [];
-      for (const row of view.finishers ?? []) {
-        const car = race.trucks[row.truck];
-        if (!car) continue;
-        results.push({
-          id: row.id,
-          truck: row.truck,
-          name: row.name,
-          you: row.id === viewer.me,
-          bot: row.bot,
-          place: row.place,
-          time: car.finishedTick
-            ? Math.max(0, car.finishedTick - race.countdownEndTick) / TICK_RATE
-            : 0,
-          laps: Math.min(car.laps, config.laps),
-          lapsLed: car.lapsLed,
-          nitros: car.nitrosUsed,
-        });
-      }
-      const winner = results.find((row) => row.place === 1);
-      model.results = {
-        seriesRace: view.seriesRace,
-        seriesLength: view.seriesLength,
-        seriesComplete: view.seriesComplete,
-        title: winner
-          ? winner.you
-            ? "YOU WIN"
-            : `${winner.name} WINS`
-          : "RACE COMPLETE",
-        track: view.track,
-        laps: config.laps,
-        rows: results,
-        winnerTruck: winner?.truck ?? -1,
-        host: viewer.host,
-        waiting: viewer.host ? "" : "Waiting for the host",
-      };
-    }
+    model.race = raceFor(view, viewer, race);
+    if (over) model.results = resultsFor(view, viewer, race);
   }
-
   return model;
 }
