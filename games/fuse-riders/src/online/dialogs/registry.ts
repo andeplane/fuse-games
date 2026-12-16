@@ -63,34 +63,37 @@ export function createDialogRegistry<Id extends string>(): DialogRegistry<Id> {
     if (!found) throw new Error(`Unknown dialog: ${id}`);
     return found;
   };
+  const current = () =>
+    shown !== undefined && surface(shown).open ? shown : undefined;
+  function add(id: Id, dialog: DialogSurface) {
+    if (surfaces.has(id)) throw new Error(`Dialog registered twice: ${id}`);
+    surfaces.set(id, dialog);
+    dialog.addEventListener("close", () => {
+      // A swap already moved on, and a dialog reopened before its old `close` arrived is still open.
+      if (shown !== id || dialog.open) return;
+      shown = undefined;
+      emit(undefined, id);
+    });
+  }
+  function open(id: Id) {
+    const next = surface(id);
+    if (shown === id && next.open) return;
+    const previous = current();
+    shown = id;
+    if (previous !== undefined) surface(previous).close();
+    next.showModal();
+    emit(id, previous);
+  }
+  function close(id?: Id) {
+    if (shown === undefined || (id !== undefined && shown !== id)) return;
+    const open = surface(shown);
+    if (open.open) open.close();
+  }
   return {
-    add(id, dialog) {
-      if (surfaces.has(id)) throw new Error(`Dialog registered twice: ${id}`);
-      surfaces.set(id, dialog);
-      dialog.addEventListener("close", () => {
-        // A swap already moved on, and a dialog reopened before its old `close` arrived is still open.
-        if (shown !== id || dialog.open) return;
-        shown = undefined;
-        emit(undefined, id);
-      });
-    },
-    current: () =>
-      shown !== undefined && surface(shown).open ? shown : undefined,
-    open(id) {
-      const next = surface(id);
-      if (shown === id && next.open) return;
-      const previous =
-        shown !== undefined && surface(shown).open ? shown : undefined;
-      shown = id;
-      if (previous !== undefined) surface(previous).close();
-      next.showModal();
-      emit(id, previous);
-    },
-    close(id) {
-      if (shown === undefined || (id !== undefined && shown !== id)) return;
-      const open = surface(shown);
-      if (open.open) open.close();
-    },
+    add,
+    current,
+    open,
+    close,
     onChange(listener) {
       listeners.push(listener);
     },
