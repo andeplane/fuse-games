@@ -10,6 +10,7 @@ import {
   len2,
   maxFreeArea,
   minus,
+  outsideTerrain,
   plus,
   point,
   pointOrder,
@@ -21,6 +22,9 @@ import {
   type AiTerrain,
 } from "./ai-geometry.js";
 
+export const AI_CLEARANCE = 7;
+const CHECKPOINT_SPACING = 5;
+const MAX_PATH_SEGMENT = 50;
 export const MAX_AI_AREAS = 8192;
 export const MAX_AI_PATH_NODES = 8192;
 export interface AiArea {
@@ -71,9 +75,12 @@ function distanceBetween(a: AiArea, b: AiArea): number {
     len(minus(rectCenter(a.rect), p)),
   );
 }
-function score(search: AiSearch, index: number): number {
-  const area = search.areas[index]!;
-  return area.distance + len(minus(rectCenter(area.rect), search.target));
+export function areaScore(area: AiArea, target: AiPoint) {
+  return area.distance + len(minus(rectCenter(area.rect), target));
+}
+export const sameScore = (a: number, b: number) => Math.abs(a - b) < 0.0001;
+function score(search: AiSearch, index: number) {
+  return areaScore(search.areas[index]!, search.target);
 }
 function insertFrontier(search: AiSearch, index: number): void {
   const value = score(search, index);
@@ -81,7 +88,7 @@ function insertFrontier(search: AiSearch, index: number): void {
   for (let i = 0; i < search.frontier.length; i++) {
     const other = score(search, search.frontier[i]!);
     // std::set treats these scores as equivalent and retains its existing entry.
-    if (Math.abs(other - value) < 0.0001) return;
+    if (sameScore(other, value)) return;
     if (value < other) {
       position = i;
       break;
@@ -89,19 +96,7 @@ function insertFrontier(search: AiSearch, index: number): void {
   }
   search.frontier.splice(position, 0, index);
 }
-function addArea(
-  search: AiSearch,
-  terrain: AiTerrain,
-  start: AiPoint,
-  parent: number | null,
-): void {
-  if (
-    start.x < 0 ||
-    start.y < 0 ||
-    start.x >= terrain.width ||
-    start.y >= terrain.height
-  )
-    return;
+function containingArea(search: AiSearch, start: AiPoint) {
   // Native getArea returns the first containing rectangle in the y/x multiset.
   // Find that same minimum without allocating/sorting the entire set per checkpoint.
   let existing = -1;
@@ -115,29 +110,41 @@ function addArea(
     )
       existing = index;
   }
-  if (existing >= 0) {
-    const index = existing,
-      area = search.areas[index]!;
-    const previous = parent === null ? undefined : search.areas[parent]!;
-    const distance = previous
-      ? previous.distance + distanceBetween(area, previous)
-      : 0;
-    if (area.distance > distance) {
-      // erase(a) in the native std::set removes a comparator-equivalent entry,
-      // even when a itself was excluded by a previous equal score.
-      const oldScore = score(search, index);
-      const offset = search.frontier.findIndex(
-        (candidate) => Math.abs(score(search, candidate) - oldScore) < 0.0001,
-      );
-      if (offset >= 0) search.frontier.splice(offset, 1);
-      area.parent = parent;
-      area.distance = distance;
-      insertFrontier(search, index);
-    }
-    return;
+  return existing;
+}
+
+function relaxArea(search: AiSearch, index: number, parent: number | null) {
+  const area = search.areas[index]!;
+  const previous = parent === null ? undefined : search.areas[parent]!;
+  const distance = previous
+    ? previous.distance + distanceBetween(area, previous)
+    : 0;
+  if (area.distance > distance) {
+    // erase(a) in the native std::set removes a comparator-equivalent entry,
+    // even when a itself was excluded by a previous equal score.
+    const oldScore = score(search, index);
+    const offset = search.frontier.findIndex((candidate) =>
+      sameScore(score(search, candidate), oldScore),
+    );
+    if (offset >= 0) search.frontier.splice(offset, 1);
+    area.parent = parent;
+    area.distance = distance;
+    insertFrontier(search, index);
   }
+}
+
+function addArea(
+  search: AiSearch,
+  terrain: AiTerrain,
+  start: AiPoint,
+  parent: number | null,
+): void {
+  if (outsideTerrain(terrain, start)) return;
+  const existing = containingArea(search, start);
+  if (existing >= 0) return relaxArea(search, existing, parent);
   const rect = maxFreeArea(terrain, start);
-  if (rect.x2 - rect.x1 < 7 || rect.y2 - rect.y1 < 7) return;
+  if (rect.x2 - rect.x1 < AI_CLEARANCE || rect.y2 - rect.y1 < AI_CLEARANCE)
+    return;
   if (search.areas.length >= MAX_AI_AREAS) {
     search.status = "failed";
     return;
@@ -153,52 +160,62 @@ function addArea(
 
 /** Native boundary multiset: nearest target first; equivalent points keep insertion order. */
 function checkpoints(rect: AiRect, target: AiPoint): AiPoint[] {
-  const columns = Math.trunc((rect.x2 - rect.x1 - 3) / 5) + 1;
-  const rows = Math.trunc((rect.y2 - rect.y1 - 3) / 5) + 1;
-  const startX = Math.trunc((rect.x2 - rect.x1 - (columns - 1) * 5) / 2);
-  const startY = Math.trunc((rect.y2 - rect.y1 - (rows - 1) * 5) / 2);
+  const columns = Math.trunc((rect.x2 - rect.x1 - 3) / CHECKPOINT_SPACING) + 1;
+  const rows = Math.trunc((rect.y2 - rect.y1 - 3) / CHECKPOINT_SPACING) + 1;
+  const startX = Math.trunc(
+    (rect.x2 - rect.x1 - (columns - 1) * CHECKPOINT_SPACING) / 2,
+  );
+  const startY = Math.trunc(
+    (rect.y2 - rect.y1 - (rows - 1) * CHECKPOINT_SPACING) / 2,
+  );
   const points: AiPoint[] = [];
   for (let i = 0; i < rows; i++)
-    points.push(point(rect.x1, rect.y1 + startY + i * 5));
+    points.push(point(rect.x1, rect.y1 + startY + i * CHECKPOINT_SPACING));
   for (let i = 0; i < rows; i++)
-    points.push(point(rect.x2, rect.y1 + startY + i * 5));
+    points.push(point(rect.x2, rect.y1 + startY + i * CHECKPOINT_SPACING));
   for (let i = 0; i < columns; i++)
-    points.push(point(rect.x1 + startX + i * 5, rect.y1));
+    points.push(point(rect.x1 + startX + i * CHECKPOINT_SPACING, rect.y1));
   for (let i = 0; i < columns; i++)
-    points.push(point(rect.x1 + startX + i * 5, rect.y2));
+    points.push(point(rect.x1 + startX + i * CHECKPOINT_SPACING, rect.y2));
   // Integer vector GetLength2 uses integer arithmetic, unlike the float geometry helpers.
   const distance = (p: AiPoint) =>
     (p.x - target.x) ** 2 + (p.y - target.y) ** 2;
   return points.sort((a, b) => distance(a) - distance(b));
 }
+function outwardStep(rect: AiRect, start: AiPoint) {
+  if (start.x === rect.x1) return point(-CHECKPOINT_SPACING, 0);
+  if (start.x === rect.x2) return point(CHECKPOINT_SPACING, 0);
+  return point(
+    0,
+    start.y === rect.y1 ? -CHECKPOINT_SPACING : CHECKPOINT_SPACING,
+  );
+}
+
+function passage(terrain: AiTerrain, rect: AiRect, start: AiPoint) {
+  const dist = outwardStep(rect, start);
+  const dir = Math.abs(dist.x) >= Math.abs(dist.y) ? point(0, 1) : point(1, 0);
+  let p = plus(start, dir),
+    left = 0,
+    right = 0;
+  let trace = simpleTrace(terrain, p, dist);
+  for (; trace && left < AI_CLEARANCE; p = plus(p, dir)) {
+    trace = simpleTrace(terrain, p, dist);
+    if (trace) left++;
+  }
+  p = minus(start, dir);
+  trace = true;
+  for (; trace && right < AI_CLEARANCE - left; p = minus(p, dir)) {
+    trace = simpleTrace(terrain, p, dist);
+    if (trace) right++;
+  }
+  return left + right >= AI_CLEARANCE ? plus(p, dist) : undefined;
+}
+
 function successors(search: AiSearch, terrain: AiTerrain, index: number): void {
   const rect = search.areas[index]!.rect;
   for (const start of checkpoints(rect, search.target)) {
-    const dist =
-      start.x === rect.x1
-        ? point(-5, 0)
-        : start.x === rect.x2
-          ? point(5, 0)
-          : start.y === rect.y1
-            ? point(0, -5)
-            : point(0, 5);
-    const dir =
-      Math.abs(dist.x) >= Math.abs(dist.y) ? point(0, 1) : point(1, 0);
-    let p = plus(start, dir),
-      left = 0,
-      right = 0;
-    let trace = simpleTrace(terrain, p, dist);
-    for (; trace && left < 7; p = plus(p, dir)) {
-      trace = simpleTrace(terrain, p, dist);
-      if (trace) left++;
-    }
-    p = minus(start, dir);
-    trace = true;
-    for (; trace && right < 7 - left; p = minus(p, dir)) {
-      trace = simpleTrace(terrain, p, dist);
-      if (trace) right++;
-    }
-    if (left + right >= 7) addArea(search, terrain, plus(p, dist), index);
+    const next = passage(terrain, rect, start);
+    if (next) addArea(search, terrain, next, index);
     if (search.status === "failed") return;
   }
 }
@@ -207,27 +224,7 @@ interface Node {
   p: AiPoint;
   next: Node | null;
 }
-function finishPath(
-  search: AiSearch,
-  terrain: AiTerrain,
-  index: number,
-): AiPoint[] {
-  let start: Node = { p: { ...search.target }, next: null };
-  const visited = new Set<number>();
-  for (let cursor: number | null = index; cursor !== null;) {
-    if (visited.has(cursor)) return [];
-    visited.add(cursor);
-    const area: AiArea = search.areas[cursor]!;
-    start = { p: rectCenter(area.rect), next: start };
-    start = {
-      p: connector(
-        area,
-        area.parent === null ? undefined : search.areas[area.parent],
-      ),
-      next: start,
-    };
-    cursor = area.parent;
-  }
+function simplifyPath(start: Node, terrain: AiTerrain) {
   // Preserve the source's squared-segment-length simplification (not total Euclidean length).
   for (let node: Node | null = start; node; node = node.next) {
     let length = 0,
@@ -251,6 +248,8 @@ function finishPath(
       last = closest;
     }
   }
+}
+function collectPath(start: Node): AiPoint[] {
   // The second native simplify loop is inert: closest_node is NULL after the loop above.
   const result: AiPoint[] = [];
   for (let node: Node | null = start; node; node = node.next) {
@@ -261,11 +260,17 @@ function finishPath(
         sy: number = a.y > b.y ? 1 : -1;
       const dx = sub(a.x, b.x),
         dy = sub(a.y, b.y);
-      if (sx * dx > 50 || sy * dy > 50) {
+      if (sx * dx > MAX_PATH_SEGMENT || sy * dy > MAX_PATH_SEGMENT) {
         const p: AiPoint =
           sx * dx >= sy * dy
-            ? point(sub(a.x, sx * 50), sub(a.y, f(mul(sx * 50, dy) / dx)))
-            : point(sub(a.x, f(mul(sy * 50, dx) / dy)), sub(a.y, sy * 50));
+            ? point(
+                sub(a.x, sx * MAX_PATH_SEGMENT),
+                sub(a.y, f(mul(sx * MAX_PATH_SEGMENT, dy) / dx)),
+              )
+            : point(
+                sub(a.x, f(mul(sy * MAX_PATH_SEGMENT, dx) / dy)),
+                sub(a.y, sy * MAX_PATH_SEGMENT),
+              );
         node.next = { p, next: node.next };
       }
     }
@@ -273,6 +278,31 @@ function finishPath(
     if (result.length > MAX_AI_PATH_NODES) return [];
   }
   return result;
+}
+
+function finishPath(
+  search: AiSearch,
+  terrain: AiTerrain,
+  index: number,
+): AiPoint[] {
+  let start: Node = { p: { ...search.target }, next: null };
+  const visited = new Set<number>();
+  for (let cursor: number | null = index; cursor !== null;) {
+    if (visited.has(cursor)) return [];
+    visited.add(cursor);
+    const area: AiArea = search.areas[cursor]!;
+    start = { p: rectCenter(area.rect), next: start };
+    start = {
+      p: connector(
+        area,
+        area.parent === null ? undefined : search.areas[area.parent],
+      ),
+      next: start,
+    };
+    cursor = area.parent;
+  }
+  simplifyPath(start, terrain);
+  return collectPath(start);
 }
 
 export function requestAiSearch(

@@ -27,10 +27,7 @@ export interface AiTerrain {
 /** CMap::PixelFlagAccess uses exclusive right/bottom coordinates. */
 export function aiAreaFree(
   terrain: AiTerrain,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
+  { x1, y1, x2, y2 }: AiRect,
   blocked: number,
 ): boolean {
   for (let y = y1; y < y2; y++)
@@ -38,6 +35,13 @@ export function aiAreaFree(
       if (terrain.flag(x, y) & blocked) return false;
   return true;
 }
+export function outsideTerrain(
+  terrain: Pick<AiTerrain, "width" | "height">,
+  { x, y }: AiPoint,
+): boolean {
+  return x < 0 || y < 0 || x >= terrain.width || y >= terrain.height;
+}
+
 export const point = (x: number, y: number): AiPoint => ({ x: f(x), y: f(y) });
 export const plus = (a: AiPoint, b: AiPoint): AiPoint =>
   point(add(a.x, b.x), add(a.y, b.y));
@@ -71,8 +75,7 @@ export function aiTerrain(terrain: PixelTerrain): AiTerrain {
     flag(rawX, rawY) {
       const x = Math.trunc(rawX),
         y = Math.trunc(rawY);
-      if (x < 0 || y < 0 || x >= terrain.width || y >= terrain.height)
-        return PX_ROCK;
+      if (outsideTerrain(terrain, { x, y })) return PX_ROCK;
       const source = terrain.rows[y]!;
       let row = cache.get(y);
       if (!row || row.source !== source) {
@@ -93,6 +96,14 @@ export function aiTerrain(terrain: PixelTerrain): AiTerrain {
   };
 }
 
+function traceStep(dir: AiPoint) {
+  const sx = dir.x >= 0 ? 1 : -1,
+    sy = dir.y >= 0 ? 1 : -1;
+  const xDominant = sx * dir.x >= sy * dir.y;
+  const quotient = f(xDominant ? dir.y / dir.x : dir.x / dir.y);
+  return { sx, sy, xDominant, quotient };
+}
+
 /** Exact FastTraceLine integer stepping. All consumers stop on the first clipped pixel. */
 export function fastTrace(
   terrain: AiTerrain,
@@ -103,10 +114,7 @@ export function fastTrace(
 ): void {
   const dir = minus(target, start);
   if (dir.x === 0 && dir.y === 0) return;
-  const sx = dir.x >= 0 ? 1 : -1,
-    sy = dir.y >= 0 ? 1 : -1;
-  const xDominant = sx * dir.x >= sy * dir.y;
-  const quotient = f(xDominant ? dir.y / dir.x : dir.x / dir.y);
+  const { sx, sy, xDominant, quotient } = traceStep(dir);
   const startX = Math.trunc(start.x),
     startY = Math.trunc(start.y);
   let x = 0,
@@ -118,7 +126,7 @@ export function fastTrace(
       return;
     const px = startX + x,
       py = startY + y;
-    if (px < 0 || py < 0 || px >= terrain.width || py >= terrain.height) {
+    if (outsideTerrain(terrain, { x: px, y: py })) {
       // The source continues without advancing when the callback returns true.
       // Every ported clipping callback terminates; make that precondition explicit.
       if (collision(px, py))
@@ -195,7 +203,56 @@ export function traceLine(
   return { distance: total, type: PX_EMPTY, fraction: total ? 1 : 0 };
 }
 
-/** Cyclic down/left/up/right expansion, exactly as getMaxFreeArea. */
+/** Inclusive horizontal or vertical strip. */
+function stripFree(
+  terrain: AiTerrain,
+  { x1, x2, y1, y2 }: AiRect,
+  mask: number,
+) {
+  if (
+    outsideTerrain(terrain, { x: x1, y: y1 }) ||
+    x2 >= terrain.width ||
+    y2 >= terrain.height
+  )
+    return false;
+  for (let y = y1; y <= y2; y++)
+    for (let x = x1; x <= x2; x++) {
+      if (terrain.flag(x, y) & mask) return false;
+    }
+  return true;
+}
+
+// getMaxFreeArea tries down first, then left, up and right. An edge that hit
+// a wall cannot become free later because the rectangle only grows.
+const EDGES = ["y2", "x1", "y1", "x2"] as const;
+type Edge = (typeof EDGES)[number];
+function tryExpand(terrain: AiTerrain, r: AiRect, edge: Edge, mask: number) {
+  const { x1, x2, y1, y2 } = r;
+  switch (edge) {
+    case "y2":
+      if (!stripFree(terrain, { x1, x2, y1: y2 + 1, y2: y2 + 1 }, mask))
+        return false;
+      r.y2++;
+      break;
+    case "x1":
+      if (!stripFree(terrain, { x1: x1 - 1, x2: x1 - 1, y1, y2 }, mask))
+        return false;
+      r.x1--;
+      break;
+    case "y1":
+      if (!stripFree(terrain, { x1, x2, y1: y1 - 1, y2: y1 - 1 }, mask))
+        return false;
+      r.y1--;
+      break;
+    case "x2":
+      if (!stripFree(terrain, { x1: x2 + 1, x2: x2 + 1, y1, y2 }, mask))
+        return false;
+      r.x2++;
+      break;
+  }
+  return true;
+}
+
 export function maxFreeArea(
   terrain: AiTerrain,
   raw: AiPoint,
@@ -203,34 +260,11 @@ export function maxFreeArea(
 ): AiRect {
   const p = intPoint(raw),
     r: AiRect = { x1: p.x, y1: p.y, x2: p.x, y2: p.y };
-  if (p.x < 0 || p.y < 0 || p.x >= terrain.width || p.y >= terrain.height)
-    return r;
-  let blocked = 0,
-    dir = 1;
-  while (blocked !== 15) {
-    do {
-      dir <<= 1;
-      if (dir > 8) dir = 1;
-    } while (blocked & dir);
-    let x = dir === 1 ? r.x2 + 1 : dir === 4 ? r.x1 - 1 : r.x1;
-    let y = dir === 2 ? r.y2 + 1 : dir === 8 ? r.y1 - 1 : r.y1;
-    if (x < 0 || y < 0 || x >= terrain.width || y >= terrain.height) {
-      blocked |= dir;
-      continue;
-    }
-    while (dir === 1 || dir === 4 ? y <= r.y2 : x <= r.x2) {
-      if (terrain.flag(x, y) & checkFlag) {
-        blocked |= dir;
-        break;
-      }
-      if (dir === 1 || dir === 4) y++;
-      else x++;
-    }
-    if (!(blocked & dir)) {
-      if (dir === 1) r.x2++;
-      else if (dir === 2) r.y2++;
-      else if (dir === 4) r.x1--;
-      else r.y1--;
+  if (outsideTerrain(terrain, p)) return r;
+  const active = new Set(EDGES);
+  while (active.size) {
+    for (const edge of active) {
+      if (!tryExpand(terrain, r, edge, checkFlag)) active.delete(edge);
     }
   }
   return r;
@@ -244,16 +278,16 @@ export function simpleTrace(
   let { x, y } = start;
   if (Math.abs(dist.x) >= Math.abs(dist.y)) {
     if (dist.x < 0) x += dist.x;
-    const end = x + Math.abs(dist.x);
-    if (x < 0 || end >= terrain.width || y < 0 || y >= terrain.height)
-      return false;
-    for (; x <= end; x++) if (terrain.flag(x, y) & PX_ROCK) return false;
-  } else {
-    if (dist.y < 0) y += dist.y;
-    const end = y + Math.abs(dist.y);
-    if (y < 0 || end >= terrain.height || x < 0 || x >= terrain.width)
-      return false;
-    for (; y <= end; y++) if (terrain.flag(x, y) & PX_ROCK) return false;
+    return stripFree(
+      terrain,
+      { x1: x, x2: x + Math.abs(dist.x), y1: y, y2: y },
+      PX_ROCK,
+    );
   }
-  return true;
+  if (dist.y < 0) y += dist.y;
+  return stripFree(
+    terrain,
+    { x1: x, x2: x, y1: y, y2: y + Math.abs(dist.y) },
+    PX_ROCK,
+  );
 }
