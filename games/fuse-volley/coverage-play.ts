@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { chromium, type Page } from "playwright";
+import { checkRoomControls, checkTouchInput } from "./coverage-controls.js";
 import { startGameCoverage } from "../../scripts/lib/game-browser-coverage.js";
 import { openPlayOptions, takeHostSeat } from "../../scripts/lib/main-menu.js";
 
@@ -36,6 +37,7 @@ async function hostTeamGame(page: Page, url: string) {
   await page.waitForURL((u) => u.searchParams.has("room"));
   await takeHostSeat(page, "Ada");
   const lobby = page.locator("main[data-screen=lobby]");
+  await checkRoomControls(page);
   await lobby.locator('button[data-format="2v2v2"]').click();
   await page.locator('main[data-format="2v2v2"]').waitFor();
   await page.getByRole("button", { name: "START MATCH", exact: true }).click();
@@ -58,14 +60,17 @@ try {
   });
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(e.message));
-  const finish = await startGameCoverage(page, { gameId: "fuse-volley" });
+  const finishSolo = await startGameCoverage(page, { gameId: "fuse-volley" });
   await page.goto(url);
   await openPlayOptions(page, "single");
   await page.waitForURL((u) => u.searchParams.get("solo") === "1");
   await moveOnCourt(page);
+  await finishSolo();
+  const finish = await startGameCoverage(page, { gameId: "fuse-volley" });
   await hostTeamGame(page, url);
   assert.deepEqual(errors, []);
   await finish();
+  await checkTouchInput(browser, url);
   console.log(
     "Fuse Volley moved the solo player on court and started a three-team room from the host seat.",
   );

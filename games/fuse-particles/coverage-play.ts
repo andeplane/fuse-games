@@ -1,3 +1,4 @@
+import { hostRoom } from "./coverage-room.js";
 import assert from "node:assert/strict";
 import { checkRecap } from "./coverage-charts.js";
 import { launchSelected, newSmokePage } from "../../scripts/lib/browser.js";
@@ -31,8 +32,13 @@ try {
   await page.keyboard.press("q");
   assert.equal(await build.getAttribute("aria-pressed"), "false");
   await checkRecap(page);
-  assert.deepEqual(errors, []);
   await finish();
+  const finishRoom = await startGameCoverage(page, {
+    gameId: "fuse-particles",
+  });
+  await hostRoom(page, base);
+  assert.deepEqual(errors, []);
+  await finishRoom();
 } finally {
   await browser.close();
 }
