@@ -30,60 +30,65 @@ try {
       const { defaultRoomSettings } = (await import(
         String("/games/fuse-riders/src/engine/room-settings.ts")
       )) as typeof import("../games/fuse-riders/src/engine/room-settings.js");
-      // The open arena these shots were framed on, said explicitly now that a game has no settings fallback.
-      const classic = {
-        ...defaultRoomSettings(),
-        map: "classic" as const,
-        aimBounce: false,
-      };
-      const game = createGame("trail-debris-browser", classic, 42);
-      for (let p = 0; p < 3; p++) {
-        addPlayer(game, {
-          id: `p${p}`,
-          name: `P${p}`,
-          slot: p,
-          color: ["#22d3ee", "#ff4fa3", "#a3e635"][p]!,
+      function createFixture() {
+        // The open arena these shots were framed on, said explicitly now that a game has no settings fallback.
+        const classic = {
+          ...defaultRoomSettings(),
+          map: "classic" as const,
+          aimBounce: false,
+        };
+        const game = createGame("trail-debris-browser", classic, 42);
+        for (let p = 0; p < 3; p++) {
+          addPlayer(game, {
+            id: `p${p}`,
+            name: `P${p}`,
+            slot: p,
+            color: ["#22d3ee", "#ff4fa3", "#a3e635"][p]!,
+          });
+        }
+        startMatch(game);
+        for (let p = 0; p < 3; p++) {
+          const rider = game.players.get(`p${p}`)!;
+          Object.assign(rider, {
+            alive: true,
+            x: 160,
+            y: 160 + p * 220,
+            angle: 0,
+            trail: Array.from({ length: 60 }, (_, i) => ({
+              x1: 520 + i * 7,
+              x2: 527 + i * 7,
+              y1: 330 + p * 100 + Math.sin(i * 0.16) * 35,
+              y2: 330 + p * 100 + Math.sin((i + 1) * 0.16) * 35,
+              createdTick: 120 + i,
+              expiresAtTick: 400,
+            })),
+          });
+        }
+        Object.assign(game, {
+          tick: 200,
+          round: 1,
+          phase: "playing",
+          roundStartedTick: 190,
+          boundaryInset: 35,
+          nextPickupSpawnTick: 9999,
         });
-      }
-      startMatch(game);
-      for (let p = 0; p < 3; p++) {
-        const rider = game.players.get(`p${p}`)!;
-        Object.assign(rider, {
-          alive: true,
-          x: 160,
-          y: 160 + p * 220,
-          angle: 0,
-          trail: Array.from({ length: 60 }, (_, i) => ({
-            x1: 520 + i * 7,
-            x2: 527 + i * 7,
-            y1: 330 + p * 100 + Math.sin(i * 0.16) * 35,
-            y2: 330 + p * 100 + Math.sin((i + 1) * 0.16) * 35,
-            createdTick: 120 + i,
-            expiresAtTick: 400,
-          })),
+        game.bombs.set(99, {
+          id: 99,
+          ownerId: "p0",
+          launchX: 730,
+          launchY: 450,
+          x: 730,
+          y: 450,
+          launchedTick: 195,
+          landsAtTick: 196,
+          explodeAtTick: 201,
+          blastRange: 150,
+          flightPath: [],
         });
+        return game;
       }
-      Object.assign(game, {
-        tick: 200,
-        round: 1,
-        phase: "playing",
-        roundStartedTick: 190,
-        boundaryInset: 35,
-        nextPickupSpawnTick: 9999,
-      });
-      game.bombs.set(99, {
-        id: 99,
-        ownerId: "p0",
-        launchX: 730,
-        launchY: 450,
-        x: 730,
-        y: 450,
-        launchedTick: 195,
-        landsAtTick: 196,
-        explodeAtTick: 201,
-        blastRange: 150,
-        flightPath: [],
-      });
+      const game = createFixture();
+
       const before = {
         ...toView(game),
         tick: game.tick,
