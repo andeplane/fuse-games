@@ -68,7 +68,13 @@ function isCrate(raw: unknown): raw is Crate {
 export function encodeState(state: Match): Match {
   return structuredClone(state);
 }
-export function decodeState(raw: unknown): Match | undefined {
+type Fields = Record<string, unknown>;
+type Member = (id: unknown) => boolean;
+type Body = Fields & Pick<Match, "projectiles" | "crates">;
+
+function validHeader(
+  raw: unknown,
+): raw is Fields & Pick<Match, "id" | "rules"> {
   if (
     !record(raw) ||
     (raw.rules !== RULES && raw.rules !== PRACTICE_RULES) ||
@@ -76,20 +82,24 @@ export function decodeState(raw: unknown): Match | undefined {
     !number(raw, "seed", 0, 0xffffffff) ||
     !number(raw, "rng", 0, 0xffffffff)
   )
-    return;
+    return false;
   if (
     !number(raw, "round", 1, 1_000_000) ||
     !number(raw, "tick") ||
     !number(raw, "step") ||
     raw.step !== Number(raw.tick) * 3
   )
-    return;
+    return false;
   if (
     !["preparing", "aiming", "flight", "settling", "over", "fault"].includes(
       String(raw.phase),
     )
   )
-    return;
+    return false;
+  return true;
+}
+
+function readPlayers(raw: Fields) {
   if (
     !Array.isArray(raw.players) ||
     raw.players.length < 1 ||
@@ -109,27 +119,34 @@ export function decodeState(raw: unknown): Match | undefined {
     new Set(players.map((p) => p.slot)).size !== players.length
   )
     return;
-  const member = (x: unknown) => players.some((p) => p.id === x);
+  return players;
+}
+
+function validBodies(raw: Fields, member: Member): raw is Body {
   if (
     !Array.isArray(raw.projectiles) ||
     raw.projectiles.length > 8 ||
     !raw.projectiles.every(isProjectile) ||
     raw.projectiles.some((p) => !member(p.owner))
   )
-    return;
+    return false;
   if (
     !Array.isArray(raw.crates) ||
     raw.crates.length > 3 ||
     !raw.crates.every(isCrate)
   )
-    return;
+    return false;
   const entities = [...raw.projectiles, ...raw.crates];
   if (
     new Set(entities.map((p) => p.id)).size !== entities.length ||
     !number(raw, "nextEntity", 1) ||
     entities.some((p) => p.id >= Number(raw.nextEntity))
   )
-    return;
+    return false;
+  return true;
+}
+
+function validTurn(raw: Fields, players: Player[]) {
   if (
     !number(raw, "active", 0, players.length - 1) ||
     !number(raw, "turn", 1, 1_000_000) ||
@@ -139,17 +156,27 @@ export function decodeState(raw: unknown): Match | undefined {
     !number(raw, "cycle", 0, 1_000_000) ||
     !number(raw, "shot")
   )
-    return;
+    return false;
+  return true;
+}
+
+function validRoster(
+  raw: Fields,
+  member: Member,
+): raw is Fields & { remaining: string[] } {
   if (
     !Array.isArray(raw.remaining) ||
     raw.remaining.length > 5 ||
     !raw.remaining.every(member) ||
     new Set(raw.remaining).size !== raw.remaining.length
   )
-    return;
-  if (raw.winner !== null && !member(raw.winner)) return;
-  if (raw.fault !== null && !text(raw.fault, 256)) return;
-  const terrain = raw.terrain;
+    return false;
+  if (raw.winner !== null && !member(raw.winner)) return false;
+  if (raw.fault !== null && !text(raw.fault, 256)) return false;
+  return true;
+}
+
+function validTerrain(terrain: unknown): terrain is Match["terrain"] {
   if (
     !record(terrain) ||
     !(terrain.bits instanceof Uint8Array) ||
@@ -159,9 +186,15 @@ export function decodeState(raw: unknown): Match | undefined {
     terrain.revisions.length !== 72 ||
     !terrain.revisions.every((n) => integer(n, 0, 0x7fffffff))
   )
-    return;
-  const job = raw.preparation;
-  const search = raw.crateSearch;
+    return false;
+  return true;
+}
+
+function validSearch(
+  search: unknown,
+  raw: Fields,
+  players: Player[],
+): search is Match["crateSearch"] {
   if (
     search !== null &&
     (!record(search) ||
@@ -176,7 +209,15 @@ export function decodeState(raw: unknown): Match | undefined {
       raw.phase === "over" ||
       raw.phase === "fault")
   )
-    return;
+    return false;
+  return true;
+}
+
+function validPreparation(
+  job: unknown,
+  players: Player[],
+  member: Member,
+): job is Match["preparation"] {
   if (
     !record(job) ||
     !number(job, "attempt", 0, 4) ||
@@ -187,7 +228,7 @@ export function decodeState(raw: unknown): Match | undefined {
     !Array.isArray(job.witnesses) ||
     job.witnesses.length > 100
   )
-    return;
+    return false;
   if (
     !job.witnesses.every(
       (w) =>
@@ -199,27 +240,55 @@ export function decodeState(raw: unknown): Match | undefined {
         legalVector(w.vx, w.vy),
     )
   )
-    return;
-  if (raw.phase === "flight" && !raw.projectiles.length) return;
-  if (raw.phase !== "flight" && raw.projectiles.length) return;
+    return false;
+  return true;
+}
+
+function validOutcome(raw: Body, players: Player[]) {
+  if (raw.phase === "flight" && !raw.projectiles.length) return false;
+  if (raw.phase !== "flight" && raw.projectiles.length) return false;
   if (raw.phase === "over") {
     const alive = players.filter((p) => p.hp > 0);
-    if (alive.length > 1 || raw.winner !== (alive[0]?.id ?? null)) return;
-  } else if (raw.winner !== null) return;
+    if (alive.length > 1 || raw.winner !== (alive[0]?.id ?? null)) return false;
+  } else if (raw.winner !== null) return false;
+  return true;
+}
+
+function validTiming(raw: Body, players: Player[]) {
   if (
     raw.phase === "aiming" &&
     (players[Number(raw.active)]!.hp <= 0 ||
       (raw.rules !== PRACTICE_RULES &&
         Number(raw.deadline) <= Number(raw.tick)))
   )
-    return;
+    return false;
   if (
     raw.projectiles.some(
       (p) => p.expires <= Number(raw.step) || p.shot !== raw.shot,
     )
   )
-    return;
-  if (raw.phase === "fault" ? raw.fault === null : raw.fault !== null) return;
+    return false;
+  if (raw.phase === "fault" ? raw.fault === null : raw.fault !== null)
+    return false;
+  return true;
+}
+
+export function decodeState(raw: unknown): Match | undefined {
+  if (!validHeader(raw)) return;
+  const players = readPlayers(raw);
+  if (!players) return;
+  const member = (x: unknown) => players.some((p) => p.id === x);
+  if (!validBodies(raw, member)) return;
+  if (!validTurn(raw, players)) return;
+  if (!validRoster(raw, member)) return;
+  const terrain = raw.terrain;
+  if (!validTerrain(terrain)) return;
+  const job = raw.preparation;
+  const search = raw.crateSearch;
+  if (!validSearch(search, raw, players)) return;
+  if (!validPreparation(job, players, member)) return;
+  if (!validOutcome(raw, players)) return;
+  if (!validTiming(raw, players)) return;
   // Rebuild whitelisted data, rather than retaining arbitrary checkpoint properties/prototypes.
   return {
     rules: raw.rules,
