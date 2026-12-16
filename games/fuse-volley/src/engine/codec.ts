@@ -100,6 +100,20 @@ export function encodeWorld(world: World): unknown[] {
   ];
 }
 
+function decodeBlobMotion(y: unknown, vy: unknown, air: unknown, on: unknown) {
+  if (
+    !int(y, T.BLOB_FLOOR, T.BLOB_CEILING) ||
+    !int(vy, T.BLOB_MIN_VY, T.BLOB_MAX_VY) ||
+    !flag(air) ||
+    !int(on, -1, T.CAPACITY - 1) ||
+    // A blob on a head is not in the air; on the sand a blob stands still.
+    (on !== -1 && air === 1) ||
+    (air === 0 && on === -1 && (y !== T.BLOB_FLOOR || vy !== 0))
+  )
+    return;
+  return { y, vy, air: air === 1, on };
+}
+
 function decodeBlob(raw: unknown, side: Side, court: Court): Blob | undefined {
   if (!tuple(raw, BLOB_FIELDS)) return;
   const [
@@ -117,16 +131,11 @@ function decodeBlob(raw: unknown, side: Side, court: Court): Blob | undefined {
     prevContact,
     hits,
   ] = raw;
+  const motion = decodeBlobMotion(y, vy, air, on);
   if (
     !riderId(id) ||
     !int(x, court.blobMin[side], court.blobMax[side]) ||
-    !int(y, T.BLOB_FLOOR, T.BLOB_CEILING) ||
-    !int(vy, T.BLOB_MIN_VY, T.BLOB_MAX_VY) ||
-    !flag(air) ||
-    !int(on, -1, T.CAPACITY - 1) ||
-    // A blob on a head is not in the air; on the sand a blob stands still.
-    (on !== -1 && air === 1) ||
-    (air === 0 && on === -1 && (y !== T.BLOB_FLOOR || vy !== 0)) ||
+    !motion ||
     !int(frame, 0, T.SQUASH_FRAMES) ||
     !int(dir, -1, 1) ||
     !int(touches, 0, T.MAX_TOUCHES) ||
@@ -140,10 +149,7 @@ function decodeBlob(raw: unknown, side: Side, court: Court): Blob | undefined {
     id,
     side,
     x,
-    y,
-    vy,
-    air: air === 1,
-    on,
+    ...motion,
     frame,
     dir: dir as -1 | 0 | 1,
     touches,
@@ -178,9 +184,8 @@ function decodeBall(raw: unknown, court: Court): Ball | undefined {
   return { x, y, vx, vy, prevX, prevY, live: live === 1, spin };
 }
 
-/** The checks that tie fields together: a world no sequence of steps could reach is refused. */
-function consistent(world: World): boolean {
-  const { phase, phaseSteps, ball, blobs, score, winner } = world;
+function teamsConsistent(world: World): boolean {
+  const { blobs } = world;
   if (new Set(blobs.map((blob) => blob.id)).size !== blobs.length) return false;
   // A side's count is the side's: teammates on court hold the same one.
   const onCourt = blobs.filter((_, slot) => !benched(world, slot));
@@ -209,35 +214,44 @@ function consistent(world: World): boolean {
     })
   )
     return false;
-  if (world.touchStep > world.step) return false;
-  if (world.target !== targetOf(world.scoring, world.format)) return false;
+  return true;
+}
+
+function phaseConsistent(world: World): boolean {
+  const { phase, phaseSteps } = world;
   // Timers: a serve counts up to its timeout, the settle counts down, nothing else has one.
   if (phase === "serve" && phaseSteps >= T.SERVE_TIMEOUT) return false;
   if (phase === "dead" && phaseSteps > T.DEAD_STEPS) return false;
   if ((phase === "rally" || phase === "over") && phaseSteps !== 0) return false;
-  // A serve hovers, still, over the server's half; every other phase has gravity on.
-  if (phase === "serve") {
-    if (
-      ball.live ||
-      ball.vx !== 0 ||
-      ball.vy !== 0 ||
-      ball.x !== courtFor(world.format).serveX[world.server] ||
-      ball.y !== T.SERVE_Y ||
-      world.lastTouch !== -1 ||
-      world.blobs.some(
-        (blob) =>
-          blob.touches !== 0 ||
-          blob.hold !== 0 ||
-          blob.contact ||
-          blob.prevContact,
-      )
-    )
-      return false;
-  } else if (!ball.live) return false;
   // A settle and a finished match always follow a rally lost by someone.
   if ((phase === "dead" || phase === "over") && world.lastFault === -1)
     return false;
-  if (world.format === "2v2v2") return kingsConsistent(world);
+  return true;
+}
+
+function ballConsistent(world: World): boolean {
+  const { ball, phase } = world;
+  // A serve hovers, still, over the server's half; every other phase has gravity on.
+  if (phase !== "serve") return ball.live;
+  return !(
+    ball.live ||
+    ball.vx !== 0 ||
+    ball.vy !== 0 ||
+    ball.x !== courtFor(world.format).serveX[world.server] ||
+    ball.y !== T.SERVE_Y ||
+    world.lastTouch !== -1 ||
+    world.blobs.some(
+      (blob) =>
+        blob.touches !== 0 ||
+        blob.hold !== 0 ||
+        blob.contact ||
+        blob.prevContact,
+    )
+  );
+}
+
+function scoreConsistent(world: World): boolean {
+  const { score, winner, phase } = world;
   // The score: nothing before the first rally, at most one winner, and the match over only once decided.
   if (world.lastFault === -1 && (score[0] !== 0 || score[1] !== 0))
     return false;
@@ -257,6 +271,21 @@ function consistent(world: World): boolean {
   )
     return false;
   return true;
+}
+
+/** The checks that tie fields together: a world no sequence of steps could reach is refused. */
+function consistent(world: World): boolean {
+  if (world.touchStep > world.step) return false;
+  if (world.target !== targetOf(world.scoring, world.format)) return false;
+  if (
+    !teamsConsistent(world) ||
+    !phaseConsistent(world) ||
+    !ballConsistent(world)
+  )
+    return false;
+  return world.format === "2v2v2"
+    ? kingsConsistent(world)
+    : scoreConsistent(world);
 }
 
 /** Three teams of two: the teams on court, the points, and the winner, checked as `consistent` checks two sides. */
@@ -288,22 +317,48 @@ const parked = (blob: Blob): boolean =>
   !blob.contact &&
   !blob.prevContact;
 
-export function decodeWorld(raw: unknown): World | undefined {
+function decodeFormat(blobs: number, tail: unknown[]): Format | undefined {
+  if (blobs === 2) return "1v1";
+  if (blobs === 4) return "2v2";
+  if (tail.length === 1 && tail[0] === 0) return "3v3";
+  if (tail.length === 6 && tail[0] === 1) return "2v2v2";
+}
+
+function decodeLineup(rest: unknown[]) {
+  const rawBlobs = rest.slice(0, 6);
+  const tail = rest.slice(6);
+  const format = decodeFormat(rawBlobs.length, tail);
+  const kings = format === "2v2v2";
+  const points = kings ? tail.slice(1, 4) : [],
+    onCourt = kings ? tail.slice(4, 6) : [0, 1];
+  const [left, right] = onCourt;
   if (
-    !Array.isArray(raw) ||
-    (raw.length !== HEAD_FIELDS + 2 &&
-      raw.length !== HEAD_FIELDS + 4 &&
-      raw.length !== HEAD_FIELDS + 6 + 1 &&
-      raw.length !== HEAD_FIELDS + 6 + 6)
+    !format ||
+    !points.every((each) => int(each, 0, T.SCORE_CAP)) ||
+    !int(left, 0, 2) ||
+    !int(right, 0, 2) ||
+    left === right
   )
     return;
+  const court = courtFor(format);
+  // Three teams of two, a blob plays the side its team is on; a waiting one sits on the left, parked.
+  const sideOf = (slot: number): Side | -1 => {
+    if (!kings) return slot % 2 === 0 ? 0 : 1;
+    const at = onCourt.indexOf(slot % 3);
+    return at === 0 ? 0 : at === 1 ? 1 : -1;
+  };
+  const blobs = rawBlobs.map((each, slot) => {
+    const side = sideOf(slot),
+      blob = decodeBlob(each, side === -1 ? 0 : side, court);
+    return side === -1 && blob && !parked(blob) ? undefined : blob;
+  });
+  if (blobs.some((blob) => !blob)) return;
+  const onCourtTeams: World["onCourt"] = [left, right];
+  return { blobs: blobs as Blob[], format, points, onCourt: onCourtTeams };
+}
+
+function decodeRally(raw: unknown[]) {
   const [
-    version,
-    seed,
-    step,
-    phaseIndex,
-    phaseSteps,
-    rng,
     scoringIndex,
     server,
     lastFault,
@@ -312,71 +367,64 @@ export function decodeWorld(raw: unknown): World | undefined {
     touchStep,
     score0,
     score1,
-    hitCounter,
-    pointCounter,
-    netCounter,
-    floorCounter,
-    rawBall,
-    ...rest
-  ] = raw as unknown[];
-  const six = rest.length > 4,
-    rawBlobs = six ? rest.slice(0, 6) : rest,
-    tail = six ? rest.slice(6) : [];
-  const format: Format | undefined = !six
-    ? rawBlobs.length === 4
-      ? "2v2"
-      : "1v1"
-    : tail.length === 1 && tail[0] === 0
-      ? "3v3"
-      : tail.length === 6 && tail[0] === 1
-        ? "2v2v2"
-        : undefined;
-  const kings = format === "2v2v2";
-  const points = kings ? tail.slice(1, 4) : [],
-    onCourt = kings ? tail.slice(4, 6) : [0, 1];
-  const [left, right] = onCourt;
+  ] = raw;
+  if (
+    !int(scoringIndex, 0, SCORINGS.length - 1) ||
+    !flag(server) ||
+    !sideOrNone(lastFault) ||
+    !sideOrNone(winner) ||
+    !sideOrNone(lastTouch) ||
+    !int(touchStep, 0, T.MAX_STEP) ||
+    !int(score0, 0, T.SCORE_CAP) ||
+    !int(score1, 0, T.SCORE_CAP)
+  )
+    return;
+  const scoring = SCORINGS[scoringIndex];
+  if (!scoring) return;
+  const score: World["score"] = [score0, score1];
+  return { scoring, server, lastFault, winner, lastTouch, touchStep, score };
+}
+
+function decodeCounters(raw: unknown[]) {
+  const [hitCounter, pointCounter, netCounter, floorCounter] = raw;
+  if (
+    !counter(hitCounter) ||
+    !counter(pointCounter) ||
+    !counter(netCounter) ||
+    !counter(floorCounter)
+  )
+    return;
+  return { hitCounter, pointCounter, netCounter, floorCounter };
+}
+
+function worldFields(raw: unknown): raw is unknown[] {
+  if (!Array.isArray(raw)) return false;
+  const extra = raw.length - HEAD_FIELDS;
+  return extra === 2 || extra === 4 || extra === 6 + 1 || extra === 6 + 6;
+}
+
+export function decodeWorld(raw: unknown): World | undefined {
+  if (!worldFields(raw)) return;
+  const [version, seed, step, phaseIndex, phaseSteps, rng] = raw;
   if (
     version !== VERSION ||
     !uint32(seed) ||
     !int(step, 0, T.MAX_STEP) ||
     !int(phaseIndex, 0, PHASES.length - 1) ||
     !int(phaseSteps, 0, T.MAX_STEP) ||
-    !uint32(rng) ||
-    !int(scoringIndex, 0, SCORINGS.length - 1) ||
-    (server !== 0 && server !== 1) ||
-    !sideOrNone(lastFault) ||
-    !sideOrNone(winner) ||
-    !sideOrNone(lastTouch) ||
-    !int(touchStep, 0, T.MAX_STEP) ||
-    !int(score0, 0, T.SCORE_CAP) ||
-    !int(score1, 0, T.SCORE_CAP) ||
-    !counter(hitCounter) ||
-    !counter(pointCounter) ||
-    !counter(netCounter) ||
-    !counter(floorCounter) ||
-    !format ||
-    !points.every((each) => int(each, 0, T.SCORE_CAP)) ||
-    !int(left, 0, 2) ||
-    !int(right, 0, 2) ||
-    left === right
+    !uint32(rng)
   )
     return;
-  const phase = PHASES[phaseIndex],
-    scoring = SCORINGS[scoringIndex];
-  const court = courtFor(format);
-  // Three teams of two, a blob plays the side its team is on; a waiting one sits on the left, parked.
-  const sideOf = (slot: number): Side | -1 => {
-    if (!kings) return slot % 2 === 0 ? 0 : 1;
-    const at = onCourt.indexOf(slot % 3);
-    return at === 0 ? 0 : at === 1 ? 1 : -1;
-  };
-  const ball = decodeBall(rawBall, court),
-    blobs = rawBlobs.map((each, slot) => {
-      const side = sideOf(slot),
-        blob = decodeBlob(each, side === -1 ? 0 : side, court);
-      return side === -1 && blob && !parked(blob) ? undefined : blob;
-    });
-  if (!phase || !scoring || !ball || blobs.some((blob) => !blob)) return;
+  const phase = PHASES[phaseIndex];
+  const rally = decodeRally(raw.slice(6, 14));
+  const counters = decodeCounters(raw.slice(14, 18));
+  const lineup = decodeLineup(raw.slice(HEAD_FIELDS));
+  if (!phase || !rally || !counters || !lineup) return;
+  const { blobs, format, points, onCourt } = lineup;
+  const ball = decodeBall(raw[HEAD_FIELDS - 1], courtFor(format));
+  if (!ball) return;
+  const { score, scoring, server, lastFault, winner, lastTouch, touchStep } =
+    rally;
   const world: World = {
     seed,
     step,
@@ -384,11 +432,11 @@ export function decodeWorld(raw: unknown): World | undefined {
     phaseSteps,
     rng,
     ball,
-    blobs: blobs as Blob[],
+    blobs,
     format,
-    score: [score0, score1],
-    points: points as number[],
-    onCourt: [left as number, right as number],
+    score,
+    points,
+    onCourt,
     scoring,
     target: targetOf(scoring, format),
     server,
@@ -396,10 +444,7 @@ export function decodeWorld(raw: unknown): World | undefined {
     winner,
     lastTouch,
     touchStep,
-    hitCounter,
-    pointCounter,
-    netCounter,
-    floorCounter,
+    ...counters,
   };
   return consistent(world) ? world : undefined;
 }

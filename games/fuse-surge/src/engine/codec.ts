@@ -138,35 +138,56 @@ function decodeRules(raw: unknown): Rules | undefined {
   };
 }
 
-function decodeRider(raw: unknown, rules: Rules): Rider | undefined {
-  if (!tuple(raw, RIDER_FIELDS)) return;
-  const [
-    id,
-    x,
-    y,
-    vy,
-    duck,
-    jumpHeld,
-    buffer,
-    jumps,
-    hits,
-    out,
-    reel,
-    grace,
-    streak,
-    wins,
-    dodges,
-    taken,
-  ] = raw;
+function decodeMotion(raw: unknown[]) {
+  const [x, y, vy, duck, jumpHeld, buffer, jumps] = raw;
   if (
-    !riderId(id) ||
     !int(x, T.OUT_X, T.START_X) ||
     !int(y, -T.FALL_DEPTH, T.MAX_Y) ||
     !int(vy, -T.MAX_FALL_V, T.JUMP_V) ||
     !flag(duck) ||
     !flag(jumpHeld) ||
     !int(buffer, 0, T.JUMP_BUFFER) ||
-    !flag(jumps) ||
+    !flag(jumps)
+  )
+    return;
+  return {
+    x,
+    y,
+    vy,
+    duck: duck === 1,
+    jumpHeld: jumpHeld === 1,
+    buffer,
+    jumps,
+  };
+}
+
+function validMotion(rider: Rider, rules: Rules): boolean {
+  const { x, y, vy, duck, jumps } = rider;
+  const grounded = y === 0 && vy === 0;
+  if (y < 0 && x >= T.EDGE_X) return false;
+  if (duck && !grounded) return false;
+  // An air jump is spent only in the air, and only where the rule allows one.
+  return jumps === 0 || (rules.double && !grounded);
+}
+
+function validKnockout(rider: Rider, rules: Rules): boolean {
+  const { out, hits, x, y, duck, reel, grace } = rider;
+  // A rider is out exactly when it has taken the round's hits; only then is it past the edge or below the deck,
+  // and it is done ducking and reeling.
+  if (out !== hits >= rules.hits) return false;
+  if (!out && (x < T.LAST_X || y < 0)) return false;
+  if (out && (duck || reel > 0 || grace > 0)) return false;
+  return !(reel > 0 && grace > 0);
+}
+
+function decodeRider(raw: unknown, rules: Rules): Rider | undefined {
+  if (!tuple(raw, RIDER_FIELDS)) return;
+  const id = raw[0];
+  const motion = decodeMotion(raw.slice(1, 8));
+  const [hits, out, reel, grace, streak, wins, dodges, taken] = raw.slice(8);
+  if (
+    !riderId(id) ||
+    !motion ||
     !int(hits, 0, rules.hits) ||
     !flag(out) ||
     !int(reel, 0, T.REEL_STEPS) ||
@@ -177,28 +198,11 @@ function decodeRider(raw: unknown, rules: Rules): Rider | undefined {
     !int(taken, 0, T.MOST_TAKEN)
   )
     return;
-  // A rider is out exactly when it has taken the round's hits; only then is it past the edge or below the deck,
-  // and it is done ducking and reeling.
-  const gone = out === 1;
-  if (gone !== hits >= rules.hits) return;
-  if (!gone && (x < T.LAST_X || y < 0)) return;
-  if (gone && (duck === 1 || reel > 0 || grace > 0)) return;
-  if (y < 0 && x >= T.EDGE_X) return;
-  if (duck === 1 && (y !== 0 || vy !== 0)) return;
-  if (reel > 0 && grace > 0) return;
-  // An air jump is spent only in the air, and only where the rule allows one.
-  if (jumps === 1 && (!rules.double || (y === 0 && vy === 0))) return;
-  return {
+  const rider: Rider = {
     id,
-    x,
-    y,
-    vy,
-    duck: duck === 1,
-    jumpHeld: jumpHeld === 1,
-    buffer,
-    jumps,
+    ...motion,
     hits,
-    out: gone,
+    out: out === 1,
     reel,
     grace,
     streak,
@@ -206,6 +210,26 @@ function decodeRider(raw: unknown, rules: Rules): Rider | undefined {
     dodges,
     taken,
   };
+  return validMotion(rider, rules) && validKnockout(rider, rules)
+    ? rider
+    : undefined;
+}
+
+function validSurgeKind(
+  kind: number,
+  lane: number,
+  flip: number,
+  x: number,
+  rules: Rules,
+): boolean {
+  return !(
+    // A surge flips at the gate, so none past it still has a flip to make.
+    (flip === 1 && x <= T.GATE_X) ||
+    // A tall surge spans the deck, never flips, and comes only where it can be cleared; bolts are the Warden's.
+    (kind === TALL &&
+      (lane !== EVERY_LANE || flip === 1 || !sendsTall(rules))) ||
+    (lane !== EVERY_LANE && (flip === 1 || !rules.boss))
+  );
 }
 
 function decodeSurge(
@@ -227,12 +251,7 @@ function decodeSurge(
     !int(hit, 0, masks) ||
     (done & ~masks) !== 0 ||
     (hit & ~done) !== 0 ||
-    // A surge flips at the gate, so none past it still has a flip to make.
-    (flip === 1 && x <= T.GATE_X) ||
-    // A tall surge spans the deck, never flips, and comes only where it can be cleared; bolts are the Warden's.
-    (kind === TALL &&
-      (lane !== EVERY_LANE || flip === 1 || !sendsTall(rules))) ||
-    (lane !== EVERY_LANE && (flip === 1 || !rules.boss))
+    !validSurgeKind(kind, lane, flip, x, rules)
   )
     return;
   return { id, kind: kind as Kind, flip: flip === 1, lane, x, done, hit };
@@ -264,56 +283,48 @@ function decodeSurges(
   return surges;
 }
 
-export function decodeWorld(raw: unknown): World | undefined {
-  if (!Array.isArray(raw)) return;
-  const count = raw.length - HEAD_FIELDS;
-  if (!isPlayerCount(count)) return;
-  const [
-    version,
-    seed,
-    step,
-    phaseIndex,
-    phaseSteps,
-    round,
-    clock,
-    rawRules,
-    rng,
-    nextSpawn,
-    nextId,
-    runKind,
-    run,
-    tallNext,
-    lastWinners,
-    reasonIndex,
-    winners,
-    hitCounter,
-    rawSurges,
-  ] = raw as unknown[];
-  const rules = decodeRules(rawRules);
-  const masks = (1 << count) - 1;
+function decodeSpawner(raw: unknown[], rules: Rules) {
+  const [rng, nextSpawn, nextId, runKind, run, tallNext] = raw;
   if (
-    version !== VERSION ||
-    !rules ||
-    !uint32(seed) ||
-    !int(step, 0, 0xffff_ffff) ||
-    !int(phaseIndex, 0, PHASES.length - 1) ||
-    !int(round, 1, T.MAX_ROUNDS) ||
-    !int(clock, 0, limitOf(rules)) ||
     !uint32(rng) ||
     !int(nextSpawn, 0, MOST_GAP) ||
     !int(nextId, 1, 0x7fff_ffff) ||
     !flag(runKind) ||
     !int(run, 0, T.MAX_RUN) ||
     !flag(tallNext) ||
-    (tallNext === 1 && !sendsTall(rules)) ||
+    (tallNext === 1 && !sendsTall(rules))
+  )
+    return;
+  return { rng, nextSpawn, nextId, runKind, run, tallNext: tallNext === 1 };
+}
+
+function decodeResults(raw: unknown[], count: number) {
+  const [lastWinners, reasonIndex, winners, hitCounter] = raw;
+  const masks = (1 << count) - 1;
+  if (
     !int(lastWinners, 0, masks) ||
     !int(reasonIndex, 0, REASONS.length - 1) ||
     !int(winners, 0, masks) ||
     !int(hitCounter, 0, T.COUNTER - 1)
   )
     return;
-  const phase = PHASES[phaseIndex]!,
-    lastReason = REASONS[reasonIndex]!;
+  return {
+    lastWinners,
+    lastReason: REASONS[reasonIndex]!,
+    winners,
+    hitCounter,
+  };
+}
+
+function decodeRound(raw: unknown[], rules: Rules) {
+  const [phaseIndex, phaseSteps, round, clock] = raw;
+  if (
+    !int(phaseIndex, 0, PHASES.length - 1) ||
+    !int(round, 1, T.MAX_ROUNDS) ||
+    !int(clock, 0, limitOf(rules))
+  )
+    return;
+  const phase = PHASES[phaseIndex]!;
   const timed = phase === "ready" || phase === "break";
   if (
     !int(
@@ -323,25 +334,40 @@ export function decodeWorld(raw: unknown): World | undefined {
     )
   )
     return;
-  const surges = decodeSurges(rawSurges, count, rules);
-  if (!surges) return;
+  return { phase, phaseSteps, round, clock };
+}
+
+function decodeRiders(raw: unknown[], rules: Rules) {
   const riders: Rider[] = [];
-  for (const item of (raw as unknown[]).slice(HEAD_FIELDS)) {
+  for (const item of raw) {
     const rider = decodeRider(item, rules);
     if (!rider || riders.some((known) => known.id === rider.id)) return;
     riders.push(rider);
   }
-  const best = Math.max(...riders.map((rider) => rider.wins));
+  return riders;
+}
+
+function consistentRound(world: World): boolean {
+  const { riders, surges, phase, clock, rules, tallNext } = world;
   const standing = riders.filter((rider) => !rider.out).length;
+  // A countdown has played nothing yet; a round being played still has two riders and time on its clock.
+  if (phase === "ready")
+    return (
+      clock === 0 && !surges.length && standing === riders.length && !tallNext
+    );
+  if (phase === "play") return standing >= 2 && clock < limitOf(rules);
+  return true;
+}
+
+function consistentResults(world: World): boolean {
+  const { riders, phase, winners, rules, lastReason, lastWinners, round } =
+    world;
+  const best = Math.max(...riders.map((rider) => rider.wins));
   const settled = phase === "break" || phase === "over";
   let leaders = 0;
   for (const [slot, rider] of riders.entries())
     if (rider.wins === best) leaders |= 1 << slot;
-  if (
-    // A countdown has played nothing yet; a round being played still has two riders and time on its clock.
-    (phase === "ready" &&
-      (clock !== 0 || surges.length || standing !== count || tallNext === 1)) ||
-    (phase === "play" && (standing < 2 || clock >= limitOf(rules))) ||
+  return !(
     // Only the round that just ended can have reached the target; a finished match names exactly its leaders.
     (!settled && best >= rules.target) ||
     (phase === "over") !== (winners !== 0) ||
@@ -349,27 +375,39 @@ export function decodeWorld(raw: unknown): World | undefined {
     // Every round that ended named a reason and at least one winner.
     (lastReason === "none") !== (lastWinners === 0) ||
     (lastReason === "none") !== (round === 1 && !settled)
+  );
+}
+
+export function decodeWorld(raw: unknown): World | undefined {
+  if (!Array.isArray(raw)) return;
+  const count = raw.length - HEAD_FIELDS;
+  if (!isPlayerCount(count)) return;
+  const fields = raw as unknown[];
+  const [version, seed, step] = fields;
+  const rules = decodeRules(fields[7]);
+  if (
+    version !== VERSION ||
+    !rules ||
+    !uint32(seed) ||
+    !int(step, 0, 0xffff_ffff)
   )
     return;
-  return {
+  const round = decodeRound(fields.slice(3, 7), rules);
+  const spawner = decodeSpawner(fields.slice(8, 14), rules);
+  const results = decodeResults(fields.slice(14, 18), count);
+  if (!round || !spawner || !results) return;
+  const surges = decodeSurges(fields[HEAD_FIELDS - 1], count, rules);
+  const riders = decodeRiders(fields.slice(HEAD_FIELDS), rules);
+  if (!surges || !riders) return;
+  const world: World = {
     seed,
     step,
-    phase,
-    phaseSteps,
-    round,
-    clock,
+    ...round,
     rules,
-    rng,
-    nextSpawn,
-    nextId,
-    runKind: runKind as Kind,
-    run,
-    tallNext: tallNext === 1,
+    ...spawner,
     riders,
     surges,
-    lastWinners,
-    lastReason,
-    winners,
-    hitCounter,
+    ...results,
   };
+  return consistentRound(world) && consistentResults(world) ? world : undefined;
 }

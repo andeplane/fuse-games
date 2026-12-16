@@ -82,6 +82,20 @@ function decodeBike(raw: unknown): Bike | undefined {
   return validBike(bike) ? bike : undefined;
 }
 
+function validStatus(
+  status: number,
+  wait: number,
+  finish: number,
+  apples: bigint,
+  allApples: bigint,
+): boolean {
+  return (
+    (status === DEAD) === wait > 0 &&
+    (status === FINISHED) === finish > 0 &&
+    (status !== FINISHED || apples === allApples)
+  );
+}
+
 function decodeRider(
   raw: unknown,
   worldStep: number,
@@ -107,12 +121,7 @@ function decodeRider(
     !bike
   )
     return;
-  if (
-    (status === DEAD) !== wait > 0 ||
-    (status === FINISHED) !== finish > 0 ||
-    (status === FINISHED && apples !== allApples)
-  )
-    return;
+  if (!validStatus(status, wait, finish, apples, allApples)) return;
   return {
     id,
     status: status as Status,
@@ -127,17 +136,13 @@ function decodeRider(
   };
 }
 
-export function decodeWorld(raw: unknown): World | undefined {
+function decodeClock(
+  phaseIndex: unknown,
+  go: unknown,
+  step: unknown,
+  close: unknown,
+) {
   if (
-    !Array.isArray(raw) ||
-    raw.length < HEAD_FIELDS + 1 ||
-    raw.length > HEAD_FIELDS + T.CAPACITY
-  )
-    return;
-  const [version, level, phaseIndex, go, step, close] = raw as unknown[];
-  if (
-    version !== VERSION ||
-    !isLevel(level) ||
     !int(phaseIndex, 0, PHASES.length - 1) ||
     !int(go, 0, T.COUNTDOWN) ||
     !int(step, 0, T.RACE_LIMIT + T.CLOSE_LAG) ||
@@ -151,12 +156,26 @@ export function decodeWorld(raw: unknown): World | undefined {
     (phase === "racing" && step >= close + T.CLOSE_LAG)
   )
     return;
+  return { phase, go, step, close };
+}
+
+export function decodeWorld(raw: unknown): World | undefined {
+  if (
+    !Array.isArray(raw) ||
+    raw.length < HEAD_FIELDS + 1 ||
+    raw.length > HEAD_FIELDS + T.CAPACITY
+  )
+    return;
+  const [version, level, phaseIndex, go, step, close] = raw as unknown[];
+  if (version !== VERSION || !isLevel(level)) return;
+  const clock = decodeClock(phaseIndex, go, step, close);
+  if (!clock) return;
   const { allApples } = compile(LEVELS[level]!);
   const riders: Rider[] = [];
   for (const item of raw.slice(HEAD_FIELDS)) {
-    const rider = decodeRider(item, step, allApples);
+    const rider = decodeRider(item, clock.step, allApples);
     if (!rider || riders.some((other) => other.id === rider.id)) return;
     riders.push(rider);
   }
-  return { level, phase, go, step, close, riders };
+  return { level, ...clock, riders };
 }
