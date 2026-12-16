@@ -260,17 +260,16 @@ test("native free-flight trajectories retain damping, gravity and float operatio
   for (let kind = 0; kind < names.length; kind++) {
     const w = world(),
       a = arena();
-    const p = spawnClassicProjectile(
-      w,
-      descriptor(names[kind]!),
-      "owner",
-      id(names[kind]!),
-      100,
-      100,
-      velocities[kind]![0]!,
-      velocities[kind]![1]!,
-      0,
-    )!;
+    const p = spawnClassicProjectile(w, {
+      descriptorId: descriptor(names[kind]!),
+      owner: "owner",
+      weaponId: id(names[kind]!),
+      x: 100,
+      y: 100,
+      vx: velocities[kind]![0]!,
+      vy: velocities[kind]![1]!,
+      randomIndex: 0,
+    })!;
     for (let step = 1; step <= 100; step++) {
       advance(w, a.ports, 1);
       const expected = native.flight.find(
@@ -288,34 +287,32 @@ test("native free-flight trajectories retain damping, gravity and float operatio
 test("native high-speed terrain check can skip a one-pixel wall, while swept worm collision still hits", () => {
   const w = world(),
     a = arena({ solid: (x) => x === 104, dirt: false });
-  const p = spawnClassicProjectile(
-    w,
-    descriptor("Rifle"),
-    "owner",
-    id("Rifle"),
-    100,
-    100,
-    700,
-    0,
-    0,
-  )!;
+  const p = spawnClassicProjectile(w, {
+    descriptorId: descriptor("Rifle"),
+    owner: "owner",
+    weaponId: id("Rifle"),
+    x: 100,
+    y: 100,
+    vx: 700,
+    vy: 0,
+    randomIndex: 0,
+  })!;
   advance(w, a.ports, 1);
   assert.ok(p.x > 104);
   assert.equal(a.holes.length, 0);
   const target = worm("target", 104, 100),
     hitWorld = world([target]),
     hits = arena();
-  spawnClassicProjectile(
-    hitWorld,
-    descriptor("Rifle"),
-    "owner",
-    id("Rifle"),
-    100,
-    100,
-    700,
-    0,
-    0,
-  );
+  spawnClassicProjectile(hitWorld, {
+    descriptorId: descriptor("Rifle"),
+    owner: "owner",
+    weaponId: id("Rifle"),
+    x: 100,
+    y: 100,
+    vx: 700,
+    vy: 0,
+    randomIndex: 0,
+  });
   advance(hitWorld, hits.ports, 1);
   assert.deepEqual(
     hits.injuries.map((x) => [x.id, x.damage]),
@@ -327,17 +324,16 @@ test("native Spawn calculates thresholds before wallshoot, including quantized a
   for (const reference of native.rifleSpawns) {
     const w = world(),
       a = arena();
-    const p = spawnClassicProjectile(
-      w,
-      descriptor("Rifle"),
-      "owner",
-      id("Rifle"),
-      100,
-      100,
-      700,
-      0,
-      reference.seed,
-    )!;
+    const p = spawnClassicProjectile(w, {
+      descriptorId: descriptor("Rifle"),
+      owner: "owner",
+      weaponId: id("Rifle"),
+      x: 100,
+      y: 100,
+      vx: 700,
+      vy: 0,
+      randomIndex: reference.seed,
+    })!;
     assert.deepEqual(
       {
         maxCheck: p.maxCheck,
@@ -366,34 +362,32 @@ test("native Spawn calculates thresholds before wallshoot, including quantized a
 test("native wrong corner bounce gives right-wall priority over bottom reflection", () => {
   const w = world(),
     a = arena({ width: 128, height: 128 });
-  const p = spawnClassicProjectile(
-    w,
-    descriptor("Grenade"),
-    "owner",
-    id("Grenade"),
-    125,
-    125,
-    100,
-    Math.fround(150 - Math.fround(130 * Math.fround(11 * 0.001))),
-    0,
-  )!;
+  const p = spawnClassicProjectile(w, {
+    descriptorId: descriptor("Grenade"),
+    owner: "owner",
+    weaponId: id("Grenade"),
+    x: 125,
+    y: 125,
+    vx: 100,
+    vy: Math.fround(150 - Math.fround(130 * Math.fround(11 * 0.001))),
+    randomIndex: 0,
+  })!;
   advance(w, a.ports, 1);
   assert.deepEqual({ vx: p.vx, vy: p.vy }, native.cornerBounce);
 });
 test("Bazooka child spread and random-index propagation match original C++ spawning", () => {
   const w = world(),
     a = arena({ solid: () => true, dirt: true });
-  spawnClassicProjectile(
-    w,
-    descriptor("Bazooka"),
-    "owner",
-    id("Bazooka"),
-    1000,
-    1000,
-    140,
-    0,
-    0,
-  );
+  spawnClassicProjectile(w, {
+    descriptorId: descriptor("Bazooka"),
+    owner: "owner",
+    weaponId: id("Bazooka"),
+    x: 1000,
+    y: 1000,
+    vx: 140,
+    vy: 0,
+    randomIndex: 0,
+  });
   advance(w, a.ports, 1);
   assert.equal(w.projectiles.length, 12);
   assert.deepEqual(
@@ -409,17 +403,16 @@ test("Bazooka child spread and random-index propagation match original C++ spawn
 test("grenade timer uses the native fixed random variation and spawns fifty real fragments", () => {
   const w = world(),
     a = arena();
-  const p = spawnClassicProjectile(
-    w,
-    descriptor("Grenade"),
-    "owner",
-    id("Grenade"),
-    1000,
-    1000,
-    0,
-    0,
-    0,
-  )!;
+  const p = spawnClassicProjectile(w, {
+    descriptorId: descriptor("Grenade"),
+    owner: "owner",
+    weaponId: id("Grenade"),
+    x: 1000,
+    y: 1000,
+    vx: 0,
+    vy: 0,
+    randomIndex: 0,
+  })!;
   advance(w, a.ports, native.grenadeTimerPreSteps);
   assert.equal(p.used, true);
   assert.equal(p.life, native.grenadeTimerLife);
@@ -438,17 +431,16 @@ test("timed explosions preserve the source player-hit damage override and 5px fu
     far = worm("far", 1006, 1000),
     w = world([close, far]),
     a = arena();
-  const p = spawnClassicProjectile(
-    w,
-    descriptor("Booby Trap"),
-    "owner",
-    id("Booby Trap"),
-    1000,
-    1000,
-    0,
-    0,
-    0,
-  )!;
+  const p = spawnClassicProjectile(w, {
+    descriptorId: descriptor("Booby Trap"),
+    owner: "owner",
+    weaponId: id("Booby Trap"),
+    x: 1000,
+    y: 1000,
+    vx: 0,
+    vy: 0,
+    randomIndex: 0,
+  })!;
   p.life = 56;
   advance(w, a.ports, 1);
   assert.equal(a.holes[0]!.size, 28);
@@ -465,17 +457,16 @@ test("explosion and swept-hit tests use the exact native ring slot rather than c
     recordPosition(target.positionRecordings, { x, y: 1000 });
   const w = world([target]),
     a = arena();
-  const p = spawnClassicProjectile(
-    w,
-    descriptor("Booby Trap"),
-    "owner",
-    id("Booby Trap"),
-    100,
-    1000,
-    0,
-    0,
-    0,
-  )!;
+  const p = spawnClassicProjectile(w, {
+    descriptorId: descriptor("Booby Trap"),
+    owner: "owner",
+    weaponId: id("Booby Trap"),
+    x: 100,
+    y: 1000,
+    vx: 0,
+    vy: 0,
+    randomIndex: 0,
+  })!;
   p.life = 56;
   advance(w, a.ports, 1);
   assert.deepEqual(
@@ -486,17 +477,16 @@ test("explosion and swept-hit tests use the exact native ring slot rather than c
 test("Dirt Ball lays the three native offsets and Greenball uses the green-dirt operation", () => {
   const w = world(),
     a = arena();
-  const p = spawnClassicProjectile(
-    w,
-    descriptor("Dirt Ball"),
-    "owner",
-    id("Dirt Ball"),
-    1000,
-    1000,
-    0,
-    0,
-    0,
-  )!;
+  const p = spawnClassicProjectile(w, {
+    descriptorId: descriptor("Dirt Ball"),
+    owner: "owner",
+    weaponId: id("Dirt Ball"),
+    x: 1000,
+    y: 1000,
+    vx: 0,
+    vy: 0,
+    randomIndex: 0,
+  })!;
   p.life = 2;
   advance(w, a.ports, 1);
   assert.equal(a.placements.length, 3);
@@ -509,17 +499,16 @@ test("Dirt Ball lays the three native offsets and Greenball uses the green-dirt 
   ]);
   const green = world(),
     ground = arena({ solid: () => true, dirt: true });
-  spawnClassicProjectile(
-    green,
-    descriptor("Greenball"),
-    "owner",
-    id("Greenball"),
-    1000,
-    1000,
-    0,
-    0,
-    0,
-  );
+  spawnClassicProjectile(green, {
+    descriptorId: descriptor("Greenball"),
+    owner: "owner",
+    weaponId: id("Greenball"),
+    x: 1000,
+    y: 1000,
+    vx: 0,
+    vy: 0,
+    randomIndex: 0,
+  });
   advance(green, ground.ports, 2);
   assert.equal(ground.placements.length, 1);
   assert.equal(ground.placements[0]!.green, true);
@@ -590,17 +579,16 @@ test("bonus explosions precede the outer blast and beam bonus hits use the same 
     bonus = false;
     return 2;
   };
-  const p = spawnClassicProjectile(
-    w,
-    descriptor("Booby Trap"),
-    "owner",
-    id("Booby Trap"),
-    1000,
-    1000,
-    0,
-    0,
-    0,
-  )!;
+  const p = spawnClassicProjectile(w, {
+    descriptorId: descriptor("Booby Trap"),
+    owner: "owner",
+    weaponId: id("Booby Trap"),
+    x: 1000,
+    y: 1000,
+    vx: 0,
+    vy: 0,
+    randomIndex: 0,
+  })!;
   p.life = 56;
   advance(w, a.ports, 1);
   assert.deepEqual(
@@ -649,45 +637,42 @@ test("native pool capacity is3000 and freed slots are reused deterministically",
   const w = world();
   for (let i = 0; i < 3000; i++)
     assert.ok(
-      spawnClassicProjectile(
-        w,
-        descriptor("Bazooka"),
-        "owner",
-        0,
-        100,
-        100,
-        0,
-        0,
-        0,
-      ),
+      spawnClassicProjectile(w, {
+        descriptorId: descriptor("Bazooka"),
+        owner: "owner",
+        weaponId: 0,
+        x: 100,
+        y: 100,
+        vx: 0,
+        vy: 0,
+        randomIndex: 0,
+      }),
     );
   assert.equal(
-    spawnClassicProjectile(
-      w,
-      descriptor("Bazooka"),
-      "owner",
-      0,
-      100,
-      100,
-      0,
-      0,
-      0,
-    ),
+    spawnClassicProjectile(w, {
+      descriptorId: descriptor("Bazooka"),
+      owner: "owner",
+      weaponId: 0,
+      x: 100,
+      y: 100,
+      vx: 0,
+      vy: 0,
+      randomIndex: 0,
+    }),
     undefined,
   );
   w.projectiles[17]!.used = false;
   assert.equal(
-    spawnClassicProjectile(
-      w,
-      descriptor("Bazooka"),
-      "owner",
-      0,
-      100,
-      100,
-      0,
-      0,
-      0,
-    )!.slot,
+    spawnClassicProjectile(w, {
+      descriptorId: descriptor("Bazooka"),
+      owner: "owner",
+      weaponId: 0,
+      x: 100,
+      y: 100,
+      vx: 0,
+      vy: 0,
+      randomIndex: 0,
+    })!.slot,
     17,
   );
 });
@@ -720,17 +705,16 @@ test("native weapon sample names attach to one existing stable muzzle effect onl
 test("native hit sound attaches to its actual explosion and timer UseSound absence stays silent", () => {
   const w = world(),
     a = arena({ solid: () => true, dirt: true });
-  spawnClassicProjectile(
-    w,
-    descriptor("Bazooka"),
-    "owner",
-    id("Bazooka"),
-    1000,
-    1000,
-    140,
-    0,
-    0,
-  );
+  spawnClassicProjectile(w, {
+    descriptorId: descriptor("Bazooka"),
+    owner: "owner",
+    weaponId: id("Bazooka"),
+    x: 1000,
+    y: 1000,
+    vx: 140,
+    vy: 0,
+    randomIndex: 0,
+  });
   advance(w, a.ports, 1);
   assert.deepEqual(
     w.effects
@@ -743,17 +727,16 @@ test("native hit sound attaches to its actual explosion and timer UseSound absen
   assert.equal(w.projectiles.length, 12);
   const timed = world(),
     open = arena();
-  const grenade = spawnClassicProjectile(
-    timed,
-    descriptor("Grenade"),
-    "owner",
-    id("Grenade"),
-    1000,
-    1000,
-    0,
-    0,
-    0,
-  )!;
+  const grenade = spawnClassicProjectile(timed, {
+    descriptorId: descriptor("Grenade"),
+    owner: "owner",
+    weaponId: id("Grenade"),
+    x: 1000,
+    y: 1000,
+    vx: 0,
+    vy: 0,
+    randomIndex: 0,
+  })!;
   grenade.life = 3;
   advance(timed, open.ports, 1);
   assert.equal(grenade.used, false);

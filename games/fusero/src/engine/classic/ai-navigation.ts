@@ -405,7 +405,7 @@ function trackProgress(frame: NativeAiFrame) {
 }
 
 export function moveAiToTarget(frame: NativeAiFrame): void {
-  const { worm, ai, world, controls } = frame;
+  const { ai, world, controls } = frame;
   if (
     ai.targetType === "none" ||
     (ai.targetType === "worm" &&

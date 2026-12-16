@@ -8,24 +8,6 @@
  */
 import {
   CLASSIC_PHYSICS,
-  LEFT,
-  RIGHT,
-  UP,
-  DOWN,
-  JUMP,
-  FIRE,
-  ROPE,
-  NEXT,
-  PREV,
-  CARVE,
-  SLOT1,
-  SLOT2,
-  SLOT3,
-  SLOT4,
-  SLOT5,
-  SELECT_MOD,
-  STRAFE,
-  INPUT_MASK,
   f,
   add,
   sub,
@@ -39,107 +21,12 @@ import {
   type ClassicControls,
   type ClassicPhysicsConfig,
 } from "./physics-types.js";
-import { shootRope, stepClassicRope, ropeForce } from "./rope.js";
+import { stepClassicControls } from "./classic-controls.js";
+export { stepClassicAim, stepClassicControls } from "./classic-controls.js";
+import { stepClassicRope, ropeForce } from "./rope.js";
 export * from "./physics-types.js";
 export { shootRope, stepClassicRope, ropeForce } from "./rope.js";
 
-const clamp = (n: number, min: number, max: number): number =>
-  Math.min(max, Math.max(min, n));
-export function stepClassicAim(
-  worm: PhysicsWorm,
-  input: number,
-  dtMs = 11,
-  config: Readonly<ClassicPhysicsConfig> = CLASSIC_PHYSICS,
-): void {
-  const dt = seconds(dtMs),
-    speed = Math.max(Math.abs(f(config.aimMaxSpeed)), 20),
-    accel = Math.max(Math.abs(f(config.aimAcceleration)), 100);
-  if (input & UP) {
-    worm.aimSpeed = sub(worm.aimSpeed, mul(accel, dt));
-    if (!config.aimLikeLX56)
-      worm.aimSpeed = clamp(worm.aimSpeed, -speed, speed);
-  } else if (input & DOWN) {
-    worm.aimSpeed = add(worm.aimSpeed, mul(accel, dt));
-    if (!config.aimLikeLX56)
-      worm.aimSpeed = clamp(worm.aimSpeed, -speed, speed);
-  } else {
-    worm.aimSpeed = clamp(worm.aimSpeed, -speed, speed);
-    if (config.aimLikeLX56) {
-      const reduction = mul(200, dt);
-      worm.aimSpeed =
-        worm.aimSpeed > 0
-          ? Math.max(0, sub(worm.aimSpeed, reduction))
-          : Math.min(0, add(worm.aimSpeed, reduction));
-    } else
-      worm.aimSpeed = mul(
-        worm.aimSpeed,
-        f(Math.pow(f(config.aimFriction), mul(dt, 100))),
-      );
-    if (Math.abs(worm.aimSpeed) < 5) worm.aimSpeed = 0;
-  }
-  const angle = add(worm.aim, mul(worm.aimSpeed, dt));
-  worm.aim = clamp(angle, -90, config.fullAimAngle ? 90 : 60);
-  if (worm.aim !== angle) worm.aimSpeed = 0;
-}
-/** Human keyboard input: direction chords carve, jump clears rope, rope press rethrows. */
-export function stepClassicControls(
-  worm: PhysicsWorm,
-  input: number,
-  dtMs = 11,
-  config: Readonly<ClassicPhysicsConfig> = CLASSIC_PHYSICS,
-): ClassicControls {
-  const bits = input & INPUT_MASK,
-    pressed = bits & ~worm.input;
-  const controls: ClassicControls = {
-    move: false,
-    jump: false,
-    carve: false,
-    shoot: false,
-    weaponDelta: 0,
-    weaponSlot: null,
-  };
-  if (!worm.alive) {
-    worm.input = bits;
-    return controls;
-  }
-  stepClassicAim(worm, bits, dtMs, config);
-  // Upstream captures this before keyboard walking changes facing for this frame.
-  const ropeDirection = faceDirection(worm);
-  const selecting = !!(bits & SELECT_MOD);
-  controls.shoot = !!(bits & FIRE);
-  if (selecting)
-    controls.weaponDelta = (pressed & RIGHT ? 1 : 0) - (pressed & LEFT ? 1 : 0);
-  for (const [slot, bit] of [SLOT1, SLOT2, SLOT3, SLOT4, SLOT5].entries())
-    if (bits & bit) controls.weaponSlot = slot;
-  // Direct slot keys overwrite a preceding modifier/direction change; dedicated
-  // previous/next is processed afterwards by the native input handler.
-  if (controls.weaponSlot !== null) controls.weaponDelta = 0;
-  controls.weaponDelta += (pressed & NEXT ? 1 : 0) - (pressed & PREV ? 1 : 0);
-  if (!selecting) {
-    if (bits & LEFT) {
-      controls.move = true;
-      if (!(bits & RIGHT)) {
-        worm.moveFacing = -1;
-        if (!(bits & STRAFE)) worm.facing = -1;
-      }
-      if (pressed & RIGHT) controls.carve = true;
-    }
-    if (bits & RIGHT) {
-      controls.move = true;
-      if (!(bits & LEFT)) {
-        worm.moveFacing = 1;
-        if (!(bits & STRAFE)) worm.facing = 1;
-      }
-      if (pressed & LEFT) controls.carve = true;
-    }
-  }
-  controls.carve ||= !!(pressed & CARVE);
-  controls.jump = !!(pressed & JUMP);
-  if (controls.jump) worm.rope = null;
-  if (pressed & ROPE) shootRope(worm, ropeDirection, config);
-  worm.input = bits;
-  return controls;
-}
 function pixelSolid(
   terrain: PhysicsTerrainPort,
   x: number,
@@ -167,6 +54,95 @@ export function checkOnGround(
       return true;
   return false;
 }
+const LEFT_EDGE = 1,
+  RIGHT_EDGE = 2,
+  TOP_EDGE = 4,
+  BOTTOM_EDGE = 8;
+const REBOUND_SPEED = 40,
+  RESTITUTION = -0.4;
+function rebound(speed: number) {
+  return Math.abs(speed) > REBOUND_SPEED ? mul(speed, RESTITUTION) : 0;
+}
+interface Sweep {
+  worm: PhysicsWorm;
+  terrain: PhysicsTerrainPort;
+  config: Readonly<ClassicPhysicsConfig>;
+  px: number;
+  py: number;
+}
+function horizontalContacts({ worm, terrain, config, px, py }: Sweep) {
+  let clip = 0;
+  const y = Math.trunc(py);
+  if (y >= 0 && y < terrain.height)
+    for (let x = -3; x < 4; x++) {
+      if (!config.infiniteMap && add(px, x) <= 2) {
+        clip |= LEFT_EDGE;
+        worm.x = 5;
+        worm.vx = rebound(worm.vx);
+        continue;
+      }
+      if (!config.infiniteMap && add(px, x) >= terrain.width) {
+        clip |= RIGHT_EDGE;
+        worm.x = f(terrain.width - 5);
+        worm.vx = rebound(worm.vx);
+        continue;
+      }
+      if (pixelSolid(terrain, Math.trunc(px) + x, y, config.infiniteMap)) {
+        if (x < 0) {
+          clip |= LEFT_EDGE;
+          worm.x = add(add(px, x), 4);
+        } else {
+          clip |= RIGHT_EDGE;
+          worm.x = sub(add(px, x), 4);
+        }
+        worm.vx = rebound(worm.vx);
+      }
+    }
+  return clip;
+}
+function verticalContacts(
+  { worm, terrain, config, px, py }: Sweep,
+  jump: boolean,
+) {
+  let clip = 0;
+  worm.onGround = false;
+  let hit = false;
+  const x = Math.trunc(px);
+  if (x >= 0 && x < terrain.width)
+    for (let y = 5; y > -5; y--) {
+      if (!config.infiniteMap && add(py, y) <= 1) {
+        worm.y = 6;
+        clip |= TOP_EDGE;
+        worm.vy = rebound(worm.vy);
+        break;
+      }
+      if (!config.infiniteMap && add(py, y) >= terrain.height) {
+        worm.y = f(terrain.height - 5);
+        clip |= BOTTOM_EDGE;
+        worm.onGround = true;
+        worm.vy = rebound(worm.vy);
+        continue;
+      }
+      if (pixelSolid(terrain, x, Math.trunc(py) + y, config.infiniteMap)) {
+        if (!hit && !jump) worm.vy = verticalRebound(worm.vy, y);
+        hit = true;
+        worm.onGround = true;
+        if (y < 0) {
+          clip |= TOP_EDGE;
+          worm.y = add(add(py, y), 5);
+        } else {
+          clip |= BOTTOM_EDGE;
+          worm.y = sub(add(py, y), 5);
+        }
+      }
+    }
+  return clip;
+}
+function verticalRebound(vy: number, offset: number) {
+  if ((vy > 0 && offset > 0) || (vy < 0 && offset < 0)) return rebound(vy);
+  return 0;
+}
+
 /** The native cross-shaped pixel sweep, including its asymmetric ceiling/ground handling. */
 export function moveAndCheckWormCollision(
   worm: PhysicsWorm,
@@ -216,84 +192,18 @@ export function moveAndCheckWormCollision(
   }
   worm.x = px;
   worm.y = py;
-  let clip = 0,
-    collision = false;
-  const y = Math.trunc(py);
-  if (y >= 0 && y < terrain.height)
-    for (let x = -3; x < 4; x++) {
-      if (!config.infiniteMap && add(px, x) <= 2) {
-        clip |= 1;
-        worm.x = 5;
-        collision = true;
-        worm.vx = Math.abs(worm.vx) > 40 ? mul(worm.vx, -0.4) : 0;
-        continue;
-      }
-      if (!config.infiniteMap && add(px, x) >= terrain.width) {
-        clip |= 2;
-        worm.x = f(terrain.width - 5);
-        collision = true;
-        worm.vx = Math.abs(worm.vx) > 40 ? mul(worm.vx, -0.4) : 0;
-        continue;
-      }
-      if (pixelSolid(terrain, Math.trunc(px) + x, y, config.infiniteMap)) {
-        collision = true;
-        if (x < 0) {
-          clip |= 1;
-          worm.x = add(add(px, x), 4);
-        } else {
-          clip |= 2;
-          worm.x = sub(add(px, x), 4);
-        }
-        worm.vx = Math.abs(worm.vx) > 40 ? mul(worm.vx, -0.4) : 0;
-      }
-    }
-  if (config.infiniteMap) px = wrap(px, terrain.width);
-  worm.onGround = false;
-  let hit = false;
-  const x = Math.trunc(px);
-  if (x >= 0 && x < terrain.width)
-    for (let y = 5; y > -5; y--) {
-      if (!config.infiniteMap && add(py, y) <= 1) {
-        worm.y = 6;
-        collision = true;
-        clip |= 4;
-        worm.vy = Math.abs(worm.vy) > 40 ? mul(worm.vy, -0.4) : 0;
-        break;
-      }
-      if (!config.infiniteMap && add(py, y) >= terrain.height) {
-        worm.y = f(terrain.height - 5);
-        clip |= 8;
-        collision = true;
-        worm.onGround = true;
-        worm.vy = Math.abs(worm.vy) > 40 ? mul(worm.vy, -0.4) : 0;
-        continue;
-      }
-      if (pixelSolid(terrain, x, Math.trunc(py) + y, config.infiniteMap)) {
-        collision = true;
-        if (!hit && !jump)
-          worm.vy =
-            Math.abs(worm.vy) > 40 &&
-            ((worm.vy > 0 && y > 0) || (worm.vy < 0 && y < 0))
-              ? mul(worm.vy, -0.4)
-              : 0;
-        hit = true;
-        worm.onGround = true;
-        if (y < 0) {
-          clip |= 4;
-          worm.y = add(add(py, y), 5);
-        } else {
-          clip |= 8;
-          worm.y = sub(add(py, y), 5);
-        }
-      }
-    }
+  const sweep = { worm, terrain, config, px, py };
+  const horizontal = horizontalContacts(sweep);
+  // Use the pre-contact column for the vertical sweep, even after a side impact.
+  if (config.infiniteMap) sweep.px = wrap(px, terrain.width);
+  const vertical = verticalContacts(sweep, jump);
   if (config.infiniteMap) py = wrap(py, terrain.height);
-  if (clip & 1 && clip & 2) worm.x = oldX;
-  if (clip & 4 && clip & 8) {
+  if (horizontal & LEFT_EDGE && horizontal & RIGHT_EDGE) worm.x = oldX;
+  if (vertical & TOP_EDGE && vertical & BOTTOM_EDGE) {
     worm.y = oldY;
     if (!jumpInput) worm.x = oldX;
   }
-  return collision;
+  return horizontal !== 0 || vertical !== 0;
 }
 /** Called after input/carving/rope and before the selected weapon's timer updates. */
 export function stepClassicMovement(

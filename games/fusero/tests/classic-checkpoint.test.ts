@@ -383,6 +383,20 @@ test("all 38 source weapons retain decodable decision state throughout native ph
   }
 });
 
+const compositionControls = (step: number) =>
+  new Map([
+    [
+      "alice",
+      RIGHT |
+        (step % 200 < 160 ? FIRE : 0) |
+        (step % 91 === 0 ? NEXT : 0) |
+        (step % 57 === 0 ? CARVE : 0) |
+        (step % 107 === 0 ? ROPE : 0) |
+        (step % 47 === 0 ? JUMP : 0),
+    ],
+    ["bob", LEFT | (step % 173 < 150 ? FIRE : 0) | (step % 71 < 12 ? UP : 0)],
+  ]);
+
 test("actual Classic composition restores pixel terrain, native timers/RNG/history and deterministically continues through respawn and bonuses", () => {
   const original = createWorld(
     712,
@@ -398,21 +412,8 @@ test("actual Classic composition restores pixel terrain, native timers/RNG/histo
       bonuses: true,
     },
   );
-  const controls = (step: number) =>
-    new Map([
-      [
-        "alice",
-        RIGHT |
-          (step % 200 < 160 ? FIRE : 0) |
-          (step % 91 === 0 ? NEXT : 0) |
-          (step % 57 === 0 ? CARVE : 0) |
-          (step % 107 === 0 ? ROPE : 0) |
-          (step % 47 === 0 ? JUMP : 0),
-      ],
-      ["bob", LEFT | (step % 173 < 150 ? FIRE : 0) | (step % 71 < 12 ? UP : 0)],
-    ]);
   for (let step = 1; step <= 500; step++) {
-    stepWorld(original, controls(step));
+    stepWorld(original, compositionControls(step));
     if (step === 40) {
       recordInjury(original, "bob", 101, "alice", original.settings);
       assert.equal(original.worms[1]!.alive, false);
@@ -434,8 +435,8 @@ test("actual Classic composition restores pixel terrain, native timers/RNG/histo
   assert.ok(restored);
   assert.deepEqual(restored, original);
   for (let step = 501; step <= 3_200; step++) {
-    stepWorld(original, controls(step));
-    stepWorld(restored, controls(step));
+    stepWorld(original, compositionControls(step));
+    stepWorld(restored, compositionControls(step));
     if (step % 101 === 0)
       assert.ok(
         decodeWorld(encodeWorld(original)),
@@ -489,21 +490,20 @@ test("five-player recovery fits the existing transport limit with all 3000 nativ
     rows: Array.from({ length: height }, () => fragmented),
   };
   for (let i = 0; i < MAX_CLASSIC_PROJECTILES; i++) {
-    const spawned = spawnClassicProjectile(
-      world,
-      0,
-      "snapshot-0",
-      0,
-      Math.fround(20.123 + (i % 1_400)),
-      Math.fround(20.456 + (i % 800)),
-      Math.fround(700.3),
-      Math.fround(-90.4),
-      i % 255,
-      0,
-      100,
-      Math.fround((i % 360) + 0.01),
+    const spawned = spawnClassicProjectile(world, {
+      descriptorId: 0,
+      owner: "snapshot-0",
+      weaponId: 0,
+      x: Math.fround(20.123 + (i % 1_400)),
+      y: Math.fround(20.456 + (i % 800)),
+      vx: Math.fround(700.3),
+      vy: Math.fround(-90.4),
+      randomIndex: i % 255,
+      spawnTimeMs: 0,
+      ignoreOwnerBeforeMs: 100,
+      rotation: Math.fround((i % 360) + 0.01),
       pool,
-    );
+    });
     assert.ok(spawned);
   }
   const row = encodeTerrainRow(
@@ -648,20 +648,19 @@ test("inclusive native random rotation may checkpoint exactly 360 degrees before
   );
   assert.ok(weapon?.type === "projectile");
   assert.ok(
-    spawnClassicProjectile(
-      world,
-      weapon.projectileId,
-      "alice",
-      weapon.id,
-      40,
-      40,
-      119,
-      0,
-      0,
-      world.elapsedMs,
-      world.elapsedMs + 100,
-      360,
-    ),
+    spawnClassicProjectile(world, {
+      descriptorId: weapon.projectileId,
+      owner: "alice",
+      weaponId: weapon.id,
+      x: 40,
+      y: 40,
+      vx: 119,
+      vy: 0,
+      randomIndex: 0,
+      spawnTimeMs: world.elapsedMs,
+      ignoreOwnerBeforeMs: world.elapsedMs + 100,
+      rotation: 360,
+    }),
   );
   assert.ok(decodeWorld(encodeWorld(world)));
   world.step++;
