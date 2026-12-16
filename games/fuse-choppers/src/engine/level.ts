@@ -197,20 +197,16 @@ function openAt(seed: number, x0: number, x1: number) {
 }
 
 const SLOT = SEG / 3;
-function buildSegment(seed: number, s: number): Segment {
-  const out: Segment = { platforms: [], saws: [], spawns: [] };
-  const x0 = s * SEG,
-    pm = progress(x0);
-  if (x0 < START_CLEAR || x0 + SEG > EXIT_X - FINALE_CLEAR) return out;
-  const roll = (salt: number, low: number, high: number) =>
-    hashRange(low, high, seed, 100 + salt, s);
-  const order = [0, 1, 2];
-  for (let i = 2; i > 0; i--) {
-    const j = hash(seed, 90, s, i) % (i + 1);
-    [order[i], order[j]] = [order[j]!, order[i]!];
-  }
-  const slotX = (slot: number) => x0 + slot * SLOT;
 
+interface SlotLayout {
+  seed: number;
+  out: Segment;
+  pm: number;
+  order: number[];
+  slotX: (slot: number) => number;
+  roll: (salt: number, low: number, high: number) => number;
+}
+function placePad({ roll, order, slotX, out, seed }: SlotLayout) {
   // A floating rock with a landing pad on top.
   if (roll(0, 0, 99) < 72) {
     const w = roll(1, 90, SLOT - 12),
@@ -226,6 +222,8 @@ function buildSegment(seed: number, s: number): Segment {
         h,
       });
   }
+}
+function placeSaw({ roll, pm, slotX, order, seed, out }: SlotLayout) {
   // A saw blade, sweeping up and down later in the level.
   if (roll(5, 0, 999) < 250 + Math.trunc((pm * 450) / 1000)) {
     const r = roll(6, 22, 31),
@@ -252,6 +250,8 @@ function buildSegment(seed: number, s: number): Segment {
       });
     }
   }
+}
+function placeSpawns({ slotX, order, seed, roll, pm, out }: SlotLayout) {
   // Power-ups and drones share the third slot.
   const spawnX = slotX(order[2]!);
   const middle = (x: number, spread: number, salt: number) => {
@@ -280,6 +280,25 @@ function buildSegment(seed: number, s: number): Segment {
     const x = spawnX + (SLOT >> 1) + d * 60;
     out.spawns.push({ kind: "drone", x, y: middle(x, 80, 18 + d) });
   }
+}
+function buildSegment(seed: number, s: number): Segment {
+  const out: Segment = { platforms: [], saws: [], spawns: [] };
+  const x0 = s * SEG,
+    pm = progress(x0);
+  if (x0 < START_CLEAR || x0 + SEG > EXIT_X - FINALE_CLEAR) return out;
+  const roll = (salt: number, low: number, high: number) =>
+    hashRange(low, high, seed, 100 + salt, s);
+  const order = [0, 1, 2];
+  for (let i = 2; i > 0; i--) {
+    const j = hash(seed, 90, s, i) % (i + 1);
+    [order[i], order[j]] = [order[j]!, order[i]!];
+  }
+  const slotX = (slot: number) => x0 + slot * SLOT;
+
+  const layout = { seed, out, pm, order, slotX, roll };
+  placePad(layout);
+  placeSaw(layout);
+  placeSpawns(layout);
   return out;
 }
 
