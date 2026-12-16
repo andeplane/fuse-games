@@ -11,6 +11,56 @@ import {
 import { peerId } from "../src/room-store.js";
 import { AUTH_DEADLINE_MS } from "../src/socket-auth.js";
 
+async function checkFrameIdentity(
+  socketUrl: string,
+  origin: string,
+  sockets: WebSocket[],
+  token: string,
+) {
+  // Even with a creator token in the URL, only the frame determines the member's identity.
+  const current = new WebSocket(socketUrl, { origin });
+  sockets.push(current);
+  await once(current, "open");
+  const frame = once(current, "message");
+  const guestToken = "d".repeat(64);
+  current.send(authFrame(guestToken));
+  const welcome = JSON.parse(String((await frame)[0])) as {
+    type: string;
+    id: string;
+  };
+  assert.equal(welcome.type, "welcome");
+  assert.equal(welcome.id, peerId(guestToken));
+  assert.notEqual(welcome.id, peerId(token));
+  return guestToken;
+}
+async function checkHeaderCredentials({
+  origin,
+  base,
+  code,
+  token,
+  guestToken,
+}: {
+  origin: string;
+  base: string;
+  code: string;
+  token: string;
+  guestToken: string;
+}) {
+  for (const [route, method] of [
+    ["ice", "GET"],
+    ["end", "POST"],
+  ]) {
+    const response = await fetch(`${base}/${code}/${route}?token=${token}`, {
+      method,
+      headers: { Origin: origin },
+    });
+    assert.equal(response.status, 401, `${route} ignores query credentials`);
+  }
+  const ice = await fetch(`${base}/${code}/ice`, {
+    headers: { Origin: origin, Authorization: `Bearer ${guestToken}` },
+  });
+  assert.equal(ice.status, 200, "header credentials still work");
+}
 test("F-10: query credentials never admit a socket or authorize a room HTTP route", async () => {
   const origin = "https://game.example";
   const deadlines: Array<() => void> = [];
@@ -52,35 +102,13 @@ test("F-10: query credentials never admit a socket or authorize a room HTTP rout
     deadlines[0]!();
     assert.equal((await closed)[0], CLOSE_UNAUTHENTICATED);
 
-    // Even with a creator token in the URL, only the frame determines the member's identity.
-    const current = new WebSocket(socketUrl, { origin });
-    sockets.push(current);
-    await once(current, "open");
-    const frame = once(current, "message");
-    const guestToken = "d".repeat(64);
-    current.send(authFrame(guestToken));
-    const welcome = JSON.parse(String((await frame)[0])) as {
-      type: string;
-      id: string;
-    };
-    assert.equal(welcome.type, "welcome");
-    assert.equal(welcome.id, peerId(guestToken));
-    assert.notEqual(welcome.id, peerId(token));
-
-    for (const [route, method] of [
-      ["ice", "GET"],
-      ["end", "POST"],
-    ]) {
-      const response = await fetch(`${base}/${code}/${route}?token=${token}`, {
-        method,
-        headers: { Origin: origin },
-      });
-      assert.equal(response.status, 401, `${route} ignores query credentials`);
-    }
-    const ice = await fetch(`${base}/${code}/ice`, {
-      headers: { Origin: origin, Authorization: `Bearer ${guestToken}` },
-    });
-    assert.equal(ice.status, 200, "header credentials still work");
+    const guestToken = await checkFrameIdentity(
+      socketUrl,
+      origin,
+      sockets,
+      token,
+    );
+    await checkHeaderCredentials({ origin, base, code, token, guestToken });
     assert.equal(JSON.stringify(logs).includes(token), false);
     assert.equal(JSON.stringify(logs).includes(guestToken), false);
   } finally {
