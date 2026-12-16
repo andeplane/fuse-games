@@ -1,3 +1,5 @@
+import { SIZE } from "../maps/layout.js";
+import { EXTRACTION_TICKS } from "./types.js";
 import { CAPACITY } from "../capacity.js";
 import { isBrain } from "../ai/index.js";
 import { parseGameplayOptions } from "../options/index.js";
@@ -175,41 +177,46 @@ function prop(p: unknown): p is Prop {
   );
 }
 const rows = (v: unknown, chars: RegExp): v is string[] =>
-  array(v, 64) &&
-  v.length === 64 &&
+  array(v, SIZE) &&
+  v.length === SIZE &&
   v.every(
-    (row) => typeof row === "string" && row.length === 64 && chars.test(row),
+    (row) => typeof row === "string" && row.length === SIZE && chars.test(row),
   );
 /** The header defines the dimensions, tick and mission used when checking links between objects. */
 type MissionHeader = RecordValue &
   Pick<MissionState, "mode" | "tick" | "nextEnemy" | "tiles">;
 
-function missionHeader(s: RecordValue): s is MissionHeader {
+function validMissionIndex(s: RecordValue) {
   if (
     !option(s.mode, ["campaign", "dogfight"]) ||
     !parseGameplayOptions(s.gameplay) ||
-    !integer(s.campaign, -1, CAMPAIGNS.length - 1) ||
-    !integer(
-      s.mission,
-      0,
-      s.mode === "dogfight"
-        ? DOGFIGHTS.length - 1
-        : s.campaign < 0
-          ? MISSION_COUNT - 1
-          : CAMPAIGNS[s.campaign]!.missions.length - 1,
-    ) ||
+    !integer(s.campaign, -1, CAMPAIGNS.length - 1)
+  )
+    return false;
+  const missionCount =
+    s.mode === "dogfight"
+      ? DOGFIGHTS.length
+      : s.campaign < 0
+        ? MISSION_COUNT
+        : CAMPAIGNS[s.campaign]!.missions.length;
+  return integer(s.mission, 0, missionCount - 1);
+}
+
+function missionHeader(s: RecordValue): s is MissionHeader {
+  if (
+    !validMissionIndex(s) ||
     !integer(s.seed, 0, 0xffffffff) ||
     !integer(s.rng, 0, 0xffffffff) ||
     !integer(s.tick, 0, 0x7fffffff) ||
     !integer(s.nextEnemy, 0, s.tick + 256) ||
     !flag(s.goodGuysPresent) ||
-    s.width !== 64 ||
-    s.height !== 64 ||
+    s.width !== SIZE ||
+    s.height !== SIZE ||
     !rows(s.tiles, /^[#.ED+]+$/) ||
     !rows(s.decor, /^[ .12rd]+$/) ||
     !rows(s.seen, /^[01]+$/) ||
-    !integer(s.surveyArea, 1, 4096) ||
-    !integer(s.seenCount, 0, 4096)
+    !integer(s.surveyArea, 1, SIZE * SIZE) ||
+    !integer(s.seenCount, 0, SIZE * SIZE)
   )
     return false;
   return (
@@ -247,8 +254,8 @@ function mapObjects(
         record(d) &&
         keys(d, shape.door) &&
         flag(d.horizontal) &&
-        integer(d.x, 0, 63) &&
-        integer(d.y, 0, 63) &&
+        integer(d.x, 0, SIZE - 1) &&
+        integer(d.y, 0, SIZE - 1) &&
         (d.key === null || color(d.key)) &&
         integer(d.timer, 0, 30) &&
         terrain[d.y]![d.x] === (d.timer ? "+" : "D"),
@@ -277,6 +284,43 @@ function actorLinks(
   );
 }
 
+function validDogfightObjective(os: readonly Objective[]) {
+  const goal = os[0];
+  return (
+    os.length === 1 &&
+    goal?.kind === "dogfight" &&
+    goal.count === 1 &&
+    goal.required === 1 &&
+    goal.done <= 1 &&
+    goal.flags === 0
+  );
+}
+
+function validActors(
+  actors: unknown[],
+  tick: number,
+  objectiveCount: number,
+): actors is Actor[] {
+  return (
+    actors.every((v): v is Actor => actor(v, tick, objectiveCount)) &&
+    distinct(actors.map((a) => a.id))
+  );
+}
+function validPlayers(players: readonly Actor[]) {
+  return (
+    players.length > 0 &&
+    players.length <= CAPACITY &&
+    distinct(players.map((a) => a.seat))
+  );
+}
+function validShots(shots: unknown, actors: readonly Actor[]) {
+  const ids = new Set(actors.map((a) => a.id));
+  return (
+    array(shots, MAX_SHOTS) &&
+    shots.every((shot) => isCheckpointShot(shot) && ids.has(shot.owner))
+  );
+}
+
 export function isMissionState(s: unknown): s is MissionState {
   if (!record(s) || !keys(s, shape.mission)) return false;
   if (!missionHeader(s)) return false;
@@ -284,41 +328,23 @@ export function isMissionState(s: unknown): s is MissionState {
   if (
     !array(os, 16) ||
     !os.every(objective) ||
-    (s.mode === "dogfight" &&
-      (os.length !== 1 ||
-        os[0]?.kind !== "dogfight" ||
-        os[0].count !== 1 ||
-        os[0].required !== 1 ||
-        os[0].done > 1 ||
-        os[0].flags !== 0)) ||
+    (s.mode === "dogfight" && !validDogfightObjective(os)) ||
     !objective(s.objective) ||
     !array(s.actors, 256)
   )
     return false;
   const actors = s.actors;
-  const tick = s.tick;
-  if (
-    !actors.every((v): v is Actor => actor(v, tick, os.length)) ||
-    !distinct(actors.map((a) => a.id))
-  )
-    return false;
+  if (!validActors(actors, s.tick, os.length)) return false;
   const players = actors.filter((a) => a.seat !== null);
   if (!actorLinks(actors, players, os, s.nextEnemy)) return false;
-  if (
-    !players.length ||
-    players.length > CAPACITY ||
-    !distinct(players.map((a) => a.seat))
-  )
-    return false;
-  const ids = new Set(actors.map((a) => a.id));
-  if (
-    !array(s.shots, MAX_SHOTS) ||
-    !s.shots.every((shot) => isCheckpointShot(shot) && ids.has(shot.owner))
-  )
-    return false;
+  if (!validPlayers(players) || !validShots(s.shots, actors)) return false;
   if (!mapObjects(s, os.length, actors)) return false;
+  return validOutcome(s, players);
+}
+
+function validOutcome(s: MissionHeader, players: readonly Actor[]) {
   if (
-    !integer(s.extraction, 0, 350) ||
+    !integer(s.extraction, 0, EXTRACTION_TICKS) ||
     !option(s.outcome, ["playing", "victory", "defeat"]) ||
     !array(s.winners, CAPACITY) ||
     !distinct(s.winners) ||
@@ -326,6 +352,6 @@ export function isMissionState(s: unknown): s is MissionState {
   )
     return false;
   return s.outcome === "victory"
-    ? s.extraction === 350 && s.winners.length > 0
+    ? s.extraction === EXTRACTION_TICKS && s.winners.length > 0
     : s.winners.length === 0;
 }

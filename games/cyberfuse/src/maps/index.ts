@@ -1,3 +1,5 @@
+import { tileX, tileY } from "../sim/space.js";
+import { TILE_WIDTH, TILE_HEIGHT } from "../sim/types.js";
 import { CAPACITY } from "../capacity.js";
 import {
   DOGFIGHTS,
@@ -38,101 +40,96 @@ interface Enemy extends Spawn, Character {
   objectiveIndex?: number;
 }
 
-/** Actor spawn positions are sampled after the original DOS game reseeds from its clock.
- * Fuse derives this second stream from the match seed so a replay can rebuild the initial world.
- * Tile indices and the precise pixel placement are both retained. */
-function placeActors(
+function actorFits(map: Geometry, px: number, py: number) {
+  for (const dx of [-ACTOR_HALF_WIDTH, 0, ACTOR_HALF_WIDTH])
+    for (const dy of [-ACTOR_HALF_HEIGHT, 0, ACTOR_HALF_HEIGHT]) {
+      const tx = tileX(px + dx),
+        ty = tileY(py + dy);
+      if (
+        tx < 0 ||
+        ty < 0 ||
+        tx >= SIZE ||
+        ty >= SIZE ||
+        map.blocked(at(tx, ty))
+      )
+        return false;
+    }
+
+  return true;
+}
+
+function spawnPicker(
   map: Geometry,
   objects: ReturnType<typeof placeObjects>,
-  mission: Mission,
-  characters: Character[],
   rng: DosRandom,
-  dogfight: boolean,
-  seatCount: number,
-  density: number,
 ) {
   const taken = objects.props
     .filter((p) => p.impassable)
     .map((p) => ({ x: p.pixelX, y: p.pixelY, w: p.w, h: p.h }));
   for (const item of objects.items)
     if (item.solid) taken.push({ x: item.pixelX, y: item.pixelY, w: 8, h: 6 });
-  const spawns: Spawn[] = [],
-    enemies: Enemy[] = [];
-  function spawn(accept: (x: number, y: number) => boolean): Spawn {
-    function sample(
-      px: number,
-      py: number,
-      check: (x: number, y: number) => boolean,
-    ) {
-      const x = Math.floor(px / 16),
-        y = Math.floor(py / 12);
-      if (!check(x, y)) return;
-      for (const dx of [-ACTOR_HALF_WIDTH, 0, ACTOR_HALF_WIDTH])
-        for (const dy of [-ACTOR_HALF_HEIGHT, 0, ACTOR_HALF_HEIGHT]) {
-          const tx = Math.floor((px + dx) / 16),
-            ty = Math.floor((py + dy) / 12);
-          if (
-            tx < 0 ||
-            ty < 0 ||
-            tx >= SIZE ||
-            ty >= SIZE ||
-            map.blocked(at(tx, ty))
-          )
-            return;
-        }
-      const point = { x: px, y: py };
-      if (
-        taken.some((p) =>
-          overlapsExact(
-            point,
-            p,
-            p.w + ACTOR_HALF_WIDTH,
-            p.h + ACTOR_HALF_HEIGHT,
-          ),
-        )
+  function sample(
+    px: number,
+    py: number,
+    check: (x: number, y: number) => boolean,
+  ) {
+    const x = tileX(px),
+      y = tileY(py);
+    if (!check(x, y)) return;
+    if (!actorFits(map, px, py)) return;
+    const point = { x: px, y: py };
+    if (
+      taken.some((p) =>
+        overlapsExact(
+          point,
+          p,
+          p.w + ACTOR_HALF_WIDTH,
+          p.h + ACTOR_HALF_HEIGHT,
+        ),
       )
-        return;
-      taken.push({ ...point, w: ACTOR_HALF_WIDTH, h: ACTOR_HALF_HEIGHT });
-      return { x, y, pixelX: px, pixelY: py };
-    }
+    )
+      return;
+    taken.push({ ...point, w: ACTOR_HALF_WIDTH, h: ACTOR_HALF_HEIGHT });
+    return { x, y, pixelX: px, pixelY: py };
+  }
+
+  return function spawn(accept: (x: number, y: number) => boolean): Spawn {
     for (let n = 0; n < 4096; n++) {
-      const p = sample(rng.next(1024), rng.next(768), accept);
+      const p = sample(
+        rng.next(SIZE * TILE_WIDTH),
+        rng.next(SIZE * TILE_HEIGHT),
+        accept,
+      );
       if (p) return p;
     }
     for (const check of [accept, () => true])
       for (let i = 0; i < SIZE * SIZE; i++) {
         const p = sample(
-          (i % SIZE) * 16 + 8,
-          Math.floor(i / SIZE) * 12 + 6,
+          (i % SIZE) * TILE_WIDTH + TILE_WIDTH / 2,
+          Math.floor(i / SIZE) * TILE_HEIGHT + TILE_HEIGHT / 2,
           check,
         );
         if (p) return p;
       }
     throw new RangeError("Mission has no free actor spawn");
-  }
-  function enemy(indices: number[], objectiveIndex?: number) {
-    if (!indices.length || !characters.length) return false;
-    const characterIndex =
-      indices[rng.next(indices.length)]! % characters.length;
-    const c = characters[characterIndex]!;
-    const point = spawn((x, y) =>
-      spawns
-        .slice(0, 2)
-        .every(
-          (p) =>
-            Math.max(Math.abs(p.x - x) * 16, Math.abs(p.y - y) * 12) >= 150,
-        ),
-    );
-    enemies.push({
-      ...point,
-      ...c,
-      weapon: c.gun,
-      role: c.hp >= 100 ? "heavy" : c.speed > 256 ? "scout" : "guard",
-      characterIndex,
-      ...(objectiveIndex === undefined ? {} : { objectiveIndex }),
-    });
-    return true;
-  }
+  };
+}
+
+function placeActorObjectives({
+  map,
+  objects,
+  mission,
+  characters,
+  spawn,
+  enemy,
+}: {
+  map: Geometry;
+  objects: ReturnType<typeof placeObjects>;
+  mission: Mission;
+  characters: Character[];
+  spawn: ReturnType<typeof spawnPicker>;
+  enemy: (indices: number[], objectiveIndex?: number) => boolean;
+}) {
   let prisoner = false;
   for (const [index, o] of objects.objectives.entries()) {
     if (o.kind === "kill") {
@@ -161,6 +158,51 @@ function placeActors(
       });
     }
   }
+}
+
+/** Actor spawn positions are sampled after the original DOS game reseeds from its clock.
+ * Fuse derives this second stream from the match seed so a replay can rebuild the initial world.
+ * Tile indices and the precise pixel placement are both retained. */
+function placeActors(
+  map: Geometry,
+  objects: ReturnType<typeof placeObjects>,
+  mission: Mission,
+  characters: Character[],
+  rng: DosRandom,
+  dogfight: boolean,
+  seatCount: number,
+  density: number,
+) {
+  const spawn = spawnPicker(map, objects, rng);
+  const spawns: Spawn[] = [],
+    enemies: Enemy[] = [];
+  function enemy(indices: number[], objectiveIndex?: number) {
+    if (!indices.length || !characters.length) return false;
+    const characterIndex =
+      indices[rng.next(indices.length)]! % characters.length;
+    const c = characters[characterIndex]!;
+    const point = spawn((x, y) =>
+      spawns
+        .slice(0, 2)
+        .every(
+          (p) =>
+            Math.max(
+              Math.abs(p.x - x) * TILE_WIDTH,
+              Math.abs(p.y - y) * TILE_HEIGHT,
+            ) >= 150,
+        ),
+    );
+    enemies.push({
+      ...point,
+      ...c,
+      weapon: c.gun,
+      role: c.hp >= 100 ? "heavy" : c.speed > 256 ? "scout" : "guard",
+      characterIndex,
+      ...(objectiveIndex === undefined ? {} : { objectiveIndex }),
+    });
+    return true;
+  }
+  placeActorObjectives({ map, objects, mission, characters, spawn, enemy });
   for (let n = 0; n < seatCount; n++)
     spawns.push(spawn((x, y) => map.cells[at(x, y)] === FLOOR));
   if (!dogfight && mission.enemies.length)
