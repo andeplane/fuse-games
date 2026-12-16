@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 
-import { matchShortcut } from "../lib/shortcuts";
+import { watchMenuDismissal } from "./menuDismissal";
 
 export type MenuItemDef =
   | { separator: true }
@@ -15,6 +15,50 @@ export type MenuItemDef =
 
 export type MenuDef = { label: string; items: MenuItemDef[] };
 
+function MenuItems({ menu, close }: { menu: MenuDef; close: () => void }) {
+  return (
+    <ul
+      role="menu"
+      aria-label={menu.label}
+      className="raised absolute left-0 top-full z-20 min-w-40 bg-[silver] py-1"
+    >
+      {menu.items.map((item, itemIndex) =>
+        item.separator ? (
+          <li
+            key={`sep-${itemIndex}`}
+            role="separator"
+            className="mx-1 my-1 border-t border-[grey] border-b-white"
+          />
+        ) : (
+          <li key={item.label} role="none">
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              aria-checked={item.checked ?? false}
+              aria-label={item.label}
+              disabled={item.disabled}
+              className="menu-item flat flex w-full items-center justify-between gap-6 px-4 py-0.5 text-left disabled:text-[grey]"
+              onClick={() => {
+                close();
+                item.onSelect?.();
+              }}
+            >
+              <span className="flex items-center gap-2">
+                <span className="w-3 text-center">
+                  {item.checked ? "●" : ""}
+                </span>
+                <span>{item.label}</span>
+              </span>
+              {item.shortcut ? (
+                <span className="text-[grey]">{item.shortcut}</span>
+              ) : null}
+            </button>
+          </li>
+        ),
+      )}
+    </ul>
+  );
+}
 /** Win98 menu bar with click-to-open drop downs. Open state is transient UI state. */
 export function MenuBar({ menus }: { menus: MenuDef[] }) {
   const [openIndex, setOpenIndex] = useState<number | null>(null);
@@ -22,22 +66,7 @@ export function MenuBar({ menus }: { menus: MenuDef[] }) {
 
   useEffect(() => {
     if (openIndex === null) return undefined;
-    const close = (event: MouseEvent) => {
-      if (
-        event.target instanceof Node &&
-        !navRef.current?.contains(event.target)
-      )
-        setOpenIndex(null);
-    };
-    const onKey = (event: KeyboardEvent) => {
-      if (matchShortcut(event, "desktop.closeMenu")) setOpenIndex(null);
-    };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", close);
-      document.removeEventListener("keydown", onKey);
-    };
+    return watchMenuDismissal(navRef, () => setOpenIndex(null));
   }, [openIndex]);
 
   return (
@@ -64,46 +93,7 @@ export function MenuBar({ menus }: { menus: MenuDef[] }) {
             {menu.label.slice(1)}
           </button>
           {openIndex === index ? (
-            <ul
-              role="menu"
-              aria-label={menu.label}
-              className="raised absolute left-0 top-full z-20 min-w-40 bg-[silver] py-1"
-            >
-              {menu.items.map((item, itemIndex) =>
-                item.separator ? (
-                  <li
-                    key={`sep-${itemIndex}`}
-                    role="separator"
-                    className="mx-1 my-1 border-t border-[grey] border-b-white"
-                  />
-                ) : (
-                  <li key={item.label} role="none">
-                    <button
-                      type="button"
-                      role="menuitemcheckbox"
-                      aria-checked={item.checked ?? false}
-                      aria-label={item.label}
-                      disabled={item.disabled}
-                      className="menu-item flat flex w-full items-center justify-between gap-6 px-4 py-0.5 text-left disabled:text-[grey]"
-                      onClick={() => {
-                        setOpenIndex(null);
-                        item.onSelect?.();
-                      }}
-                    >
-                      <span className="flex items-center gap-2">
-                        <span className="w-3 text-center">
-                          {item.checked ? "●" : ""}
-                        </span>
-                        <span>{item.label}</span>
-                      </span>
-                      {item.shortcut ? (
-                        <span className="text-[grey]">{item.shortcut}</span>
-                      ) : null}
-                    </button>
-                  </li>
-                ),
-              )}
-            </ul>
+            <MenuItems menu={menu} close={() => setOpenIndex(null)} />
           ) : null}
         </div>
       ))}

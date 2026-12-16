@@ -1,10 +1,8 @@
-import { isRoomCode } from "../network/roomCode";
 import type { DefragWindowContent } from "../defrag/defragWindowContent";
-import { isDefragWindowContent } from "../defrag/defragWindowContent";
 import type { GameId } from "../retro/gameIds";
-import { isGameId } from "../retro/gameIds";
 import type { MediaStreamId } from "../mediaplayer/streams";
-import { isMediaStreamId } from "../mediaplayer/streams";
+import { isWindowState, isRecord } from "./windowChecks";
+export { isWindowState, isControlPanelApplet } from "./windowChecks";
 
 export type ControlPanelApplet =
   "home" | "display" | "system" | "assistant" | "keyboard" | "games" | "sounds";
@@ -238,6 +236,51 @@ export function nextWindowId(windows: readonly WindowState[]): string {
   return `w${max + 1}`;
 }
 
+/** These programs have a single window regardless of their initial content. */
+const SINGLE_WINDOW_KINDS = [
+  "notepadpp",
+  "winamp",
+  "wallpaper",
+  "about",
+  "retroFolder",
+  "launcher",
+  "napster",
+  "dialup",
+  "network",
+  "friends",
+  "defrag",
+  "halloffame",
+  "taskmanager",
+  "mirc",
+  "dcpp",
+  "recyclebin",
+  "run",
+] as const satisfies readonly WindowKind[];
+type SingleWindow = Extract<
+  WindowContent,
+  { kind: (typeof SINGLE_WINDOW_KINDS)[number] }
+>;
+function isSingleWindow(content: WindowContent): content is SingleWindow {
+  return SINGLE_WINDOW_KINDS.some((kind) => kind === content.kind);
+}
+function matchesGame(
+  content:
+    RoomGameWindowContent | RetroGameWindowContent | FuseGameWindowContent,
+  existing: WindowContent,
+) {
+  switch (content.kind) {
+    case "roomgame":
+      return (
+        existing.kind === "roomgame" &&
+        existing.gameId === content.gameId &&
+        existing.code === content.code
+      );
+    case "retro":
+      return existing.kind === "retro" && existing.game === content.game;
+    case "fusegame":
+      return existing.kind === "fusegame" && existing.gameId === content.gameId;
+  }
+}
 /**
  * Whether `content` would open the same window as `existing`: the single-instance programs (Winamp, the
  * wallpaper picker, About, the Retro Games folder, the Fusteam launcher, Notepad++ with its tabs), one window per
@@ -250,36 +293,14 @@ export function sameInstance(
   content: WindowContent,
   existing: WindowContent,
 ): boolean {
+  if (isSingleWindow(content)) return existing.kind === content.kind;
   switch (content.kind) {
-    case "winamp":
-    case "wallpaper":
-    case "about":
-    case "retroFolder":
-    case "launcher":
-    case "napster":
-    case "dialup":
-    case "network":
-    case "friends":
-    case "defrag":
-    case "halloffame":
-    case "taskmanager":
-    case "mirc":
-    case "dcpp":
-    case "recyclebin":
-    case "run":
-      return existing.kind === content.kind;
     case "mediaplayer":
       return existing.kind === "mediaplayer" && existing.file === content.file;
     case "roomgame":
-      return (
-        existing.kind === "roomgame" &&
-        existing.gameId === content.gameId &&
-        existing.code === content.code
-      );
     case "retro":
-      return existing.kind === "retro" && existing.game === content.game;
     case "fusegame":
-      return existing.kind === "fusegame" && existing.gameId === content.gameId;
+      return matchesGame(content, existing);
     case "im":
       return (
         existing.kind === "im" &&
@@ -290,8 +311,6 @@ export function sameInstance(
       return (
         existing.kind === "controlpanel" && existing.applet === content.applet
       );
-    case "notepadpp":
-      return existing.kind === "notepadpp";
     case "explorer":
       return (
         existing.kind === "explorer" && existing.location === content.location
@@ -440,124 +459,6 @@ export function activeWindowId(state: AppState): string | null {
     if (window && !window.minimized) return window.id;
   }
   return null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}
-
-const APPLETS = new Set<string>([
-  "home",
-  "display",
-  "system",
-  "assistant",
-  "keyboard",
-  "games",
-  "sounds",
-]);
-
-export function isControlPanelApplet(
-  value: unknown,
-): value is ControlPanelApplet {
-  return typeof value === "string" && APPLETS.has(value);
-}
-
-function isWindowContent(
-  value: Record<string, unknown>,
-): value is Record<string, unknown> & WindowContent {
-  switch (value.kind) {
-    case "fusegame":
-      return (
-        typeof value.gameId === "string" &&
-        value.gameId.length > 0 &&
-        (value.room === undefined || isRoomCode(value.room))
-      );
-    case "retro":
-      return isGameId(value.game);
-    case "controlpanel":
-      return (
-        isControlPanelApplet(value.applet) &&
-        (value.tab === undefined || typeof value.tab === "string")
-      );
-    case "roomgame":
-      return (
-        typeof value.gameId === "string" &&
-        value.gameId.length > 0 &&
-        isRoomCode(value.code)
-      );
-    case "wallpaper":
-    case "about":
-    case "winamp":
-    case "retroFolder":
-    case "launcher":
-    case "napster":
-    case "network":
-    case "friends":
-    case "taskmanager":
-    case "dcpp":
-      return true;
-    case "dialog":
-      return (
-        typeof value.title === "string" &&
-        typeof value.message === "string" &&
-        (value.icon === "warning" || value.icon === "info")
-      );
-    case "paint":
-      return (
-        (value.fileName === undefined || typeof value.fileName === "string") &&
-        (value.sourceUrl === undefined || typeof value.sourceUrl === "string")
-      );
-    case "explorer":
-      return typeof value.location === "string";
-    case "defrag":
-      return isDefragWindowContent(value);
-    case "mirc":
-      return value.caption === undefined || typeof value.caption === "string";
-    case "notepadpp":
-      return (
-        Array.isArray(value.paths) &&
-        value.paths.every((path) => typeof path === "string") &&
-        (value.activePath === undefined || typeof value.activePath === "string")
-      );
-    case "recyclebin":
-    case "run":
-      return true;
-    case "mediaplayer":
-      return (
-        typeof value.file === "string" &&
-        value.file.length > 0 &&
-        (value.launches === undefined || typeof value.launches === "string") &&
-        (value.stream === undefined || isMediaStreamId(value.stream))
-      );
-    case "dialup":
-      return (
-        value.then === undefined ||
-        (isRecord(value.then) && isWindowContent(value.then))
-      );
-    case "halloffame":
-      return value.gameId === undefined || typeof value.gameId === "string";
-    case "im":
-      return (
-        typeof value.accountId === "string" &&
-        /^[0-9a-f]{20}$/.test(value.accountId) &&
-        typeof value.buddyId === "string" &&
-        /^[0-9a-f]{20}$/.test(value.buddyId) &&
-        typeof value.name === "string" &&
-        value.name.length <= 80
-      );
-    default:
-      return false;
-  }
-}
-
-export function isWindowState(value: unknown): value is WindowState {
-  return (
-    isRecord(value) &&
-    typeof value.id === "string" &&
-    typeof value.minimized === "boolean" &&
-    typeof value.maximized === "boolean" &&
-    isWindowContent(value)
-  );
 }
 
 export function isAppState(value: unknown): value is AppState {

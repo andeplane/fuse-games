@@ -1,10 +1,17 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { PortalGame } from "fuse-ui/portal";
 import { PHONE_GAME_HOME, PHONE_GAME_PLAYING } from "fuse-ui/embedded";
 import { fuseSoundtrack } from "../winamp/fuseTracks";
 import type { WebampPlayer } from "../winamp/webampPlayer";
 import type { PhoneNavigation, WelcomePreference } from "./phoneNavigation";
 import { PhoneWelcome } from "./PhoneWelcome";
+import {
+  GameCarousel,
+  HomeScreen,
+  usePhonePages,
+  type Catalogue,
+  type Navigate,
+} from "./GamePages";
 
 export interface PhoneProps {
   games: readonly PortalGame[];
@@ -17,102 +24,21 @@ export interface PhoneProps {
 }
 type Screen = "home" | "games" | "winamp" | string;
 
-function AppIcon({ game, base }: { game: PortalGame; base: string }) {
-  return (
-    <span
-      aria-hidden="true"
-      className="phone-app-icon"
-      style={{ background: game.accent }}
-    >
-      {game.icon ? <img src={`${base}${game.icon}`} alt="" /> : game.mark}
-    </span>
-  );
-}
-
-/** A single player lives above navigation: minimizing or opening a game never disposes its audio. */
-export function Phone({
-  games,
+/** Keep the player mounted between screens. Only a retry or changes to playback settings recreate it. */
+function usePhoneMusic({
   base,
-  search,
   createPlayer,
-  gameLaunched,
-  navigation,
-  welcomePreference,
-}: PhoneProps) {
-  const initial =
-    navigation?.read() ??
-    new URLSearchParams(search).get("open")?.split(",")[0];
-  const validScreen = (value: string | undefined) =>
-    value &&
-    (["home", "games", "winamp", "about"].includes(value) ||
-      games.some((game) => game.id === value))
-      ? value
-      : "home";
-  const [screen, setScreen] = useState<Screen>(validScreen(initial));
-  const [musicOpened, setMusicOpened] = useState(initial === "winamp");
-  const [welcome, setWelcome] = useState(() =>
-    welcomePreference ? !welcomePreference.seen() : false,
-  );
-  const pages = useRef<HTMLDivElement>(null);
-  const [page, setPage] = useState(0);
-  useLayoutEffect(() => {
-    if (screen === "home" && pages.current)
-      pages.current.scrollTo({
-        left: page * pages.current.clientWidth,
-        behavior: "instant",
-      });
-  }, [screen]);
-  const [carouselIndex, setCarouselIndex] = useState(0);
-  const carousel = useRef<HTMLDivElement>(null);
-  const gameDots = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    if (screen === "games" && carousel.current)
-      carousel.current.scrollTo({
-        left: carouselIndex * carousel.current.clientWidth,
-        behavior: "instant",
-      });
-  }, [screen]);
-  useLayoutEffect(() => {
-    const dots = gameDots.current;
-    const active = dots?.querySelector<HTMLButtonElement>("[aria-current]");
-    if (dots && active)
-      dots.scrollLeft =
-        active.offsetLeft - (dots.clientWidth - active.offsetWidth) / 2;
-  }, [screen, carouselIndex]);
-  const navigate = (value: string) => {
-    navigation?.push(value);
-    setScreen(value);
-    if (value === "winamp") setMusicOpened(true);
-    const game = games.find((entry) => entry.id === value);
-    if (game) setActiveGame(game);
-  };
-  const [activeGame, setActiveGame] = useState(() =>
-    games.find((game) => game.id === initial),
-  );
+  home,
+  musicOpened,
+  muted,
+}: Pick<PhoneProps, "base" | "createPlayer"> & {
+  home: () => void;
+  musicOpened: boolean;
+  muted: boolean;
+}) {
   const [attempt, setAttempt] = useState(0);
   const [musicState, setMusicState] = useState("loading");
   const mount = useRef<HTMLDivElement>(null);
-  const selected = games.find((game) => game.id === screen);
-  const muted = new URLSearchParams(search).has("mute");
-  const home = () => {
-    if (screen !== "home") navigate("home");
-  };
-  const dismissWelcome = () => {
-    welcomePreference?.dismiss();
-    setWelcome(false);
-  };
-  useEffect(
-    () =>
-      navigation?.subscribe(() => {
-        const next = validScreen(navigation.read());
-        setScreen(next);
-        if (next === "winamp") setMusicOpened(true);
-        const game = games.find((entry) => entry.id === next);
-        if (game) setActiveGame(game);
-      }),
-    [navigation, games],
-  );
-
   useEffect(() => {
     if (!musicOpened) return;
     let cancelled = false;
@@ -154,7 +80,141 @@ export function Phone({
       player?.dispose();
     };
   }, [musicOpened, attempt, createPlayer, base, muted]);
+  return { attempt, setAttempt, musicState, mount };
+}
 
+function connectGamePage(
+  frame: HTMLIFrameElement,
+  { games, base, launch, navigate }: Catalogue & { navigate: Navigate },
+) {
+  // Games share our origin. Keep their portal's top-level links inside
+  // the phone so opening the catalogue never tears down the player.
+  const page = frame.contentDocument;
+  // A navigation within this iframe can replace a running match with a fresh landing page.
+  frame.toggleAttribute(
+    PHONE_GAME_PLAYING,
+    !!page?.documentElement?.hasAttribute(PHONE_GAME_PLAYING),
+  );
+  page?.addEventListener(PHONE_GAME_HOME, () => {
+    if (frame.isConnected && !frame.hidden && frame.contentDocument === page)
+      navigate("home");
+  });
+  const root = new URL(`${base}desktop/`, frame.ownerDocument.URL);
+  page?.addEventListener("click", (click) => {
+    const anchor = (click.target as Element | null)?.closest?.("a");
+    if (!anchor || anchor.target !== "_top") return;
+    const destination = new URL(anchor.href);
+    if (
+      destination.origin !== root.origin ||
+      destination.pathname !== root.pathname
+    )
+      return;
+    const game = games.find(
+      (entry) => entry.id === destination.searchParams.get("open"),
+    );
+    click.preventDefault();
+    if (game) launch(game);
+    else navigate("games");
+  });
+}
+
+function MusicPane({
+  screen,
+  player,
+}: {
+  screen: Screen;
+  player: ReturnType<typeof usePhoneMusic>;
+}) {
+  const { attempt, setAttempt, musicState, mount } = player;
+  return (
+    <section
+      className="phone-music"
+      hidden={screen !== "winamp" && musicState !== "loading"}
+      data-background-loading={screen !== "winamp" && musicState === "loading"}
+      aria-hidden={screen !== "winamp"}
+      aria-label="Winamp"
+    >
+      {musicState !== "ready" ? (
+        <div role="status">
+          {musicState === "error" ? (
+            <>
+              <p>Winamp could not start.</p>
+              <button onClick={() => setAttempt(attempt + 1)}>Try again</button>
+            </>
+          ) : (
+            "Starting Winamp…"
+          )}
+        </div>
+      ) : null}
+      <div className="phone-webamp" ref={mount} />
+    </section>
+  );
+}
+function initialScreen(games: PhoneProps["games"], value: string | undefined) {
+  return value &&
+    (["home", "games", "winamp", "about"].includes(value) ||
+      games.some((game) => game.id === value))
+    ? value
+    : "home";
+}
+
+/** A single player lives above navigation: minimizing or opening a game never disposes its audio. */
+export function Phone({
+  games,
+  base,
+  search,
+  createPlayer,
+  gameLaunched,
+  navigation,
+  welcomePreference,
+}: PhoneProps) {
+  const initial =
+    navigation?.read() ??
+    new URLSearchParams(search).get("open")?.split(",")[0];
+  const [screen, setScreen] = useState<Screen>(initialScreen(games, initial));
+  const [musicOpened, setMusicOpened] = useState(initial === "winamp");
+  const [welcome, setWelcome] = useState(() =>
+    welcomePreference ? !welcomePreference.seen() : false,
+  );
+  const paging = usePhonePages(screen);
+  const navigate = (value: string) => {
+    navigation?.push(value);
+    setScreen(value);
+    if (value === "winamp") setMusicOpened(true);
+    const game = games.find((entry) => entry.id === value);
+    if (game) setActiveGame(game);
+  };
+  const [activeGame, setActiveGame] = useState(() =>
+    games.find((game) => game.id === initial),
+  );
+  const selected = games.find((game) => game.id === screen);
+  const muted = new URLSearchParams(search).has("mute");
+  const home = () => {
+    if (screen !== "home") navigate("home");
+  };
+  const dismissWelcome = () => {
+    welcomePreference?.dismiss();
+    setWelcome(false);
+  };
+  useEffect(
+    () =>
+      navigation?.subscribe(() => {
+        const next = initialScreen(games, navigation.read());
+        setScreen(next);
+        if (next === "winamp") setMusicOpened(true);
+        const game = games.find((entry) => entry.id === next);
+        if (game) setActiveGame(game);
+      }),
+    [navigation, games],
+  );
+
+  const player = usePhoneMusic({
+    base,
+    createPlayer,
+    home,
+    musicOpened,
+    muted,
+  });
   const launch = (game: PortalGame) => {
     gameLaunched(game.id);
     setActiveGame(game);
@@ -187,210 +247,24 @@ export function Phone({
           </svg>
         </header>
         {screen === "home" ? (
-          <main className="phone-homescreen">
-            <h1>Fuse Games</h1>
-            <div
-              className="phone-pages"
-              ref={pages}
-              onScroll={(event) => {
-                const el = event.currentTarget;
-                setPage(Math.round(el.scrollLeft / el.clientWidth));
-              }}
-            >
-              {Array.from(
-                { length: Math.ceil((games.length + 3) / 12) },
-                (_, index) => (
-                  <div
-                    className="phone-apps"
-                    key={index}
-                    role="group"
-                    aria-label={`Apps page ${index + 1}`}
-                  >
-                    {index === 0 ? (
-                      <>
-                        <button
-                          className="phone-app"
-                          onClick={() => navigate("games")}
-                        >
-                          <span
-                            className="phone-folder phone-app-icon"
-                            aria-hidden="true"
-                          >
-                            {games.slice(0, 9).map((game) => (
-                              <AppIcon key={game.id} game={game} base={base} />
-                            ))}
-                          </span>
-                          Games
-                        </button>
-                        <button
-                          className="phone-app"
-                          onClick={() => {
-                            setMusicOpened(true);
-                            navigate("winamp");
-                          }}
-                        >
-                          <span
-                            className="phone-app-icon phone-winamp-icon"
-                            aria-hidden="true"
-                          >
-                            <svg viewBox="0 0 64 64">
-                              <path
-                                d="M35 5 13 36h17l-4 23 25-34H33z"
-                                fill="#ffcf44"
-                                stroke="#fff2b9"
-                                strokeWidth="2"
-                              />
-                            </svg>
-                          </span>
-                          Winamp
-                        </button>
-                        <button
-                          className="phone-app"
-                          onClick={() => navigate("about")}
-                        >
-                          <span
-                            className="phone-app-icon phone-about-icon"
-                            aria-hidden="true"
-                          >
-                            <svg
-                              viewBox="0 0 48 48"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="3"
-                            >
-                              <circle cx="24" cy="24" r="17" />
-                              <path d="M24 21v13m0-21v3" />
-                            </svg>
-                          </span>
-                          About
-                        </button>
-                      </>
-                    ) : null}
-                    {games
-                      .slice(
-                        index === 0 ? 0 : index * 12 - 3,
-                        (index + 1) * 12 - 3,
-                      )
-                      .map((game) => (
-                        <button
-                          key={game.id}
-                          className="phone-app"
-                          onClick={() => launch(game)}
-                        >
-                          <AppIcon game={game} base={base} />
-                          {game.name}
-                        </button>
-                      ))}
-                  </div>
-                ),
-              )}
-            </div>
-            <nav className="phone-page-dots" aria-label="App pages">
-              {Array.from(
-                { length: Math.ceil((games.length + 3) / 12) },
-                (_, index) => (
-                  <button
-                    key={index}
-                    aria-label={`Go to page ${index + 1}`}
-                    aria-current={page === index ? "page" : undefined}
-                    onClick={() =>
-                      pages.current?.scrollTo({
-                        left: index * pages.current.clientWidth,
-                        behavior: "auto",
-                      })
-                    }
-                  >
-                    <span />
-                  </button>
-                ),
-              )}
-            </nav>
-            <p className="phone-home-hint">Swipe for more apps</p>
-          </main>
+          <HomeScreen
+            games={games}
+            base={base}
+            launch={launch}
+            navigate={navigate}
+            setMusicOpened={setMusicOpened}
+            paging={paging}
+          />
         ) : null}
         {screen === "games" ? (
-          <main className="phone-games">
-            <h1>Games</h1>
-            {games.length > 0 ? (
-              <>
-                <div
-                  className="phone-game-pages"
-                  ref={carousel}
-                  aria-label="Game screenshots"
-                  tabIndex={0}
-                  onScroll={(event) => {
-                    const el = event.currentTarget;
-                    if (el.clientWidth)
-                      setCarouselIndex(
-                        Math.round(el.scrollLeft / el.clientWidth),
-                      );
-                  }}
-                >
-                  {games.map((game, index) => (
-                    <GameCard
-                      key={game.id}
-                      game={game}
-                      base={base}
-                      launch={launch}
-                      active={index === carouselIndex}
-                    />
-                  ))}
-                </div>
-                <nav
-                  className="phone-page-dots phone-game-dots"
-                  aria-label="Game pages"
-                  ref={gameDots}
-                >
-                  {games.map((game, index) => (
-                    <button
-                      key={game.id}
-                      aria-label={`Show ${game.name}`}
-                      aria-current={
-                        carouselIndex === index ? "page" : undefined
-                      }
-                      onClick={() =>
-                        carousel.current?.scrollTo({
-                          left: index * carousel.current.clientWidth,
-                          behavior: "auto",
-                        })
-                      }
-                    >
-                      <span />
-                    </button>
-                  ))}
-                </nav>
-              </>
-            ) : null}
-            {games.length === 0 ? <p>No games are available yet.</p> : null}
-          </main>
+          <GameCarousel
+            games={games}
+            base={base}
+            launch={launch}
+            paging={paging}
+          />
         ) : null}
-        {musicOpened ? (
-          <section
-            className="phone-music"
-            hidden={screen !== "winamp" && musicState !== "loading"}
-            data-background-loading={
-              screen !== "winamp" && musicState === "loading"
-            }
-            aria-hidden={screen !== "winamp"}
-            aria-label="Winamp"
-          >
-            {musicState !== "ready" ? (
-              <div role="status">
-                {musicState === "error" ? (
-                  <>
-                    <p>Winamp could not start.</p>
-                    <button onClick={() => setAttempt(attempt + 1)}>
-                      Try again
-                    </button>
-                  </>
-                ) : (
-                  "Starting Winamp…"
-                )}
-              </div>
-            ) : null}
-            <div className="phone-webamp" ref={mount} />
-          </section>
-        ) : null}
+        {musicOpened ? <MusicPane screen={screen} player={player} /> : null}
         {activeGame ? (
           <iframe
             key={activeGame.id}
@@ -400,45 +274,14 @@ export function Phone({
             title={activeGame.name}
             src={`${base}${activeGame.path}${muted ? "?mute" : ""}`}
             allow="autoplay; fullscreen; gamepad"
-            onLoad={(event) => {
-              // Games share our origin. Keep their portal's top-level links inside
-              // the phone so opening the catalogue never tears down the player.
-              const frame = event.currentTarget;
-              const page = frame.contentDocument;
-              // A navigation within this iframe can replace a running match with a fresh landing page.
-              frame.toggleAttribute(
-                PHONE_GAME_PLAYING,
-                !!page?.documentElement?.hasAttribute(PHONE_GAME_PLAYING),
-              );
-              page?.addEventListener(PHONE_GAME_HOME, () => {
-                if (
-                  frame.isConnected &&
-                  !frame.hidden &&
-                  frame.contentDocument === page
-                )
-                  navigate("home");
-              });
-              const root = new URL(
-                `${base}desktop/`,
-                event.currentTarget.ownerDocument.URL,
-              );
-              page?.addEventListener("click", (click) => {
-                const anchor = (click.target as Element | null)?.closest?.("a");
-                if (!anchor || anchor.target !== "_top") return;
-                const destination = new URL(anchor.href);
-                if (
-                  destination.origin !== root.origin ||
-                  destination.pathname !== root.pathname
-                )
-                  return;
-                const game = games.find(
-                  (entry) => entry.id === destination.searchParams.get("open"),
-                );
-                click.preventDefault();
-                if (game) launch(game);
-                else navigate("games");
-              });
-            }}
+            onLoad={(event) =>
+              connectGamePage(event.currentTarget, {
+                games,
+                base,
+                launch,
+                navigate,
+              })
+            }
           />
         ) : null}
         {screen === "about" ? (
@@ -475,47 +318,5 @@ export function Phone({
       </nav>
       {welcome ? <PhoneWelcome dismiss={dismissWelcome} /> : null}
     </div>
-  );
-}
-
-function GameCard({
-  game,
-  base,
-  launch,
-  active,
-}: {
-  game: PortalGame;
-  base: string;
-  launch: (game: PortalGame) => void;
-  active: boolean;
-}) {
-  const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [game.id]);
-  return (
-    <article className="phone-game-card" aria-hidden={!active}>
-      {game.screenshot && !failed ? (
-        <img
-          className="phone-game-shot"
-          src={`${base}${game.screenshot}`}
-          alt={`${game.name} gameplay`}
-          loading="lazy"
-          onError={() => setFailed(true)}
-        />
-      ) : (
-        <div className="phone-game-shot phone-shot-fallback">
-          <AppIcon game={game} base={base} />
-          <span>Screenshot unavailable</span>
-        </div>
-      )}
-      <h2>{game.name}</h2>
-      <p>{game.tagline}</p>
-      <button
-        className="phone-play"
-        tabIndex={active ? 0 : -1}
-        onClick={() => launch(game)}
-      >
-        Play {game.name}
-      </button>
-    </article>
   );
 }

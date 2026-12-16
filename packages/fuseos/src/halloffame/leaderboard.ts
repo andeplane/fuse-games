@@ -33,6 +33,22 @@ const isOptionalText = (value: unknown): value is string | undefined =>
   value === undefined ||
   (typeof value === "string" && value.length > 0 && value.length <= 128);
 
+function validRank(rank: unknown): rank is number {
+  return isCount(rank) && rank >= 1;
+}
+function validRounds(
+  rounds: unknown,
+  games: number,
+): rounds is number | undefined {
+  return rounds === undefined || (isCount(rounds) && rounds <= games);
+}
+function validDisplayName(name: unknown): name is string {
+  return (
+    typeof name === "string" &&
+    name.trim().length > 0 &&
+    name.length <= MAX_NAME_LENGTH
+  );
+}
 /** One listed player, or undefined when any field is off. Unknown fields are ignored: the server may add some. */
 export function parseHallOfFameEntry(
   raw: unknown,
@@ -40,14 +56,11 @@ export function parseHallOfFameEntry(
   if (!isRecord(raw)) return undefined;
   const { rank, name, elo, games, rounds, avatarId, publicId, you } = raw;
   if (
-    !isCount(rank) ||
-    rank < 1 ||
-    typeof name !== "string" ||
-    name.trim().length === 0 ||
-    name.length > MAX_NAME_LENGTH ||
+    !validRank(rank) ||
+    !validDisplayName(name) ||
     !isElo(elo) ||
     !isCount(games) ||
-    (rounds !== undefined && (!isCount(rounds) || rounds > games)) ||
+    !validRounds(rounds, games) ||
     !isOptionalText(avatarId) ||
     !isOptionalText(publicId) ||
     (you !== undefined && you !== true)

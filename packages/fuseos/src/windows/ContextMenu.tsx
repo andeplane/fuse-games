@@ -9,7 +9,7 @@ import { createPortal } from "react-dom";
 
 import { DesktopUiContext } from "../desktop/desktopUiContext";
 import { displayColorFilter } from "../desktop/displayModes";
-import { matchShortcut } from "../lib/shortcuts";
+import { watchMenuDismissal } from "./menuDismissal";
 
 import type { MenuPosition } from "./menuPosition";
 
@@ -33,6 +33,47 @@ export type ContextMenuProps = {
   onClose: () => void;
 };
 
+function ContextItems({
+  items,
+  onClose,
+}: Pick<ContextMenuProps, "items" | "onClose">) {
+  return (
+    <>
+      {items.map((item, index) =>
+        item.separator ? (
+          <li
+            key={`sep-${index}`}
+            role="separator"
+            className="mx-1 my-1 border-t border-[grey] border-b-white"
+          />
+        ) : (
+          <li key={item.label} role="none">
+            <button
+              type="button"
+              role={
+                item.checked === undefined ? "menuitem" : "menuitemcheckbox"
+              }
+              aria-checked={
+                item.checked === undefined ? undefined : item.checked
+              }
+              disabled={item.disabled}
+              className={`menu-item flat flex w-full items-center gap-2 px-4 py-0.5 text-left disabled:text-[grey] ${item.bold ? "font-bold" : ""}`}
+              onClick={() => {
+                onClose();
+                item.onSelect?.();
+              }}
+            >
+              <span className="w-3 text-center" aria-hidden>
+                {item.checked ? "●" : ""}
+              </span>
+              <span>{item.label}</span>
+            </button>
+          </li>
+        ),
+      )}
+    </>
+  );
+}
 /**
  * Windows 98 context menu: a raised grey panel at the pointer, the default item
  * in bold. Escape, an outside click or choosing an item closes it. Rendered in a
@@ -62,22 +103,10 @@ export function ContextMenu({
   }, [position]);
 
   useEffect(() => {
-    const onMouseDown = (event: MouseEvent) => {
-      if (
-        event.target instanceof Node &&
-        !menuRef.current?.contains(event.target)
-      )
-        onClose();
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (matchShortcut(event, "desktop.closeMenu")) onClose();
-    };
-    document.addEventListener("mousedown", onMouseDown);
-    document.addEventListener("keydown", onKeyDown);
+    const stop = watchMenuDismissal(menuRef, onClose);
     window.addEventListener("blur", onClose);
     return () => {
-      document.removeEventListener("mousedown", onMouseDown);
-      document.removeEventListener("keydown", onKeyDown);
+      stop();
       window.removeEventListener("blur", onClose);
     };
   }, [onClose]);
@@ -118,38 +147,7 @@ export function ContextMenu({
         }
       }}
     >
-      {items.map((item, index) =>
-        item.separator ? (
-          <li
-            key={`sep-${index}`}
-            role="separator"
-            className="mx-1 my-1 border-t border-[grey] border-b-white"
-          />
-        ) : (
-          <li key={item.label} role="none">
-            <button
-              type="button"
-              role={
-                item.checked === undefined ? "menuitem" : "menuitemcheckbox"
-              }
-              aria-checked={
-                item.checked === undefined ? undefined : item.checked
-              }
-              disabled={item.disabled}
-              className={`menu-item flat flex w-full items-center gap-2 px-4 py-0.5 text-left disabled:text-[grey] ${item.bold ? "font-bold" : ""}`}
-              onClick={() => {
-                onClose();
-                item.onSelect?.();
-              }}
-            >
-              <span className="w-3 text-center" aria-hidden>
-                {item.checked ? "●" : ""}
-              </span>
-              <span>{item.label}</span>
-            </button>
-          </li>
-        ),
-      )}
+      <ContextItems items={items} onClose={onClose} />
     </ul>,
     document.body,
   );
