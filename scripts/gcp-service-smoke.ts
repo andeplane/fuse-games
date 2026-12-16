@@ -161,12 +161,16 @@ async function gateway(): Promise<string> {
     "gateway startup",
   );
 }
+interface RoomAccess {
+  code: string;
+  token: string;
+}
 class Peer {
   readonly socket: WebSocket;
   frames: Frame[] = [];
   closed?: number;
   private listeners = new Set<() => void>();
-  constructor(url: string, token: string) {
+  constructor({ url, token }: { url: string; token: string }) {
     this.socket = new WebSocket(url, { origin: "http://localhost" });
     // The token is the socket's first frame and never part of its URL (docs/online/TOKEN-TRANSPORT.md).
     this.socket.once("open", () => this.socket.send(authFrame(token)));
@@ -227,14 +231,14 @@ class Peer {
     this.socket.send(JSON.stringify(frame));
   }
 }
-const open = (origin: string, code: string, token: string) =>
-  new Peer(`${origin.replace("http:", "ws:")}/api/rooms/${code}/ws`, token);
+const open = (origin: string, { code, token }: RoomAccess) =>
+  new Peer({
+    url: `${origin.replace("http:", "ws:")}/api/rooms/${code}/ws`,
+    token,
+  });
 let passed = false;
 let failure: string | undefined;
-try {
-  const [a, b] = await Promise.all([gateway(), gateway()]);
-  assert.notEqual(a, b);
-  checked("two separate Node gateway processes started");
+async function createRoom(a: string) {
   const denied = await fetch(`${a}/api/rooms`, {
     method: "POST",
     headers: { Origin: "https://invalid.example" },
@@ -249,56 +253,72 @@ try {
     response.headers.get("Access-Control-Allow-Origin"),
     "http://localhost",
   );
-  const room = (await response.json()) as { code: string; token: string };
+  const room = (await response.json()) as RoomAccess;
   assert.match(room.code, /^[A-Z0-9]{6}$/);
   checked("real Firestore room create and Origin boundary");
-  const host = open(a, room.code, room.token),
+  return room;
+}
+
+async function checkGateways() {
+  const [a, b] = await Promise.all([gateway(), gateway()]);
+  assert.notEqual(a, b);
+  checked("two separate Node gateway processes started");
+  const room = await createRoom(a);
+
+  const host = open(a, room),
     hostWelcome = await host.frame("welcome");
   assert.equal(hostWelcome.protocol, 2);
   const guestToken = randomBytes(32).toString("hex"),
-    guest = open(b, room.code, guestToken),
+    guest = open(b, { code: room.code, token: guestToken }),
     guestWelcome = await guest.frame("welcome");
   await host.frame(
     "peer",
     (frame) => frame.connectionId === guestWelcome.connectionId,
   );
   checked("cross-process membership watcher and v2 welcome");
-  const offer = {
-    description: { type: "offer", sdp: "v=0\r\ns=fuse-provider-smoke\r\n" },
-  };
-  host.send({
-    type: "signal",
-    to: guestWelcome.id,
-    targetConnectionId: guestWelcome.connectionId,
-    data: offer,
-  });
-  const remoteSignal = await guest.frame("signal");
-  assert.equal(remoteSignal.connectionId, hostWelcome.connectionId);
-  assert.deepEqual(remoteSignal.data, offer);
-  checked("real PubSub addressed SDP delivery between processes");
-  guest.send({
-    type: "signal",
-    to: hostWelcome.id,
-    targetConnectionId: hostWelcome.connectionId,
-    data: {
-      description: { type: "answer", sdp: "v=0\r\ns=fuse-provider-answer\r\n" },
-    },
-  });
-  await host.frame("signal");
-  checked("reverse ordered signalling edge");
-  host.send({
-    type: "relay",
-    to: guestWelcome.id,
-    targetConnectionId: guestWelcome.connectionId,
-    data: { type: "world", secretSentinel: "must-not-route" },
-  });
-  const rejected = await host.frame("error");
-  assert.match(String(rejected.error), /WebRTC/);
-  assert.equal(
-    guest.frames.some((frame) => frame.type === "relay"),
-    false,
-  );
-  checked("gameplay relay explicitly rejected");
+  async function checkSignalling() {
+    const offer = {
+      description: { type: "offer", sdp: "v=0\r\ns=fuse-provider-smoke\r\n" },
+    };
+    host.send({
+      type: "signal",
+      to: guestWelcome.id,
+      targetConnectionId: guestWelcome.connectionId,
+      data: offer,
+    });
+    const remoteSignal = await guest.frame("signal");
+    assert.equal(remoteSignal.connectionId, hostWelcome.connectionId);
+    assert.deepEqual(remoteSignal.data, offer);
+    checked("real PubSub addressed SDP delivery between processes");
+    guest.send({
+      type: "signal",
+      to: hostWelcome.id,
+      targetConnectionId: hostWelcome.connectionId,
+      data: {
+        description: {
+          type: "answer",
+          sdp: "v=0\r\ns=fuse-provider-answer\r\n",
+        },
+      },
+    });
+    await host.frame("signal");
+    checked("reverse ordered signalling edge");
+    host.send({
+      type: "relay",
+      to: guestWelcome.id,
+      targetConnectionId: guestWelcome.connectionId,
+      data: { type: "world", secretSentinel: "must-not-route" },
+    });
+    const rejected = await host.frame("error");
+    assert.match(String(rejected.error), /WebRTC/);
+    assert.equal(
+      guest.frames.some((frame) => frame.type === "relay"),
+      false,
+    );
+    checked("gameplay relay explicitly rejected");
+  }
+  await checkSignalling();
+
   const grant = hostWelcome.grant as {
     incarnation: string;
     epoch: number;
@@ -319,7 +339,7 @@ try {
   });
   await host.frame("time");
   checked("identity-only lease renewal against real transaction");
-  const replacement = open(b, room.code, room.token),
+  const replacement = open(b, room),
     replacementWelcome = await replacement.frame("welcome");
   const next = replacementWelcome.grant as {
     epoch: number;
@@ -331,7 +351,7 @@ try {
   assert.ok(next.validFrom >= grant.expiresAt + 250);
   assert.equal(await host.closeCode(), 4001);
   checked("creator replacement fenced across gateways");
-  const replacementGuest = open(a, room.code, guestToken),
+  const replacementGuest = open(a, { code: room.code, token: guestToken }),
     newGuestWelcome = await replacementGuest.frame("welcome");
   assert.notEqual(newGuestWelcome.connectionId, guestWelcome.connectionId);
   assert.equal(await guest.closeCode(), 4001);
@@ -349,68 +369,75 @@ try {
   );
   assert.equal(stored?.grant.holder, replacementWelcome.connectionId);
   passed = true;
-} catch (error) {
-  failure =
-    error instanceof Error ? error.message : "Unknown integration failure";
-} finally {
-  for (const peer of peers) peer.socket.close();
-  await Promise.allSettled(
-    peers
-      .filter((peer) => peer.closed === undefined)
-      .map((peer) => peer.closeCode()),
-  );
-  for (const child of children) child.kill("SIGTERM");
-  await Promise.allSettled(
-    children.map((child) =>
-      deadline(
-        new Promise<void>((resolve) => {
-          if (child.exitCode !== null) resolve();
-          else child.once("exit", () => resolve());
+}
+
+async function shutDown() {
+  async function stopGateways() {
+    for (const peer of peers) peer.socket.close();
+    await Promise.allSettled(
+      peers
+        .filter((peer) => peer.closed === undefined)
+        .map((peer) => peer.closeCode()),
+    );
+    for (const child of children) child.kill("SIGTERM");
+    await Promise.allSettled(
+      children.map((child) =>
+        deadline(
+          new Promise<void>((resolve) => {
+            if (child.exitCode !== null) resolve();
+            else child.once("exit", () => resolve());
+          }),
+          "gateway shutdown",
+          15_000,
+        ).catch(() => {
+          child.kill("SIGKILL");
         }),
-        "gateway shutdown",
-        15_000,
-      ).catch(() => {
-        child.kill("SIGKILL");
-      }),
-    ),
-  );
-  // Only this run's random collection prefix and subscriptions are deleted.
-  const cleanupErrors: string[] = [];
-  try {
-    const [subscriptions] = await deadline(
-      pubsub
-        .topic(topic)
-        .getSubscriptions({ gaxOpts: { timeout: 10000, retry: null } }),
-      "list test subscriptions",
-      12000,
+      ),
     );
-    await Promise.all(
-      subscriptions
-        .filter((s) => s.name.includes(`/subscriptions/${prefix}-`))
-        .map((s) => s.delete({ timeout: 5000, retry: null })),
-    );
-  } catch {
-    cleanupErrors.push("PubSub test subscription cleanup failed");
   }
-  for (const collection of [`${prefix}-rooms`, `${prefix}-creation-limits`])
+  await stopGateways();
+
+  async function cleanTestData() {
+    // Only this run's random collection prefix and subscriptions are deleted.
+    const cleanupErrors: string[] = [];
     try {
-      const docs = await deadline(
-        firestore.collection(collection).get(),
-        "test document listing",
-        10000,
+      const [subscriptions] = await deadline(
+        pubsub
+          .topic(topic)
+          .getSubscriptions({ gaxOpts: { timeout: 10000, retry: null } }),
+        "list test subscriptions",
+        12000,
       );
-      await deadline(
-        Promise.all(docs.docs.map((doc) => doc.ref.delete())),
-        "test document deletion",
-        10000,
+      await Promise.all(
+        subscriptions
+          .filter((s) => s.name.includes(`/subscriptions/${prefix}-`))
+          .map((s) => s.delete({ timeout: 5000, retry: null })),
       );
     } catch {
-      cleanupErrors.push("Firestore test document cleanup failed");
+      cleanupErrors.push("PubSub test subscription cleanup failed");
     }
-  if (cleanupErrors.length) {
-    passed = false;
-    failure = [failure, ...cleanupErrors].filter(Boolean).join("; ");
-  } else checked("test-only documents/subscriptions cleaned");
+    for (const collection of [`${prefix}-rooms`, `${prefix}-creation-limits`])
+      try {
+        const docs = await deadline(
+          firestore.collection(collection).get(),
+          "test document listing",
+          10000,
+        );
+        await deadline(
+          Promise.all(docs.docs.map((doc) => doc.ref.delete())),
+          "test document deletion",
+          10000,
+        );
+      } catch {
+        cleanupErrors.push("Firestore test document cleanup failed");
+      }
+    if (cleanupErrors.length) {
+      passed = false;
+      failure = [failure, ...cleanupErrors].filter(Boolean).join("; ");
+    } else checked("test-only documents/subscriptions cleaned");
+  }
+  await cleanTestData();
+
   await deadline(
     Promise.allSettled([firestore.terminate(), pubsub.close()]),
     "SDK shutdown",
@@ -419,6 +446,15 @@ try {
     passed = false;
     failure ??= "SDK shutdown exceeded 10 seconds";
   });
+}
+try {
+  await checkGateways();
+} catch (error) {
+  failure =
+    error instanceof Error ? error.message : "Unknown integration failure";
+} finally {
+  await shutDown();
+
   await mkdir("artifacts", { recursive: true });
   const report = {
     date: new Date().toISOString(),

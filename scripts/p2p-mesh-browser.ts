@@ -118,7 +118,7 @@ const waitReady = async (label: string, timeout = smokeTimeout(40_000)) => {
     performance.now() - started,
   );
 };
-try {
+async function connectPeers() {
   for (let index = 0; index < 6; index++) {
     const context = await browsers[index % 2]!.newContext();
     const page = await context.newPage();
@@ -153,6 +153,9 @@ try {
   console.log(
     "Six peers (Chromium and WebKit alternating) established fifteen direct links with game and input channels.",
   );
+}
+
+async function checkPackets() {
   phase = "packets";
   for (const page of pages)
     assert.equal(await mesh<number>(page, "mesh.send()"), 5);
@@ -179,8 +182,9 @@ try {
   console.log(
     "Packets and reliable messages delivered in all thirty directions.",
   );
-  phase = "blackhole";
-  const victim = pages[1]!;
+}
+
+async function restoreDelivery(victim: Page) {
   await mesh(victim, "mesh.blackhole(true)");
   await victim.waitForTimeout(3000);
   for (let round = 0; round < 3; round++) {
@@ -215,6 +219,9 @@ try {
     Math.round(performance.now() - recoveryStart),
     "ms after the three-second send blackhole ended.",
   );
+}
+
+async function rebuildChannel(victim: Page) {
   phase = "channel-closure";
   // A drained link can rebuild before a poll for "not ready" ever runs, so wait for the drop event itself. Every link
   // is ready first, so no drop left over from the blackhole can stand in for this one.
@@ -235,9 +242,9 @@ try {
   console.log(
     "A closed input channel drained its link and the initiator rebuilt it; every peer sends again.",
   );
-  const final = await Promise.all(
-    pages.map((page) => mesh<Snapshot>(page, "mesh.snapshot()")),
-  );
+}
+
+function reportSuccess(final: Snapshot[]) {
   assert.ok(
     final.every((peer) => peer.errors.length === 0),
     JSON.stringify(final.map((peer) => peer.errors)),
@@ -251,6 +258,19 @@ try {
   }));
   report.passed = true;
   console.log("Mesh transport harness passed with zero page errors.");
+}
+try {
+  await connectPeers();
+  await checkPackets();
+  phase = "blackhole";
+  const victim = pages[1]!;
+  await restoreDelivery(victim);
+  await rebuildChannel(victim);
+
+  const final = await Promise.all(
+    pages.map((page) => mesh<Snapshot>(page, "mesh.snapshot()")),
+  );
+  reportSuccess(final);
 } catch (error) {
   report.passed = false;
   report.error = String(error);

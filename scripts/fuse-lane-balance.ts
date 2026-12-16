@@ -106,7 +106,7 @@ function heroEntries(room: FuseLaneRoom): unknown[][] {
 }
 let heroTap = 0;
 
-for (let game = 0; game < GAMES; game++) {
+function startMatch(game: number) {
   const room = createRoom(`balance-${game}`, settings);
   const first = HERO >= 0 ? 1 : 0;
   fold(room, {
@@ -125,66 +125,54 @@ for (let game = 0; game < GAMES; game++) {
   fold(room, { a: [[ACTION, "start", `g${game}`]] });
   for (const player of Object.values(room.players))
     player.goals = [GOAL, GOAL, GOAL, GOAL];
-  const reached: Record<string, number[]> = {};
-  heroTap = 0;
-  let lastWeek = 0;
-  const borrowed = new Set<string>();
-  const seen: Record<string, number> = {};
-  for (let n = 0; n < 20_000 && room.stage === "running"; n++) {
-    fold(room, HERO >= 0 ? { [HERO_ID]: heroEntries(room) } : {});
-    for (const [id, player] of Object.entries(room.players)) {
-      if (player.loan > 0) borrowed.add(id);
-      if (player.msgN !== seen[id]) {
-        seen[id] = player.msgN;
-        if (player.msg.startsWith("Second-hand")) usedBuys++;
-        if (/^(Scratch|Winner|Your \$|JACKPOT)/.test(player.msg))
-          scratchCards++;
-        if (player.msg.startsWith("JACKPOT")) rich++;
-      }
-    }
-    if (room.week !== lastWeek) {
-      lastWeek = room.week;
-      for (const [id, player] of Object.entries(room.players)) {
-        const s = stats(player, room.economy);
-        const f = (reached[id] ??= [0, 0, 0, 0]);
-        s.forEach((v, i) => {
-          if (!f[i] && v >= GOAL) f[i] = room.week;
-        });
-        if (
-          TRACE &&
-          game === 0 &&
-          (TRACE_STYLE
-            ? botStyle(room, id).name === TRACE_STYLE
-            : id === "bot:1")
-        )
-          console.log(
-            `${id} w${room.week} cash=${player.cash} bank=${player.bank} worth=${netWorth(player, room.economy)} stats=${s.join(",")} job=${player.job >= 0 ? JOBS[player.job]!.title : "-"} wage=${player.wage} dep=${player.dep} exp=${player.exp} deg=${degrees(player)} relax=${player.relax} home=${player.home}`,
-          );
-      }
-    }
-  }
-  if (room.winners.length && room.week <= 150) {
-    weeksToWin.push(room.week);
-    const w = room.winners[0]!;
-    const slot = room.roster[w]?.slot ?? -1;
-    const style = botStyle(room, w).name;
-    weeksByStyle.set(style, [...(weeksByStyle.get(style) ?? []), room.week]);
-    winsByStyle.set(style, (winsByStyle.get(style) ?? 0) + 1);
-    const second = room.ranking[1];
-    if (second) runnerUp.push(progress(room.players[second]!, room.economy));
-    winsBySlot.set(slot, (winsBySlot.get(slot) ?? 0) + 1);
-    if (room.winners.includes(HERO_ID)) heroWins++;
-    const f = reached[w]!;
-    f.forEach((week, i) => {
-      if (week) {
-        reachedWeek[i]! += week;
-        reachedCount[i]!++;
-      }
+  return room;
+}
+
+function trackWeek(
+  room: FuseLaneRoom,
+  game: number,
+  reached: Record<string, number[]>,
+) {
+  for (const [id, player] of Object.entries(room.players)) {
+    const s = stats(player, room.economy);
+    const f = (reached[id] ??= [0, 0, 0, 0]);
+    s.forEach((v, i) => {
+      if (!f[i] && v >= GOAL) f[i] = room.week;
     });
-    const last = f.indexOf(Math.max(...f));
-    lastGoal[last]!++;
-  } else timeouts++;
-  borrowers += borrowed.size;
+    if (
+      TRACE &&
+      game === 0 &&
+      (TRACE_STYLE ? botStyle(room, id).name === TRACE_STYLE : id === "bot:1")
+    )
+      console.log(
+        `${id} w${room.week} cash=${player.cash} bank=${player.bank} worth=${netWorth(player, room.economy)} stats=${s.join(",")} job=${player.job >= 0 ? JOBS[player.job]!.title : "-"} wage=${player.wage} dep=${player.dep} exp=${player.exp} deg=${degrees(player)} relax=${player.relax} home=${player.home}`,
+      );
+  }
+}
+
+function recordWin(room: FuseLaneRoom, reached: Record<string, number[]>) {
+  weeksToWin.push(room.week);
+  const w = room.winners[0]!;
+  const slot = room.roster[w]?.slot ?? -1;
+  const style = botStyle(room, w).name;
+  weeksByStyle.set(style, [...(weeksByStyle.get(style) ?? []), room.week]);
+  winsByStyle.set(style, (winsByStyle.get(style) ?? 0) + 1);
+  const second = room.ranking[1];
+  if (second) runnerUp.push(progress(room.players[second]!, room.economy));
+  winsBySlot.set(slot, (winsBySlot.get(slot) ?? 0) + 1);
+  if (room.winners.includes(HERO_ID)) heroWins++;
+  const f = reached[w]!;
+  f.forEach((week, i) => {
+    if (week) {
+      reachedWeek[i]! += week;
+      reachedCount[i]!++;
+    }
+  });
+  const last = f.indexOf(Math.max(...f));
+  lastGoal[last]!++;
+}
+
+function recordFinalStats(room: FuseLaneRoom) {
   markets.push([
     room.economy.price[9]! / 100,
     room.economy.price[10]! / 100,
@@ -199,6 +187,50 @@ for (let game = 0; game < GAMES; game++) {
     const title = player.job >= 0 ? JOBS[player.job]!.title : "none";
     jobsHeld.set(title, (jobsHeld.get(title) ?? 0) + 1);
   }
+}
+
+function trackPurchases(
+  room: FuseLaneRoom,
+  borrowed: Set<string>,
+  seen: Record<string, number>,
+) {
+  for (const [id, player] of Object.entries(room.players)) {
+    if (player.loan > 0) borrowed.add(id);
+    if (player.msgN !== seen[id]) {
+      seen[id] = player.msgN;
+      if (player.msg.startsWith("Second-hand")) usedBuys++;
+      if (/^(Scratch|Winner|Your \$|JACKPOT)/.test(player.msg)) scratchCards++;
+      if (player.msg.startsWith("JACKPOT")) rich++;
+    }
+  }
+}
+
+function playMatch(game: number) {
+  const room = startMatch(game);
+
+  const reached: Record<string, number[]> = {};
+  heroTap = 0;
+  let lastWeek = 0;
+  const borrowed = new Set<string>();
+  const seen: Record<string, number> = {};
+  for (let n = 0; n < 20_000 && room.stage === "running"; n++) {
+    fold(room, HERO >= 0 ? { [HERO_ID]: heroEntries(room) } : {});
+    trackPurchases(room, borrowed, seen);
+
+    if (room.week !== lastWeek) {
+      lastWeek = room.week;
+      trackWeek(room, game, reached);
+    }
+  }
+  if (room.winners.length && room.week <= 150) {
+    recordWin(room, reached);
+  } else timeouts++;
+  borrowers += borrowed.size;
+  recordFinalStats(room);
+}
+
+for (let game = 0; game < GAMES; game++) {
+  playMatch(game);
 }
 if (HERO >= 0)
   console.log(
