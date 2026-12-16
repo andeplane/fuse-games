@@ -60,7 +60,12 @@ test("ground travelers follow their conduit, remain occluded, and respect reduce
   });
   world.tick = 2;
   const before = encodeState(world);
-  renderBoard(svg, world, 13, false, false, 0).animate(0);
+  renderBoard(svg, world, {
+    selected: 13,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  }).animate(0);
   const point = sampleNetworkPath(networkPath(12, 13, 14), 0.5);
   assert.ok(
     svg
@@ -81,7 +86,12 @@ test("ground travelers follow their conduit, remain occluded, and respect reduce
     svg.querySelector(".attack-particle .particle-trail")!.getAttribute("d")!,
     /Q/,
   );
-  const view = renderBoard(svg, world, 13, false, true, 0);
+  const view = renderBoard(svg, world, {
+    selected: 13,
+    debug: false,
+    reducedMotion: true,
+    now: 0,
+  });
   view.animate(25);
   const still = svg
     .querySelector(".attack-particle .moving-glyph")!

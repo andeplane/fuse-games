@@ -8,6 +8,46 @@ export const weaponFlightMs: Readonly<Record<WeaponStyle, number>> = {
 };
 const ns = "http://www.w3.org/2000/svg";
 
+function trailGeometry(from: Point, to: Point, style: WeaponStyle) {
+  const dx = to.x - from.x,
+    dy = to.y - from.y;
+  const length = Math.max(1, Math.hypot(dx, dy));
+  // Artillery and spore pods are lobbed; pulses and relays fly flat.
+  const height =
+    style === "siege"
+      ? Math.min(78, 26 + length * 0.16)
+      : style === "spore"
+        ? Math.min(44, 14 + length * 0.1)
+        : 0;
+  const position = (t: number) => ({
+    x: from.x + dx * t,
+    y: from.y + dy * t - 19 + 9 * t - height * 4 * t * (1 - t),
+  });
+
+  return { dx, dy, length, height, position };
+}
+function trailPath(
+  geometry: ReturnType<typeof trailGeometry>,
+  t: number,
+  seed: number,
+  style: WeaponStyle,
+) {
+  const { dx, dy, length, position } = geometry;
+  const end = style === "relay" ? 1 : t;
+  const start = style === "relay" ? 0 : Math.max(0, end - 0.3);
+  const points = Array.from({ length: 9 }, (_, i) => {
+    const u = start + ((end - start) * i) / 8;
+    const p = position(u);
+    // Endpoints stay anchored. Flicker is a pure function of event and age.
+    const offset =
+      style === "relay" && i > 0 && i < 8
+        ? Math.sin(seed + i * 11 + Math.floor(t * 5) * 7) * 6
+        : 0;
+    return `${i ? "L" : "M"}${p.x - (dy / length) * offset} ${p.y + (dx / length) * offset}`;
+  }).join("");
+
+  return { end, points };
+}
 /** A short cosmetic flight following an already-resolved attack outcome. */
 export function weaponTrail(
   document: Document,
@@ -32,38 +72,17 @@ export function weaponTrail(
   const shadow = document.createElementNS(ns, "ellipse");
   shadow.setAttribute("class", "weapon-shadow");
   const duration = weaponFlightMs[style];
-  const dx = to.x - from.x,
-    dy = to.y - from.y;
-  const length = Math.max(1, Math.hypot(dx, dy));
-  // Artillery and spore pods are lobbed; pulses and relays fly flat.
-  const height =
-    style === "siege"
-      ? Math.min(78, 26 + length * 0.16)
-      : style === "spore"
-        ? Math.min(44, 14 + length * 0.1)
-        : 0;
-  const position = (t: number) => ({
-    x: from.x + dx * t,
-    y: from.y + dy * t - 19 + 9 * t - height * 4 * t * (1 - t),
-  });
+
+  const geometry = trailGeometry(from, to, style);
+  const { dx, dy, height, position } = geometry;
   return {
     element,
     shadow,
     duration,
     animate(ageMs: number) {
       const t = Math.max(0, Math.min(1, ageMs / duration));
-      const end = style === "relay" ? 1 : t;
-      const start = style === "relay" ? 0 : Math.max(0, end - 0.3);
-      const points = Array.from({ length: 9 }, (_, i) => {
-        const u = start + ((end - start) * i) / 8;
-        const p = position(u);
-        // Endpoints stay anchored. Flicker is a pure function of event and age.
-        const offset =
-          style === "relay" && i > 0 && i < 8
-            ? Math.sin(seed + i * 11 + Math.floor(t * 5) * 7) * 6
-            : 0;
-        return `${i ? "L" : "M"}${p.x - (dy / length) * offset} ${p.y + (dx / length) * offset}`;
-      }).join("");
+
+      const { end, points } = trailPath(geometry, t, seed, style);
       halo.setAttribute("d", points);
       core.setAttribute("d", points);
       const p = position(end);

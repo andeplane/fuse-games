@@ -28,7 +28,13 @@ test("building status leaves artwork clear and unsupplied fragments have no supp
     structure.kind = kind;
     structure.hp = 1;
     world.tick++;
-    renderBoard(svg, world, structure.cell, false, true, 0, sprites);
+    renderBoard(svg, world, {
+      selected: structure.cell,
+      debug: false,
+      reducedMotion: true,
+      now: 0,
+      sprites,
+    });
     const group = svg.querySelector(".structure")!;
     const art = group.querySelector(".building-art")!;
     const image = art.querySelector("image")!;
@@ -47,7 +53,13 @@ test("building status leaves artwork clear and unsupplied fragments have no supp
   }
   structure.connected = false;
   world.tick++;
-  renderBoard(svg, world, structure.cell, false, true, 0, sprites);
+  renderBoard(svg, world, {
+    selected: structure.cell,
+    debug: false,
+    reducedMotion: true,
+    now: 0,
+    sprites,
+  });
   assert.equal(svg.querySelector(".supply-footprint"), null);
 });
 
@@ -69,10 +81,20 @@ test("arrival cues aggregate by destination beneath buildings and stop with redu
       departedAt: 0,
       arrivesAt: 1,
     });
-  renderBoard(svg, world, 13, false, false, 0);
+  renderBoard(svg, world, {
+    selected: 13,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  });
   for (const p of travelers) Object.assign(p, { mode: "stationed", cell: 14 });
   world.tick++;
-  renderBoard(svg, world, 13, false, false, 50);
+  renderBoard(svg, world, {
+    selected: 13,
+    debug: false,
+    reducedMotion: false,
+    now: 50,
+  });
   assert.equal(
     svg.querySelectorAll(".arrival-pulse").length,
     1,
@@ -99,12 +121,27 @@ test("arrival cues aggregate by destination beneath buildings and stop with redu
       departedAt: 1,
       arrivesAt: 2,
     });
-  renderBoard(svg, world, 13, false, false, 75);
+  renderBoard(svg, world, {
+    selected: 13,
+    debug: false,
+    reducedMotion: false,
+    now: 75,
+  });
   for (const p of travelers) Object.assign(p, { mode: "stationed", cell: 14 });
   world.tick++;
-  renderBoard(svg, world, 13, false, false, 100);
+  renderBoard(svg, world, {
+    selected: 13,
+    debug: false,
+    reducedMotion: false,
+    now: 100,
+  });
   assert.equal(svg.querySelectorAll(".arrival-pulse").length, 1);
-  renderBoard(svg, world, 13, false, true, 125);
+  renderBoard(svg, world, {
+    selected: 13,
+    debug: false,
+    reducedMotion: true,
+    now: 125,
+  });
   assert.equal(svg.querySelectorAll(".arrival-pulse").length, 0);
 });
 
@@ -130,7 +167,13 @@ test("visible terrain follows build restrictions and cannot be overridden by mis
       "deposit-insight",
     ].map((name) => [name, `/${name}.png`]),
   );
-  renderBoard(svg, world, null, false, true, 0, sprites);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: true,
+    now: 0,
+    sprites,
+  });
   world.map.cells.forEach((cell, index) => {
     const tile = svg.querySelector(`.terrain-layer [data-cell="${index}"]`)!;
     assert.ok(tile, "ground hit target remains present");
@@ -188,7 +231,13 @@ test("visible terrain follows build restrictions and cannot be overridden by mis
     "http://www.w3.org/2000/svg",
     "svg",
   ) as unknown as SVGSVGElement;
-  renderBoard(fallback, world, null, false, true, 0, {});
+  renderBoard(fallback, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: true,
+    now: 0,
+    sprites: {},
+  });
   assert.equal(
     fallback.querySelectorAll(
       '.terrain-object[data-terrain="blocked"] .terrain-fallback',
@@ -234,13 +283,23 @@ test("rendering interpolates actual transit, retains terrain and moving nodes, c
     ),
   );
   const w = createMatch(map, {}, [{ id: "solo", slot: 0 }]);
-  renderBoard(svg, w, 13, false, false, 1000);
+  renderBoard(svg, w, {
+    selected: 13,
+    debug: false,
+    reducedMotion: false,
+    now: 1000,
+  });
   assert.equal(
     svg.querySelector<SVGGElement>(".supply-orbit")!.style.transform,
     "rotate(72deg)",
   );
   w.structures[0]!.hp--;
-  renderBoard(svg, w, 13, false, false, 1250);
+  renderBoard(svg, w, {
+    selected: 13,
+    debug: false,
+    reducedMotion: false,
+    now: 1250,
+  });
   assert.equal(
     svg.querySelector<SVGGElement>(".supply-orbit")!.style.transform,
     "rotate(90deg)",
@@ -255,7 +314,12 @@ test("rendering interpolates actual transit, retains terrain and moving nodes, c
     arrivesAt: 5,
   });
   w.tick = 2;
-  renderBoard(svg, w, 13, true, false, 0).animate(25);
+  renderBoard(svg, w, {
+    selected: 13,
+    debug: true,
+    reducedMotion: false,
+    now: 0,
+  }).animate(25);
   const terrain = svg.querySelector(".terrain-layer"),
     moving = svg.querySelector(".attack-particle");
   const position = svg
@@ -304,13 +368,23 @@ test("rendering interpolates actual transit, retains terrain and moving nodes, c
     }
   }
   const encoded = JSON.stringify(w);
-  const animation = renderBoard(svg, w, 14, true, false, 50);
+  const animation = renderBoard(svg, w, {
+    selected: 14,
+    debug: true,
+    reducedMotion: false,
+    now: 50,
+  });
   animation.animate(75);
   assert.equal(svg.querySelector(".terrain-layer"), terrain);
   assert.equal(svg.querySelector(".attack-particle"), moving);
   assert.equal(JSON.stringify(w), encoded, "rendering cannot change authority");
   w.tick = 1;
-  renderBoard(svg, w, 14, true, true, 100);
+  renderBoard(svg, w, {
+    selected: 14,
+    debug: true,
+    reducedMotion: true,
+    now: 100,
+  });
   assert.notEqual(
     svg.querySelector(".terrain-layer"),
     terrain,
@@ -375,7 +449,13 @@ test("neurons vary, animate without state changes, and show only real friendly l
     "neuron-v3": "/neuron.png",
     [WALKABLE_GROUND]: "/ground.png",
   };
-  const animation = renderBoard(svg, world, null, false, false, 1000, sprites);
+  const animation = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 1000,
+    sprites,
+  });
   assert.equal(
     svg.querySelector(".neuron-body image"),
     null,
@@ -418,7 +498,13 @@ test("neurons vary, animate without state changes, and show only real friendly l
   );
   const phase = sway();
   world.structures[1]!.hp--;
-  renderBoard(svg, world, null, false, false, 1300, sprites);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 1300,
+    sprites,
+  });
   assert.equal(sway(), phase, "re-rendering keeps the motion phase");
   world.structures[1]!.hp++;
   assert.equal(
@@ -426,7 +512,13 @@ test("neurons vary, animate without state changes, and show only real friendly l
     before,
     "animation cannot mutate simulation",
   );
-  const reduced = renderBoard(svg, world, null, false, true, 1300, sprites);
+  const reduced = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: true,
+    now: 1300,
+    sprites,
+  });
   const still = sway();
   reduced.animate(1600);
   assert.equal(sway(), still);
@@ -443,7 +535,12 @@ test("new neurons sprout, reach toward neighbours and spread creep from the time
   );
   const world = createMatch(map, {}, [{ id: "solo", slot: 0 }]);
   const brain = world.structures[0]!;
-  renderBoard(svg, world, null, false, false, 0);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  });
   const creep = () => svg.querySelector(".creep .creep-top")!.getAttribute("d");
   assert.match(creep() ?? "", /^M.*Z$/, "the brain starts on grown creep");
   const grown = creep();
@@ -457,7 +554,12 @@ test("new neurons sprout, reach toward neighbours and spread creep from the time
     connected: true,
   });
   world.tick++;
-  const animation = renderBoard(svg, world, null, false, false, 10_000);
+  const animation = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 10_000,
+  });
   const side = () =>
     svg
       .querySelector(`.structure[data-cell="${cell}"] .dendrite-side`)!
@@ -491,7 +593,12 @@ test("new neurons sprout, reach toward neighbours and spread creep from the time
     connected: true,
   });
   world.tick++;
-  const next = renderBoard(svg, world, null, false, false, 20_000);
+  const next = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 20_000,
+  });
   const reaching = svg.querySelector(
     `.structure[data-cell="${cell}"] .dendrite[data-key="n${cell + 1}"]`,
   )!;
@@ -501,7 +608,12 @@ test("new neurons sprout, reach toward neighbours and spread creep from the time
   // Removing a structure recedes its creep rather than cutting it off.
   world.structures.splice(1, 2);
   world.tick++;
-  const recede = renderBoard(svg, world, null, false, false, 30_000);
+  const recede = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 30_000,
+  });
   const before = creep();
   recede.animate(30_600);
   assert.notEqual(creep(), before);
@@ -526,7 +638,12 @@ test("paid neuron sites grow in a cocoon instead of a fabrication frame", () => 
     duration: 10,
     hp: 10,
   });
-  renderBoard(svg, world, null, false, true, 0);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: true,
+    now: 0,
+  });
   const cocoon = svg.querySelector(".cocoon")!;
   assert.equal(cocoon.getAttribute("data-progress"), "0.500");
   assert.ok(cocoon.querySelector(".cocoon-embryo .neuron-body"));
@@ -548,7 +665,12 @@ test("team artwork and shadows use native SVG filters with resolvable definition
     { id: "solo", slot: 0 },
     { id: "opponent", slot: 1 },
   ]);
-  renderBoard(svg, world, null, false, false, 0);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  });
   assert.equal(
     new Set(
       [...svg.querySelectorAll(".building-art")].map((n) =>
@@ -586,7 +708,12 @@ test("attack flashes use authoritative origins, deduplicate ticks and expire", (
     ),
   );
   const world = createMatch(map, {}, [{ id: "solo", slot: 0 }]);
-  renderBoard(svg, world, null, false, false, 0);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  });
   world.tick++;
   world.outcomes = [
     {
@@ -598,9 +725,19 @@ test("attack flashes use authoritative origins, deduplicate ticks and expire", (
       amount: 2,
     },
   ];
-  renderBoard(svg, world, null, false, false, 50);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 50,
+  });
   assert.equal(svg.querySelectorAll(".combat-tracer").length, 1);
-  const animation = renderBoard(svg, world, null, false, false, 60);
+  const animation = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 60,
+  });
   assert.equal(svg.querySelectorAll(".combat-tracer").length, 1);
   animation.animate(500);
   assert.equal(svg.querySelectorAll(".combat-tracer").length, 0);
@@ -641,7 +778,12 @@ test("battlefield depth, ballistic effects, budget and reduced motion remain pre
     ),
   );
   const world = createMatch(map, {}, [{ id: "solo", slot: 0 }]);
-  renderBoard(svg, world, null, false, false, 0);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  });
   const depth = [...svg.querySelector(".structure-layer")!.children].map((n) =>
     Number(n.getAttribute("data-cell") ?? n.getAttribute("data-depth")),
   );
@@ -662,7 +804,12 @@ test("battlefield depth, ballistic effects, budget and reduced motion remain pre
     amount: 1,
   }));
   const snapshot = JSON.stringify(world);
-  const frame = renderBoard(svg, world, null, false, false, 50);
+  const frame = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 50,
+  });
   assert.equal(svg.querySelectorAll(".combat-effect").length, 48);
   assert.equal(svg.querySelectorAll(".combat-ground-light").length, 48);
   const spark = svg.querySelector(".combat-spark")!;
@@ -672,7 +819,12 @@ test("battlefield depth, ballistic effects, budget and reduced motion remain pre
   assert.ok(svg.querySelector(".combat-smoke"));
   assert.ok(svg.querySelector(".building-art")?.getAttribute("transform"));
   assert.equal(JSON.stringify(world), snapshot);
-  renderBoard(svg, world, null, false, true, 190);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: true,
+    now: 190,
+  });
   assert.equal(
     svg.querySelectorAll(".combat-effect, .combat-ground-light").length,
     0,
@@ -683,9 +835,19 @@ test("battlefield depth, ballistic effects, budget and reduced motion remain pre
   );
   assert.equal(svg.querySelectorAll(".terrain-object").length, rocks.length);
   world.tick++;
-  renderBoard(svg, world, null, false, false, 200);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 200,
+  });
   world.tick = 0;
-  renderBoard(svg, world, null, false, false, 210);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 210,
+  });
   assert.equal(
     svg.querySelectorAll(".combat-effect, .combat-ground-light").length,
     0,

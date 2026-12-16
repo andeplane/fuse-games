@@ -40,6 +40,28 @@ export function createBuildingSprites(
   ).map((kind) => structureArt(kind));
   const tiers = new Map<number, Sprites>();
   const requested = new Set<string>();
+
+  function requestTier(
+    size: number,
+    name: string,
+    url: string,
+    paint: SpritePaint | undefined,
+  ) {
+    const key = paint ? paintedSpriteKey(name, paint) : name;
+    const request = `${size}:${key}`;
+    if (requested.has(request)) return;
+    requested.add(request);
+    const tint =
+      paint === "shadow"
+        ? "shadow"
+        : paint
+          ? teamArtHue(Number(paint.slice(5)))
+          : undefined;
+    void rasterizer.resize(url, size, tint).then(
+      (resized) => tiers.set(size, { ...tiers.get(size)!, [key]: resized }),
+      () => {},
+    );
+  }
   return {
     resolve(pixelsPerUnit, slots = []) {
       const size = spriteRasterSize(pixelsPerUnit);
@@ -58,23 +80,9 @@ export function createBuildingSprites(
       for (const name of names) {
         const url = sprites[name];
         if (!url) continue;
-        for (const paint of [undefined, ...paints]) {
-          const key = paint ? paintedSpriteKey(name, paint) : name;
-          const request = `${size}:${key}`;
-          if (requested.has(request)) continue;
-          requested.add(request);
-          const tint =
-            paint === "shadow"
-              ? "shadow"
-              : paint
-                ? teamArtHue(Number(paint.slice(5)))
-                : undefined;
-          void rasterizer.resize(url, size, tint).then(
-            (resized) =>
-              tiers.set(size, { ...tiers.get(size)!, [key]: resized }),
-            () => {},
-          );
-        }
+
+        for (const paint of [undefined, ...paints])
+          requestTier(size, name, url, paint);
       }
       return tiers.get(size)!;
     },

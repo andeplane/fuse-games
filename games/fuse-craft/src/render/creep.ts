@@ -131,42 +131,60 @@ function marchingSquares(
   const next = new Map<number, number>();
   for (let j = 0; j < rows - 1; j++)
     for (let i = 0; i < columns - 1; i++) {
-      const tl = value(i, j) > ISO ? 8 : 0,
-        tr = value(i + 1, j) > ISO ? 4 : 0,
-        br = value(i + 1, j + 1) > ISO ? 2 : 0,
-        bl = value(i, j + 1) > ISO ? 1 : 0;
-      const code = tl | tr | br | bl;
+      const code = contourCode(value, i, j);
       if (code === 0 || code === 15) continue;
       const k = j * columns + i;
-      const top = 2 * k,
-        left = 2 * k + 1,
-        bottom = 2 * (k + columns),
-        right = 2 * (k + 1) + 1;
-      // Segments run with the filled region on the right, so loops orient consistently.
-      const segments: Record<number, readonly (readonly [number, number])[]> = {
-        1: [[left, bottom]],
-        2: [[bottom, right]],
-        3: [[left, right]],
-        4: [[right, top]],
-        5: [
-          [left, top],
-          [right, bottom],
-        ],
-        6: [[bottom, top]],
-        7: [[left, top]],
-        8: [[top, left]],
-        9: [[top, bottom]],
-        10: [
-          [top, right],
-          [bottom, left],
-        ],
-        11: [[top, right]],
-        12: [[right, left]],
-        13: [[right, bottom]],
-        14: [[bottom, left]],
-      };
-      for (const [from, to] of segments[code]!) next.set(from, to);
+      for (const [from, to] of directedEdges(k, columns, code))
+        next.set(from, to);
     }
+
+  return traceContours(next, point);
+}
+function contourCode(
+  value: (i: number, j: number) => number,
+  i: number,
+  j: number,
+) {
+  const tl = value(i, j) > ISO ? 8 : 0,
+    tr = value(i + 1, j) > ISO ? 4 : 0,
+    br = value(i + 1, j + 1) > ISO ? 2 : 0,
+    bl = value(i, j + 1) > ISO ? 1 : 0;
+  return tl | tr | br | bl;
+}
+function directedEdges(k: number, columns: number, code: number) {
+  const top = 2 * k,
+    left = 2 * k + 1,
+    bottom = 2 * (k + columns),
+    right = 2 * (k + 1) + 1;
+  // Segments run with the filled region on the right, so loops orient consistently.
+  const segments: Record<number, readonly (readonly [number, number])[]> = {
+    1: [[left, bottom]],
+    2: [[bottom, right]],
+    3: [[left, right]],
+    4: [[right, top]],
+    5: [
+      [left, top],
+      [right, bottom],
+    ],
+    6: [[bottom, top]],
+    7: [[left, top]],
+    8: [[top, left]],
+    9: [[top, bottom]],
+    10: [
+      [top, right],
+      [bottom, left],
+    ],
+    11: [[top, right]],
+    12: [[right, left]],
+    13: [[right, bottom]],
+    14: [[bottom, left]],
+  };
+  return segments[code]!;
+}
+function traceContours(
+  next: ReadonlyMap<number, number>,
+  point: (edge: number) => Point,
+) {
   const loops: Point[][] = [];
   const visited = new Set<number>();
   for (const start of next.keys()) {

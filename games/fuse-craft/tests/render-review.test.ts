@@ -142,9 +142,19 @@ test("construction progress rebuilds only its site, never structures or terrain"
   let world = constructionWorld();
   const { document } = parseHTML("<html><body><svg></svg></body></html>");
   const svg = document.querySelector("svg") as unknown as SVGSVGElement;
-  renderBoard(svg, world, null, false, false, 0);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  });
   world = step(world);
-  renderBoard(svg, world, null, false, false, 50);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 50,
+  });
   const layer = svg.querySelector(".structure-layer")!;
   const before = [...layer.children];
   assert.ok(before.some((e) => e.classList.contains("terrain-object")));
@@ -153,7 +163,12 @@ test("construction progress rebuilds only its site, never structures or terrain"
   const progress = world.players[0]!.queue[0]!.progress;
   world = step(world);
   assert.ok(world.players[0]!.queue[0]!.progress > progress);
-  renderBoard(svg, world, null, false, false, 100);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 100,
+  });
   const after = [...layer.children];
   assert.equal(after.length, before.length);
   for (const [i, element] of before.entries())
@@ -182,11 +197,21 @@ test("a Spore pod flies to its primary target, not to a splash victim", () => {
   );
   const { document } = parseHTML("<html><body><svg></svg></body></html>");
   const svg = document.querySelector("svg") as unknown as SVGSVGElement;
-  renderBoard(svg, world, null, false, false, 0);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  });
   world.tick++;
   // The engine lists hits by victim, so a splash can come before the primary.
   world.outcomes = [damage(world, 13, spore, 4), damage(world, 12, spore, 8)];
-  renderBoard(svg, world, null, false, false, 50);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 50,
+  });
   const effects = [...svg.querySelectorAll(".effect-layer > .combat-damage")];
   assert.equal(effects.length, 2);
   assert.equal(effects[0]!.querySelector(".weapon-spore"), null);
@@ -205,17 +230,15 @@ test("a render measures layout once, before writing, and each frame once", () =>
   };
   const sprites: BuildingSprites = { resolve: () => ({}) };
   const light: LightRenderer = { draw: () => {} };
-  const frame = renderBoard(
-    svg,
-    world,
-    null,
-    false,
-    false,
-    0,
-    {},
-    sprites,
+  const frame = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+    sprites: {},
+    buildingSprites: sprites,
     light,
-  );
+  });
   assert.equal(reads, 1);
   frame.animate(16);
   assert.equal(reads, 2);
@@ -279,12 +302,22 @@ test("the board renders combat without a light renderer", () => {
   const world = constructionWorld();
   const { document } = parseHTML("<html><body><svg></svg></body></html>");
   const svg = document.querySelector("svg") as unknown as SVGSVGElement;
-  renderBoard(svg, world, null, false, false, 0);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  });
   world.tick++;
   const brain = world.structures[0]!;
   world.outcomes = [damage(world, 2, brain.cell, 5)];
   const before = encodeState(world);
-  const frame = renderBoard(svg, world, null, false, false, 50);
+  const frame = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 50,
+  });
   frame.animate(120);
   assert.ok(svg.querySelector(".combat-damage"));
   assert.equal(encodeState(world), before);

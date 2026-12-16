@@ -1277,16 +1277,14 @@ export function mountFuseCraft(
       marker.replaceWith(menu.element);
       const scenery = root.querySelector<SVGSVGElement>("#nd-attract-board");
       if (scenery)
-        renderBoard(
-          scenery,
-          attractScene,
-          null,
-          false,
-          true,
-          0,
-          dependencies.sprites,
-          dependencies.buildingSprites,
-        );
+        renderBoard(scenery, attractScene, {
+          selected: null,
+          debug: false,
+          reducedMotion: true,
+          now: 0,
+          sprites: dependencies.sprites,
+          buildingSprites: dependencies.buildingSprites,
+        });
     }
     if (screen === "game") renderBattlefield(root);
   }

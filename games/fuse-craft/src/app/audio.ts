@@ -1,50 +1,14 @@
-import type { Outcome, StructureKind, World } from "../engine/types.js";
+import type { World } from "../engine/types.js";
+import { createCueTracker, type SoundCue } from "./audio-events.js";
+export {
+  createCueTracker,
+  ALARM_TICKS,
+  UI_CUES,
+  EVENT_CUES,
+  type CueEvent,
+  type SoundCue,
+} from "./audio-events.js";
 import type { PresentationPreferences } from "./contracts.js";
-
-/** Interface feedback, played directly by the app as the player acts. */
-export const UI_CUES = [
-  "select",
-  "panel",
-  "back",
-  "toggle",
-  "cancel",
-  "invalid",
-] as const;
-/** Match events, derived from each resolved tick's outcomes. */
-export const EVENT_CUES = [
-  "matchStart",
-  "zap",
-  "artillery",
-  "spore",
-  "attack",
-  "shield",
-  "alarm",
-  "destroy",
-  "lost",
-  "eliminated",
-  "place",
-  "dispatch",
-  "build",
-  "stall",
-  "researchStart",
-  "research",
-  "powerupSpawn",
-  "powerup",
-  "powerupRival",
-  "dominating",
-  "threat",
-  "dominanceBroken",
-  "victory",
-  "defeat",
-  "draw",
-] as const;
-export type SoundCue = (typeof UI_CUES)[number] | (typeof EVENT_CUES)[number];
-
-/** One cue from a tick, with the board cells it happened at (if any). */
-export interface CueEvent {
-  cue: SoundCue;
-  cells: number[];
-}
 /** Stereo position (-1 left to 1 right) and loudness (0..1) of a sound. */
 export interface Spatial {
   pan: number;
@@ -60,202 +24,6 @@ export interface PresentationAudio {
   present(world: Readonly<World>, localPlayerId: string, locate?: Locate): void;
   dispose(): void;
 }
-
-/** Most cells kept per cue and tick; the loudest of them is heard. */
-const CELLS_PER_CUE = 8;
-/** A local structure being hit sounds the alarm at most this often (8 s). */
-export const ALARM_TICKS = 160;
-
-const WEAPON_CUES: Partial<Record<StructureKind, SoundCue>> = {
-  tower: "zap",
-  siege: "artillery",
-  spore: "spore",
-};
-
-interface CueRule {
-  cue: SoundCue;
-  audience?: "player" | "player-or-spectator";
-  cell?: true;
-}
-
-const OUTCOME_CUES: ReadonlyMap<Outcome["type"], CueRule> = new Map<
-  Outcome["type"],
-  CueRule
->([
-  ["shielded", { cue: "shield", cell: true }],
-  ["eliminated", { cue: "eliminated", cell: true }],
-  ["dominanceBroken", { cue: "dominanceBroken" }],
-  ["researched", { cue: "research", audience: "player-or-spectator" }],
-  ["researchStarted", { cue: "researchStart", audience: "player" }],
-  ["constructed", { cue: "build", cell: true }],
-  ["queued", { cue: "place", audience: "player", cell: true }],
-  ["dispatched", { cue: "dispatch", audience: "player", cell: true }],
-  ["rejected", { cue: "invalid", audience: "player" }],
-  ["stalled", { cue: "stall", audience: "player", cell: true }],
-  ["dropped", { cue: "stall", audience: "player", cell: true }],
-]);
-
-const CUE_ORDER = [...EVENT_CUES, ...UI_CUES];
-
-/**
- * Bounded event cues: one entry per cue and tick, in a fixed order. Identical
- * ticks and checkpoint rewinds never replay a burst, and a match joined part
- * way through does not play its opening.
- */
-export function createCueTracker() {
-  let match = "";
-  let tick = -1;
-  let heardThrough = -1;
-  let ended = false;
-  let alarmAt = -Infinity;
-  let powerupSerial = 0;
-  // Owner and kind of every structure on the previous tick, so a destroyed
-  // cell can still say whose it was and what fired from it.
-  let previous = new Map<number, { ownerId: string; kind: StructureKind }>();
-  let alive = new Set<string>();
-  const remember = (world: Readonly<World>, standing: typeof previous) => {
-    previous = standing;
-    alive = new Set(world.players.filter((p) => p.alive).map((p) => p.id));
-    powerupSerial = world.powerupSerial;
-  };
-  const finish = (
-    world: Readonly<World>,
-    local: string,
-  ): SoundCue | undefined => {
-    if (!world.finished || ended) return;
-    ended = true;
-    // A draw is nobody's defeat. Spectators hear the last blows.
-    if (!local) return;
-    return world.winnerId === null
-      ? "draw"
-      : world.winnerId === local
-        ? "victory"
-        : "defeat";
-  };
-  return (world: Readonly<World>, local: string): CueEvent[] => {
-    const standing = new Map(
-      world.structures.map((s) => [
-        s.cell,
-        { ownerId: s.ownerId, kind: s.kind },
-      ]),
-    );
-    if (world.matchId !== match) {
-      match = world.matchId;
-      tick = world.tick;
-      heardThrough = world.tick;
-      ended = world.finished;
-      alarmAt = -Infinity;
-      remember(world, standing);
-      // Only a match seen from its first seconds gets an opening sting.
-      return !world.finished && world.tick < 40
-        ? [{ cue: "matchStart", cells: [] }]
-        : [];
-    }
-    if (world.tick <= heardThrough) {
-      // Keep attribution current while replay catches up, without replaying
-      // heard cues or resetting alarm/result suppression.
-      tick = world.tick;
-      remember(world, standing);
-      // A corrected replay may finish before its previous high-water tick.
-      // Finished worlds stop advancing, so publish its first result now.
-      const result = finish(world, local);
-      return result ? [{ cue: result, cells: [] }] : [];
-    }
-    // A frame can skip ticks (a background tab catching up, an online
-    // resync); only the newest tick's outcomes are visible then.
-    const skipped = world.tick - tick > 1;
-    tick = world.tick;
-    heardThrough = world.tick;
-    const cues = new Map<SoundCue, number[]>();
-    const add = (cue: SoundCue, cell?: number) => {
-      const cells = cues.get(cue) ?? [];
-      if (cell !== undefined && cells.length < CELLS_PER_CUE) cells.push(cell);
-      cues.set(cue, cells);
-    };
-    // Results a spectator also enjoys; personal feedback is only the player's.
-    const mine = (playerId: string) => !local || playerId === local;
-    const own = (playerId: string) => !!local && playerId === local;
-    const ownerAt = (cell: number | undefined) =>
-      cell === undefined
-        ? undefined
-        : (standing.get(cell)?.ownerId ??
-          previous.get(cell)?.ownerId ??
-          world.players.find((p) => p.queue.some((j) => j.cell === cell))?.id);
-
-    for (const e of world.outcomes) {
-      const rule = OUTCOME_CUES.get(e.type);
-      if (rule) {
-        const heard =
-          rule.audience === "player"
-            ? own(e.playerId)
-            : rule.audience !== "player-or-spectator" || mine(e.playerId);
-        if (heard) add(rule.cue, rule.cell ? e.cell : undefined);
-        continue;
-      }
-      switch (e.type) {
-        case "damage": {
-          const shooter =
-            e.fromCell === undefined
-              ? undefined
-              : (standing.get(e.fromCell)?.kind ??
-                previous.get(e.fromCell)?.kind);
-          add(
-            (shooter && WEAPON_CUES[shooter]) || "attack",
-            e.fromCell ?? e.cell,
-          );
-          if (
-            local &&
-            e.playerId !== local &&
-            ownerAt(e.cell) === local &&
-            world.tick - alarmAt >= ALARM_TICKS
-          ) {
-            alarmAt = world.tick;
-            add("alarm", e.cell);
-          }
-          break;
-        }
-        case "destroyed":
-          add(own(e.playerId) ? "lost" : "destroy", e.cell);
-          break;
-        case "claimed":
-          add(mine(e.playerId) ? "powerup" : "powerupRival", e.cell);
-          break;
-        case "dominating":
-          add(mine(e.playerId) ? "dominating" : "threat");
-          break;
-      }
-    }
-    if (skipped) {
-      // Recover the losses that matter from the board itself.
-      for (const [cell, { ownerId }] of previous)
-        if (
-          !standing.has(cell) &&
-          !cues.get("destroy")?.includes(cell) &&
-          !cues.get("lost")?.includes(cell)
-        )
-          add(own(ownerId) ? "lost" : "destroy", cell);
-      if (
-        world.players.some((p) => alive.has(p.id) && !p.alive) &&
-        !cues.has("eliminated")
-      )
-        add("eliminated");
-    }
-    const spawned = world.powerupSerial - powerupSerial;
-    if (spawned > 0)
-      for (const p of world.powerups.slice(-spawned))
-        add("powerupSpawn", p.cell);
-    remember(world, standing);
-
-    const result = finish(world, local);
-    if (result) add(result);
-    // A rejected command reuses the interface's "invalid" cue.
-    return CUE_ORDER.filter((cue) => cues.has(cue)).map((cue) => ({
-      cue,
-      cells: cues.get(cue)!,
-    }));
-  };
-}
-
 /**
  * Where a point sounds from, given the board area the camera shows: panned
  * by its horizontal offset and quieter the further it lies off screen.
@@ -624,28 +392,121 @@ const PRIORITY: ReadonlySet<SoundCue> = new Set<SoundCue>([
 ]);
 const PRIORITY_VOICES = 24;
 
-/** Audio is presentation only; its clock never drives game simulation. */
-export function createBrowserAudio(
-  forceMute: boolean,
-  random: () => number = Math.random,
-): PresentationAudio {
-  let context: AudioContext | null = null;
+type NoiseSource = (audio: AudioContext) => AudioBuffer;
+interface Voice {
+  audio: AudioContext;
+  noise: NoiseSource;
+  bus: GainNode;
+  release(): void;
+  voices: Set<() => void>;
+}
+function scheduleVoice(
+  { audio, noise, bus, release, voices }: Voice,
+  layer: Layer,
+  now: number,
+) {
+  const start = now + (layer.at ?? 0);
+  const end = start + layer.dur;
+  let source: AudioScheduledSourceNode;
+  if (layer.kind === "tone") {
+    const oscillator = audio.createOscillator();
+    oscillator.type = layer.wave;
+    oscillator.frequency.setValueAtTime(layer.from, start);
+    if (layer.to !== undefined)
+      oscillator.frequency.exponentialRampToValueAtTime(layer.to, end);
+    source = oscillator;
+  } else {
+    const buffer = audio.createBufferSource();
+    buffer.buffer = noise(audio);
+    buffer.loop = true;
+    source = buffer;
+  }
+  const nodes: AudioNode[] = [source];
+  if (layer.filter) {
+    const filter = audio.createBiquadFilter();
+    filter.type = layer.filter.type;
+    filter.Q.value = layer.filter.q ?? 0.7;
+    filter.frequency.setValueAtTime(layer.filter.from, start);
+    if (layer.filter.to !== undefined)
+      filter.frequency.exponentialRampToValueAtTime(layer.filter.to, end);
+    nodes.push(filter);
+  }
+  const envelope = audio.createGain();
+  const attack = Math.min(layer.attack ?? 0.006, layer.dur / 2);
+  envelope.gain.setValueAtTime(0, start);
+  envelope.gain.linearRampToValueAtTime(layer.gain, start + attack);
+  envelope.gain.exponentialRampToValueAtTime(0.0001, end);
+  nodes.push(envelope);
+  for (let i = 1; i < nodes.length; i++) nodes[i - 1]!.connect(nodes[i]!);
+  envelope.connect(bus);
+  const stop = () => {
+    source.onended = null;
+    try {
+      source.stop();
+    } catch {
+      /* Not started or already stopped. */
+    }
+    for (const node of nodes) node.disconnect();
+    voices.delete(stop);
+    release();
+  };
+  voices.add(stop);
+  source.onended = stop;
+  source.start(start);
+  source.stop(end + 0.03);
+}
+function mix(
+  audio: AudioContext,
+  spatial: Spatial,
+  output: (audio: AudioContext) => GainNode,
+) {
+  const bus = audio.createGain();
+  bus.gain.value = Math.max(0, Math.min(1, spatial.gain));
+  const panner =
+    typeof audio.createStereoPanner === "function"
+      ? audio.createStereoPanner()
+      : null;
+  if (panner) {
+    panner.pan.value = Math.max(-1, Math.min(1, spatial.pan));
+    bus.connect(panner).connect(output(audio));
+  } else bus.connect(output(audio));
+  let live = 0;
+  const release = () => {
+    if (--live > 0) return;
+    bus.disconnect();
+    panner?.disconnect();
+  };
+
+  const play = (
+    voice: Omit<Voice, "bus" | "release" | "audio">,
+    layer: Layer,
+    now: number,
+  ) => {
+    live++;
+    scheduleVoice({ audio, bus, release, ...voice }, layer, now);
+  };
+  function finish() {
+    if (!live) {
+      bus.disconnect();
+      panner?.disconnect();
+    }
+  }
+  return { play, finish };
+}
+function nearest(cells: number[], locate?: Locate) {
+  // The nearest of a tick's events decides where the cue sounds from.
+  return locate
+    ? cells
+        .map(locate)
+        .reduce<Spatial | undefined>(
+          (best, s) => (!best || s.gain > best.gain ? s : best),
+          undefined,
+        )
+    : undefined;
+}
+function audioResources(random: () => number, volume: () => number) {
   let master: GainNode | null = null;
   let noiseBuffer: AudioBuffer | null = null;
-  let settings: PresentationPreferences = {
-    mute: true,
-    volume: 0.5,
-    reducedMotion: false,
-    edgeScroll: true,
-  };
-  let disposed = false;
-  const voices = new Set<() => void>();
-  const lastPlayed = new Map<SoundCue, number>();
-  const silence = () => {
-    for (const stop of voices) stop();
-  };
-  const track = createCueTracker();
-
   const output = (audio: AudioContext) => {
     if (!master) {
       // A compressor keeps a big fight loud without clipping.
@@ -655,7 +516,7 @@ export function createBrowserAudio(
       master = audio.createGain();
       master.connect(compressor).connect(audio.destination);
     }
-    master.gain.value = settings.volume * 0.6;
+    master.gain.value = volume() * 0.6;
     return master;
   };
   const noise = (audio: AudioContext) => {
@@ -667,19 +528,36 @@ export function createBrowserAudio(
     return noiseBuffer;
   };
 
+  return {
+    output,
+    noise,
+    setVolume(level: number) {
+      if (master) master.gain.value = level * 0.6;
+    },
+    dispose() {
+      master = null;
+      noiseBuffer = null;
+    },
+  };
+}
+/** Limit concurrent voices and apply cue cooldowns on the audio clock. */
+function cueMixer(
+  {
+    output,
+    noise,
+  }: Pick<ReturnType<typeof audioResources>, "output" | "noise">,
+  random: () => number,
+  activeContext: () => AudioContext | null,
+) {
+  const voices = new Set<() => void>();
+  const lastPlayed = new Map<SoundCue, number>();
+  const silence = () => {
+    for (const stop of voices) stop();
+  };
   const play = (cue: SoundCue, spatial: Spatial = { pan: 0, gain: 1 }) => {
     const limit = MAX_VOICES + (PRIORITY.has(cue) ? PRIORITY_VOICES : 0);
-    if (
-      !context ||
-      context.state !== "running" ||
-      settings.mute ||
-      settings.volume <= 0 ||
-      forceMute ||
-      disposed ||
-      voices.size >= limit
-    )
-      return;
-    const audio = context;
+    const audio = activeContext();
+    if (!audio || voices.size >= limit) return;
     const now = audio.currentTime;
     if (
       now - (lastPlayed.get(cue) ?? -Infinity) <
@@ -687,84 +565,55 @@ export function createBrowserAudio(
     )
       return;
     lastPlayed.set(cue, now);
-    const bus = audio.createGain();
-    bus.gain.value = Math.max(0, Math.min(1, spatial.gain));
-    const panner =
-      typeof audio.createStereoPanner === "function"
-        ? audio.createStereoPanner()
-        : null;
-    if (panner) {
-      panner.pan.value = Math.max(-1, Math.min(1, spatial.pan));
-      bus.connect(panner).connect(output(audio));
-    } else bus.connect(output(audio));
-    let live = 0;
-    const release = () => {
-      if (--live > 0) return;
-      bus.disconnect();
-      panner?.disconnect();
-    };
+
+    const mixer = mix(audio, spatial, output);
     for (const layer of layersFor(cue, random)) {
       if (voices.size >= limit) break;
-      const start = now + (layer.at ?? 0);
-      const end = start + layer.dur;
-      let source: AudioScheduledSourceNode;
-      if (layer.kind === "tone") {
-        const oscillator = audio.createOscillator();
-        oscillator.type = layer.wave;
-        oscillator.frequency.setValueAtTime(layer.from, start);
-        if (layer.to !== undefined)
-          oscillator.frequency.exponentialRampToValueAtTime(layer.to, end);
-        source = oscillator;
-      } else {
-        const buffer = audio.createBufferSource();
-        buffer.buffer = noise(audio);
-        buffer.loop = true;
-        source = buffer;
-      }
-      const nodes: AudioNode[] = [source];
-      if (layer.filter) {
-        const filter = audio.createBiquadFilter();
-        filter.type = layer.filter.type;
-        filter.Q.value = layer.filter.q ?? 0.7;
-        filter.frequency.setValueAtTime(layer.filter.from, start);
-        if (layer.filter.to !== undefined)
-          filter.frequency.exponentialRampToValueAtTime(layer.filter.to, end);
-        nodes.push(filter);
-      }
-      const envelope = audio.createGain();
-      const attack = Math.min(layer.attack ?? 0.006, layer.dur / 2);
-      envelope.gain.setValueAtTime(0, start);
-      envelope.gain.linearRampToValueAtTime(layer.gain, start + attack);
-      envelope.gain.exponentialRampToValueAtTime(0.0001, end);
-      nodes.push(envelope);
-      for (let i = 1; i < nodes.length; i++) nodes[i - 1]!.connect(nodes[i]!);
-      envelope.connect(bus);
-      live++;
-      const stop = () => {
-        source.onended = null;
-        try {
-          source.stop();
-        } catch {
-          /* Not started or already stopped. */
-        }
-        for (const node of nodes) node.disconnect();
-        voices.delete(stop);
-        release();
-      };
-      voices.add(stop);
-      source.onended = stop;
-      source.start(start);
-      source.stop(end + 0.03);
+
+      mixer.play({ noise, voices }, layer, now);
     }
-    if (!live) {
-      bus.disconnect();
-      panner?.disconnect();
-    }
+    mixer.finish();
   };
+  return { play, silence };
+}
+
+/** Audio is presentation only; its clock never drives game simulation. */
+export function createBrowserAudio(
+  forceMute: boolean,
+  random: () => number = Math.random,
+): PresentationAudio {
+  let context: AudioContext | null = null;
+  let settings: PresentationPreferences = {
+    mute: true,
+    volume: 0.5,
+    reducedMotion: false,
+    edgeScroll: true,
+  };
+  let disposed = false;
+  const track = createCueTracker();
+
+  const {
+    output,
+    noise,
+    setVolume,
+    dispose: disposeResources,
+  } = audioResources(random, () => settings.volume);
+  const { play, silence } = cueMixer({ output, noise }, random, () => {
+    if (
+      !context ||
+      context.state !== "running" ||
+      settings.mute ||
+      settings.volume <= 0 ||
+      forceMute ||
+      disposed
+    )
+      return null;
+    return context;
+  });
   return {
     configure(preferences) {
       settings = preferences;
-      if (master) master.gain.value = settings.volume * 0.6;
+      setVolume(settings.volume);
       if (settings.mute || settings.volume <= 0) {
         silence();
         if (context?.state === "running")
@@ -787,16 +636,7 @@ export function createBrowserAudio(
     play,
     present(world, local, locate) {
       for (const { cue, cells } of track(world, local)) {
-        // The nearest of a tick's events decides where the cue sounds from.
-        const heard = locate
-          ? cells
-              .map(locate)
-              .reduce<Spatial | undefined>(
-                (best, s) => (!best || s.gain > best.gain ? s : best),
-                undefined,
-              )
-          : undefined;
-        play(cue, heard);
+        play(cue, nearest(cells, locate));
       }
     },
     dispose() {
@@ -804,8 +644,7 @@ export function createBrowserAudio(
       silence();
       if (context) void context.close().catch(() => {});
       context = null;
-      master = null;
-      noiseBuffer = null;
+      disposeResources();
     },
   };
 }

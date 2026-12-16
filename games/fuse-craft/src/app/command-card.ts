@@ -220,6 +220,203 @@ export function commandButton(options: {
   return `<div class="command-slot"><button class="command-button${progress === null ? "" : " is-building"}" data-action="${options.action}"${toggle} aria-label="${escape(options.label)}${options.cost ? ` · ${escape(options.cost)}` : ""}${percent === null ? "" : ` · ${percent}% complete`}" aria-keyshortcuts="${options.shortcut}" aria-describedby="${helpId}" aria-disabled="${!!options.disabled}"><kbd>${options.shortcut}</kbd>${options.cost ? `<span class="command-cost">${options.cost}</span>` : ""}${art}${progress === null ? "" : `<span class="command-progress" role="progressbar" aria-label="${escape(options.label)} progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${percent}" style="--progress-angle:${progress * 360}deg"><span>${percent}%</span></span>`}<span class="command-label">${options.label}</span></button><div id="${helpId}" role="tooltip" class="command-tooltip"><strong>${escape(options.label)}${options.cost ? ` · ${escape(options.cost)}` : ""}</strong><p>${escape(options.description)}</p>${options.hints?.length ? `<ul>${options.hints.map((hint) => `<li>${escape(hint)}</li>`).join("")}</ul>` : ""}</div></div>`;
 }
 
+interface CommandPage {
+  page: number;
+  player: Readonly<Player>;
+  back: string;
+  more: string;
+}
+const empty = '<span class="command-empty" aria-hidden="true"></span>';
+
+function buildCommands(
+  { page, player, back, more }: CommandPage,
+  options: {
+    world: Readonly<World>;
+    placement: BuildKind | null;
+    sprites: Readonly<Record<string, string>>;
+    activeBuild: Player["queue"][number] | undefined;
+    buildProgress: number | undefined;
+    cancelBuild: (shortcut: string) => string;
+  },
+) {
+  const { world, placement, sprites, activeBuild, buildProgress, cancelBuild } =
+    options;
+  const kinds = buildKinds.slice(page * keys.length, (page + 1) * keys.length);
+  const commands = kinds.map((kind, index) => {
+    const definition = CONSTRUCTIONS[kind],
+      presentation = BUILD_PRESENTATION[kind];
+    const availability = constructionAvailability(player, kind);
+    const asset = presentation.sprite();
+    const stats = STRUCTURES[kind];
+    const capabilities = canAttack(kind)
+      ? `${stats.minRange ? `Fires exactly ${stats.range} traversable hex steps away; cannot hit within ${stats.minRange - 1} steps.` : `Range ${stats.range}.`} Up to ${stats.volley} supplied particles every ${stats.cadence / RULES.ticksPerSecond}s.`
+      : `+${stats.miningBonus ?? 0} extraction shares per adjacent deposit while connected.`;
+    return commandButton({
+      action: `build-${kind}`,
+      label: presentation.label,
+      shortcut: keys[index]!,
+      description: `${presentation.description} ${stats.hp} HP · ${constructionDuration(world, player, kind) / RULES.ticksPerSecond}s construction, plus travel. ${capabilities}${stats.protection ? ` Field range ${stats.protection.range}; absorbs up to ${stats.protection.absorbPercent}% damage. Each particle absorbs up to ${stats.protection.capacityPerAttack}× its attack before recovery.` : ""}`,
+      art:
+        kind === "neuron"
+          ? neuronIconUrl(player.slot)
+          : kind === "spore"
+            ? sporeIconUrl(player.slot)
+            : (sprites[`${asset}-v2`] ?? sprites[asset]),
+      cost: `${definition.cost / 1000} ◈`,
+      disabled: !availability.allowed,
+      hints: availability.allowed
+        ? [
+            definition.upgradesFrom?.length
+              ? "Place on open ground or upgrade your neuron in place."
+              : "Choose this structure, then click or tap open ground to place it.",
+            "Construction waits for resources, a builder and connected support.",
+          ]
+        : availability.missing.map(requirementText),
+      pressed: placement === kind,
+      progress: activeBuild?.kind === kind ? buildProgress : undefined,
+    });
+  });
+  return (
+    commands.join("") +
+    empty.repeat(keys.length - commands.length) +
+    back +
+    (placement
+      ? commandButton({
+          action: "cancel-placement",
+          label: "Cancel",
+          shortcut: "S",
+          symbol: "cancel",
+          description: "Cancel placement without spending resources.",
+        })
+      : cancelBuild("S")) +
+    more
+  );
+}
+
+function researchCommands(
+  { page, player, back, more }: CommandPage,
+  researchProgress: number | undefined,
+) {
+  const kinds = researchKinds.slice(
+    page * keys.length,
+    (page + 1) * keys.length,
+  );
+  const commands = kinds.map((kind, index) => {
+    const definition = RESEARCH[kind],
+      presentation = RESEARCH_PRESENTATION[kind];
+    const availability = researchAvailability(player, kind);
+    return commandButton({
+      action: `research-${kind}`,
+      label: presentation.label,
+      shortcut: keys[index]!,
+      symbol: kind,
+      description: presentation.description,
+      cost: player.research.includes(kind)
+        ? "✓"
+        : `${definition.cost / 1000} ◇`,
+      disabled: !availability.allowed,
+      hints: availability.missing.map(requirementText),
+      progress:
+        player.researchJob?.kind === kind ? researchProgress : undefined,
+    });
+  });
+  return (
+    commands.join("") +
+    empty.repeat(keys.length - commands.length) +
+    back +
+    commandButton({
+      action: "cancel-research",
+      label: "Cancel",
+      shortcut: "S",
+      symbol: "cancel",
+      description: "Cancel the current research.",
+      disabled: !player.researchJob,
+      hints: player.researchJob ? [] : ["No research is running."],
+    }) +
+    more
+  );
+}
+
+function particleCommands({ player, back }: CommandPage) {
+  return (
+    (Object.keys(PARTICLES) as ParticleKind[])
+      .map((kind, index) => {
+        const missing = researchPrerequisites(player, PARTICLES[kind].requires);
+        return commandButton({
+          action: `particle-${kind}`,
+          shortcut: keys[index]!,
+          label: PARTICLE_PRESENTATION[kind].label,
+          description: PARTICLE_PRESENTATION[kind].description,
+          symbol: "excitation",
+          pressed: player.particleKind === kind,
+          disabled: !player.alive || missing.length > 0,
+          hints: [
+            ...missing.map(requirementText),
+            `${PARTICLES[kind].attack} base damage · ${PARTICLES[kind].speed} ticks per link · ${PARTICLES[kind].recovery} ticks to recover.`,
+            "Changes apply at the brain on return or departure. In-flight particles retain their profile. Excitation adds 1 damage; Conduction removes 1 travel tick.",
+          ],
+        });
+      })
+      .join("") +
+    back +
+    empty.repeat(2)
+  );
+}
+
+function selectionCommands(
+  world: Readonly<World>,
+  player: Readonly<Player>,
+  selectedCell: number | null,
+) {
+  const brain = world.structures.some(
+    (s) =>
+      s.cell === selectedCell && s.kind === "brain" && s.ownerId === player.id,
+  );
+  const expand = brain
+    ? commandButton({
+        action: "auto-expand",
+        label: "Auto expand",
+        shortcut: "S",
+        symbol: "expand",
+        pressed: player.autoExpand,
+        cost: player.autoExpand ? "ON" : "OFF",
+        description:
+          "Sprout neurons outward from your brain into every free sprout slot. Manual construction takes priority.",
+        hints: [
+          player.autoExpand
+            ? "Enabled. Pauses while every sprout slot is growing, or biomass or open connected ground runs out."
+            : "Enable to spend biomass on automatic expansion.",
+          "Turning off leaves the current construction in progress.",
+        ],
+      })
+    : empty;
+  const canCharge =
+    !brain &&
+    world.structures.some(
+      (s) =>
+        s.cell === selectedCell && s.ownerId === player.id && canAttack(s.kind),
+    );
+  const secondary = canCharge
+    ? commandButton({
+        action: "charge",
+        label: "Charge",
+        shortcut: "D",
+        symbol: "excitation",
+        pressed: selectedCell !== null && player.priorities[selectedCell] === 3,
+        description:
+          "Concentrate supplied particles here for automatic attacks in range. Press again to clear this order.",
+        disabled: !player.alive,
+      })
+    : commandButton({
+        action: "panel-activity",
+        label: "Log",
+        shortcut: "D",
+        symbol: "log",
+        description: "Recent network activity.",
+      });
+  return expand + secondary;
+}
+
 export function renderCommands(
   world: Readonly<World>,
   player: Readonly<Player>,
@@ -229,7 +426,6 @@ export function renderCommands(
   sprites: Readonly<Record<string, string>> = {},
   placement: BuildKind | null = null,
 ): string {
-  const empty = '<span class="command-empty" aria-hidden="true"></span>';
   const back = commandButton({
     action: "close-panel",
     label: "Back",
@@ -268,129 +464,18 @@ export function renderCommands(
         })
       : empty;
 
-  if (panel === "build") {
-    const kinds = buildKinds.slice(
-      page * keys.length,
-      (page + 1) * keys.length,
-    );
-    const commands = kinds.map((kind, index) => {
-      const definition = CONSTRUCTIONS[kind],
-        presentation = BUILD_PRESENTATION[kind];
-      const availability = constructionAvailability(player, kind);
-      const asset = presentation.sprite();
-      const stats = STRUCTURES[kind];
-      const capabilities = canAttack(kind)
-        ? `${stats.minRange ? `Fires exactly ${stats.range} traversable hex steps away; cannot hit within ${stats.minRange - 1} steps.` : `Range ${stats.range}.`} Up to ${stats.volley} supplied particles every ${stats.cadence / RULES.ticksPerSecond}s.`
-        : `+${stats.miningBonus ?? 0} extraction shares per adjacent deposit while connected.`;
-      return commandButton({
-        action: `build-${kind}`,
-        label: presentation.label,
-        shortcut: keys[index]!,
-        description: `${presentation.description} ${stats.hp} HP · ${constructionDuration(world, player, kind) / RULES.ticksPerSecond}s construction, plus travel. ${capabilities}${stats.protection ? ` Field range ${stats.protection.range}; absorbs up to ${stats.protection.absorbPercent}% damage. Each particle absorbs up to ${stats.protection.capacityPerAttack}× its attack before recovery.` : ""}`,
-        art:
-          kind === "neuron"
-            ? neuronIconUrl(player.slot)
-            : kind === "spore"
-              ? sporeIconUrl(player.slot)
-              : (sprites[`${asset}-v2`] ?? sprites[asset]),
-        cost: `${definition.cost / 1000} ◈`,
-        disabled: !availability.allowed,
-        hints: availability.allowed
-          ? [
-              definition.upgradesFrom?.length
-                ? "Place on open ground or upgrade your neuron in place."
-                : "Choose this structure, then click or tap open ground to place it.",
-              "Construction waits for resources, a builder and connected support.",
-            ]
-          : availability.missing.map(requirementText),
-        pressed: placement === kind,
-        progress: activeBuild?.kind === kind ? buildProgress : undefined,
-      });
+  const commands = { page, player, back, more };
+  if (panel === "build")
+    return buildCommands(commands, {
+      world,
+      placement,
+      sprites,
+      activeBuild,
+      buildProgress,
+      cancelBuild,
     });
-    return (
-      commands.join("") +
-      empty.repeat(keys.length - commands.length) +
-      back +
-      (placement
-        ? commandButton({
-            action: "cancel-placement",
-            label: "Cancel",
-            shortcut: "S",
-            symbol: "cancel",
-            description: "Cancel placement without spending resources.",
-          })
-        : cancelBuild("S")) +
-      more
-    );
-  }
-  if (panel === "research") {
-    const kinds = researchKinds.slice(
-      page * keys.length,
-      (page + 1) * keys.length,
-    );
-    const commands = kinds.map((kind, index) => {
-      const definition = RESEARCH[kind],
-        presentation = RESEARCH_PRESENTATION[kind];
-      const availability = researchAvailability(player, kind);
-      return commandButton({
-        action: `research-${kind}`,
-        label: presentation.label,
-        shortcut: keys[index]!,
-        symbol: kind,
-        description: presentation.description,
-        cost: player.research.includes(kind)
-          ? "✓"
-          : `${definition.cost / 1000} ◇`,
-        disabled: !availability.allowed,
-        hints: availability.missing.map(requirementText),
-        progress:
-          player.researchJob?.kind === kind ? researchProgress : undefined,
-      });
-    });
-    return (
-      commands.join("") +
-      empty.repeat(keys.length - commands.length) +
-      back +
-      commandButton({
-        action: "cancel-research",
-        label: "Cancel",
-        shortcut: "S",
-        symbol: "cancel",
-        description: "Cancel the current research.",
-        disabled: !player.researchJob,
-        hints: player.researchJob ? [] : ["No research is running."],
-      }) +
-      more
-    );
-  }
-  if (panel === "particles") {
-    return (
-      (Object.keys(PARTICLES) as ParticleKind[])
-        .map((kind, index) => {
-          const missing = researchPrerequisites(
-            player,
-            PARTICLES[kind].requires,
-          );
-          return commandButton({
-            action: `particle-${kind}`,
-            shortcut: keys[index]!,
-            label: PARTICLE_PRESENTATION[kind].label,
-            description: PARTICLE_PRESENTATION[kind].description,
-            symbol: "excitation",
-            pressed: player.particleKind === kind,
-            disabled: !player.alive || missing.length > 0,
-            hints: [
-              ...missing.map(requirementText),
-              `${PARTICLES[kind].attack} base damage · ${PARTICLES[kind].speed} ticks per link · ${PARTICLES[kind].recovery} ticks to recover.`,
-              "Changes apply at the brain on return or departure. In-flight particles retain their profile. Excitation adds 1 damage; Conduction removes 1 travel tick.",
-            ],
-          });
-        })
-        .join("") +
-      back +
-      empty.repeat(2)
-    );
-  }
+  if (panel === "research") return researchCommands(commands, researchProgress);
+  if (panel === "particles") return particleCommands(commands);
   if (panel === "activity") return empty.repeat(3) + back + empty.repeat(2);
   return (
     commandButton({
@@ -426,65 +511,6 @@ export function renderCommands(
       progress: researchProgress,
     }) +
     cancelBuild("A") +
-    (world.structures.some(
-      (s) =>
-        s.cell === selectedCell &&
-        s.kind === "brain" &&
-        s.ownerId === player.id,
-    )
-      ? commandButton({
-          action: "auto-expand",
-          label: "Auto expand",
-          shortcut: "S",
-          symbol: "expand",
-          pressed: player.autoExpand,
-          cost: player.autoExpand ? "ON" : "OFF",
-          description:
-            "Sprout neurons outward from your brain into every free sprout slot. Manual construction takes priority.",
-          hints: [
-            player.autoExpand
-              ? "Enabled. Pauses while every sprout slot is growing, or biomass or open connected ground runs out."
-              : "Enable to spend biomass on automatic expansion.",
-            "Turning off leaves the current construction in progress.",
-          ],
-        })
-      : empty) +
-    (world.structures.some(
-      (s) =>
-        s.cell === selectedCell &&
-        s.kind === "brain" &&
-        s.ownerId === player.id,
-    )
-      ? commandButton({
-          action: "panel-activity",
-          label: "Log",
-          shortcut: "D",
-          symbol: "log",
-          description: "Recent network activity.",
-        })
-      : world.structures.some(
-            (s) =>
-              s.cell === selectedCell &&
-              s.ownerId === player.id &&
-              canAttack(s.kind),
-          )
-        ? commandButton({
-            action: "charge",
-            label: "Charge",
-            shortcut: "D",
-            symbol: "excitation",
-            pressed:
-              selectedCell !== null && player.priorities[selectedCell] === 3,
-            description:
-              "Concentrate supplied particles here for automatic attacks in range. Press again to clear this order.",
-            disabled: !player.alive,
-          })
-        : commandButton({
-            action: "panel-activity",
-            label: "Log",
-            shortcut: "D",
-            symbol: "log",
-            description: "Recent network activity.",
-          }))
+    selectionCommands(world, player, selectedCell)
   );
 }

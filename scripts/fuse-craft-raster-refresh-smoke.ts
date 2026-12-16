@@ -34,7 +34,7 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
       svg.setAttribute('preserveAspectRatio', 'none');
       document.body.replaceChildren(svg);
       // Exactly one world render. All subsequent updates use its animation handle.
-      const animation = renderBoard(svg, world, null, false, false, performance.now(), spriteUrls, provider);
+      const animation = renderBoard(svg, world, {selected: null, debug: false, reducedMotion: false, now: performance.now(), sprites: spriteUrls, buildingSprites: provider});
       const originalGroup = svg.querySelector('.building-art');
       const image = originalGroup.querySelector('image');
       const waitFor = async (predicate) => {

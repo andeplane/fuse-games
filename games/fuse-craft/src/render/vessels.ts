@@ -29,6 +29,29 @@ function measured(points: Point[], width: number): Vessel {
   return { points, width, lengths };
 }
 
+function artery(size: { width: number; height: number }, random: () => number) {
+  // Enter from a random edge, heading roughly across the map.
+  const edge = Math.floor(random() * 4);
+  const along = random();
+  const start: Point =
+    edge === 0
+      ? [along * size.width, -40]
+      : edge === 1
+        ? [size.width + 40, along * size.height]
+        : edge === 2
+          ? [along * size.width, size.height + 40]
+          : [-40, along * size.height];
+  const center: Point = [
+    size.width * (0.3 + random() * 0.4),
+    size.height * (0.3 + random() * 0.4),
+  ];
+  const heading = Math.atan2(
+    (center[1] - start[1]) / GROUND.depth,
+    center[0] - start[0],
+  );
+
+  return { start, heading };
+}
 export function vesselNetwork(
   size: { width: number; height: number },
   seed: number,
@@ -40,13 +63,15 @@ export function vesselNetwork(
     y > -margin &&
     x < size.width + margin &&
     y < size.height + margin;
-  const grow = (
-    start: Point,
-    heading: number,
-    width: number,
-    steps: number,
-    depth: number,
-  ) => {
+
+  interface Branch {
+    start: Point;
+    heading: number;
+    width: number;
+    steps: number;
+    depth: number;
+  }
+  const grow = ({ start, heading, width, steps, depth }: Branch) => {
     const points: Point[] = [start];
     let angle = heading;
     let drift = 0;
@@ -63,39 +88,26 @@ export function vesselNetwork(
       if (!inside(next, 80)) break;
       if (depth > 0 && i > 2 && random() < 0.07) {
         const side = random() < 0.5 ? -1 : 1;
-        grow(
-          next,
-          angle + side * (0.6 + random() * 0.5),
-          width * (0.5 + random() * 0.15),
-          8 + Math.floor(random() * (depth > 1 ? 18 : 9)),
-          depth - 1,
-        );
+
+        grow({
+          start: next,
+          heading: angle + side * (0.6 + random() * 0.5),
+          width: width * (0.5 + random() * 0.15),
+          steps: 8 + Math.floor(random() * (depth > 1 ? 18 : 9)),
+          depth: depth - 1,
+        });
       }
     }
     if (points.length > 2) vessels.push(measured(points, width));
   };
   const arteries = 2 + Math.round((size.width * size.height) / 900_000);
   for (let a = 0; a < arteries; a++) {
-    // Enter from a random edge, heading roughly across the map.
-    const edge = Math.floor(random() * 4);
-    const along = random();
-    const start: Point =
-      edge === 0
-        ? [along * size.width, -40]
-        : edge === 1
-          ? [size.width + 40, along * size.height]
-          : edge === 2
-            ? [along * size.width, size.height + 40]
-            : [-40, along * size.height];
-    const center: Point = [
-      size.width * (0.3 + random() * 0.4),
-      size.height * (0.3 + random() * 0.4),
-    ];
-    const heading = Math.atan2(
-      (center[1] - start[1]) / GROUND.depth,
-      center[0] - start[0],
-    );
-    grow(start, heading, 3.6 + random() * 1.6, 120, 2);
+    grow({
+      ...artery(size, random),
+      width: 3.6 + random() * 1.6,
+      steps: 120,
+      depth: 2,
+    });
   }
   return vessels;
 }

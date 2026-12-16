@@ -120,6 +120,49 @@ function release(gl: WebGL2RenderingContext, owned: Owned): void {
 /** Renderers still holding a context, so detached canvases can be released. */
 const live = new Set<{ canvas: LightCanvas; destroy(): void }>();
 
+function lightContext(canvas: LightCanvas) {
+  let gl: WebGL2RenderingContext | null;
+  try {
+    gl = canvas.getContext("webgl2", {
+      alpha: true,
+      premultipliedAlpha: true,
+      antialias: false,
+    });
+  } catch {
+    return null;
+  }
+  if (!gl || gl.isContextLost()) return null;
+
+  return gl;
+}
+
+interface LastDraw {
+  data: Float32Array;
+  count: number;
+  transform: LightTransform;
+}
+function captureLight(
+  canvas: LightCanvas,
+  context: WebGL2RenderingContext,
+  read: () => { pipeline: Pipeline | null; last: LastDraw | undefined },
+): () => void {
+  return canvas.ownerDocument && canvas.toDataURL
+    ? registerPlaytestCapture(canvas.ownerDocument, async () => {
+        const { pipeline, last } = read();
+        if (
+          !canvas.isConnected ||
+          !pipeline ||
+          context.isContextLost() ||
+          !last
+        )
+          return new Map();
+        pipeline(last.data, last.count, last.transform);
+        return new Map([
+          [canvas as HTMLCanvasElement, canvas.toDataURL!("image/png")],
+        ]);
+      })
+    : () => {};
+}
 /**
  * Draws a LightField additively on a canvas laid over the board, with a bloom
  * pass: the lights are rendered small, blurred twice (the second wider), and
@@ -136,18 +179,9 @@ export function createWebGlLightRenderer(
   for (const renderer of live)
     if (renderer.canvas !== canvas && !renderer.canvas.isConnected)
       renderer.destroy();
-  let gl: WebGL2RenderingContext | null;
-  try {
-    gl = canvas.getContext("webgl2", {
-      alpha: true,
-      premultipliedAlpha: true,
-      antialias: false,
-    });
-  } catch {
-    return null;
-  }
-  if (!gl || gl.isContextLost()) return null;
-  const context = gl;
+
+  const context = lightContext(canvas);
+  if (!context) return null;
   let owned = owning();
   const build = (): Pipeline | null => {
     owned = owning();
@@ -164,25 +198,9 @@ export function createWebGlLightRenderer(
     return null;
   }
   let destroyed = false;
-  let last:
-    | { data: Float32Array; count: number; transform: LightTransform }
-    | undefined;
-  const stopCapture =
-    canvas.ownerDocument && canvas.toDataURL
-      ? registerPlaytestCapture(canvas.ownerDocument, async () => {
-          if (
-            !canvas.isConnected ||
-            !pipeline ||
-            context.isContextLost() ||
-            !last
-          )
-            return new Map();
-          pipeline(last.data, last.count, last.transform);
-          return new Map([
-            [canvas as HTMLCanvasElement, canvas.toDataURL!("image/png")],
-          ]);
-        })
-      : () => {};
+
+  let last: LastDraw | undefined;
+  const stopCapture = captureLight(canvas, context, () => ({ pipeline, last }));
   const lost = (event: Event) => {
     // Without preventDefault the browser never restores the context.
     event.preventDefault();
@@ -223,13 +241,10 @@ export function createWebGlLightRenderer(
   };
 }
 
-/** Compile, link and allocate everything; throws if any step fails. */
-function createPipeline(
+function linkPrograms(
   gl: WebGL2RenderingContext,
-  canvas: LightCanvas,
-  pixelRatio: () => number,
-  { shaders, programs, buffers, arrays, textures, framebuffers }: Owned,
-): Pipeline {
+  { shaders, programs }: Owned,
+) {
   const compile = (type: number, source: string) => {
     const shader = gl.createShader(type);
     if (!shader) throw new Error("light shader unavailable");
@@ -255,6 +270,14 @@ function createPipeline(
   const blur = link(screenVertex, blurFragment);
   const composite = link(screenVertex, compositeFragment);
 
+  return { lights, blur, composite };
+}
+
+function prepareQuads(
+  gl: WebGL2RenderingContext,
+  { arrays, buffers }: Owned,
+  { lights, blur, composite }: ReturnType<typeof linkPrograms>,
+) {
   const quad = gl.createBuffer();
   buffers.push(quad);
   gl.bindBuffer(gl.ARRAY_BUFFER, quad);
@@ -296,13 +319,13 @@ function createPipeline(
   }
   gl.bindVertexArray(null);
 
-  const board = gl.getUniformLocation(lights, "board");
-  const viewport = gl.getUniformLocation(lights, "viewport");
-  const blurSource = gl.getUniformLocation(blur, "source");
-  const blurTexel = gl.getUniformLocation(blur, "texel");
-  const compositeSource = gl.getUniformLocation(composite, "source");
-  const compositeStrength = gl.getUniformLocation(composite, "strength");
+  return { lightVao, screenVao, instances };
+}
 
+function bloomTargets(
+  gl: WebGL2RenderingContext,
+  { textures, framebuffers }: Owned,
+) {
   // Half-float targets keep overlapping lights from clipping before the blur.
   const float = !!gl.getExtension("EXT_color_buffer_float");
   const targets = [0, 1].map(() => {
@@ -348,6 +371,37 @@ function createPipeline(
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   };
 
+  return {
+    targets,
+    sizeTargets,
+    get width() {
+      return bloomWidth;
+    },
+    get height() {
+      return bloomHeight;
+    },
+  };
+}
+/** Compile, link and allocate everything; throws if any step fails. */
+function createPipeline(
+  gl: WebGL2RenderingContext,
+  canvas: LightCanvas,
+  pixelRatio: () => number,
+
+  owned: Owned,
+): Pipeline {
+  const programs = linkPrograms(gl, owned);
+  const { lights, blur, composite } = programs;
+  const { lightVao, screenVao, instances } = prepareQuads(gl, owned, programs);
+  const board = gl.getUniformLocation(lights, "board");
+  const viewport = gl.getUniformLocation(lights, "viewport");
+  const blurSource = gl.getUniformLocation(blur, "source");
+  const blurTexel = gl.getUniformLocation(blur, "texel");
+  const compositeSource = gl.getUniformLocation(composite, "source");
+  const compositeStrength = gl.getUniformLocation(composite, "strength");
+
+  const bloom = bloomTargets(gl, owned);
+  const { targets, sizeTargets } = bloom;
   const drawLights = (
     count: number,
     t: LightTransform,
@@ -384,10 +438,61 @@ function createPipeline(
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, from);
     gl.uniform1i(blurSource, 0);
-    gl.uniform2f(blurTexel, dx / bloomWidth, dy / bloomHeight);
+    gl.uniform2f(blurTexel, dx / bloom.width, dy / bloom.height);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
   };
 
+  function drawBloom(
+    count: number,
+    t: LightTransform,
+    { width, height, ratio }: Viewport,
+  ) {
+    // 1. The lights, small, into the first bloom target.
+    const bw = Math.max(1, Math.round(width * BLOOM_SCALE)),
+      bh = Math.max(1, Math.round(height * BLOOM_SCALE));
+    sizeTargets(bw, bh);
+    const a = targets[0]!,
+      b = targets[1]!;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, a.framebuffer);
+    gl.viewport(0, 0, bw, bh);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    drawLights(count, t, ratio * BLOOM_SCALE, bw, bh);
+    // 2. Blur twice, the second pass twice as wide.
+    gl.disable(gl.BLEND);
+    blurPass(a.texture, b.framebuffer, 1, 0);
+    blurPass(b.texture, a.framebuffer, 0, 1);
+    blurPass(a.texture, b.framebuffer, 2, 0);
+    blurPass(b.texture, a.framebuffer, 0, 2);
+
+    return a.texture;
+  }
+  function compositeFrame(
+    texture: WebGLTexture,
+    count: number,
+    t: LightTransform,
+    { width, height, ratio }: Viewport,
+  ) {
+    // 3. The sharp lights and the bloom, added onto the canvas.
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, width, height);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE);
+    drawLights(count, t, ratio, width, height);
+    gl.useProgram(composite);
+    gl.bindVertexArray(screenVao);
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, texture);
+    gl.uniform1i(compositeSource, 0);
+    gl.uniform1f(compositeStrength, BLOOM_STRENGTH);
+    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  }
+  interface Viewport {
+    width: number;
+    height: number;
+    ratio: number;
+  }
   let drawn = true;
   const draw = (data: Float32Array, count: number, t: LightTransform) => {
     const ratio = pixelRatio();
@@ -410,37 +515,9 @@ function createPipeline(
       data.subarray(0, count * LIGHT_STRIDE),
       gl.STREAM_DRAW,
     );
-    // 1. The lights, small, into the first bloom target.
-    const bw = Math.max(1, Math.round(width * BLOOM_SCALE)),
-      bh = Math.max(1, Math.round(height * BLOOM_SCALE));
-    sizeTargets(bw, bh);
-    const a = targets[0]!,
-      b = targets[1]!;
-    gl.bindFramebuffer(gl.FRAMEBUFFER, a.framebuffer);
-    gl.viewport(0, 0, bw, bh);
-    gl.clear(gl.COLOR_BUFFER_BIT);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE);
-    drawLights(count, t, ratio * BLOOM_SCALE, bw, bh);
-    // 2. Blur twice, the second pass twice as wide.
-    gl.disable(gl.BLEND);
-    blurPass(a.texture, b.framebuffer, 1, 0);
-    blurPass(b.texture, a.framebuffer, 0, 1);
-    blurPass(a.texture, b.framebuffer, 2, 0);
-    blurPass(b.texture, a.framebuffer, 0, 2);
-    // 3. The sharp lights and the bloom, added onto the canvas.
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, width, height);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE);
-    drawLights(count, t, ratio, width, height);
-    gl.useProgram(composite);
-    gl.bindVertexArray(screenVao);
-    gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, a.texture);
-    gl.uniform1i(compositeSource, 0);
-    gl.uniform1f(compositeStrength, BLOOM_STRENGTH);
-    gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+
+    const display = { width, height, ratio };
+    compositeFrame(drawBloom(count, t, display), count, t, display);
   };
   return draw;
 }

@@ -102,17 +102,14 @@ test("the board lights its network and bursts on combat without touching state",
     connected: true,
   };
   world.structures.push(neuron);
-  const quiet = renderBoard(
-    svg,
-    world,
-    null,
-    false,
-    false,
-    0,
-    {},
-    undefined,
+  const quiet = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+    sprites: {},
     light,
-  );
+  });
   const calm = draws.at(-1)!.count;
   assert.ok(calm > 3, "brain, neuron, deposits and the axon signal glow");
   world.tick++;
@@ -127,34 +124,28 @@ test("the board lights its network and bursts on combat without touching state",
     },
   ];
   const before = encodeState(world);
-  const frame = renderBoard(
-    svg,
-    world,
-    null,
-    false,
-    false,
-    100,
-    {},
-    undefined,
+  const frame = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 100,
+    sprites: {},
     light,
-  );
+  });
   // A pulse shot lands 55 ms after the tick; sparks live a few hundred ms.
   frame.animate(180);
   frame.animate(196);
   assert.ok(draws.at(-1)!.count > calm + 8, "the hit throws sparks");
   assert.equal(encodeState(world), before);
   quiet.animate(0);
-  const reduced = renderBoard(
-    svg,
-    world,
-    null,
-    false,
-    true,
-    2000,
-    {},
-    undefined,
+  const reduced = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: true,
+    now: 2000,
+    sprites: {},
     light,
-  );
+  });
   reduced.animate(2100);
   assert.ok(draws.at(-1)!.count > 0, "steady glows remain with reduced motion");
 });

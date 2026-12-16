@@ -79,17 +79,15 @@ const buildingSprites = {
   resolve: (scale: number, slots: readonly number[]) =>
     raster.resolve(scale * window.devicePixelRatio, slots),
 };
-let animation = renderBoard(
-  svg,
-  world,
-  null,
-  false,
-  false,
-  performance.now(),
-  spriteUrls,
+let animation = renderBoard(svg, world, {
+  selected: null,
+  debug: false,
+  reducedMotion: false,
+  now: performance.now(),
+  sprites: spriteUrls,
   buildingSprites,
   light,
-);
+});
 const brain = world.structures.find((s) => s.ownerId === "a")!;
 const at = hexCenter(world.map.width, brain.cell);
 const zoom = Number(new URLSearchParams(location.search).get("zoom") ?? 1);
@@ -98,17 +96,15 @@ const w = 900 / zoom,
 svg.setAttribute("viewBox", `${at.x - w / 2} ${at.y - h / 2} ${w} ${h}`);
 const rerender = () => {
   world.tick++;
-  animation = renderBoard(
-    svg,
-    world,
-    null,
-    false,
-    false,
-    performance.now(),
-    spriteUrls,
+  animation = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: performance.now(),
+    sprites: spriteUrls,
     buildingSprites,
     light,
-  );
+  });
   svg.setAttribute("viewBox", `${at.x - w / 2} ${at.y - h / 2} ${w} ${h}`);
 };
 document.querySelector("#grow")!.addEventListener("click", () => {

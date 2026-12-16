@@ -96,24 +96,20 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
             svg.id = "nd-board";
             svg.style.cssText = "width:100vw;height:100vh;display:block";
             document.body.append(svg);
-            renderer.renderBoard(
-              svg,
-              battle.before,
-              null,
-              false,
-              false,
-              0,
-              art.spriteUrls,
-            );
-            const animation = renderer.renderBoard(
-              svg,
-              battle.after,
-              null,
-              false,
-              false,
-              50,
-              art.spriteUrls,
-            );
+            renderer.renderBoard(svg, battle.before, {
+              selected: null,
+              debug: false,
+              reducedMotion: false,
+              now: 0,
+              sprites: art.spriteUrls,
+            });
+            const animation = renderer.renderBoard(svg, battle.after, {
+              selected: null,
+              debug: false,
+              reducedMotion: false,
+              now: 50,
+              sprites: art.spriteUrls,
+            });
             animation.animate(50 + age);
             const event = battle.after.outcomes.find(
               (o) =>

@@ -1,4 +1,16 @@
 import {
+  findings,
+  clock,
+  sampleOf,
+  type ReportPlayer,
+} from "./match-findings.js";
+export {
+  findings,
+  clock,
+  type ReportPlayer,
+  type Finding,
+} from "./match-findings.js";
+import {
   dominanceCells,
   RULES,
   type MatchEvent,
@@ -15,17 +27,6 @@ import { RESEARCH_PRESENTATION } from "./command-card.js";
  * player moved over the match, the moments that decided it, and a short
  * plain-language account of why the winner won. Pure: markup from a world.
  */
-export interface ReportPlayer {
-  id: string;
-  name: string;
-  color: string;
-  winner: boolean;
-  local: boolean;
-}
-export interface Finding {
-  tone: "good" | "bad" | "neutral";
-  text: string;
-}
 export type ReportMetric = "territory" | "economy" | "army" | "damage";
 
 export const REPORT_METRICS: readonly {
@@ -65,11 +66,6 @@ export const TEAM_NAMES = [
   "Teal",
   "Magenta",
 ] as const;
-
-export function clock(ticks: number): string {
-  const seconds = Math.floor(ticks / RULES.ticksPerSecond);
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
-}
 
 export function reportPlayers(
   world: Readonly<World>,
@@ -217,134 +213,6 @@ export function eventText(
     case "brainHit":
       return `${who} struck ${whom}'s brain`;
   }
-}
-
-/**
- * Why the match went the way it did, from the point of view of `subject`
- * (the local player, or the loser when watching), compared with the winner.
- */
-export function findings(
-  world: Readonly<World>,
-  players: readonly ReportPlayer[],
-  subjectId: string | null,
-): Finding[] {
-  const out: Finding[] = [];
-  const winner = players.find((p) => p.winner);
-  const name = (id: string) => players.find((p) => p.id === id)?.name ?? id;
-  const last = world.timeline.at(-1);
-  if (!winner || !last) {
-    if (!winner && world.finished)
-      out.push({
-        tone: "neutral",
-        text: "Every brain fell on the same tick: a draw.",
-      });
-    return out;
-  }
-  const subject =
-    players.find((p) => p.id === subjectId && !p.winner) ??
-    // Watching or winning: explain the strongest loser's defeat.
-    [...players]
-      .filter((p) => !p.winner)
-      .sort(
-        (a, b) =>
-          (sampleOf(last, b.id)?.territory ?? 0) -
-          (sampleOf(last, a.id)?.territory ?? 0),
-      )[0];
-  const won = players.find((p) => p.id === subjectId)?.winner ?? false;
-  const w = name(winner.id);
-  if (world.victory === "dominance")
-    out.push({
-      tone: won ? "good" : "bad",
-      text: `${w} held ${sampleOf(last, winner.id)?.territory ?? 0} of ${dominanceCells(world)} cells needed for dominance for a full minute.`,
-    });
-  else {
-    const hit = world.events.find(
-      (e) => e.type === "brainHit" && e.playerId === winner.id,
-    );
-    out.push({
-      tone: won ? "good" : "bad",
-      text: hit
-        ? `${w} first reached a rival brain at ${clock(hit.tick)} and destroyed the last one at ${clock(world.tick)}.`
-        : `${w} destroyed the last rival brain at ${clock(world.tick)}.`,
-    });
-  }
-  if (!subject) return out;
-  const s = subject.id;
-  const you = name(s);
-  const lead = world.timeline.find((sample) => {
-    const a = sampleOf(sample, winner.id)?.territory ?? 0,
-      b = sampleOf(sample, s)?.territory ?? 0;
-    return a >= b * 1.25 + 3;
-  });
-  if (lead)
-    out.push({
-      tone: won ? "good" : "bad",
-      text: `${w} out-expanded ${you} from ${clock(lead.tick)}: ${sampleOf(lead, winner.id)?.territory} cells to ${sampleOf(lead, s)?.territory}.`,
-    });
-  const winnerEconomy = sampleOf(last, winner.id)?.biomassEarned ?? 0,
-    subjectEconomy = sampleOf(last, s)?.biomassEarned ?? 0;
-  if (winnerEconomy > 0 && subjectEconomy > 0) {
-    const ratio = winnerEconomy / subjectEconomy;
-    if (ratio >= 1.15 || ratio <= 1 / 1.15)
-      out.push({
-        tone: ratio >= 1.15 ? (won ? "good" : "bad") : "neutral",
-        text:
-          ratio >= 1.15
-            ? `${w} earned ${Math.round((ratio - 1) * 100)}% more biomass than ${you}.`
-            : `${you} earned more biomass, but ${w} spent it better.`,
-      });
-  }
-  const firstWeapon = (id: string) =>
-    world.timeline.find((sample) => (sampleOf(sample, id)?.weapons ?? 0) > 0)
-      ?.tick ?? null;
-  const ww = firstWeapon(winner.id),
-    sw = firstWeapon(s);
-  if (sw === null && ww !== null)
-    out.push({
-      tone: won ? "good" : "bad",
-      text: `${you} never fielded a weapon; ${w} had one by ${clock(ww)}.`,
-    });
-  else if (ww !== null && sw !== null && sw - ww >= 60 * RULES.ticksPerSecond)
-    out.push({
-      tone: won ? "good" : "bad",
-      text: `${w} armed ${clock(sw - ww)} earlier than ${you}.`,
-    });
-  const winnerStats = world.players.find((p) => p.id === winner.id)!.statistics,
-    subjectStats = world.players.find((p) => p.id === s)!.statistics;
-  if (winnerStats.damage + subjectStats.damage > 0)
-    out.push({
-      tone:
-        winnerStats.damage > subjectStats.damage
-          ? won
-            ? "good"
-            : "bad"
-          : "neutral",
-      text: `Damage dealt: ${w} ${winnerStats.damage}, ${you} ${subjectStats.damage}. Structures lost: ${w} ${winnerStats.lost}, ${you} ${subjectStats.lost}.`,
-    });
-  const researched = (id: string) =>
-    world.events.filter((e) => e.type === "researched" && e.playerId === id)
-      .length;
-  if (researched(winner.id) - researched(s) >= 2)
-    out.push({
-      tone: won ? "good" : "bad",
-      text: `${w} finished ${researched(winner.id)} research projects to ${you}'s ${researched(s)}.`,
-    });
-  const claims = (id: string) =>
-    world.events.filter((e) => e.type === "claimed" && e.playerId === id)
-      .length;
-  if (claims(winner.id) + claims(s) > 0)
-    out.push({
-      tone: "neutral",
-      text: `Powerups claimed: ${w} ${claims(winner.id)}, ${you} ${claims(s)}.`,
-    });
-  return out;
-}
-
-function sampleOf(
-  sample: { players: PlayerSample[] },
-  id: string,
-): PlayerSample | undefined {
-  return sample.players.find((p) => p.id === id);
 }
 
 export function scoreboardMarkup(

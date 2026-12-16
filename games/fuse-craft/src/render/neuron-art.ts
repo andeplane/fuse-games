@@ -182,17 +182,11 @@ export interface NeuronTiming {
   dormant: boolean;
 }
 
-/**
- * Bind a rendered neuron to its geometry. Growth scales dendrites out from the
- * soma; idle motion sways the two free dendrite groups against each other and
- * sends a signal spark out along one dendrite at a time. Absolute time only.
- */
-export function neuronAnimation(
+function neuronParts(
   element: SVGGElement,
   visual: NeuronVisual,
   timing: NeuronTiming,
 ) {
-  const { x, y, form } = visual;
   const sides = [...element.querySelectorAll<SVGGElement>(".dendrite-side")];
   const anchored = [...element.querySelectorAll<SVGGElement>(".dendrite")].map(
     (g) => ({
@@ -206,7 +200,105 @@ export function neuronAnimation(
   );
   const soma = element.querySelector<SVGGElement>(".soma");
   const spark = element.querySelector<SVGCircleElement>(".neuron-spark");
-  const phase = form.phase;
+
+  return { sides, anchored, soma, spark };
+}
+type Parts = ReturnType<typeof neuronParts>;
+interface Motion {
+  now: number;
+  idle: boolean;
+  growing: boolean;
+  reducedMotion: boolean;
+}
+function still({ sides, anchored, soma, spark }: Parts) {
+  for (const side of sides) side.removeAttribute("transform");
+  for (const a of anchored) a.g.removeAttribute("transform");
+  soma?.removeAttribute("transform");
+  spark?.setAttribute("opacity", "0");
+}
+function swaySides(
+  { sides }: Parts,
+  { x, y, form: { phase } }: NeuronVisual,
+  { idle, now }: Motion,
+  sprout: number,
+) {
+  sides.forEach((side, i) => {
+    const sway = idle
+      ? Math.sin(now / (i ? 1150 : 930) + phase + i * 1.7) * (i ? -3.2 : 3.6)
+      : 0;
+    side.setAttribute(
+      "transform",
+      `rotate(${f(sway)} ${f(x)} ${f(y)})${sprout < 1 ? ` translate(${f(x)} ${f(y)}) scale(${sprout.toFixed(3)}) translate(${f(-x)} ${f(-y)})` : ""}`,
+    );
+  });
+}
+function reachBranches(
+  { anchored }: Parts,
+  { now, reducedMotion }: Motion,
+  sprout: number,
+) {
+  for (const a of anchored) {
+    const reach = reducedMotion
+      ? 1
+      : Math.min(sprout, easeOutCubic((now - a.born) / REACH_MS));
+    if (reach >= 1 || !a.geometry) a.g.removeAttribute("transform");
+    else {
+      const [rx, ry] = a.geometry.root;
+      a.g.setAttribute(
+        "transform",
+        `translate(${f(rx)} ${f(ry)}) scale(${Math.max(0.02, reach).toFixed(3)}) translate(${f(-rx)} ${f(-ry)})`,
+      );
+    }
+  }
+}
+function pulseBody(
+  { soma }: Parts,
+  { x, y, form: { phase } }: NeuronVisual,
+  { idle, now }: Motion,
+  body: number,
+) {
+  const pulse = idle ? Math.sin(now / 620 + phase) * 0.045 : 0;
+  soma?.setAttribute(
+    "transform",
+    `translate(${f(x)} ${f(y)}) scale(${(body * (1 + pulse)).toFixed(3)}, ${(body * (1 - pulse * 0.6)).toFixed(3)}) translate(${f(-x)} ${f(-y)})`,
+  );
+}
+function signal(
+  { spark }: Parts,
+  visual: NeuronVisual,
+  { idle, growing, now }: Motion,
+) {
+  const phase = visual.form.phase;
+  if (!spark) return;
+  if (!idle || growing || !visual.dendrites.length) {
+    spark.setAttribute("opacity", "0");
+    return;
+  }
+  // One outbound signal every 2.4 s, on a different dendrite each cycle.
+  const cycle = now / 2400 + phase / (Math.PI * 2);
+  const which = Math.floor(cycle) % visual.dendrites.length;
+  const t = (cycle % 1) / 0.32;
+  if (t >= 1) {
+    spark.setAttribute("opacity", "0");
+    return;
+  }
+  const at = pointAlong(visual.dendrites[which]!.spine, t);
+  spark.setAttribute("cx", f(at[0]));
+  spark.setAttribute("cy", f(at[1]));
+  spark.setAttribute("opacity", (Math.sin(t * Math.PI) * 0.95).toFixed(2));
+}
+/**
+ * Bind a rendered neuron to its geometry. Growth scales dendrites out from the
+ * soma; idle motion sways the two free dendrite groups against each other and
+ * sends a signal spark out along one dendrite at a time. Absolute time only.
+ */
+export function neuronAnimation(
+  element: SVGGElement,
+  visual: NeuronVisual,
+  timing: NeuronTiming,
+) {
+  const parts = neuronParts(element, visual, timing);
+  const { anchored } = parts;
   let settled = false;
   return (now: number, reducedMotion: boolean) => {
     const age = now - timing.born;
@@ -217,59 +309,19 @@ export function neuronAnimation(
     if (!growing && !reaching && !idle) {
       if (settled) return;
       settled = true;
-      for (const side of sides) side.removeAttribute("transform");
-      for (const a of anchored) a.g.removeAttribute("transform");
-      soma?.removeAttribute("transform");
-      spark?.setAttribute("opacity", "0");
+
+      still(parts);
       return;
     }
     settled = false;
     const sprout = growing ? easeOutCubic((age - 150) / SPROUT_MS) : 1;
     const body = growing ? Math.max(0, easeOutBack((age - 80) / 700)) : 1;
-    sides.forEach((side, i) => {
-      const sway = idle
-        ? Math.sin(now / (i ? 1150 : 930) + phase + i * 1.7) * (i ? -3.2 : 3.6)
-        : 0;
-      side.setAttribute(
-        "transform",
-        `rotate(${f(sway)} ${f(x)} ${f(y)})${sprout < 1 ? ` translate(${f(x)} ${f(y)}) scale(${sprout.toFixed(3)}) translate(${f(-x)} ${f(-y)})` : ""}`,
-      );
-    });
-    for (const a of anchored) {
-      const reach = reducedMotion
-        ? 1
-        : Math.min(sprout, easeOutCubic((now - a.born) / REACH_MS));
-      if (reach >= 1 || !a.geometry) a.g.removeAttribute("transform");
-      else {
-        const [rx, ry] = a.geometry.root;
-        a.g.setAttribute(
-          "transform",
-          `translate(${f(rx)} ${f(ry)}) scale(${Math.max(0.02, reach).toFixed(3)}) translate(${f(-rx)} ${f(-ry)})`,
-        );
-      }
-    }
-    const pulse = idle ? Math.sin(now / 620 + phase) * 0.045 : 0;
-    soma?.setAttribute(
-      "transform",
-      `translate(${f(x)} ${f(y)}) scale(${(body * (1 + pulse)).toFixed(3)}, ${(body * (1 - pulse * 0.6)).toFixed(3)}) translate(${f(-x)} ${f(-y)})`,
-    );
-    if (!spark) return;
-    if (!idle || growing || !visual.dendrites.length) {
-      spark.setAttribute("opacity", "0");
-      return;
-    }
-    // One outbound signal every 2.4 s, on a different dendrite each cycle.
-    const cycle = now / 2400 + phase / (Math.PI * 2);
-    const which = Math.floor(cycle) % visual.dendrites.length;
-    const t = (cycle % 1) / 0.32;
-    if (t >= 1) {
-      spark.setAttribute("opacity", "0");
-      return;
-    }
-    const at = pointAlong(visual.dendrites[which]!.spine, t);
-    spark.setAttribute("cx", f(at[0]));
-    spark.setAttribute("cy", f(at[1]));
-    spark.setAttribute("opacity", (Math.sin(t * Math.PI) * 0.95).toFixed(2));
+
+    const motion = { now, idle, growing, reducedMotion };
+    swaySides(parts, visual, motion, sprout);
+    reachBranches(parts, motion, sprout);
+    pulseBody(parts, visual, motion, body);
+    signal(parts, visual, motion);
   };
 }
 

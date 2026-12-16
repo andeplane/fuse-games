@@ -155,7 +155,12 @@ test("a destroyed neuron bursts into droplets and a fading splat, then cleans up
     connected: true,
   };
   world.structures.push(neuron);
-  renderBoard(svg, world, null, false, false, 0);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  });
   world.structures = world.structures.filter((s) => s !== neuron);
   world.tick++;
   world.outcomes = [
@@ -167,7 +172,12 @@ test("a destroyed neuron bursts into droplets and a fading splat, then cleans up
     },
   ];
   const before = encodeState(world);
-  const frame = renderBoard(svg, world, null, false, false, 50);
+  const frame = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 50,
+  });
   const burst = svg.querySelector(".organic-burst")!;
   assert.ok(burst, "the neuron bursts");
   assert.ok(

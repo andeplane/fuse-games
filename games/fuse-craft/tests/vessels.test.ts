@@ -65,14 +65,12 @@ test("vessels render beneath the terrain without catching pointer input", () => 
       readFileSync(new URL("../maps/sandbox-12.json", import.meta.url), "utf8"),
     ),
   );
-  renderBoard(
-    svg,
-    createMatch(map, {}, [{ id: "solo", slot: 0 }]),
-    null,
-    false,
-    true,
-    0,
-  );
+  renderBoard(svg, createMatch(map, {}, [{ id: "solo", slot: 0 }]), {
+    selected: null,
+    debug: false,
+    reducedMotion: true,
+    now: 0,
+  });
   const vessels = svg.querySelector(".vessels")!;
   assert.ok(vessels.closest(".backdrop-layer"), "drawn in the backdrop");
   assert.ok(vessels.querySelectorAll(".vessel-blood").length > 0);

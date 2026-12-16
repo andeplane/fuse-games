@@ -69,15 +69,13 @@ for (const [name, engine] of Object.entries({ chromium, webkit })) {
             svg.style.cssText = "width:100vw;height:100vh;display:block";
             document.body.append(svg);
             const before = JSON.stringify(world);
-            const animation = renderer.renderBoard(
-              svg,
-              world,
-              cell,
-              false,
-              false,
-              1000,
-              art.spriteUrls,
-            );
+            const animation = renderer.renderBoard(svg, world, {
+              selected: cell,
+              debug: false,
+              reducedMotion: false,
+              now: 1000,
+              sprites: art.spriteUrls,
+            });
             const body = svg.querySelector<SVGGElement>(
               `.construction-body[data-cell="${cell}"]`,
             )!;

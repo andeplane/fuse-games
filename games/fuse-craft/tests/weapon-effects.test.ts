@@ -47,14 +47,24 @@ test("destroyed buildings retain only a cosmetic silhouette until cleanup", () =
     hp: 100,
   };
   world.structures.push(survivor);
-  renderBoard(svg, world, null, false, false, 0);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  });
   world.structures = [survivor];
   world.tick++;
   world.outcomes = [
     { tick: world.tick, playerId: "solo", type: "destroyed", cell: brain.cell },
   ];
   const before = encodeState(world);
-  const frame = renderBoard(svg, world, null, false, false, 50);
+  const frame = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 50,
+  });
   assert.equal(svg.querySelectorAll(".combat-wreck").length, 1);
   assert.equal(svg.querySelectorAll(".structure").length, 1);
   assert.equal(
@@ -64,7 +74,12 @@ test("destroyed buildings retain only a cosmetic silhouette until cleanup", () =
   assert.equal(encodeState(world), before);
   survivor.hp = 50; // Force structure markup replacement while the wreck is active.
   const refreshed = encodeState(world);
-  renderBoard(svg, world, null, false, false, 100);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 100,
+  });
   assert.equal(svg.querySelectorAll(".combat-wreck").length, 1);
   const depths = [...svg.querySelector(".structure-layer")!.children].map(
     (node) =>
@@ -76,12 +91,22 @@ test("destroyed buildings retain only a cosmetic silhouette until cleanup", () =
   );
   frame.animate(400);
   assert.equal(encodeState(world), refreshed);
-  renderBoard(svg, world, null, false, true, 450);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: true,
+    now: 450,
+  });
   assert.equal(svg.querySelector(".combat-wreck"), null);
   assert.equal(svg.querySelector(".combat-wreck-shadow"), null);
   // A fresh renderer cannot invent a silhouette from an unobserved history.
   const fresh = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  renderBoard(fresh, world, null, false, false, 50);
+  renderBoard(fresh, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 50,
+  });
   assert.equal(fresh.querySelector(".combat-wreck"), null);
 });
 
@@ -266,7 +291,12 @@ test("a Siege gun destroyed in its firing tick retains its weapon effect without
     hp: 80,
     connected: true,
   });
-  renderBoard(svg, world, null, false, false, 0);
+  renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 0,
+  });
   world.structures = world.structures.filter((s) => s.cell !== 13);
   world.tick++;
   world.outcomes = [
@@ -305,7 +335,12 @@ test("a Siege gun destroyed in its firing tick retains its weapon effect without
     },
   ];
   const before = encodeState(world);
-  const frame = renderBoard(svg, world, null, false, false, 50);
+  const frame = renderBoard(svg, world, {
+    selected: null,
+    debug: false,
+    reducedMotion: false,
+    now: 50,
+  });
   assert.ok(svg.querySelector(".weapon-siege"));
   assert.ok(svg.querySelector("#combat-dust"));
   assert.ok(svg.querySelector("#combat-blast-smoke"));

@@ -61,6 +61,29 @@ test("every seat on a map gets the same opening: deposits in reach and open grou
   }
 });
 
+function checkMapSymmetry(id: string) {
+  const map = load(`${id}.json`);
+  const { width: W, height: H, cells } = map;
+  const kind = (i: number) => {
+    const cell = cells[i]!;
+    return cell.terrain === "deposit"
+      ? `deposit:${cell.resourceKind}`
+      : cell.terrain;
+  };
+  if (H % 2 === 0) {
+    for (let i = 0; i < cells.length; i++)
+      assert.equal(kind(i), kind(cells.length - 1 - i), `${id} ${i}`);
+  } else {
+    for (let r = 0; r < H; r++)
+      for (let c = 0; c < W; c++) {
+        const i = r * W + c;
+        assert.equal(kind(i), kind((H - 1 - r) * W + c), `${id} ${i}`);
+        const mirrored = r & 1 ? W - 2 - c : W - 1 - c;
+        if (mirrored >= 0) assert.equal(kind(i), kind(r * W + mirrored));
+        else assert.equal(cells[i]!.terrain, "blocked");
+      }
+  }
+}
 test("the generated maps are exactly symmetric", () => {
   for (const id of [
     "twin-hemispheres",
@@ -68,27 +91,7 @@ test("the generated maps are exactly symmetric", () => {
     "cortex-crossing",
     "grand-cortex",
   ]) {
-    const map = load(`${id}.json`);
-    const { width: W, height: H, cells } = map;
-    const kind = (i: number) => {
-      const cell = cells[i]!;
-      return cell.terrain === "deposit"
-        ? `deposit:${cell.resourceKind}`
-        : cell.terrain;
-    };
-    if (H % 2 === 0) {
-      for (let i = 0; i < cells.length; i++)
-        assert.equal(kind(i), kind(cells.length - 1 - i), `${id} ${i}`);
-    } else {
-      for (let r = 0; r < H; r++)
-        for (let c = 0; c < W; c++) {
-          const i = r * W + c;
-          assert.equal(kind(i), kind((H - 1 - r) * W + c), `${id} ${i}`);
-          const mirrored = r & 1 ? W - 2 - c : W - 1 - c;
-          if (mirrored >= 0) assert.equal(kind(i), kind(r * W + mirrored));
-          else assert.equal(cells[i]!.terrain, "blocked");
-        }
-    }
+    checkMapSymmetry(id);
   }
 });
 
@@ -123,6 +126,24 @@ function opening(map: MapDefinition, from: number) {
   };
 }
 
+function compareHomeCells(
+  map: MapDefinition,
+  mirror: (i: number) => number,
+  a: { slot: number },
+  b: { slot: number },
+) {
+  // Compare a sample of cell pairs through the mirror.
+  for (let i = 0; i < map.cells.length; i += 7)
+    for (let j = 3; j < map.cells.length; j += 11) {
+      const [mi, mj] = [mirror(i), mirror(j)];
+      if (mi < 0 || mj < 0 || i === j) continue;
+      assert.equal(
+        Math.sign(homeCellOrder(map, a.slot, i, j)),
+        Math.sign(homeCellOrder(map, b.slot, mi, mj)),
+        `${map.id} seats ${a.slot}/${b.slot} cells ${i},${j}`,
+      );
+    }
+}
 test("every seat breaks ties the same way as its mirror image", () => {
   for (const file of files) {
     const map = load(file);
@@ -142,17 +163,8 @@ test("every seat breaks ties the same way as its mirror image", () => {
       for (const mirror of mirrors) {
         const b = map.spawns.find((s) => s.cellIndex === mirror(home(a.slot)));
         if (!b || b === a) continue;
-        // Compare a sample of cell pairs through the mirror.
-        for (let i = 0; i < map.cells.length; i += 7)
-          for (let j = 3; j < map.cells.length; j += 11) {
-            const [mi, mj] = [mirror(i), mirror(j)];
-            if (mi < 0 || mj < 0 || i === j) continue;
-            assert.equal(
-              Math.sign(homeCellOrder(map, a.slot, i, j)),
-              Math.sign(homeCellOrder(map, b.slot, mi, mj)),
-              `${map.id} seats ${a.slot}/${b.slot} cells ${i},${j}`,
-            );
-          }
+
+        compareHomeCells(map, mirror, a, b);
       }
   }
 });

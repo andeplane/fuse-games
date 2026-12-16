@@ -13,46 +13,13 @@ export interface CombatEffect {
 }
 const ns = "http://www.w3.org/2000/svg";
 type Point = Readonly<{ x: number; y: number }>;
-export function combatEffect(
-  document: Document,
-  type: "damage" | "shielded" | "destroyed" | "constructed",
-  at: Point,
-  color: string,
-  seed: number,
-  from?: Point,
-  options: {
-    weapon?: WeaponStyle;
-    impactDelay?: number;
-    incoming?: Point;
-    wreck?: { artwork: SVGElement; foot: Point };
-  } = {},
-): CombatEffect {
-  const { weapon = "pulse", impactDelay, incoming } = options;
-  const element = document.createElementNS(ns, "g");
-  const ground = document.createElementNS(ns, "g");
-  element.setAttribute("class", `combat-effect combat-${type}`);
-  ground.setAttribute("class", "combat-ground-light");
-  for (const group of [element, ground]) {
-    group.setAttribute("pointer-events", "none");
-    group.style.setProperty("--effect-color", color);
-  }
-  const destroyed = type === "destroyed";
-  const shielded = type === "shielded";
-  const glow = `url(#combat-light-${color.slice(1)})`;
-  const trail = from
-    ? weaponTrail(document, from, at, weapon, seed)
-    : undefined;
-  const flight = impactDelay ?? trail?.duration ?? 0;
+
+type EffectKind = "damage" | "shielded" | "destroyed" | "constructed";
+function effectTiming(type: EffectKind, weapon: WeaponStyle, flight: number) {
+  const destroyed = type === "destroyed",
+    shielded = type === "shielded";
   const artillery = type === "damage" && weapon === "siege";
   const spore = type === "damage" && weapon === "spore";
-  const wreck =
-    destroyed && options.wreck
-      ? wreckCollapse(document, options.wreck.artwork, options.wreck.foot, seed)
-      : undefined;
-  if (wreck) {
-    ground.append(wreck.ground);
-  }
-  if (trail) ground.append(trail.shadow);
   const duration =
     (destroyed
       ? 1050
@@ -65,45 +32,20 @@ export function combatEffect(
             : 420) +
     (weapon === "siege" || spore || destroyed || shielded ? flight : 0);
   const count = destroyed ? 10 : type === "constructed" ? 8 : 5;
-  const light = document.createElementNS(ns, "ellipse");
-  light.setAttribute("cx", String(at.x));
-  light.setAttribute("cy", String(at.y + 12));
-  light.setAttribute("fill", glow);
-  ground.append(light);
-  const ring = document.createElementNS(ns, "ellipse");
-  ring.setAttribute("class", "combat-shockwave");
-  ring.setAttribute("cx", String(at.x));
-  ring.setAttribute("cy", String(at.y + 12));
-  ground.append(ring);
-  const core = document.createElementNS(ns, "circle");
-  core.setAttribute("class", "combat-core");
-  core.setAttribute("cx", String(at.x));
-  core.setAttribute("cy", String(at.y - 10));
-  core.setAttribute("fill", glow);
-  element.append(core);
-  const shell = shielded
-    ? shieldShell(document, at, color, incoming)
-    : undefined;
-  if (shell) element.append(shell.element);
-  const plume = artillery
-    ? siegeImpact(document, at, seed)
-    : spore
-      ? sporeBurst(document, at, seed)
-      : undefined;
-  if (plume) {
-    element.prepend(plume.element);
-    ground.prepend(plume.ground);
-  }
-  let muzzle: SVGCircleElement | undefined;
-  if (from) {
-    element.prepend(trail!.element);
-    muzzle = document.createElementNS(ns, "circle");
-    muzzle.setAttribute("class", "combat-muzzle");
-    muzzle.setAttribute("cx", String(from.x));
-    muzzle.setAttribute("cy", String(from.y - 19));
-    muzzle.setAttribute("fill", glow);
-    element.append(muzzle);
-  }
+
+  return { duration, count, artillery, spore };
+}
+interface EffectLayers {
+  document: Document;
+  element: SVGGElement;
+  ground: SVGGElement;
+}
+function debris(
+  { document, element, ground }: EffectLayers,
+  seed: number,
+  count: number,
+  destroyed: boolean,
+) {
   const fragments = Array.from({ length: count }, (_, i) => {
     // Stable cosmetic variation; no mutable RNG and no world references.
     const phase = ((Math.imul(seed + i * 97, 16807) >>> 0) % 997) / 997;
@@ -139,6 +81,130 @@ export function combatEffect(
         return { puff, i };
       })
     : [];
+
+  return { fragments, smoke };
+}
+function drift(
+  { fragments, smoke }: ReturnType<typeof debris>,
+  at: Point,
+  t: number,
+  visible: number,
+) {
+  for (const { shape, shadow, vx, vy, vz, phase } of fragments) {
+    const x = at.x + vx * t;
+    const y = at.y + vy * t * 0.5;
+    const z = Math.max(0, 8 + vz * t - 80 * t * t);
+    shape.setAttribute(
+      "transform",
+      `translate(${x} ${y - z}) rotate(${phase * 360 + t * 180})`,
+    );
+    shape.setAttribute("opacity", String(visible * (1 - t) ** 1.2));
+    shadow.setAttribute("cx", String(x));
+    shadow.setAttribute("cy", String(y + 12));
+    shadow.setAttribute("opacity", String(visible * (1 - t) * 0.3));
+  }
+  for (const { puff, i } of smoke) {
+    puff.setAttribute("cx", String(at.x + (i - 1) * (7 + t * 10)));
+    puff.setAttribute("cy", String(at.y - 10 - t * (26 + i * 6)));
+    puff.setAttribute("r", String(7 + t * (19 + i * 3)));
+    puff.setAttribute("opacity", String(Math.sin(Math.PI * t) * 0.65));
+  }
+}
+function impactLight(
+  { document, element, ground }: EffectLayers,
+  at: Point,
+  glow: string,
+) {
+  const light = document.createElementNS(ns, "ellipse");
+  light.setAttribute("cx", String(at.x));
+  light.setAttribute("cy", String(at.y + 12));
+  light.setAttribute("fill", glow);
+  ground.append(light);
+  const ring = document.createElementNS(ns, "ellipse");
+  ring.setAttribute("class", "combat-shockwave");
+  ring.setAttribute("cx", String(at.x));
+  ring.setAttribute("cy", String(at.y + 12));
+  ground.append(ring);
+  const core = document.createElementNS(ns, "circle");
+  core.setAttribute("class", "combat-core");
+  core.setAttribute("cx", String(at.x));
+  core.setAttribute("cy", String(at.y - 10));
+  core.setAttribute("fill", glow);
+  element.append(core);
+
+  return { ring, light, core };
+}
+export function combatEffect(
+  document: Document,
+  type: EffectKind,
+  at: Point,
+  color: string,
+  seed: number,
+  from?: Point,
+  options: {
+    weapon?: WeaponStyle;
+    impactDelay?: number;
+    incoming?: Point;
+    wreck?: { artwork: SVGElement; foot: Point };
+  } = {},
+): CombatEffect {
+  const { weapon = "pulse", impactDelay, incoming } = options;
+  const element = document.createElementNS(ns, "g");
+  const ground = document.createElementNS(ns, "g");
+  element.setAttribute("class", `combat-effect combat-${type}`);
+  ground.setAttribute("class", "combat-ground-light");
+  for (const group of [element, ground]) {
+    group.setAttribute("pointer-events", "none");
+    group.style.setProperty("--effect-color", color);
+  }
+  const destroyed = type === "destroyed";
+  const shielded = type === "shielded";
+  const glow = `url(#combat-light-${color.slice(1)})`;
+  const trail = from
+    ? weaponTrail(document, from, at, weapon, seed)
+    : undefined;
+  const flight = impactDelay ?? trail?.duration ?? 0;
+  const wreck =
+    destroyed && options.wreck
+      ? wreckCollapse(document, options.wreck.artwork, options.wreck.foot, seed)
+      : undefined;
+  if (wreck) {
+    ground.append(wreck.ground);
+  }
+  if (trail) ground.append(trail.shadow);
+
+  const { duration, count, artillery, spore } = effectTiming(
+    type,
+    weapon,
+    flight,
+  );
+  const layers = { document, element, ground };
+  const { light, ring, core } = impactLight(layers, at, glow);
+  const shell = shielded
+    ? shieldShell(document, at, color, incoming)
+    : undefined;
+  if (shell) element.append(shell.element);
+  const plume = artillery
+    ? siegeImpact(document, at, seed)
+    : spore
+      ? sporeBurst(document, at, seed)
+      : undefined;
+  if (plume) {
+    element.prepend(plume.element);
+    ground.prepend(plume.ground);
+  }
+  let muzzle: SVGCircleElement | undefined;
+  if (from) {
+    element.prepend(trail!.element);
+    muzzle = document.createElementNS(ns, "circle");
+    muzzle.setAttribute("class", "combat-muzzle");
+    muzzle.setAttribute("cx", String(from.x));
+    muzzle.setAttribute("cy", String(from.y - 19));
+    muzzle.setAttribute("fill", glow);
+    element.append(muzzle);
+  }
+
+  const cloud = debris(layers, seed, count, destroyed);
   return {
     element,
     ground,
@@ -166,25 +232,8 @@ export function combatEffect(
       core.setAttribute("opacity", String(visible * (1 - t) ** 3));
       muzzle?.setAttribute("r", String(16 * Math.max(0, 1 - elapsed / 140)));
       muzzle?.setAttribute("opacity", String(Math.max(0, 1 - elapsed / 100)));
-      for (const { shape, shadow, vx, vy, vz, phase } of fragments) {
-        const x = at.x + vx * t;
-        const y = at.y + vy * t * 0.5;
-        const z = Math.max(0, 8 + vz * t - 80 * t * t);
-        shape.setAttribute(
-          "transform",
-          `translate(${x} ${y - z}) rotate(${phase * 360 + t * 180})`,
-        );
-        shape.setAttribute("opacity", String(visible * (1 - t) ** 1.2));
-        shadow.setAttribute("cx", String(x));
-        shadow.setAttribute("cy", String(y + 12));
-        shadow.setAttribute("opacity", String(visible * (1 - t) * 0.3));
-      }
-      for (const { puff, i } of smoke) {
-        puff.setAttribute("cx", String(at.x + (i - 1) * (7 + t * 10)));
-        puff.setAttribute("cy", String(at.y - 10 - t * (26 + i * 6)));
-        puff.setAttribute("r", String(7 + t * (19 + i * 3)));
-        puff.setAttribute("opacity", String(Math.sin(Math.PI * t) * 0.65));
-      }
+
+      drift(cloud, at, t, visible);
     },
   };
 }
