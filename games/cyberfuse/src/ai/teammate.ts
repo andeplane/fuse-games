@@ -1,3 +1,4 @@
+import { TILE_WIDTH as W, TILE_HEIGHT as H } from "../sim/types.js";
 import type { Intent, Position } from "./hostile.js";
 import { GOOD_GUY, PRISONER, STILL, VICTIM, hunt } from "./hostile.js";
 import {
@@ -40,8 +41,6 @@ interface BotWorld {
   keys: readonly Position[];
   keyring: readonly string[];
 }
-const W = 16,
-  H = 12;
 const dist = (a: Position, b: Position) =>
   Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
 const cell = (w: number, p: Position) =>
@@ -103,27 +102,19 @@ interface Goal extends Position {
   rank: number;
   attack: boolean;
 }
-function route(
-  world: BotWorld,
-  actor: Fighter,
-  goals: Goal[],
-  explore: boolean,
-): Intent {
-  const { width, height } = world;
-  const start = cell(width, actor);
-  const queue = new Int32Array(width * height),
-    first = new Int32Array(width * height);
-  first.fill(-1);
-  first[start] = start;
-  queue[0] = start;
-  let head = 0,
-    tail = 1;
+function destinationTiles(goals: readonly Goal[], width: number) {
   const targets = new Map<number, Goal>();
   for (const goal of goals) {
     const i = cell(width, goal),
       prev = targets.get(i);
     if (!prev || goal.rank < prev.rank) targets.set(i, goal);
   }
+
+  return targets;
+}
+
+function blockedTiles(world: BotWorld) {
+  const { width, height } = world;
   const blocked = new Set(
     world.items.filter((p) => p.solid).map((p) => cell(width, p)),
   );
@@ -149,50 +140,71 @@ function route(
       }
     }
   }
-  const minRank = goals.reduce(
-    (best, g) => Math.min(best, g.rank),
-    explore ? 0 : Infinity,
-  );
-  let best: Goal | undefined,
-    firstStep = start;
-  const deltas = [
-    [-1, 0],
-    [1, 0],
-    [0, -1],
-    [0, 1],
-  ] as const;
-  while (head < tail) {
-    const i = queue[head++]!,
-      x = i % width,
-      y = Math.floor(i / width);
-    const unseen = explore && world.seen[y]?.[x] === "0";
-    const goal =
-      targets.get(i) ??
-      (unseen ? { ...center(width, i), rank: 0, attack: false } : undefined);
-    if (goal && (!best || goal.rank < best.rank)) {
-      best = goal;
-      firstStep = first[i]!;
-      if (best.rank === minRank) break;
-    }
-    // Solid mission props may be the destination, but cannot be traversed.
-    if (i !== start && blocked.has(i)) continue;
-    for (const [dx, dy] of deltas) {
-      const nx = x + dx,
-        ny = y + dy,
-        j = ny * width + nx;
-      if (nx < 0 || ny < 0 || nx >= width || ny >= height || first[j] !== -1)
-        continue;
-      const t = tile(world, nx, ny);
-      if (!t || t === "#" || (blocked.has(j) && !targets.has(j))) continue;
-      if (t === "D") {
-        const door = doorAt(world, nx, ny);
-        if (door?.key && door.timer === 0 && !world.keyring.includes(door.key))
-          continue;
-      }
-      first[j] = i === start ? j : first[i]!;
-      queue[tail++] = j;
-    }
+
+  return blocked;
+}
+
+const deltas = [
+  [-1, 0],
+  [1, 0],
+  [0, -1],
+  [0, 1],
+] as const;
+
+type RouteSearch = {
+  world: BotWorld;
+  start: number;
+  blocked: Set<number>;
+  targets: Map<number, Goal>;
+  first: Int32Array;
+  queue: Int32Array;
+  tail: number;
+};
+
+function canEnter(
+  { world, blocked, targets }: RouteSearch,
+  nx: number,
+  ny: number,
+  j: number,
+) {
+  const t = tile(world, nx, ny);
+  if (!t || t === "#" || (blocked.has(j) && !targets.has(j))) return false;
+  if (t === "D") {
+    const door = doorAt(world, nx, ny);
+    if (door?.key && door.timer === 0 && !world.keyring.includes(door.key))
+      return false;
   }
+
+  return true;
+}
+
+function visitNeighbours(search: RouteSearch, i: number, x: number, y: number) {
+  const {
+    world: { width, height },
+    first,
+    start,
+    queue,
+  } = search;
+  for (const [dx, dy] of deltas) {
+    const nx = x + dx,
+      ny = y + dy,
+      j = ny * width + nx;
+    if (nx < 0 || ny < 0 || nx >= width || ny >= height || first[j] !== -1)
+      continue;
+    if (!canEnter(search, nx, ny, j)) continue;
+    first[j] = i === start ? j : first[i]!;
+    queue[search.tail++] = j;
+  }
+}
+
+function followRoute(
+  world: BotWorld,
+  actor: Fighter,
+  best: Goal | undefined,
+  firstStep: number,
+  start: number,
+) {
+  const { width } = world;
   if (!best) return { ...STILL };
   if (best.attack) {
     const attack = engage(world, actor, best);
@@ -208,14 +220,90 @@ function route(
     return { ...STILL, dx: Math.sign(here.x - actor.x) };
   return walk(actor, next);
 }
-export function botControls(world: BotWorld, seat: string): Intent {
-  const actor = world.actors.find((a) => a.seat === seat);
-  if (!actor || actor.hp <= 0 || world.outcome !== "playing")
-    return { ...STILL };
-  const fight = world.mode === "dogfight";
-  const needed = (i: number | null) =>
+
+function route(
+  world: BotWorld,
+  actor: Fighter,
+  goals: Goal[],
+  explore: boolean,
+): Intent {
+  const { width, height } = world;
+
+  const start = cell(width, actor);
+  const queue = new Int32Array(width * height),
+    first = new Int32Array(width * height);
+  first.fill(-1);
+  first[start] = start;
+  queue[0] = start;
+  let head = 0;
+
+  const targets = destinationTiles(goals, width);
+  const blocked = blockedTiles(world);
+  const search = { world, start, targets, blocked, first, queue, tail: 1 };
+  const minRank = goals.reduce(
+    (best, g) => Math.min(best, g.rank),
+    explore ? 0 : Infinity,
+  );
+  let best: Goal | undefined,
+    firstStep = start;
+
+  while (head < search.tail) {
+    const i = queue[head++]!,
+      x = i % width,
+      y = Math.floor(i / width);
+    const unseen = explore && world.seen[y]?.[x] === "0";
+    const goal =
+      targets.get(i) ??
+      (unseen ? { ...center(width, i), rank: 0, attack: false } : undefined);
+    if (goal && (!best || goal.rank < best.rank)) {
+      best = goal;
+      firstStep = first[i]!;
+      if (best.rank === minRank) break;
+    }
+    // Solid mission props may be the destination, but cannot be traversed.
+    if (i !== start && blocked.has(i)) continue;
+
+    visitNeighbours(search, i, x, y);
+  }
+  return followRoute(world, actor, best, firstStep, start);
+}
+function extractionGoals(world: BotWorld, actor: Fighter, goals: Goal[]) {
+  const exitAt = (p: Position) =>
+    tile(world, Math.floor(p.x / W), Math.floor(p.y / H)) === "E";
+  // The DOS follower stops within 32 pixels. A rescuer already on the near
+  // rim must keep leading it across that rim before the pickup timer runs.
+  const follower = exitAt(actor)
+    ? world.actors.find(
+        (a) => a.role === "hostage" && a.hp > 0 && a.escort && !exitAt(a),
+      )
+    : undefined;
+  for (let y = 0; y < world.height; y++) {
+    const row = world.tiles[y]!;
+    for (let x = row.indexOf("E"); x >= 0; x = row.indexOf("E", x + 1)) {
+      const point = { x: (x + 0.5) * W, y: (y + 0.5) * H };
+      goals.push({
+        ...point,
+        rank: follower ? -dist(point, follower) : 0,
+        attack: false,
+      });
+    }
+  }
+}
+
+function objectiveNeeded(world: BotWorld, i: number | null) {
+  return (
     i !== null &&
-    (world.objectives[i]?.done ?? 0) < (world.objectives[i]?.required ?? 0);
+    (world.objectives[i]?.done ?? 0) < (world.objectives[i]?.required ?? 0)
+  );
+}
+
+function checkEnemies(
+  world: BotWorld,
+  actor: Fighter,
+  goals: Goal[],
+  complete: boolean,
+) {
+  const fight = world.mode === "dogfight";
   const enemy = (a: Fighter) =>
     a !== actor &&
     a.hp > 0 &&
@@ -223,20 +311,10 @@ export function botControls(world: BotWorld, seat: string): Intent {
     (fight
       ? a.seat !== null
       : a.seat === null && !(a.skill.flags & (GOOD_GUY | PRISONER | VICTIM)));
-  const complete =
-    !fight && world.objectives.every((o) => o.done >= o.required);
   const enemies = world.actors
     .filter(enemy)
     .sort((a, b) => dist(a, actor) - dist(b, actor));
-  const goals: Goal[] = [];
-  for (const captive of world.actors)
-    if (
-      captive.role === "hostage" &&
-      captive.hp > 0 &&
-      !captive.escort &&
-      needed(captive.objectiveIndex)
-    )
-      goals.push({ ...captive, rank: 0, attack: false });
+
   // Once extraction is clear keep moving, except to fend off an immediate threat.
   for (const e of enemies) {
     const attack =
@@ -245,35 +323,52 @@ export function botControls(world: BotWorld, seat: string): Intent {
         : undefined;
     if (attack && (actor.lock === 0 || fight || dist(e, actor) < 16))
       return attack;
-    if (fight || needed(e.objectiveIndex))
+    if (fight || objectiveNeeded(world, e.objectiveIndex))
       goals.push({ ...e, rank: 0, attack: true });
   }
+
+  return undefined;
+}
+
+function rescueGoals(world: BotWorld) {
+  const goals: Goal[] = [];
+  for (const captive of world.actors)
+    if (
+      captive.role === "hostage" &&
+      captive.hp > 0 &&
+      !captive.escort &&
+      objectiveNeeded(world, captive.objectiveIndex)
+    )
+      goals.push({ ...captive, rank: 0, attack: false });
+
+  return goals;
+}
+
+function itemGoals(world: BotWorld, goals: Goal[]) {
   for (const prop of world.items) {
-    if (prop.hp <= 0 || !needed(prop.objectiveIndex) || prop.escort) continue;
+    if (
+      prop.hp <= 0 ||
+      !objectiveNeeded(world, prop.objectiveIndex) ||
+      prop.escort
+    )
+      continue;
     goals.push({ ...prop, rank: 0, attack: prop.kind === "reactor" });
   }
-  if (complete) {
-    const exitAt = (p: Position) =>
-      tile(world, Math.floor(p.x / W), Math.floor(p.y / H)) === "E";
-    // The DOS follower stops within 32 pixels. A rescuer already on the near
-    // rim must keep leading it across that rim before the pickup timer runs.
-    const follower = exitAt(actor)
-      ? world.actors.find(
-          (a) => a.role === "hostage" && a.hp > 0 && a.escort && !exitAt(a),
-        )
-      : undefined;
-    for (let y = 0; y < world.height; y++) {
-      const row = world.tiles[y]!;
-      for (let x = row.indexOf("E"); x >= 0; x = row.indexOf("E", x + 1)) {
-        const point = { x: (x + 0.5) * W, y: (y + 0.5) * H };
-        goals.push({
-          ...point,
-          rank: follower ? -dist(point, follower) : 0,
-          attack: false,
-        });
-      }
-    }
-  }
+}
+
+export function botControls(world: BotWorld, seat: string): Intent {
+  const actor = world.actors.find((a) => a.seat === seat);
+  if (!actor || actor.hp <= 0 || world.outcome !== "playing")
+    return { ...STILL };
+  const fight = world.mode === "dogfight";
+
+  const complete =
+    !fight && world.objectives.every((o) => o.done >= o.required);
+  const goals = rescueGoals(world);
+  const attack = checkEnemies(world, actor, goals, complete);
+  if (attack) return attack;
+  itemGoals(world, goals);
+  if (complete) extractionGoals(world, actor, goals);
   for (const key of world.keys) goals.push({ ...key, rank: 1, attack: false });
   const explore =
     !fight &&

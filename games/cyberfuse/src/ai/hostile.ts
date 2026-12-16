@@ -128,23 +128,7 @@ function canWalk(actor: Agent, dir: number, env: Perception): boolean {
       (env.canStand(x, actor.y) || env.canStand(actor.x, y)))
   );
 }
-export function chooseEnemyControl(
-  actor: Agent,
-  players: readonly Target[],
-  stats: Skill,
-  env: Perception,
-) {
-  const brain = { ...actor.brain };
-  let dir = actor.dir,
-    lock = actor.lock,
-    control = { ...STILL };
-  if (env.visible) brain.sleeping = false;
-  if (actor.hp <= 0 || brain.sleeping || (stats.flags & PRISONER) !== 0) {
-    brain.lastDir = -1;
-    return { brain, dir, lock, control };
-  }
-  const [limit, delayMultiplier] = ROLLS[env.difficulty ?? "normal"];
-  const roll = env.random() % limit;
+function nearestPlayer(actor: Agent, players: readonly Target[]) {
   // The source chooses the second player on an equal distance.
   let target: Position = actor,
     closest = Infinity;
@@ -155,68 +139,144 @@ export function chooseEnemyControl(
       target = player;
     }
   }
+  return { target, closest };
+}
+
+function follow(actor: Agent, target: Position, closest: number) {
+  const control = { ...STILL };
+  if (closest >= 32) {
+    const dx = Math.floor(target.x) - Math.floor(actor.x),
+      dy = Math.floor(target.y) - Math.floor(actor.y);
+    control.dx = Math.abs(dx) > 1 ? Math.sign(dx) : 0;
+    control.dy = Math.abs(dy) > 1 ? Math.sign(dy) : 0;
+  }
+  return control;
+}
+
+function turnAroundObstacle(actor: Agent, brain: Brain, env: Perception) {
+  let dir = actor.dir;
+  const turn = brain.tryRight ? -1 : 1;
+  const adjacent = (dir + turn + 8) % 8;
+  if (canWalk(actor, adjacent, env)) {
+    dir = adjacent;
+    brain.turns--;
+  } else if (!canWalk(actor, dir, env)) {
+    dir = (dir - turn + 8) % 8;
+    if (++brain.turns === 4) {
+      brain.tryRight = false;
+      brain.turns = 0;
+    }
+  }
+  return dir;
+}
+
+interface Decision {
+  brain: Brain;
+  dir: number;
+  lock: number;
+  control: Intent;
+}
+
+function adjustForObstacles(decision: Decision, actor: Agent, env: Perception) {
+  const { brain, control } = decision;
+  if (!env.visible) decision.lock = 40;
+  const desired = heading(control.dx, control.dy);
+  if (desired >= 0 && !brain.turns && !canWalk(actor, desired, env)) {
+    brain.turns = 1;
+    decision.dir = (Math.max(0, brain.lastDir) + (brain.tryRight ? 1 : 7)) % 8;
+    decision.control = { ...STILL };
+  }
+}
+
+function chooseMovement(
+  decision: Decision,
+  { actor, stats, env }: { actor: Agent; stats: Skill; env: Perception },
+  roll: number,
+  delayMultiplier: number,
+  track: () => Intent,
+) {
+  const { brain } = decision;
+  if (brain.turns > 0) {
+    if (env.visible && roll < stats.track) {
+      brain.turns = 0;
+      decision.control = track();
+    } else {
+      decision.dir = turnAroundObstacle(actor, brain, env);
+      decision.control = toward(decision.dir);
+    }
+  } else if (brain.delay > 0) {
+    brain.delay--;
+    if (brain.lastDir >= 0) decision.control = toward(brain.lastDir);
+  } else {
+    if (roll < stats.track) decision.control = track();
+    else if (roll < stats.move) decision.control = toward(env.random() & 7);
+    brain.delay = stats.delay * delayMultiplier;
+  }
+}
+
+function shouldFire(
+  actor: Agent,
+  players: readonly Target[],
+  env: Perception,
+  stats: Skill,
+  roll: number,
+) {
+  return (
+    env.visible &&
+    actor.lock <= 0 &&
+    roll < stats.shoot &&
+    (!!(stats.flags & GOOD_GUY) ||
+      env.goodGuysPresent ||
+      players.some((p) => p.hp > 0 && facing(actor, p)))
+  );
+}
+
+export function chooseEnemyControl(
+  actor: Agent,
+  players: readonly Target[],
+  stats: Skill,
+  env: Perception,
+) {
+  const brain = { ...actor.brain };
+  const decision: Decision = {
+    brain,
+    dir: actor.dir,
+    lock: actor.lock,
+    control: { ...STILL },
+  };
+  if (env.visible) brain.sleeping = false;
+  if (actor.hp <= 0 || brain.sleeping || (stats.flags & PRISONER) !== 0) {
+    brain.lastDir = -1;
+    return decision;
+  }
+  const [limit, delayMultiplier] = ROLLS[env.difficulty ?? "normal"];
+  const roll = env.random() % limit;
+  const { target, closest } = nearestPlayer(actor, players);
   const track = () =>
     stats.flags & COWARD ? hunt(target, actor) : hunt(actor, target);
   const sneaky =
     !!(stats.flags & SNEAKY) && env.visible && players.some((p) => p.fire);
+
   if (stats.flags & FOLLOWER) {
-    if (closest >= 32) {
-      const dx = Math.floor(target.x) - Math.floor(actor.x),
-        dy = Math.floor(target.y) - Math.floor(actor.y);
-      control.dx = Math.abs(dx) > 1 ? Math.sign(dx) : 0;
-      control.dy = Math.abs(dy) > 1 ? Math.sign(dy) : 0;
-    }
+    decision.control = follow(actor, target, closest);
     brain.delay = stats.delay;
   } else if (sneaky) {
-    control = track();
-    control.fire = true;
-  } else if (brain.turns > 0) {
-    if (env.visible && roll < stats.track) {
-      brain.turns = 0;
-      control = track();
-    } else {
-      const turn = brain.tryRight ? -1 : 1;
-      const adjacent = (dir + turn + 8) % 8;
-      if (canWalk(actor, adjacent, env)) {
-        dir = adjacent;
-        brain.turns--;
-      } else if (!canWalk(actor, dir, env)) {
-        dir = (dir - turn + 8) % 8;
-        if (++brain.turns === 4) {
-          brain.tryRight = false;
-          brain.turns = 0;
-        }
-      }
-      control = toward(dir);
-    }
-  } else if (brain.delay > 0) {
-    brain.delay--;
-    if (brain.lastDir >= 0) control = toward(brain.lastDir);
+    decision.control = { ...track(), fire: true };
+    brain.lastDir = heading(decision.control.dx, decision.control.dy);
+    return decision;
   } else {
-    if (roll < stats.track) control = track();
-    else if (roll < stats.move) control = toward(env.random() & 7);
-    brain.delay = stats.delay * delayMultiplier;
+    chooseMovement(
+      decision,
+      { actor, stats, env },
+      roll,
+      delayMultiplier,
+      track,
+    );
   }
-  if (!(sneaky && !(stats.flags & FOLLOWER))) {
-    if (
-      env.visible &&
-      lock <= 0 &&
-      roll < stats.shoot &&
-      (stats.flags & GOOD_GUY ||
-        env.goodGuysPresent ||
-        players.some((p) => p.hp > 0 && facing(actor, p)))
-    ) {
-      control = { ...STILL, fire: true };
-    } else {
-      if (!env.visible) lock = 40;
-      const desired = heading(control.dx, control.dy);
-      if (desired >= 0 && !brain.turns && !canWalk(actor, desired, env)) {
-        brain.turns = 1;
-        dir = (Math.max(0, brain.lastDir) + (brain.tryRight ? 1 : 7)) % 8;
-        control = { ...STILL };
-      }
-    }
-  }
-  brain.lastDir = heading(control.dx, control.dy);
-  return { brain, dir, lock, control };
+
+  if (shouldFire(actor, players, env, stats, roll))
+    decision.control = { ...STILL, fire: true };
+  else adjustForObstacles(decision, actor, env);
+  brain.lastDir = heading(decision.control.dx, decision.control.dy);
+  return decision;
 }
