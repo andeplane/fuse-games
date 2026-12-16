@@ -385,15 +385,7 @@ function siding(left: boolean): Track {
   ]);
 }
 
-/**
- * The round's railway, drawn from `random` (the game's seeded stream): how many lines, then each line's seed cell,
- * size and growth, then each line's speed, direction and phase, then how many trains and each train's cars. The
- * number of draws depends only on the values drawn, so every replica lays the same railway.
- */
-export function layRailway(
-  random: () => number,
-  keepClear: readonly ClearCapsule[],
-): Railway {
+function blockedCells(keepClear: readonly ClearCapsule[]) {
   const blocked = new Set<number>();
   for (let cell = 0; cell < CELLS; cell += 1)
     if (
@@ -403,6 +395,57 @@ export function layRailway(
       })
     )
       blocked.add(cell);
+  return blocked;
+}
+
+function claimLine(blob: ReadonlySet<number>, claimed: Set<number>) {
+  for (const cell of blob)
+    for (const [dc, dr] of [[0, 0] as const, ...RING]) {
+      const other = cellAt(column(cell) + dc, row(cell) + dr);
+      if (other !== undefined) claimed.add(other);
+    }
+}
+
+function addSidings(tracks: Track[], claimed: Set<number>) {
+  // A board too crowded for the lines it wanted makes up the minimum with sidings, far outside every spawn corridor,
+  // wherever no line has claimed the ground.
+  for (const left of [true, false]) {
+    if (tracks.length >= MIN_LINES) break;
+    const cells = sidingCells(left);
+    if (cells.some((cell) => claimed.has(cell))) continue;
+    tracks.push(siding(left));
+    for (const cell of cells) claimed.add(cell);
+  }
+}
+
+function tryLine(
+  start: number,
+  random: () => number,
+  open: (cell: number) => boolean,
+  keepClear: readonly ClearCapsule[],
+) {
+  const size =
+    MIN_LINE_CELLS +
+    Math.floor(random() * (MAX_LINE_CELLS - MIN_LINE_CELLS + 1));
+  const blob = growBlob(start, size, random, open);
+  if (blob.size < MIN_LINE_CELLS) return undefined;
+  const corners = outline(blob);
+  if (!corners) return undefined;
+  const track = chamfer(corners);
+  if (!trackKeepsClear(track, keepClear)) return undefined;
+  return { blob, track };
+}
+
+/**
+ * The round's railway, drawn from `random` (the game's seeded stream): how many lines, then each line's seed cell,
+ * size and growth, then each line's speed, direction and phase, then how many trains and each train's cars. The
+ * number of draws depends only on the values drawn, so every replica lays the same railway.
+ */
+export function layRailway(
+  random: () => number,
+  keepClear: readonly ClearCapsule[],
+): Railway {
+  const blocked = blockedCells(keepClear);
   // A line's cells and the ring round them: the next line keeps a cell of open ground away.
   const claimed = new Set<number>();
   const open = (cell: number): boolean =>
@@ -419,31 +462,12 @@ export function layRailway(
     for (let cell = 0; cell < CELLS; cell += 1) if (open(cell)) free.push(cell);
     if (free.length === 0) break;
     const start = free[Math.floor(random() * free.length)]!;
-    const size =
-      MIN_LINE_CELLS +
-      Math.floor(random() * (MAX_LINE_CELLS - MIN_LINE_CELLS + 1));
-    const blob = growBlob(start, size, random, open);
-    if (blob.size < MIN_LINE_CELLS) continue;
-    const corners = outline(blob);
-    if (!corners) continue;
-    const track = chamfer(corners);
-    if (!trackKeepsClear(track, keepClear)) continue;
-    tracks.push(track);
-    for (const cell of blob)
-      for (const [dc, dr] of [[0, 0] as const, ...RING]) {
-        const other = cellAt(column(cell) + dc, row(cell) + dr);
-        if (other !== undefined) claimed.add(other);
-      }
+    const line = tryLine(start, random, open, keepClear);
+    if (!line) continue;
+    tracks.push(line.track);
+    claimLine(line.blob, claimed);
   }
-  // A board too crowded for the lines it wanted makes up the minimum with sidings, far outside every spawn corridor,
-  // wherever no line has claimed the ground.
-  for (const left of [true, false]) {
-    if (tracks.length >= MIN_LINES) break;
-    const cells = sidingCells(left);
-    if (cells.some((cell) => claimed.has(cell))) continue;
-    tracks.push(siding(left));
-    for (const cell of cells) claimed.add(cell);
-  }
+  addSidings(tracks, claimed);
   return { tracks, trains: timetable(tracks, random) };
 }
 

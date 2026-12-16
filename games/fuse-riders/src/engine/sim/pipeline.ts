@@ -2,77 +2,48 @@
  * The tick, as an ordered list. This file is the one statement of what happens in which order; `step` only walks it.
  * The order is part of the rules: moving a phase changes outcomes, so it needs a `RULES` bump like any other change.
  */
-import type { TickContext } from "./context.js";
+import { phases, type Phase } from "./phase.js";
 import { advanceClock } from "./phases/advance-clock.js";
 import { expire } from "./phases/expire.js";
 import { startPlay } from "./phases/start-play.js";
-import { ageTrails } from "./phases/age-trails.js";
-import { fitField } from "./phases/fit-field.js";
-import { moveScenery } from "./phases/move-scenery.js";
-import { spawnPickups } from "./phases/spawn-pickups.js";
-import { moveRiders } from "./phases/move-riders.js";
-import { collectPickups } from "./phases/collect-pickups.js";
-import { bounceImmuneRiders } from "./phases/bounce-immune-riders.js";
-import { moveShells } from "./phases/move-shells.js";
-import { explodeFuses } from "./phases/explode.js";
-import { hitProjectiles } from "./phases/hit-projectiles.js";
-import { burnTrails } from "./phases/burn-trails.js";
-import { detectHazards } from "./phases/detect-hazards.js";
-import { detectRiderContacts } from "./phases/detect-rider-contacts.js";
-import { settleSceneryContacts } from "./phases/settle-scenery-contacts.js";
-import { resolveDefences } from "./phases/resolve-defences.js";
-import { portalTransit } from "./phases/portal-transit.js";
-import { stopAtContact } from "./phases/stop-at-contact.js";
-import { commitMovement } from "./phases/commit-movement.js";
-import { commitDeaths } from "./phases/commit-deaths.js";
-import { launchWeapons } from "./phases/launch-weapons.js";
-import { fireGuns } from "./phases/fire-guns.js";
-import { resolveInstantHits } from "./phases/resolve-instant-hits.js";
-import { observeDodges } from "./phases/observe-dodges.js";
-import { recordFacts } from "./phases/record-facts.js";
-import { resolveRound } from "./phases/resolve-round.js";
+import { movement } from "./movement-phases.js";
+import { contact } from "./contact-phases.js";
+import { outcome } from "./outcome-phases.js";
 
-export interface Phase {
-  readonly name: string;
-  /** `always` phases run whatever the game phase; the tick ends at the first `playing` phase when no round is in play. */
-  readonly when: "always" | "playing";
-  readonly run: (ctx: TickContext) => void;
-}
+export type { Phase } from "./phase.js";
+
+const always = phases("always", { advanceClock, expire, startPlay });
 
 export const PHASES: readonly Phase[] = [
-  { name: "advanceClock", when: "always", run: advanceClock },
-  { name: "expire", when: "always", run: expire },
-  { name: "startPlay", when: "always", run: startPlay },
-  { name: "ageTrails", when: "playing", run: ageTrails },
-  { name: "fitField", when: "playing", run: fitField },
-  { name: "moveScenery", when: "playing", run: moveScenery },
-  { name: "spawnPickups", when: "playing", run: spawnPickups },
-  { name: "moveRiders", when: "playing", run: moveRiders },
-  { name: "collectPickups", when: "playing", run: collectPickups },
-  { name: "bounceImmuneRiders", when: "playing", run: bounceImmuneRiders },
-  { name: "moveShells", when: "playing", run: moveShells },
-  { name: "explodeFuses", when: "playing", run: explodeFuses },
-  { name: "hitProjectiles", when: "playing", run: hitProjectiles },
-  { name: "burnTrails", when: "playing", run: burnTrails },
-  { name: "detectHazards", when: "playing", run: detectHazards },
-  { name: "detectRiderContacts", when: "playing", run: detectRiderContacts },
-  {
-    name: "settleSceneryContacts",
-    when: "playing",
-    run: settleSceneryContacts,
-  },
-  { name: "resolveDefences", when: "playing", run: resolveDefences },
-  { name: "portalTransit", when: "playing", run: portalTransit },
-  { name: "stopAtContact", when: "playing", run: stopAtContact },
-  { name: "commitMovement", when: "playing", run: commitMovement },
-  { name: "commitSweepDeaths", when: "playing", run: commitDeaths },
-  { name: "launchWeapons", when: "playing", run: launchWeapons },
-  { name: "fireGuns", when: "playing", run: fireGuns },
-  { name: "resolveInstantHits", when: "playing", run: resolveInstantHits },
-  { name: "commitInstantDeaths", when: "playing", run: commitDeaths },
-  { name: "observeDodges", when: "playing", run: observeDodges },
-  { name: "recordFacts", when: "playing", run: recordFacts },
-  { name: "resolveRound", when: "playing", run: resolveRound },
+  always("advanceClock"),
+  always("expire"),
+  always("startPlay"),
+  movement("ageTrails"),
+  movement("fitField"),
+  movement("moveScenery"),
+  movement("spawnPickups"),
+  movement("moveRiders"),
+  movement("collectPickups"),
+  movement("bounceImmuneRiders"),
+  contact("moveShells"),
+  contact("explodeFuses"),
+  contact("hitProjectiles"),
+  contact("burnTrails"),
+  contact("detectHazards"),
+  contact("detectRiderContacts"),
+  contact("settleSceneryContacts"),
+  contact("resolveDefences"),
+  contact("portalTransit"),
+  contact("stopAtContact"),
+  outcome("commitMovement"),
+  outcome("commitSweepDeaths"),
+  outcome("launchWeapons"),
+  outcome("fireGuns"),
+  outcome("resolveInstantHits"),
+  outcome("commitInstantDeaths"),
+  outcome("observeDodges"),
+  outcome("recordFacts"),
+  outcome("resolveRound"),
 ];
 
 /**

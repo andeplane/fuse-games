@@ -9,17 +9,10 @@ import { PICKUP_TYPES, type PickupType } from "./pickup-types.js";
 import { DRUNK_DURATION_TICKS } from "./drunk.js";
 import { type EffectKind, applyEffect } from "./effects.js";
 import { armWeapon } from "./weapons.js";
-import { cos, hypot2, sin } from "./deterministic-math.js";
+import { openPortals, openBlackHoles } from "./field-pickups.js";
 import {
-  GRAVITY_CORE_SPAWN_CLEARANCE,
-  GRAVITY_FIELD_TICKS,
-  GRAVITY_MAX_HOLES_PER_PICKUP,
-  GRAVITY_MAX_RADIUS,
-  GRAVITY_MIN_RADIUS,
   INK_DURATION_TICKS,
-  MAX_GRAVITY_FIELDS,
   NITRO_DURATION_TICKS,
-  RIDER_RADIUS,
   SNAIL_DURATION_TICKS,
   STAR_DURATION_TICKS,
 } from "./tuning.js";
@@ -32,15 +25,11 @@ import {
 } from "./state.js";
 import { MAX_EXTRA_BOMBS } from "./launch-modifiers.js";
 import { MAX_RANGE_LEVEL } from "./bomb-launch.js";
-import { MAX_PORTAL_PAIRS, createPortalPair } from "./portal.js";
 import {
   MAX_POWER_PICKUPS,
   POWER_TUNING,
   powerTrailLifetimeTicks,
 } from "./power-progression.js";
-import { isClearOfPortalWalls, isSafePortalPosition } from "./sim/portals.js";
-import { nextRandom } from "./rng.js";
-import { portalBounds } from "./sim/field.js";
 
 /** A per-type counter of the stored match statistics. Every collection also counts in `pickupsCollected`. */
 export type PickupStat = Extract<
@@ -181,32 +170,12 @@ export const PICKUPS: Readonly<Record<PickupType, PickupRule>> = {
   portal: {
     weight: 160,
     stat: "portalPickups",
-    collect: ({ state, pickup, movements }) => {
-      // Safety disks conservatively cover the entire portal wall plus rider clearance.
-      const pair = createPortalPair({
-        id: `${state.round}:${pickup.id}:${state.tick}`,
-        tick: state.tick,
-        bounds: portalBounds(state),
-        riderRadius: RIDER_RADIUS,
-        random: () => nextRandom(state),
-        isSafe: (point, radius) =>
-          isSafePortalPosition(state, point, radius, movements) &&
-          isClearOfPortalWalls(state, point, radius),
-      });
-      if (!pair) return false;
-      // Pairs accumulate and expire on their own schedules; only the cap retires one early.
-      state.portalPairs = [
-        ...state.portalPairs.slice(
-          Math.max(0, state.portalPairs.length + 1 - MAX_PORTAL_PAIRS),
-        ),
-        pair,
-      ];
-    },
+    collect: openPortals,
   },
   gravity: {
     weight: 120,
     stat: null,
-    collect: ({ state, movements }) => openBlackHoles(state, movements),
+    collect: openBlackHoles,
   },
   grip: {
     weight: 160,
@@ -255,50 +224,3 @@ export function canCollect(
 export const PICKUP_WEIGHTS: ReadonlyArray<
   Readonly<{ type: PickupType; weight: number }>
 > = PICKUP_TYPES.map((type) => ({ type, weight: PICKUPS[type].weight }));
-
-/** One to three holes anywhere on the field. Every hole costs the same three draws, so replicas stay in step whatever the sizes. */
-function openBlackHoles(
-  state: GameState,
-  movements: ReadonlyMap<PlayerId, Movement>,
-): void {
-  const bounds = portalBounds(state);
-  const count =
-    1 + Math.floor(nextRandom(state) * GRAVITY_MAX_HOLES_PER_PICKUP);
-  for (let hole = 0; hole < count; hole += 1) {
-    const radius =
-      GRAVITY_MIN_RADIUS +
-      nextRandom(state) * (GRAVITY_MAX_RADIUS - GRAVITY_MIN_RADIUS);
-    let x = bounds.minX + nextRandom(state) * (bounds.maxX - bounds.minX);
-    let y = bounds.minY + nextRandom(state) * (bounds.maxY - bounds.minY);
-    // The core kills, so it never opens under a rider: slide the hole straight away from anyone too close, in seat order.
-    for (const { id, alive, angle } of sortedPlayers(state)) {
-      // Riders have moved this tick but not yet landed in the state: measure from where they are about to be.
-      const player = movements.get(id);
-      if (!alive || !player) continue;
-      const awayX = x - player.x,
-        awayY = y - player.y,
-        distance = hypot2(awayX, awayY);
-      if (distance >= GRAVITY_CORE_SPAWN_CLEARANCE) continue;
-      const ux = distance === 0 ? cos(angle + Math.PI) : awayX / distance,
-        uy = distance === 0 ? sin(angle + Math.PI) : awayY / distance;
-      x = player.x + ux * GRAVITY_CORE_SPAWN_CLEARANCE;
-      y = player.y + uy * GRAVITY_CORE_SPAWN_CLEARANCE;
-      // Against a wall the slide goes the other way on that axis, which keeps the full clearance where a clamp would not.
-      if (x < bounds.minX || x > bounds.maxX)
-        x = player.x - ux * GRAVITY_CORE_SPAWN_CLEARANCE;
-      if (y < bounds.minY || y > bounds.maxY)
-        y = player.y - uy * GRAVITY_CORE_SPAWN_CLEARANCE;
-    }
-    x = Math.max(bounds.minX, Math.min(bounds.maxX, x));
-    y = Math.max(bounds.minY, Math.min(bounds.maxY, y));
-    state.gravityFields.push({
-      x,
-      y,
-      radius,
-      expiresAtTick: state.tick + GRAVITY_FIELD_TICKS,
-    });
-  }
-  state.gravityFields = state.gravityFields.slice(
-    Math.max(0, state.gravityFields.length - MAX_GRAVITY_FIELDS),
-  );
-}
