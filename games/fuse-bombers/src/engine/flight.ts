@@ -513,6 +513,45 @@ function part(
   if (shortB > PUSH_EPSILON) shove(s, a, -ux, -uy, shortB);
 }
 
+/** Resolve a pair in place. Return whether this pass had an overlap to correct. */
+function separatePair(
+  s: Space,
+  min: number,
+  a: FlightBody,
+  b: FlightBody,
+): boolean {
+  const dx = b.x - a.x,
+    dy = b.y - a.y;
+  const d2 = dx * dx + dy * dy;
+  if (d2 >= (min - PUSH_EPSILON) * (min - PUSH_EPSILON)) return false;
+  const d = Math.sqrt(d2);
+  const nx = d > 0 ? dx / d : 1,
+    ny = d > 0 ? dy / d : 0;
+  const approach = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
+  if (approach < 0) {
+    const share = approach / 2;
+    a.vx += share * nx;
+    a.vy += share * ny;
+    b.vx -= share * nx;
+    b.vy -= share * ny;
+  }
+  part(s, a, b, nx, ny, (min - d) / 2);
+  const ex = b.x - a.x,
+    ey = b.y - a.y;
+  const e2 = ex * ex + ey * ey;
+  if (e2 < (min - PUSH_EPSILON) * (min - PUSH_EPSILON)) {
+    // Blocked along the line (a shaft, a pocket): part sideways by what makes the distance `min`, solving
+    // |e + 2p·side|² = min² for p, where e is the vector from a to b now.
+    const px = -ny,
+      py = nx;
+    const q = ex * px + ey * py;
+    const p = (Math.sqrt(q * q + min * min - e2) - q) / 2;
+    part(s, a, b, px, py, p);
+  }
+
+  return true;
+}
+
 /**
  * Pushes overlapping gunships (circles of `shape`) apart and damps their approach, mutating them. Pairs go in index
  * order (so the result depends on it: pass the ships in seat order), a few passes over all pairs. Each ship of a pair
@@ -533,39 +572,8 @@ export function separate(
   for (let pass = 0; pass < SEPARATION_PASSES; pass++) {
     let overlapped = false;
     for (let i = 0; i < bodies.length; i++)
-      for (let j = i + 1; j < bodies.length; j++) {
-        const a = bodies[i]!,
-          b = bodies[j]!;
-        const dx = b.x - a.x,
-          dy = b.y - a.y;
-        const d2 = dx * dx + dy * dy;
-        if (d2 >= (min - PUSH_EPSILON) * (min - PUSH_EPSILON)) continue;
-        overlapped = true;
-        const d = Math.sqrt(d2);
-        const nx = d > 0 ? dx / d : 1,
-          ny = d > 0 ? dy / d : 0;
-        const approach = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
-        if (approach < 0) {
-          const share = approach / 2;
-          a.vx += share * nx;
-          a.vy += share * ny;
-          b.vx -= share * nx;
-          b.vy -= share * ny;
-        }
-        part(s, a, b, nx, ny, (min - d) / 2);
-        const ex = b.x - a.x,
-          ey = b.y - a.y;
-        const e2 = ex * ex + ey * ey;
-        if (e2 < (min - PUSH_EPSILON) * (min - PUSH_EPSILON)) {
-          // Blocked along the line (a shaft, a pocket): part sideways by what makes the distance `min`, solving
-          // |e + 2p·side|² = min² for p, where e is the vector from a to b now.
-          const px = -ny,
-            py = nx;
-          const q = ex * px + ey * py;
-          const p = (Math.sqrt(q * q + min * min - e2) - q) / 2;
-          part(s, a, b, px, py, p);
-        }
-      }
+      for (let j = i + 1; j < bodies.length; j++)
+        if (separatePair(s, min, bodies[i]!, bodies[j]!)) overlapped = true;
     if (!overlapped) return;
   }
 }

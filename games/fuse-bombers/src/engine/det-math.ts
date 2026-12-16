@@ -143,20 +143,27 @@ function atanNonNegative(x: number): number {
 
 const isNegative = (v: number): boolean => v < 0 || 1 / v < 0;
 
+function axisAngle(y: number, x: number): number {
+  if (!isNegative(x)) return y;
+  return isNegative(y) ? -PI : PI;
+}
+
+function infiniteXAngle(y: number, x: number): number {
+  if (!Number.isFinite(y)) {
+    const diagonal = x > 0 ? PI / 4 : (3 * PI) / 4;
+    return y < 0 ? -diagonal : diagonal;
+  }
+  const horizontal = x > 0 ? 0 : PI;
+  return y < 0 ? -horizontal : horizontal;
+}
+
 /** Angle of the point `(x, y)` from the +x axis, in (−π, π], with `Math.atan2`'s signed zeros and infinities. */
 export function atan2(y: number, x: number): number {
   if (y !== y || x !== x) return NaN;
-  if (y === 0) {
-    if (isNegative(x)) return isNegative(y) ? -PI : PI;
-    return y;
-  }
+  if (y === 0) return axisAngle(y, x);
   if (x === 0) return y > 0 ? HALF_PI : -HALF_PI;
-  const yInf = y === Infinity || y === -Infinity;
-  if (x === Infinity || x === -Infinity) {
-    const a = yInf ? (x > 0 ? PI / 4 : (3 * PI) / 4) : x > 0 ? 0 : PI;
-    return y < 0 ? -a : a;
-  }
-  if (yInf) return y > 0 ? HALF_PI : -HALF_PI;
+  if (!Number.isFinite(x)) return infiniteXAngle(y, x);
+  if (!Number.isFinite(y)) return y > 0 ? HALF_PI : -HALF_PI;
   const z = atanNonNegative(Math.abs(y / x));
   if (x > 0) return y > 0 ? z : -z;
   return y > 0 ? PI - (z - PI_LO) : z - PI_LO - PI;

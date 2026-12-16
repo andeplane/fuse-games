@@ -316,7 +316,6 @@ export function segmentHit(
   x1: number,
   y1: number,
 ): SegmentHit | null {
-  const { cell, cols, rows } = grid;
   const dx = x1 - x0;
   const dy = y1 - y0;
   if (!Number.isFinite(dx) || !Number.isFinite(dy)) return null;
@@ -326,6 +325,17 @@ export function segmentHit(
     !clipAxis(y0, dy, grid.height, clip)
   )
     return null;
+  return walkSegment(grid, { x0, y0, dx, dy }, clip);
+}
+
+/** Walk the clipped span in grid order, measuring each crossing from the original start. */
+function walkSegment(
+  grid: ReadGrid,
+  ray: { x0: number; y0: number; dx: number; dy: number },
+  clip: { near: number; far: number },
+): SegmentHit | null {
+  const { cell, cols, rows } = grid;
+  const { x0, y0, dx, dy } = ray;
   const { near: tIn, far: tOut } = clip;
 
   const touchesOnly = tIn === tOut;
@@ -362,7 +372,7 @@ export function segmentHit(
     if (tx < ty || (tx === ty && !(stepX < 0 && stepY > 0))) col += stepX;
     else row += stepY;
     t = Math.max(t, nextEdge);
-    if (col < 0 || col >= cols || row < 0 || row >= rows) return null;
+    if (cellIndex(grid, col, row) < 0) return null;
   }
 }
 
@@ -491,6 +501,14 @@ export function decodeGrid(
   if (values.length - HEADER > total) return undefined;
   const grid = createGrid(width, height, cell);
   grid.version = version;
+  return readRuns(grid, values, total);
+}
+
+function readRuns(
+  grid: Grid,
+  values: readonly unknown[],
+  total: number,
+): Grid | undefined {
   let at = 0;
   let previous = -1;
   for (let i = HEADER; i < values.length; i++) {
