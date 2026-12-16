@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import type { Page } from "playwright";
 import { launchSelected } from "./lib/browser.js";
 import {
   closeWindow,
@@ -34,18 +35,7 @@ const GAME_NAME = "Fuseball";
 const base = process.env.HOME_URL ?? "http://127.0.0.1:5179/";
 const shots = new ScreenshotDirectory("artifacts/fuseos");
 
-const browser = await launchSelected("chrome", { headless: true });
-try {
-  const context = await browser.newContext({
-    viewport: { width: 1440, height: 900 },
-    deviceScaleFactor: 1,
-  });
-  const page = await context.newPage();
-  page.setDefaultTimeout(smokeTimeout(30_000));
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  await stubWindowOpen(page);
-
+async function checkBoot(page: Page) {
   // Boot: the splash announces itself, then the desktop replaces it.
   await page.goto(osUrl(base, { mute: true }));
   await bootScreen(page).waitFor();
@@ -55,7 +45,9 @@ try {
   await desktopIcon(page, GAME_NAME).waitFor();
   await shots.save(page, "desktop");
   console.log("PASS boot -> desktop");
+}
 
+async function checkGameWindow(page: Page) {
   // A Fuse game in a window: its own page, muted like the OS, in an iframe titled by the game.
   await desktopIcon(page, GAME_NAME).dblclick();
   const gameWindow = osWindow(page, GAME_NAME);
@@ -95,7 +87,9 @@ try {
     console.log(`PASS Pop out -> ${opens[0]!.url}`);
   }
   if (await isPresent(gameWindow)) await closeWindow(gameWindow);
+}
 
+async function checkTabLaunch(page: Page) {
   // Settings > Games: launching in a tab goes through window.open, never a window on the desktop.
   const controlPanel = await controlPanelTab(page, "Games");
   await shots.save(page, "control-panel-games");
@@ -130,7 +124,9 @@ try {
     await again.getByText("A window inside FuseOS").click();
     await closeWindow(again);
   }
+}
 
+async function checkPaintLink(page: Page) {
   // A deep link opens its window on boot and is consumed from the address.
   await page.goto(osUrl(base, { mute: true, open: ["paint"] }));
   await taskbar(page).waitFor();
@@ -142,7 +138,24 @@ try {
   );
   await shots.save(page, "paint-deep-link");
   console.log("PASS ?open=paint restores Paint");
+}
 
+const browser = await launchSelected("chrome", { headless: true });
+try {
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    deviceScaleFactor: 1,
+  });
+  const page = await context.newPage();
+  page.setDefaultTimeout(smokeTimeout(30_000));
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await stubWindowOpen(page);
+
+  await checkBoot(page);
+  await checkGameWindow(page);
+  await checkTabLaunch(page);
+  await checkPaintLink(page);
   assert.deepEqual(errors, [], "page errors");
   console.log(`Screenshots: ${shots.taken.join(", ")}`);
   await context.close();
