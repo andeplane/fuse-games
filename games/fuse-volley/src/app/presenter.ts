@@ -1,11 +1,23 @@
-import type { Format, Scoring } from "../engine/index.js";
-import { DEAD_STEPS } from "../engine/view-kit.js";
-import { seatsFor, teamOfSlot, teamsIn, type View } from "../online/game.js";
+import type { Format } from "../engine/index.js";
+import { teamOfSlot, teamsIn, type View } from "../online/game.js";
+
+import { lobbyOf, plural, SCORING_CHOICES, TEAM_NAMES } from "./lobby-model.js";
+export {
+  BOT_CHOICES,
+  MODE_CHOICES,
+  SCORING_CHOICES,
+  TEAM_NAMES,
+} from "./lobby-model.js";
+export {
+  createPointWatch,
+  POINT_SETTLE_STEPS,
+  type PointReport,
+} from "./point-watch.js";
 
 /**
  * What the page shows, decided from one frame: the screen (lobby, the court, or a phone controller for a shared
  * screen), the lobby's roster, scoring and bot choices and buttons, the two sides, the line a controller reads and the
- * match result. Pure, so the decisions are unit-tested; `main.ts` only puts them on the page.
+ * match result. Pure, so the decisions are unit-tested; `room-view.ts` puts them on the page.
  */
 export interface Viewer {
   me: string;
@@ -14,39 +26,6 @@ export interface Viewer {
   /** This page is the shared TV: it shows the court and never plays. */
   display: boolean;
 }
-
-/** The scoring choices in the lobby, in words a first-time player understands. */
-export const SCORING_CHOICES: readonly {
-  id: Scoring;
-  title: string;
-  blurb: string;
-}[] = [
-  {
-    id: "rally",
-    title: "QUICK · TO 11",
-    blurb: "Every rally scores a point, whoever served. First to 11, win by 2.",
-  },
-  {
-    id: "classic",
-    title: "CLASSIC · TO 15",
-    blurb:
-      "Only the serving side can score; win a rally on the other's serve to take the serve. First to 15, win by 2.",
-  },
-];
-/** The formats as the lobby offers them. */
-export const MODE_CHOICES: readonly { format: Format; title: string }[] = [
-  { format: "1v1", title: "DUEL" },
-  { format: "2v2", title: "2 V 2" },
-  { format: "3v3", title: "3 V 3" },
-  { format: "2v2v2", title: "2 V 2 V 2" },
-];
-/** The team colours' names, by team: two sides, or three teams of two. */
-export const TEAM_NAMES = ["CYAN", "PINK", "LIME"] as const;
-export const BOT_CHOICES = [
-  { level: 0, title: "EASY" },
-  { level: 1, title: "NORMAL" },
-  { level: 2, title: "HARD" },
-] as const;
 
 /** One blob of the match. */
 export interface Side {
@@ -148,9 +127,6 @@ export const teamLabel = (names: readonly string[]): string =>
     ? `${names.slice(0, -1).join(", ")} & ${names.at(-1)}`
     : names.join(" & ");
 
-const plural = (count: number, one: string, many: string) =>
-  `${count} ${count === 1 ? one : many}`;
-
 /** The closed snapshot may still show the previous match after the host starts a rematch. */
 export function matchOutcome(
   current: View,
@@ -161,16 +137,173 @@ export function matchOutcome(
   return closed?.matchId === current.matchId ? closed : null;
 }
 
-export function present(
+type MatchWorld = NonNullable<View["world"]>;
+
+function identifySides(
   view: View,
   viewer: Viewer,
-  outcome: View | null = view,
-): Model {
-  const seats = view.seats.filter((seat) => !seat.watcher);
+  world: MatchWorld,
+  outcome: View | null,
+  format: Format,
+): Side[] {
+  const kings = format === "2v2v2",
+    scoreWorld = outcome?.world;
+  return view.roster.map((entrant) => {
+    const seat = view.seats.find((each) => each.id === entrant.id);
+    const blob = world.blobs[entrant.slot],
+      team = teamOfSlot(entrant.slot, format);
+    return {
+      id: entrant.id,
+      slot: entrant.slot,
+      team,
+      side: !blob || blob.benched ? -1 : blob.side,
+      name: entrant.name,
+      you: entrant.id === viewer.me,
+      bot: entrant.bot,
+      away: !entrant.bot && (!seat || seat.away || !seat.connected),
+      score: kings
+        ? (scoreWorld?.points[team] ?? 0)
+        : (scoreWorld?.score[team === 1 ? 1 : 0] ?? 0),
+    };
+  });
+}
+
+function confirmedScore(
+  scoreWorld: View["world"] | undefined,
+  kings: boolean,
+): string {
+  return !scoreWorld
+    ? "Confirming score…"
+    : kings
+      ? [0, 1, 2]
+          .map((team) => `${TEAM_NAMES[team]} ${scoreWorld.points[team] ?? 0}`)
+          .join(" · ")
+      : `${scoreWorld.score[0]} – ${scoreWorld.score[1]}`;
+}
+
+function finishedStatus(
+  scoreWorld: View["world"] | undefined,
+  kings: boolean,
+  localTeam: number,
+  score: string,
+): string {
+  const winningTeam =
+    !scoreWorld || scoreWorld.winner === -1
+      ? -1
+      : kings
+        ? scoreWorld.onCourt[scoreWorld.winner]
+        : scoreWorld.winner;
+  if (localTeam === -1) return score;
+  return winningTeam === localTeam ? "YOU WIN!" : "YOU LOSE";
+}
+
+function matchStatus(
+  world: MatchWorld,
+  outcome: View | null,
+  kings: boolean,
+  localTeam: number,
+  localSide: -1 | 0 | 1,
+): string {
+  const scoreWorld = outcome?.world;
+  const score = confirmedScore(scoreWorld, kings);
+  if (outcome?.stage === "over")
+    return finishedStatus(scoreWorld, kings, localTeam, score);
+  if (kings && localTeam !== -1 && localSide === -1)
+    return `${score} · YOU'RE NEXT UP`;
+  if (world.phase === "serve")
+    return localSide !== -1 && world.server === localSide
+      ? `${score} · YOUR SERVE`
+      : `${score} · SERVE`;
+  if (
+    world.phase !== "dead" ||
+    !scoreWorld ||
+    scoreWorld.pointCounter !== world.pointCounter ||
+    scoreWorld.lastFault === -1 ||
+    localSide === -1
+  )
+    return score;
+  if (scoreWorld.lastFault !== localSide) return `${score} · POINT!`;
+  return kings ? `${score} · OFF YOU GO` : `${score} · MISSED`;
+}
+
+function results(
+  view: View,
+  viewer: Viewer,
+  outcome: View | null,
+  format: Format,
+  sides: Side[],
+  teamName: (team: number) => string,
+): Model["result"] {
+  const scoreWorld = outcome?.world;
+  if (view.stage !== "over" || outcome?.stage !== "over" || !scoreWorld)
+    return null;
+  const kings = format === "2v2v2";
+  const winner = sides.find((side) => side.id === outcome.winner);
+  const team = winner && sides.filter((side) => side.team === winner.team);
+  const order = [...Array(teamsIn(format)).keys()].sort(
+    (a, b) =>
+      (sides.find((side) => side.team === b)?.score ?? 0) -
+      (sides.find((side) => side.team === a)?.score ?? 0),
+  );
+  const scoreLine = kings
+    ? order
+        .map((each) => `${teamName(each)} ${scoreWorld.points[each] ?? 0}`)
+        .join(" · ")
+    : `${teamName(0)} ${scoreWorld.score[0]} – ${scoreWorld.score[1]} ${teamName(1)}`;
+  const pointsOf = (team: number) =>
+    sides.find((side) => side.team === team)?.score ?? 0;
+  const rows: ResultRow[] = order.flatMap((each) =>
+    sides
+      .filter((side) => side.team === each)
+      .map((side) => ({
+        id: side.id,
+        slot: side.slot,
+        team: side.team,
+        teamName: format === "1v1" ? "" : (TEAM_NAMES[each] ?? ""),
+        name: side.name,
+        you: side.you,
+        bot: side.bot,
+        // Teams level on points share a place.
+        place:
+          1 + order.filter((other) => pointsOf(other) > pointsOf(each)).length,
+        points: side.score,
+        touches: scoreWorld.blobs[side.slot]?.hits ?? 0,
+      })),
+  );
+  return {
+    score: scoreLine,
+    rows,
+    title: !winner
+      ? "MATCH OVER"
+      : team!.some((side) => side.you)
+        ? "YOU WIN!"
+        : `${teamName(winner.team).toUpperCase()} ${team!.length > 1 ? "WIN" : "WINS"}`,
+    lines: [
+      scoreLine,
+      ...sides.map(
+        (side) =>
+          `${side.name}: ${plural(scoreWorld.blobs[side.slot]?.hits ?? 0, "touch", "touches")}`,
+      ),
+    ],
+    host: viewer.host,
+    waiting: viewer.host ? "" : "Waiting for the host to start a rematch",
+  };
+}
+
+function guide(view: View): boolean {
+  const world = view.world;
+  return (
+    view.stage === "running" &&
+    world?.phase === "serve" &&
+    world.score[0] + world.score[1] === 0 &&
+    world.lastFault === -1
+  );
+}
+
+function seatFor(view: View, viewer: Viewer) {
   const mine = view.seats.find((seat) => seat.id === viewer.me);
   const seated = !!mine && !mine.watcher;
   const world = view.world;
-  const scoreWorld = outcome?.world;
   const inMatch = view.stage !== "lobby" && !!world;
   const mySlot = world
     ? world.blobs.findIndex((each) => each.id === viewer.me)
@@ -184,39 +317,39 @@ export function present(
       ? "controller"
       : "play";
 
-  const format = inMatch ? view.play.format : view.settings.format,
-    kings = format === "2v2v2";
-  const sides: Side[] =
-    inMatch && world
-      ? view.roster.map((entrant) => {
-          const seat = view.seats.find((each) => each.id === entrant.id);
-          const blob = world.blobs[entrant.slot],
-            team = teamOfSlot(entrant.slot, format);
-          return {
-            id: entrant.id,
-            slot: entrant.slot,
-            team,
-            side: !blob || blob.benched ? -1 : blob.side,
-            name: entrant.name,
-            you: entrant.id === viewer.me,
-            bot: entrant.bot,
-            away: !entrant.bot && (!seat || seat.away || !seat.connected),
-            score: kings
-              ? (scoreWorld?.points[team] ?? 0)
-              : (scoreWorld?.score[team === 1 ? 1 : 0] ?? 0),
-          };
-        })
-      : [];
-  /** A team's label by team: its players' names. */
-  const teamName = (team: number) =>
-    teamLabel(
-      sides.filter((each) => each.team === team).map((each) => each.name),
-    );
-  const localSide: 0 | 1 | -1 =
-    localSlot === -1
-      ? -1
-      : (sides.find((each) => each.slot === localSlot)?.side ?? -1);
-  const localTeam = localSlot === -1 ? -1 : teamOfSlot(localSlot, format);
+  const askName = !seated && !viewer.display && !viewer.solo && !mine;
+  return {
+    seat: { screen, askName, seated, riding, localSlot },
+    mine,
+    inMatch,
+  };
+}
+
+function spectatorNote(
+  view: View,
+  viewer: Viewer,
+  inMatch: boolean,
+  localSlot: number,
+  seated: boolean,
+  mine: View["seats"][number] | undefined,
+): string {
+  let note = "";
+  if (inMatch && !viewer.display && localSlot === -1 && view.stage !== "over")
+    note = seated
+      ? "You play in the next match"
+      : mine
+        ? "Watching"
+        : "Pick a name to play in the next match";
+
+  return note;
+}
+
+function teamNames(
+  world: View["world"],
+  sides: Side[],
+  kings: boolean,
+  teamName: (team: number) => string,
+) {
   const benchTeam =
     world && kings ? 3 - world.onCourt[0] - world.onCourt[1] : -1;
   const names =
@@ -230,184 +363,48 @@ export function present(
           ]
         : [teamName(0), teamName(1)];
 
-  let status = "";
-  if (world && inMatch) {
-    const score = !scoreWorld
-      ? "Confirming score…"
-      : kings
-        ? [0, 1, 2]
-            .map(
-              (team) => `${TEAM_NAMES[team]} ${scoreWorld.points[team] ?? 0}`,
-            )
-            .join(" · ")
-        : `${scoreWorld.score[0]} – ${scoreWorld.score[1]}`;
-    const winningTeam =
-      !scoreWorld || scoreWorld.winner === -1
-        ? -1
-        : kings
-          ? scoreWorld.onCourt[scoreWorld.winner]
-          : scoreWorld.winner;
-    if (outcome?.stage === "over")
-      status =
-        localTeam === -1
-          ? score
-          : winningTeam === localTeam
-            ? "YOU WIN!"
-            : "YOU LOSE";
-    else if (kings && localTeam !== -1 && localSide === -1)
-      status = `${score} · YOU'RE NEXT UP`;
-    else if (world.phase === "serve")
-      status =
-        localSide !== -1 && world.server === localSide
-          ? `${score} · YOUR SERVE`
-          : `${score} · SERVE`;
-    else if (
-      world.phase === "dead" &&
-      scoreWorld &&
-      scoreWorld.pointCounter === world.pointCounter &&
-      scoreWorld.lastFault !== -1
-    )
-      status =
-        localSide === -1
-          ? score
-          : scoreWorld.lastFault === localSide
-            ? kings
-              ? `${score} · OFF YOU GO`
-              : `${score} · MISSED`
-            : `${score} · POINT!`;
-    else status = score;
-  }
+  return names;
+}
 
-  let note = "";
-  if (inMatch && !viewer.display && localSlot === -1 && view.stage !== "over")
-    note = seated
-      ? "You play in the next match"
-      : mine
-        ? "Watching"
-        : "Pick a name to play in the next match";
-
-  let result: Model["result"] = null;
-  if (
-    view.stage === "over" &&
-    outcome?.stage === "over" &&
-    scoreWorld &&
-    names
-  ) {
-    const winner = sides.find((side) => side.id === outcome.winner);
-    const team = winner && sides.filter((side) => side.team === winner.team);
-    const order = [...Array(teamsIn(format)).keys()].sort(
-      (a, b) =>
-        (sides.find((side) => side.team === b)?.score ?? 0) -
-        (sides.find((side) => side.team === a)?.score ?? 0),
+export function present(
+  view: View,
+  viewer: Viewer,
+  outcome: View | null = view,
+): Model {
+  const seats = view.seats.filter((seat) => !seat.watcher);
+  const { seat, mine, inMatch } = seatFor(view, viewer);
+  const { localSlot, seated } = seat;
+  const world = view.world;
+  const format = inMatch ? view.play.format : view.settings.format,
+    kings = format === "2v2v2";
+  const sides =
+    inMatch && world ? identifySides(view, viewer, world, outcome, format) : [];
+  /** A team's label by team: its players' names. */
+  const teamName = (team: number) =>
+    teamLabel(
+      sides.filter((each) => each.team === team).map((each) => each.name),
     );
-    const scoreLine = kings
-      ? order
-          .map((each) => `${teamName(each)} ${scoreWorld.points[each] ?? 0}`)
-          .join(" · ")
-      : `${teamName(0)} ${scoreWorld.score[0]} – ${scoreWorld.score[1]} ${teamName(1)}`;
-    const pointsOf = (team: number) =>
-      sides.find((side) => side.team === team)?.score ?? 0;
-    const rows: ResultRow[] = order.flatMap((each) =>
-      sides
-        .filter((side) => side.team === each)
-        .map((side) => ({
-          id: side.id,
-          slot: side.slot,
-          team: side.team,
-          teamName: format === "1v1" ? "" : (TEAM_NAMES[each] ?? ""),
-          name: side.name,
-          you: side.you,
-          bot: side.bot,
-          // Teams level on points share a place.
-          place:
-            1 +
-            order.filter((other) => pointsOf(other) > pointsOf(each)).length,
-          points: side.score,
-          touches: scoreWorld.blobs[side.slot]?.hits ?? 0,
-        })),
-    );
-    result = {
-      score: scoreLine,
-      rows,
-      title: !winner
-        ? "MATCH OVER"
-        : team!.some((side) => side.you)
-          ? "YOU WIN!"
-          : `${teamName(winner.team).toUpperCase()} ${team!.length > 1 ? "WIN" : "WINS"}`,
-      lines: [
-        scoreLine,
-        ...sides.map(
-          (side) =>
-            `${side.name}: ${plural(scoreWorld.blobs[side.slot]?.hits ?? 0, "touch", "touches")}`,
-        ),
-      ],
-      host: viewer.host,
-      waiting: viewer.host ? "" : "Waiting for the host to start a rematch",
-    };
-  }
-
-  const needed = seatsFor(view.settings),
-    lobbyFormat = view.settings.format,
-    teams = lobbyFormat !== "1v1",
-    mode =
-      MODE_CHOICES.find((choice) => choice.format === lobbyFormat)?.title ?? "";
-  const fill = teams && seats.length < needed ? needed - seats.length : 0;
-  const colours =
-    lobbyFormat === "2v2v2"
-      ? "2 V 2 V 2, king of the court: seats 1 and 4 play cyan, 2 and 5 pink, 3 and 6 lime. Winners stay on, losers swap with the waiting team."
-      : lobbyFormat === "3v3"
-        ? "3 V 3 on one big court: seats 1, 3 and 5 play cyan, 2, 4 and 6 pink."
-        : "2 V 2: seats 1 and 3 play cyan, 2 and 4 pink.";
-  const lobbyNote = !seats.length
-    ? "Pick a name to take a seat"
-    : viewer.host
-      ? seats.length > needed
-        ? `${mode} takes ${needed} seats: pick a bigger match, or remove a bot.`
-        : !teams && seats.length < needed
-          ? "A match needs two players: invite a friend or add a bot."
-          : fill
-            ? `${colours} START adds ${plural(fill, "bot", "bots")} for the empty ${fill === 1 ? "seat" : "seats"}.`
-            : view.settings.display
-              ? "Shared screen: open the TV screen, then every player uses a phone"
-              : teams
-                ? colours
-                : ""
-      : "Waiting for the host to start";
+  const localSide: 0 | 1 | -1 =
+    localSlot === -1
+      ? -1
+      : (sides.find((each) => each.slot === localSlot)?.side ?? -1);
+  const localTeam = localSlot === -1 ? -1 : teamOfSlot(localSlot, format);
+  const names = teamNames(world, sides, kings, teamName);
+  const status =
+    world && inMatch
+      ? matchStatus(world, outcome, kings, localTeam, localSide)
+      : "";
+  const note = spectatorNote(view, viewer, inMatch, localSlot, seated, mine);
+  const result = names
+    ? results(view, viewer, outcome, format, sides, teamName)
+    : null;
   const scoring = inMatch ? view.play.scoring : view.settings.scoring;
   return {
-    screen,
-    askName: !seated && !viewer.display && !viewer.solo && !mine,
-    seated,
-    riding,
-    localSlot,
+    ...seat,
     localSide,
-    controlsVisible:
-      view.stage === "running" &&
-      world?.phase === "serve" &&
-      world.score[0] + world.score[1] === 0 &&
-      world.lastFault === -1,
+    controlsVisible: guide(view),
     guideKey: view.matchId,
-    lobby: {
-      members: seats.map((seat) => ({
-        id: seat.id,
-        name: seat.name,
-        slot: seat.slot,
-        bot: seat.bot,
-        connected: seat.connected || seat.bot,
-        you: seat.id === viewer.me,
-      })),
-      watchers: view.seats.length - seats.length,
-      canAddBot: viewer.host && seats.length < needed,
-      removable: viewer.host ? seats.filter((s) => s.bot).map((s) => s.id) : [],
-      showStart: viewer.host,
-      canStart: teams
-        ? seats.length >= 1 && seats.length <= needed
-        : seats.length === needed,
-      fill,
-      editable: viewer.host,
-      note: lobbyNote,
-      hasBot: seats.some((seat) => seat.bot),
-    },
+    lobby: lobbyOf(view, viewer, seats),
     sides,
     names,
     tags: world
@@ -421,76 +418,5 @@ export function present(
     status,
     note,
     result,
-  };
-}
-
-/** One point as the metrics report it: nothing here names a player or a room. */
-export interface PointReport {
-  scoring: Scoring;
-  /** The rally went to this device's blob. */
-  mine: boolean;
-  /** Counted touches in the match so far, both sides: a measure of rally length. */
-  touches: number;
-}
-
-/** Every point on the board: both sides', or three teams of two, all three teams'. */
-const totalOf = (world: NonNullable<View["world"]>): number =>
-  world.format === "2v2v2"
-    ? world.points.reduce((sum, each) => sum + each, 0)
-    : world.score[0] + world.score[1];
-
-/** A rally is counted this far into its settle, in steps: past any rollback of the point itself. */
-export const POINT_SETTLE_STEPS = 60;
-
-/**
- * Finds the points a device should report, once each. Every device sees every rally end, so only rallies this
- * device's blob played are its to report, and of those only the ones it won, plus the ones it lost to a bot (which
- * has no device of its own). A rally is counted once its settle has run `POINT_SETTLE_STEPS`, so a predicted point
- * that a rollback takes back is never reported.
- */
-export function createPointWatch(): (view: View, me: string) => PointReport[] {
-  let match = "",
-    counted = 0,
-    total = 0;
-  return (view, me) => {
-    const world = view.world;
-    if (!world || view.stage === "lobby" || !view.matchId) return [];
-    if (view.matchId !== match) {
-      match = view.matchId;
-      counted = world.pointCounter;
-      total = totalOf(world);
-    }
-    const delta = (world.pointCounter - counted + 0x10000) % 0x10000;
-    if (delta === 0 || delta >= 0x8000) return [];
-    const settled =
-      world.phase !== "dead" ||
-      world.remaining <= DEAD_STEPS - POINT_SETTLE_STEPS;
-    if (!settled) return [];
-    counted = world.pointCounter;
-    const scored = totalOf(world) !== total;
-    total = totalOf(world);
-    // A classic side-out moves the serve, not the score: it is not a point.
-    if (!scored) return [];
-    // Normally one rally at a time; a device that slept through several reports the last.
-    const loser = world.lastFault;
-    if (loser === -1) return [];
-    const winner = loser === 0 ? 1 : 0;
-    const myBlob = world.blobs.find((blob) => blob.id === me);
-    if (!myBlob || myBlob.benched) return [];
-    const winningTeam =
-      world.format === "2v2v2" ? world.onCourt[winner] : winner;
-    const mine = winner === myBlob.side,
-      toBot = view.roster.some(
-        (entrant) =>
-          teamOfSlot(entrant.slot, world.format) === winningTeam && entrant.bot,
-      );
-    if (!mine && !toBot) return [];
-    return [
-      {
-        scoring: world.scoring,
-        mine,
-        touches: world.blobs.reduce((sum, blob) => sum + blob.hits, 0),
-      },
-    ];
   };
 }

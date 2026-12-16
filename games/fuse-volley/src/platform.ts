@@ -68,6 +68,13 @@ const count = (value: unknown, most: number): value is number =>
 const plain = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
+function validPlayerId(value: unknown): value is string {
+  return (
+    typeof value === "string" &&
+    (/^[a-f0-9]{24}$/.test(value) || isBotId(value))
+  );
+}
+
 /**
  * The storage and wire boundary for one blob: every field checked, unknown ones refused, rebuilt in one key order.
  * A Fuse Volley match is one round, so a result of any other length is not one of ours.
@@ -83,12 +90,7 @@ export function parseFuseVolleyStats(
   )
     return;
   const { playerId, name } = raw;
-  if (
-    typeof playerId !== "string" ||
-    !(/^[a-f0-9]{24}$/.test(playerId) || isBotId(playerId)) ||
-    !validName(name)
-  )
-    return;
+  if (!validPlayerId(playerId) || !validName(name)) return;
   if (!COUNTERS.every((key) => count(raw[key], MOST[key]))) return;
   const number = (key: Counter) => raw[key] as number;
   if (number("roundsPlayed") !== 1) return;

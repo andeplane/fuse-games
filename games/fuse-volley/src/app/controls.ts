@@ -115,6 +115,18 @@ const capture = (surface: PadSurface, pointer: PadPointer) => {
 /** A thumb this far past the trailing anchor turns the rocker, px. */
 export const ROCKER_SLACK = 9;
 
+function rockerPosition(way: -1 | 0 | 1, anchor: number, x: number) {
+  let next = way;
+  if (way > 0) {
+    anchor = Math.max(anchor, x);
+    if (x < anchor - ROCKER_SLACK) next = -1;
+  } else {
+    anchor = Math.min(anchor, x);
+    if (x > anchor + ROCKER_SLACK) next = 1;
+  }
+  return { way: next, anchor: next === way ? anchor : x };
+}
+
 /**
  * The left/right rocker: the first thumb down owns it. It goes the way the thumb went down on (left or right half of
  * the pad) at once, then follows the thumb: sliding back more than `ROCKER_SLACK` from the furthest point it reached
@@ -145,18 +157,10 @@ export function bindRocker(
     if (pointer.pointerId !== owner) return;
     pointer.preventDefault();
     const x = pointer.clientX;
-    let next = way;
-    // The anchor is the furthest the thumb has gone the current way; coming back past the slack turns.
-    if (way > 0) {
-      anchor = Math.max(anchor, x);
-      if (x < anchor - ROCKER_SLACK) next = -1;
-    } else {
-      anchor = Math.min(anchor, x);
-      if (x > anchor + ROCKER_SLACK) next = 1;
-    }
-    if (next !== way) anchor = x;
-    if (next !== way) {
-      way = next;
+    const next = rockerPosition(way, anchor, x);
+    anchor = next.anchor;
+    if (way !== next.way) {
+      way = next.way;
       emit();
     }
   });
