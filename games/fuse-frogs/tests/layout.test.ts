@@ -25,54 +25,63 @@ const BOXES: [string, number, number][] = [
 ];
 const SEEDS = [0, 1, 7, 0x5eed, 0xdeadbeef];
 
+function verifyPlacement(
+  [name, width, height]: (typeof BOXES)[number],
+  shape: number,
+  count: number,
+  layoutSeed: number,
+) {
+  const where = `${name} shape ${shape} count ${count} seed ${layoutSeed}`;
+  const layout = layoutBoard({
+    count,
+    shape,
+    layoutSeed,
+    width,
+    height,
+  });
+  assert.equal(layout.frogs.length, count, where);
+  assert.ok(
+    layout.hitR * 2 >= 2 * MIN_R,
+    `${where}: tap circle ${layout.hitR * 2}`,
+  );
+  assert.ok(
+    layout.hitR >= TARGET_R,
+    `${where}: below the target radius (${layout.hitR})`,
+  );
+  assert.ok(layout.hitR <= MAX_R, where);
+  for (const frog of layout.frogs) {
+    assert.ok(
+      frog.r <= layout.hitR,
+      `${where}: drawn frog outside its tap circle`,
+    );
+    assert.ok(
+      frog.x - layout.hitR >= 0 && frog.x + layout.hitR <= width,
+      `${where}: x ${frog.x}`,
+    );
+    assert.ok(
+      frog.y - layout.hitR >= 0 && frog.y + layout.hitR <= height,
+      `${where}: y ${frog.y}`,
+    );
+  }
+  for (let a = 0; a < count; a += 1) {
+    for (let b = a + 1; b < count; b += 1) {
+      const fa = layout.frogs[a]!;
+      const fb = layout.frogs[b]!;
+      const distance = Math.hypot(fa.x - fb.x, fa.y - fb.y);
+      assert.ok(
+        distance >= 2 * layout.hitR + GAP - 1e-6,
+        `${where}: frogs ${a},${b} ${distance}`,
+      );
+    }
+  }
+}
+
 test("every shape and count fits every box: tap-sized, inside, never overlapping", () => {
-  for (const [name, width, height] of BOXES) {
+  for (const box of BOXES) {
     for (let shape = 0; shape < 4; shape += 1) {
       for (let count = 4; count <= 12; count += 1) {
         for (const layoutSeed of SEEDS) {
-          const where = `${name} shape ${shape} count ${count} seed ${layoutSeed}`;
-          const layout = layoutBoard({
-            count,
-            shape,
-            layoutSeed,
-            width,
-            height,
-          });
-          assert.equal(layout.frogs.length, count, where);
-          assert.ok(
-            layout.hitR * 2 >= 2 * MIN_R,
-            `${where}: tap circle ${layout.hitR * 2}`,
-          );
-          assert.ok(
-            layout.hitR >= TARGET_R,
-            `${where}: below the target radius (${layout.hitR})`,
-          );
-          assert.ok(layout.hitR <= MAX_R, where);
-          for (const frog of layout.frogs) {
-            assert.ok(
-              frog.r <= layout.hitR,
-              `${where}: drawn frog outside its tap circle`,
-            );
-            assert.ok(
-              frog.x - layout.hitR >= 0 && frog.x + layout.hitR <= width,
-              `${where}: x ${frog.x}`,
-            );
-            assert.ok(
-              frog.y - layout.hitR >= 0 && frog.y + layout.hitR <= height,
-              `${where}: y ${frog.y}`,
-            );
-          }
-          for (let a = 0; a < count; a += 1) {
-            for (let b = a + 1; b < count; b += 1) {
-              const fa = layout.frogs[a]!;
-              const fb = layout.frogs[b]!;
-              const distance = Math.hypot(fa.x - fb.x, fa.y - fb.y);
-              assert.ok(
-                distance >= 2 * layout.hitR + GAP - 1e-6,
-                `${where}: frogs ${a},${b} ${distance}`,
-              );
-            }
-          }
+          verifyPlacement(box, shape, count, layoutSeed);
         }
       }
     }

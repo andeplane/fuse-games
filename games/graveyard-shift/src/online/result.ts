@@ -60,31 +60,8 @@ const plain = (raw: unknown): raw is Record<string, unknown> =>
   !!raw && typeof raw === "object" && !Array.isArray(raw);
 const count = (raw: unknown): raw is number =>
   Number.isSafeInteger(raw) && Number(raw) >= 0;
-/** The checkpoint receipt is bounded and validated independently of live recap seats. */
-export function parseShiftCompletion(
-  raw: unknown,
-): ShiftCompletion | undefined {
-  if (
-    !plain(raw) ||
-    Object.keys(raw).length !== 2 ||
-    !count(raw.clock) ||
-    !raw.clock ||
-    !plain(raw.result)
-  )
-    return;
-  const result = raw.result;
-  if (
-    !Object.keys(result).every((key) =>
-      ["matchId", "length", "winnerId", "finishers", "players"].includes(key),
-    ) ||
-    !validMatchId(result.matchId) ||
-    result.length !== 1 ||
-    !Array.isArray(result.players) ||
-    result.players.length < 2 ||
-    result.players.length > 5 ||
-    !Array.isArray(result.finishers)
-  )
-    return;
+
+function completedPlayers(result: { players: unknown[] }) {
   const players: PlayerResult[] = [];
   for (const raw of result.players) {
     const player = parseHistoryPlayer(raw, 1);
@@ -109,11 +86,10 @@ export function parseShiftCompletion(
     )
   )
     return;
-  const finishers = players
-    .filter((player) => !isHunterBot(player.playerId) && !player.earlyExits)
-    .map((player) => player.playerId)
-    .sort();
-  if (JSON.stringify(result.finishers) !== JSON.stringify(finishers)) return;
+  return players;
+}
+
+function validPlacements(players: PlayerResult[]) {
   for (const player of players) {
     const place =
       1 +
@@ -123,8 +99,49 @@ export function parseShiftCompletion(
       player.matchPlacement !== place ||
       player.roundWins !== (place === 1 && player.matchScoreUnits > 0 ? 1 : 0)
     )
-      return;
+      return false;
   }
+  return true;
+}
+
+function resultHeader(
+  result: Record<string, unknown>,
+): result is Record<string, unknown> & { matchId: string; players: unknown[] } {
+  return !(
+    !Object.keys(result).every((key) =>
+      ["matchId", "length", "winnerId", "finishers", "players"].includes(key),
+    ) ||
+    !validMatchId(result.matchId) ||
+    result.length !== 1 ||
+    !Array.isArray(result.players) ||
+    result.players.length < 2 ||
+    result.players.length > 5 ||
+    !Array.isArray(result.finishers)
+  );
+}
+
+/** The checkpoint receipt is bounded and validated independently of live recap seats. */
+export function parseShiftCompletion(
+  raw: unknown,
+): ShiftCompletion | undefined {
+  if (
+    !plain(raw) ||
+    Object.keys(raw).length !== 2 ||
+    !count(raw.clock) ||
+    !raw.clock ||
+    !plain(raw.result)
+  )
+    return;
+  const result = raw.result;
+  if (!resultHeader(result)) return;
+  const players = completedPlayers(result);
+  if (!players) return;
+  const finishers = players
+    .filter((player) => !isHunterBot(player.playerId) && !player.earlyExits)
+    .map((player) => player.playerId)
+    .sort();
+  if (JSON.stringify(result.finishers) !== JSON.stringify(finishers)) return;
+  if (!validPlacements(players)) return;
   const winners = players.filter(
     (player) => player.matchPlacement === 1 && player.matchScoreUnits > 0,
   );
