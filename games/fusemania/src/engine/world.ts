@@ -5,7 +5,6 @@ import {
   advance,
   createPlayer,
   finish,
-  hash,
   itemEdge,
   press,
   release,
@@ -22,8 +21,6 @@ import {
   FADE,
   FADE_EXTRA_MS,
   FULL_RATING,
-  ITEM_EVERY_MS,
-  ITEM_FIRST_MS,
   ITEM_MS,
   ITEM_SCALABLE,
   LATE_MS,
@@ -34,7 +31,11 @@ import {
   hitsOne,
   isAttack,
 } from "./rules.js";
-import { MINE, type Steps } from "./steps.js";
+import type { Steps } from "./steps.js";
+import { hash, SALT } from "./chance.js";
+import { itemNotes, FULL_STRENGTH } from "./items.js";
+
+export { itemNotes } from "./items.js";
 
 /**
  * One match: a song, a mode, and every rider's run through its chart. `stepWorld` folds one log tick: it moves the
@@ -97,23 +98,6 @@ export function createWorld(
     phase: "playing",
     players,
   };
-}
-
-const itemCache = new WeakMap<Steps, ReadonlySet<number>>();
-/** The notes of a chart that carry a power-up in a battle: the first note at or after each item time. */
-export function itemNotes(steps: Steps): ReadonlySet<number> {
-  let set = itemCache.get(steps);
-  if (!set) {
-    const made = new Set<number>();
-    let due = steps.firstMs + ITEM_FIRST_MS;
-    for (const [id, note] of steps.notes.entries()) {
-      if (note.kind === MINE || note.ms < due) continue;
-      made.add(id);
-      while (due <= note.ms) due += ITEM_EVERY_MS;
-    }
-    itemCache.set(steps, (set = made));
-  }
-  return set;
 }
 
 /** A score out of `FULL_RATING` for the chart it was earned on, so riders on different charts compare. */
@@ -180,7 +164,7 @@ function useItem(
   const lasts =
     ITEM_MS[item]! +
     (item === FADE
-      ? hash(world.seed, now, 0xfa0e + slot) % (FADE_EXTRA_MS + 1)
+      ? hash(world.seed, now, SALT.fade + slot) % (FADE_EXTRA_MS + 1)
       : 0);
   for (const [other, target] of world.players.entries()) {
     if (other === slot || (only !== -1 && other !== only)) continue;
@@ -191,8 +175,12 @@ function useItem(
     }
     const from = now + ATTACK_LEAD_MS;
     const intensity = ITEM_SCALABLE[item]
-      ? attackIntensity(ratings, other, hash(world.seed, now, 0xb411 + other))
-      : 1000;
+      ? attackIntensity(
+          ratings,
+          other,
+          hash(world.seed, now, SALT.intensity + other),
+        )
+      : FULL_STRENGTH;
     addEffect(target, item, from, from + lasts, slot, intensity);
   }
 }
@@ -208,7 +196,7 @@ function oneRival(world: World, slot: number, now: number): number {
     if (other !== slot) (player.bot ? bots : rivals).push(other);
   const from = rivals.length > 0 ? rivals : bots;
   return from.length > 0
-    ? from[hash(world.seed, now, 0x0ea5 + slot) % from.length]!
+    ? from[hash(world.seed, now, SALT.target + slot) % from.length]!
     : -1;
 }
 

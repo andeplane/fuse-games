@@ -41,15 +41,10 @@ export interface Steps {
 /** A hold must end at least this long before the next note in its column, and last at least this long. */
 const HOLD_GAP_MS = 30;
 
-/** Compiles a 4-column chart against its tempo map. A chart of another width is refused (`undefined`). */
-export function compileSteps(
-  chart: SimChart,
-  fallback: TimingData,
-): Steps | undefined {
-  if (chart.notes.some((note) => note.column >= COLUMNS)) return;
+function chartNotes(chart: SimChart, fallback: TimingData) {
   const timing = createTiming(chart.timing ?? fallback);
   const kinds = { tap: TAP, hold: HOLD, roll: ROLL, mine: MINE } as const;
-  const drafts = chart.notes
+  return chart.notes
     .map((note) => {
       const ms = Math.round(timing.timeAt(note.beat) * 1000);
       return {
@@ -65,6 +60,9 @@ export function compileSteps(
     })
     .filter((note) => Number.isFinite(note.ms) && Number.isFinite(note.endMs))
     .sort((a, b) => a.ms - b.ms || a.column - b.column);
+}
+
+function trimOverlaps(drafts: StepNote[]): StepNote[] {
   // One note per column and millisecond: a second on the same spot is dropped.
   const notes: StepNote[] = [];
   const lastIn: (StepNote | undefined)[] = [];
@@ -80,6 +78,10 @@ export function compileSteps(
     notes.push(note);
     if (note.kind !== MINE) lastIn[draft.column] = note;
   }
+  return notes;
+}
+
+function normalizeHolds(notes: StepNote[]) {
   for (const note of notes) {
     if (note.kind === TAP || note.kind === MINE) note.endMs = note.ms;
     else if (note.endMs < note.ms + HOLD_GAP_MS) {
@@ -87,6 +89,16 @@ export function compileSteps(
       note.endMs = note.ms;
     }
   }
+}
+
+/** Compiles a 4-column chart against its tempo map. A chart of another width is refused (`undefined`). */
+export function compileSteps(
+  chart: SimChart,
+  fallback: TimingData,
+): Steps | undefined {
+  if (chart.notes.some((note) => note.column >= COLUMNS)) return;
+  const notes = trimOverlaps(chartNotes(chart, fallback));
+  normalizeHolds(notes);
   const lanes: number[][] = [],
     mines: number[][] = [];
   for (let column = 0; column < COLUMNS; column++) {
