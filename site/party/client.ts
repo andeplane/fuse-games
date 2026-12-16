@@ -73,6 +73,53 @@ export interface PartyConnection {
   left(): void;
 }
 
+type ScoreReport = Extract<PartyCommand, { type: "report" }>;
+const message = (e: unknown) =>
+  e instanceof PartyFailure
+    ? e.message
+    : "Couldn’t reach the party. Check your connection.";
+const retryable = (e: unknown) =>
+  !(e instanceof PartyFailure) || e.status >= 500 || e.status === 429;
+
+function verifySnapshot(
+  response: unknown,
+  code: string,
+  display: boolean,
+  current?: PartySnapshot,
+): asserts response is PartySnapshot {
+  if (
+    !validPartySnapshot(response) ||
+    (code && response.code !== code) ||
+    response.display !== display ||
+    (current && current.selfId !== response.selfId)
+  )
+    throw new PartyFailure("Could not verify the party state.", 502);
+}
+
+function clearsReport(
+  command: PartyCommand,
+  response: PartySnapshot,
+  current: PartySnapshot | undefined,
+  unsent: ScoreReport | undefined,
+) {
+  return (
+    unsent &&
+    (command === unsent ||
+      (response.revision > (current?.revision ?? 0) &&
+        response.assignment?.attempt !== unsent.receipt.attempt))
+  );
+}
+
+function staleReport(
+  command: PartyCommand,
+  current: PartySnapshot | undefined,
+) {
+  return (
+    command.type === "report" &&
+    current?.assignment?.attempt !== command.receipt.attempt
+  );
+}
+
 /** A single long poll can race any action. Only present a newer, validated snapshot for this member. */
 export function connectParty(
   transport: PartyTransport,
@@ -81,123 +128,154 @@ export function connectParty(
   room: string,
   display: boolean,
 ) {
-  const controller = new AbortController();
-  const departure = new AbortController();
-  const { signal } = controller;
-  let current: PartySnapshot | undefined;
-  let code = room;
-  let polling = false;
-  let unsent: Extract<PartyCommand, { type: "report" }> | undefined;
-  function notice(text: string, retry?: () => void) {
-    if (unsent) {
-      const report = unsent;
-      events.notice(
+  const { cancel, send } = new PartyClient(transport, events, {
+    token,
+    room,
+    display,
+  });
+  return { cancel, send };
+}
+
+class PartyClient {
+  private readonly controller = new AbortController();
+  private readonly departure = new AbortController();
+  private readonly signal = this.controller.signal;
+  private current?: PartySnapshot;
+  private polling = false;
+  private unsent?: ScoreReport;
+
+  constructor(
+    private readonly transport: PartyTransport,
+    private readonly events: PartyConnection,
+    { token, room, display }: { token: string; room: string; display: boolean },
+  ) {
+    this.token = token;
+    this.code = room;
+    this.display = display;
+  }
+  private readonly token: string;
+  private code: string;
+  private readonly display: boolean;
+
+  private notice(text: string, retry?: () => void) {
+    if (this.unsent) {
+      const report = this.unsent;
+      this.events.notice(
         "Your score hasn’t been confirmed.",
-        () => void send(report),
+        () => void this.send(report),
       );
-    } else events.notice(text, retry);
+    } else this.events.notice(text, retry);
   }
-  const cancel = () => {
-    controller.abort();
-    departure.abort();
+  readonly cancel = () => {
+    this.controller.abort();
+    this.departure.abort();
   };
-  const request = async (command: PartyCommand) => {
-    const response = await transport.request(code, token, command, signal);
-    if (signal.aborted) return;
-    if (
-      !validPartySnapshot(response) ||
-      (code && response.code !== code) ||
-      response.display !== display ||
-      (current && current.selfId !== response.selfId)
-    )
-      throw new PartyFailure("Could not verify the party state.", 502);
-    if (
-      unsent &&
-      (command === unsent ||
-        (response.revision > (current?.revision ?? 0) &&
-          response.assignment?.attempt !== unsent.receipt.attempt))
-    ) {
-      unsent = undefined;
-      notice("");
+  private async request(command: PartyCommand) {
+    const response = await this.transport.request(
+      this.code,
+      this.token,
+      command,
+      this.signal,
+    );
+    if (this.signal.aborted) return;
+    verifySnapshot(response, this.code, this.display, this.current);
+    if (clearsReport(command, response, this.current, this.unsent)) {
+      this.unsent = undefined;
+      this.notice("");
     }
-    if (current && current.revision >= response.revision) return;
-    code = response.code;
-    current = response;
-    events.update(response);
-  };
-  const message = (e: unknown) =>
-    e instanceof PartyFailure
-      ? e.message
-      : "Couldn’t reach the party. Check your connection.";
-  const retryable = (e: unknown) =>
-    !(e instanceof PartyFailure) || e.status >= 500 || e.status === 429;
-  async function poll() {
-    if (polling || signal.aborted) return;
-    polling = true;
-    let failures = 0;
-    while (current && !signal.aborted) {
-      try {
-        const revision = current.revision;
-        await request({ type: "sync", revision });
-        if (signal.aborted) break;
-        // A busy gateway may send a snapshot immediately instead of parking.
-        if (current.revision === revision) await transport.delay(1500, signal);
-        if (signal.aborted) break;
-        if (failures) notice("");
-        failures = 0;
-      } catch (error) {
-        if (signal.aborted) break;
-        if (!retryable(error) || ++failures >= 5) {
-          polling = false;
-          notice(message(error), () => void poll());
-          return;
-        }
-        notice("Reconnecting to the party…");
-        await transport.delay(500 * 2 ** failures, signal);
-      }
-    }
-    polling = false;
+    if (this.current && this.current.revision >= response.revision) return;
+    this.code = response.code;
+    this.current = response;
+    this.events.update(response);
   }
-  async function send(command: PartyCommand) {
-    if (signal.aborted) return;
-    if (command.type === "leave") {
-      // Stop presence updates before leaving, even if the leave reply is lost.
-      controller.abort();
-      events.notice("");
-      try {
-        await transport.request(code, token, command, departure.signal);
-      } catch {
-        // If the service missed the request, this seat will time out.
-      }
-      if (!departure.signal.aborted) events.left();
+  private reconnect(error: unknown, failures: number) {
+    if (!retryable(error) || ++failures >= 5) {
+      this.polling = false;
+      this.notice(message(error), () => void this.poll());
       return;
     }
-    notice("");
-    for (let retries = 0; !signal.aborted; retries++) {
-      if (
-        command.type === "report" &&
-        current?.assignment?.attempt !== command.receipt.attempt
-      )
-        return;
+    this.notice("Reconnecting to the party…");
+    return failures;
+  }
+
+  private async poll() {
+    if (this.polling || this.signal.aborted) return;
+    this.polling = true;
+    let failures = 0;
+    while (this.current && !this.signal.aborted) {
       try {
-        await request(command);
-        if (signal.aborted) return;
-        if (!polling) void poll();
+        const revision = this.current.revision;
+        await this.request({ type: "sync", revision });
+        if (this.signal.aborted) break;
+        // A busy gateway may send a snapshot immediately instead of parking.
+        if (this.current.revision === revision)
+          await this.transport.delay(1500, this.signal);
+        if (this.signal.aborted) break;
+        if (failures) this.notice("");
+        failures = 0;
+      } catch (error) {
+        if (this.signal.aborted) break;
+        const next = this.reconnect(error, failures);
+        if (!next) return;
+        failures = next;
+        await this.transport.delay(500 * 2 ** failures, this.signal);
+      }
+    }
+    this.polling = false;
+  }
+  private async leave(command: PartyCommand) {
+    // Stop presence updates before leaving, even if the leave reply is lost.
+    this.controller.abort();
+    this.events.notice("");
+    try {
+      await this.transport.request(
+        this.code,
+        this.token,
+        command,
+        this.departure.signal,
+      );
+    } catch {
+      // If the service missed the request, this seat will time out.
+    }
+    if (!this.departure.signal.aborted) this.events.left();
+  }
+  readonly send = (command: PartyCommand) => {
+    if (this.signal.aborted) return Promise.resolve();
+    return command.type === "leave"
+      ? this.leave(command)
+      : this.sendAction(command);
+  };
+  private actionFailure(
+    command: PartyCommand,
+    error: unknown,
+    retries: number,
+  ) {
+    if (command.type !== "report" || !retryable(error)) {
+      this.notice(message(error));
+      return;
+    }
+    if (retries < 3)
+      return this.transport.delay(600 * 2 ** retries, this.signal);
+    if (staleReport(command, this.current)) return;
+    this.unsent = command;
+    this.notice("");
+  }
+
+  private async sendAction(command: PartyCommand) {
+    this.notice("");
+    for (let retries = 0; !this.signal.aborted; retries++) {
+      if (staleReport(command, this.current)) return;
+      try {
+        await this.request(command);
+        if (this.signal.aborted) return;
+        if (!this.polling) void this.poll();
         return;
       } catch (error) {
-        if (signal.aborted) return;
-        if (command.type === "report" && retryable(error)) {
-          if (retries < 3) {
-            await transport.delay(600 * 2 ** retries, signal);
-            continue;
-          }
-          if (current?.assignment?.attempt !== command.receipt.attempt) return;
-          unsent = command;
-          notice("");
-        } else notice(message(error));
-        return;
+        if (this.signal.aborted) return;
+        const retry = this.actionFailure(command, error, retries);
+        if (!retry) return;
+        await retry;
       }
     }
   }
-  return { cancel, send };
 }

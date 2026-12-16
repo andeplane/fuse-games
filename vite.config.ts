@@ -2,7 +2,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import tailwindcss from "@tailwindcss/vite";
 import react from "@vitejs/plugin-react";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, type Plugin, type ViteDevServer } from "vite";
 import {
   publicFilePath,
   publicRequestPath,
@@ -77,6 +77,56 @@ const portalGames = (): PortalGame[] =>
     })
     .sort((a, b) => a.order - b.order || a.name.localeCompare(b.name));
 
+function legacyGame(url: URL, base: string) {
+  return games.find(
+    (game) =>
+      game.includes("-") &&
+      [
+        `${base}${game}`,
+        `${base}${game}/`,
+        `${base}${game}/index.html`,
+      ].includes(url.pathname),
+  );
+}
+
+function gameSourceUrl(url: URL, base: string) {
+  const id = games.find((game) =>
+    url.pathname.startsWith(`${base}${gamePagePath(game)}`),
+  );
+  if (id) {
+    const suffix = url.pathname.slice(`${base}${gamePagePath(id)}`.length);
+    // Keep public game assets at their deployed URLs instead of rewriting them into source-page paths.
+    if (!suffix || !existsSync(`${root}public/${id}/${suffix}`))
+      return `${base}games/${id}/${suffix || "index.html"}${url.search}`;
+  }
+}
+
+function moveRelativeLinks(page: {
+  type: string;
+  source?: string | Uint8Array;
+}) {
+  if (page.type === "asset" && typeof page.source === "string")
+    page.source = page.source.replaceAll('"../../', '"../');
+}
+
+function serveGamePages(server: ViteDevServer) {
+  // Source previews use the same public game URLs as the emitted site.
+  server.middlewares.use((request, response, next) => {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    const legacy = legacyGame(url, server.config.base);
+    if (legacy) {
+      response.writeHead(302, {
+        Location: `${server.config.base}${gamePagePath(legacy)}${url.search}`,
+      });
+      response.end();
+      return;
+    }
+    const source = gameSourceUrl(url, server.config.base);
+    if (source) request.url = source;
+    next();
+  });
+}
+
 /**
  * Emits `games/<id>/index.html` under its dashless slug beside the gallery (the
  * dev room service, GitHub Pages). Its script and style URLs are absolute from the base, so the move keeps them;
@@ -87,40 +137,7 @@ const gamePages = (): Plugin => {
   return {
     name: "game-pages",
     enforce: "post",
-    configureServer(server) {
-      // Source previews use the same public game URLs as the emitted site.
-      server.middlewares.use((request, response, next) => {
-        const url = new URL(request.url ?? "/", "http://localhost");
-        const legacy = games.find(
-          (game) =>
-            game.includes("-") &&
-            [
-              `${server.config.base}${game}`,
-              `${server.config.base}${game}/`,
-              `${server.config.base}${game}/index.html`,
-            ].includes(url.pathname),
-        );
-        if (legacy) {
-          response.writeHead(302, {
-            Location: `${server.config.base}${gamePagePath(legacy)}${url.search}`,
-          });
-          response.end();
-          return;
-        }
-        const id = games.find((game) =>
-          url.pathname.startsWith(`${server.config.base}${gamePagePath(game)}`),
-        );
-        if (id) {
-          const suffix = url.pathname.slice(
-            `${server.config.base}${gamePagePath(id)}`.length,
-          );
-          // Keep public game assets at their deployed URLs instead of rewriting them into source-page paths.
-          if (!suffix || !existsSync(`${root}public/${id}/${suffix}`))
-            request.url = `${server.config.base}games/${id}/${suffix || "index.html"}${url.search}`;
-        }
-        next();
-      });
-    },
+    configureServer: serveGamePages,
     configResolved(config) {
       relative = !config.base.startsWith("/") && !/^[a-z]+:/i.test(config.base);
     },
@@ -137,23 +154,13 @@ const gamePages = (): Plugin => {
             source: `<!doctype html><meta charset="utf-8"><title>Game moved</title><script>location.replace(${JSON.stringify(target)}+location.search+location.hash)</script><a href="${target}">Open game</a>`,
           });
         }
-        if (
-          relative &&
-          page.type === "asset" &&
-          typeof page.source === "string"
-        )
-          page.source = page.source.replaceAll('"../../', '"../');
+        if (relative) moveRelativeLinks(page);
       }
       for (const path of extraPages) {
         const page = bundle[`games/${path}`];
         if (!page) continue;
         page.fileName = path;
-        if (
-          relative &&
-          page.type === "asset" &&
-          typeof page.source === "string"
-        )
-          page.source = page.source.replaceAll('"../../', '"../');
+        if (relative) moveRelativeLinks(page);
       }
     },
   };

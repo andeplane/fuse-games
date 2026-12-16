@@ -32,23 +32,9 @@ function validReceipt(r: PartyReceipt, a: PartyAssignment) {
   );
 }
 
-/** Keep the native game alive across polls and score acknowledgements for the same attempt. */
-export function createPartyRound(
-  root: HTMLElement,
-  initial: PartySnapshot,
-  send: (command: PartyCommand) => void,
-  base: string,
-  muted: boolean,
-) {
-  const a = initial.assignment!;
+function matchCard(state: PartySnapshot, base: string) {
+  const a = state.assignment!;
   const game = partyGame(a.pick.gameId)!;
-  const view: PartyWindow = window;
-  let state = initial;
-  let started = false,
-    reported = false,
-    slow = false,
-    failure = "",
-    expanded = false;
   const cover = el("section", "", "party-handoff");
   const card = el("article", "", "party-match");
   const art = PORTAL_GAMES.find((g) => g.id === game.id);
@@ -99,6 +85,132 @@ export function createPartyRound(
   const status = el("p", "", "party-match-status");
   status.setAttribute("role", "status");
   const actions = el("div", "", "party-match-actions");
+
+  return {
+    cover,
+    card,
+    info,
+    label,
+    title,
+    rules,
+    controls,
+    roster,
+    status,
+    actions,
+    game,
+  };
+}
+
+function updateRoster(
+  roster: HTMLElement,
+  a: PartyAssignment,
+  state: PartySnapshot,
+) {
+  const scores = a.round > 1 ? state.roundScores : state.scores;
+  roster.replaceChildren(el("span", a.round > 1 ? "This game" : "Cup"));
+  for (const row of scores) {
+    const player = state.players.find((p) => p.id === row.id)!;
+    const name = el(
+      "strong",
+      player.name + "  " + row.points + (player.online ? "" : " · offline"),
+    );
+    name.style.color = partyColor(player.slot);
+    roster.append(name);
+  }
+}
+
+function statusText(
+  state: PartySnapshot,
+  progress: {
+    failure: string;
+    reported: boolean;
+    started: boolean;
+    slow: boolean;
+  },
+) {
+  const { failure, reported, started, slow } = progress;
+  if (state.disputed) return "Scores disagree. The host can replay this round.";
+  if (failure) return failure;
+  if (reported)
+    return (
+      "Confirming scores · " +
+      state.pendingReports +
+      " / " +
+      state.players.length
+    );
+  if (started) return "Game in progress";
+  return slow
+    ? "Still connecting. Check that everyone has the party open."
+    : "Connecting players…";
+}
+
+function roundNotice(message: PartyGameMessage, a: PartyAssignment) {
+  if (message.type === "fuse-party-result") {
+    if (!a.display && validReceipt(message.receipt, a)) return message;
+  } else if (
+    message.type === "fuse-party-running" &&
+    message.attempt === a.attempt
+  ) {
+    return message;
+  } else if (
+    message.type === "fuse-party-error" &&
+    message.attempt === a.attempt &&
+    typeof message.message === "string"
+  ) {
+    return message;
+  }
+  return undefined;
+}
+
+function prepareFrame(
+  frame: HTMLIFrameElement,
+  game: NonNullable<ReturnType<typeof partyGame>>,
+  {
+    base,
+    muted,
+    assignment: a,
+  }: { base: string; muted: boolean; assignment: PartyAssignment },
+) {
+  frame.title = game.name;
+  frame.dataset.partyGame = game.id;
+  frame.allow = "autoplay; fullscreen; gamepad";
+  const url = new URL(gamePagePath(game.id), base);
+  url.searchParams.set("party", "1");
+  url.searchParams.set("room", a.code);
+  if (a.display) url.searchParams.set("display", "1");
+  if (muted) url.searchParams.set("mute", "");
+  return url;
+}
+
+/** Keep the native game alive across polls and score acknowledgements for the same attempt. */
+export function createPartyRound(
+  root: HTMLElement,
+  initial: PartySnapshot,
+  send: (command: PartyCommand) => void,
+  base: string,
+  muted: boolean,
+) {
+  const a = initial.assignment!;
+  const view: PartyWindow = window;
+  let state = initial;
+  let started = false,
+    reported = false,
+    slow = false,
+    failure = "",
+    expanded = false;
+  const {
+    cover,
+    card,
+    info,
+    label,
+    title,
+    rules,
+    controls,
+    roster,
+    status,
+    actions,
+    game,
+  } = matchCard(state, base);
   const reconnect = button("Reconnect");
   reconnect.onclick = () => {
     if (reported) return;
@@ -139,14 +251,7 @@ export function createPartyRound(
     resume.focus();
   };
   let frame = el("iframe", "", "party-frame");
-  frame.title = game.name;
-  frame.dataset.partyGame = game.id;
-  frame.allow = "autoplay; fullscreen; gamepad";
-  const url = new URL(gamePagePath(game.id), base);
-  url.searchParams.set("party", "1");
-  url.searchParams.set("room", a.code);
-  if (a.display) url.searchParams.set("display", "1");
-  if (muted) url.searchParams.set("mute", "");
+  const url = prepareFrame(frame, game, { base, muted, assignment: a });
   const keyboard = (event: KeyboardEvent) => {
     if (event.key === "Escape" && expanded) resume.click();
   };
@@ -164,30 +269,13 @@ export function createPartyRound(
     retry.hidden = reset.hidden = !host;
     retry.disabled =
       state.players.some((p) => !p.online) || (a.shared && !state.tvOnline);
-    status.textContent = state.disputed
-      ? "Scores disagree. The host can replay this round."
-      : failure ||
-        (reported
-          ? "Confirming scores · " +
-            state.pendingReports +
-            " / " +
-            state.players.length
-          : started
-            ? "Game in progress"
-            : slow
-              ? "Still connecting. Check that everyone has the party open."
-              : "Connecting players…");
-    const scores = a.round > 1 ? state.roundScores : state.scores;
-    roster.replaceChildren(el("span", a.round > 1 ? "This game" : "Cup"));
-    for (const row of scores) {
-      const player = state.players.find((p) => p.id === row.id)!;
-      const name = el(
-        "strong",
-        player.name + "  " + row.points + (player.online ? "" : " · offline"),
-      );
-      name.style.color = partyColor(player.slot);
-      roster.append(name);
-    }
+    status.textContent = statusText(state, {
+      failure,
+      reported,
+      started,
+      slow,
+    });
+    updateRoster(roster, a, state);
   }
   function receive(event: MessageEvent<PartyGameMessage>) {
     if (
@@ -197,26 +285,19 @@ export function createPartyRound(
       reported
     )
       return;
-    const message = event.data;
+    const message = roundNotice(event.data, a);
+    if (!message) return;
     if (message.type === "fuse-party-result") {
-      if (a.display || !validReceipt(message.receipt, a)) return;
       reported = true;
       failure = "";
       render();
       send({ type: "report", receipt: message.receipt });
-    } else if (
-      message.type === "fuse-party-running" &&
-      message.attempt === a.attempt
-    ) {
+    } else if (message.type === "fuse-party-running") {
       started = true;
       failure = "";
       render();
       frame.focus();
-    } else if (
-      message.type === "fuse-party-error" &&
-      message.attempt === a.attempt &&
-      typeof message.message === "string"
-    ) {
+    } else {
       failure = message.message.slice(0, 180);
       render();
     }
