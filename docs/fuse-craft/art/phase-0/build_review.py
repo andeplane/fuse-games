@@ -43,59 +43,75 @@ def font(size):
     return ImageFont.load_default(size=size)
 
 
+def draw_queue(line, color):
+    for a, b in zip(HEX, HEX[1:] + HEX[:1]):
+        for j in range(0, 8, 2):
+            p = tuple(round(a[k] + (b[k] - a[k]) * j / 8) for k in (0, 1))
+            q = tuple(round(a[k] + (b[k] - a[k]) * (j + 1) / 8) for k in (0, 1))
+            line([p, q], color, 7)
+
+
+def draw_overlay(name, line):
+    color = {
+        "overlay-selection": "#fff0a6", "overlay-hover": "#eef9ff",
+        "overlay-build-valid": "#4edaa0", "overlay-build-invalid": "#ff797f",
+        "overlay-queued": "#9fb9e8", "overlay-priority": "#ffd173",
+    }[name]
+    if name == "overlay-selection":
+        line(HEX + [HEX[0]], "#27374d", 17)
+        line(HEX + [HEX[0]], color, 8)
+    elif name == "overlay-queued":
+        draw_queue(line, color)
+    else:
+        line(HEX + [HEX[0]], color, 5 if name == "overlay-hover" else 8)
+    if name == "overlay-build-valid":
+        line([(218, 256), (246, 284), (299, 225)], color, 13)
+    elif name == "overlay-build-invalid":
+        line([(224, 224), (288, 288)], color, 13)
+        line([(288, 224), (224, 288)], color, 13)
+    elif name == "overlay-priority":
+        line([(212, 305), (256, 263), (300, 305)], color, 10)
+        line([(212, 259), (256, 217), (300, 259)], color, 10)
+
+
+def draw_refit(line):
+    for start, end in ((-140, 25), (40, 205)):
+        pts = [(round(256 + 136 * math.cos(math.radians(a))), round(256 + 136 * math.sin(math.radians(a)))) for a in range(start, end + 1, 3)]
+        line(pts, "#d6e8f7", 16)
+        x, y = pts[-1]
+        line([(x - 34, y - 22), (x, y), (x + 2, y - 40)], "#d6e8f7", 16)
+
+
+def render_overlay(name):
+    canvas = Image.new("RGBA", (512, 512))
+    draw = ImageDraw.Draw(canvas)
+    elements = []
+
+    def line(points, color, width=8):
+        draw.line(points, fill=color, width=width, joint="curve")
+        pts = " ".join(f"{x},{y}" for x, y in points)
+        elements.append(f'<polyline points="{pts}" fill="none" stroke="{color}" stroke-width="{width}" stroke-linejoin="round" stroke-linecap="round"/>')
+
+    def circle(box, color, width=8):
+        draw.ellipse(box, outline=color, width=width)
+        x0, y0, x1, y1 = box
+        elements.append(f'<ellipse cx="{(x0+x1)/2}" cy="{(y0+y1)/2}" rx="{(x1-x0)/2}" ry="{(y1-y0)/2}" fill="none" stroke="{color}" stroke-width="{width}"/>')
+
+    if name.startswith("overlay-"):
+        draw_overlay(name, line)
+    elif name == "icon-refit":
+        draw_refit(line)
+    else:
+        circle((112, 112, 400, 400), "#d6e8f7", 15)
+        line([(256, 154), (256, 256), (327, 295)], "#d6e8f7", 16)
+    canvas.save(OVERLAYS / f"{name}.png")
+    (OVERLAYS / f"{name}.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">' + "".join(elements) + '</svg>\n')
+
+
 def make_overlays():
     OVERLAYS.mkdir(parents=True, exist_ok=True)
     for name in OVERLAY_NAMES:
-        canvas = Image.new("RGBA", (512, 512))
-        draw = ImageDraw.Draw(canvas)
-        elements = []
-
-        def line(points, color, width=8):
-            draw.line(points, fill=color, width=width, joint="curve")
-            pts = " ".join(f"{x},{y}" for x, y in points)
-            elements.append(f'<polyline points="{pts}" fill="none" stroke="{color}" stroke-width="{width}" stroke-linejoin="round" stroke-linecap="round"/>')
-
-        def circle(box, color, width=8):
-            draw.ellipse(box, outline=color, width=width)
-            x0, y0, x1, y1 = box
-            elements.append(f'<ellipse cx="{(x0+x1)/2}" cy="{(y0+y1)/2}" rx="{(x1-x0)/2}" ry="{(y1-y0)/2}" fill="none" stroke="{color}" stroke-width="{width}"/>')
-
-        if name.startswith("overlay-"):
-            color = {
-                "overlay-selection": "#fff0a6", "overlay-hover": "#eef9ff",
-                "overlay-build-valid": "#4edaa0", "overlay-build-invalid": "#ff797f",
-                "overlay-queued": "#9fb9e8", "overlay-priority": "#ffd173",
-            }[name]
-            if name == "overlay-selection":
-                line(HEX + [HEX[0]], "#27374d", 17)
-                line(HEX + [HEX[0]], color, 8)
-            elif name == "overlay-queued":
-                for a, b in zip(HEX, HEX[1:] + HEX[:1]):
-                    for j in range(0, 8, 2):
-                        p = tuple(round(a[k] + (b[k] - a[k]) * j / 8) for k in (0, 1))
-                        q = tuple(round(a[k] + (b[k] - a[k]) * (j + 1) / 8) for k in (0, 1))
-                        line([p, q], color, 7)
-            else:
-                line(HEX + [HEX[0]], color, 5 if name == "overlay-hover" else 8)
-            if name == "overlay-build-valid":
-                line([(218, 256), (246, 284), (299, 225)], color, 13)
-            elif name == "overlay-build-invalid":
-                line([(224, 224), (288, 288)], color, 13)
-                line([(288, 224), (224, 288)], color, 13)
-            elif name == "overlay-priority":
-                line([(212, 305), (256, 263), (300, 305)], color, 10)
-                line([(212, 259), (256, 217), (300, 259)], color, 10)
-        elif name == "icon-refit":
-            for start, end in ((-140, 25), (40, 205)):
-                pts = [(round(256 + 136 * math.cos(math.radians(a))), round(256 + 136 * math.sin(math.radians(a)))) for a in range(start, end + 1, 3)]
-                line(pts, "#d6e8f7", 16)
-                x, y = pts[-1]
-                line([(x - 34, y - 22), (x, y), (x + 2, y - 40)], "#d6e8f7", 16)
-        else:
-            circle((112, 112, 400, 400), "#d6e8f7", 15)
-            line([(256, 154), (256, 256), (327, 295)], "#d6e8f7", 16)
-        canvas.save(OVERLAYS / f"{name}.png")
-        (OVERLAYS / f"{name}.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">' + "".join(elements) + '</svg>\n')
+        render_overlay(name)
 
 
 def paint_asset(board, asset_path, box, overlay=False):

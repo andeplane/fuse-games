@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { chromium, type Page } from "playwright";
+import { openTopMenu } from "./lib/top-menu.js";
 
 // N browsers play one online Versus room through the local room service
 // (`pnpm dev`, port 8787): create, join by link, pick the map, start, grow
@@ -30,7 +31,7 @@ const join = async (page: Page, name: string) => {
   await page.locator("#player-name").fill(name);
   await page.locator('[data-action="join-seat"]').click();
 };
-try {
+async function createRoom() {
   const host = await open("host");
   await host.goto(`${base}/fuse-craft/?mute`);
   await host.getByRole("button", { name: "Play", exact: true }).click();
@@ -51,6 +52,9 @@ try {
     await join(page, name);
     guests.push(page);
   }
+  return { host, guests, code };
+}
+async function checkLobby(host: Page, guests: Page[]) {
   const everyone = [host, ...guests];
   for (const page of everyone) {
     for (const name of names)
@@ -65,6 +69,9 @@ try {
       0,
       "only the host starts the match",
     );
+  return everyone;
+}
+async function growTogether(host: Page, everyone: Page[]) {
   await host.screenshot({ path: `${out}-lobby.png` });
   await host.locator('[data-action="start-room"]').click();
   for (const page of everyone)
@@ -99,11 +106,17 @@ try {
     await page.screenshot({
       path: `${out}-${names[i]!.toLowerCase()}.png`,
     });
+}
+try {
+  const { host, guests, code } = await createRoom();
+  const everyone = await checkLobby(host, guests);
+  await growTogether(host, everyone);
   // The host returns everyone to the lobby.
-  await host.locator('[data-action="reset"]').click();
-  await host.locator('[data-action="confirm-reset"]').click();
-  for (const page of everyone)
-    await page.locator(".room-seats").waitFor({ timeout: 20_000 });
+  await openTopMenu(host);
+  await host
+    .getByRole("button", { name: "BACK TO LOBBY", exact: true })
+    .click();
+  await checkLobby(host, guests);
   assert.deepEqual(errors, []);
   console.log(
     `versus room ${code} (${players} players, ${mapId}): lobby, start, synced growth and return to lobby passed`,

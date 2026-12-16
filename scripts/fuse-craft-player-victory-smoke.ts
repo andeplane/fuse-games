@@ -1,3 +1,4 @@
+import { openCraftSetup } from "./fuse-craft-launch.js";
 import assert from "node:assert/strict";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { chromium, type Page } from "playwright";
@@ -141,13 +142,13 @@ async function cellCenter(cell: number) {
   assert.ok(box, `hex ${cell} is on screen`);
   return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
 }
-try {
+async function startSkirmish() {
   await page.routeWebSocket("**", (socket) => socket.close());
-  await page.goto(
+  await openCraftSetup(
+    page,
     process.env.FUSE_CRAFT_URL ??
       "http://127.0.0.1:5174/games/fuse-craft/?mute",
   );
-  await page.locator('[data-action="new-game"]').click();
   await page.locator('[data-action="mode-skirmish"]').click();
   await page.locator("#map-picker").selectOption("close-quarters");
   await page.locator("#spawn-picker").selectOption("0");
@@ -155,6 +156,39 @@ try {
   // Powerups spawn from a random match id; the plan assumes none.
   await page.locator('[data-field="powerups"]').setChecked(false);
   await page.locator('[data-action="start"]').click();
+}
+async function playAction(action: Action) {
+  if (action.type === "queueConstruction") {
+    await pressCommand("build", `build-${action.kind}`);
+    const { x, y } = await cellCenter(action.cell);
+    await page.mouse.move(x, y);
+    // Like a player, wait for the ghost to accept the hex before clicking.
+    await page
+      .locator('.placement-preview[data-valid="true"]')
+      .waitFor({ timeout: 90000 });
+    await page.mouse.click(x, y);
+    await page
+      .locator(`.queue-mark[data-cell="${action.cell}"]`)
+      .waitFor({ timeout: 10000 });
+  } else if (action.type === "startResearch") {
+    await pressCommand("research", `research-${action.research}`);
+  } else if (action.type === "setParticleKind") {
+    await pressCommand("particles", `particle-${action.kind}`);
+  } else if (action.type === "setPriority") {
+    await selectCell(page, action.cell);
+    await page
+      .locator("#priority-slider")
+      .press(action.weight === 3 ? "End" : "Home");
+    await page.waitForFunction(
+      (weight) =>
+        (document.querySelector("#priority-slider") as HTMLInputElement | null)
+          ?.value === String(weight),
+      action.weight,
+      { timeout: 90000 },
+    );
+  } else throw new Error(`Unsupported player action ${action.type}`);
+}
+async function playBuildPlan() {
   for (const row of plan) {
     await page.waitForFunction(
       (seconds) => {
@@ -167,38 +201,7 @@ try {
       { timeout: 90000 },
     );
     for (const action of row.actions) {
-      if (action.type === "queueConstruction") {
-        await pressCommand("build", `build-${action.kind}`);
-        const { x, y } = await cellCenter(action.cell);
-        await page.mouse.move(x, y);
-        // Like a player, wait for the ghost to accept the hex before clicking.
-        await page
-          .locator('.placement-preview[data-valid="true"]')
-          .waitFor({ timeout: 90000 });
-        await page.mouse.click(x, y);
-        await page
-          .locator(`.queue-mark[data-cell="${action.cell}"]`)
-          .waitFor({ timeout: 10000 });
-      } else if (action.type === "startResearch") {
-        await pressCommand("research", `research-${action.research}`);
-      } else if (action.type === "setParticleKind") {
-        await pressCommand("particles", `particle-${action.kind}`);
-      } else if (action.type === "setPriority") {
-        await selectCell(page, action.cell);
-        await page
-          .locator("#priority-slider")
-          .press(action.weight === 3 ? "End" : "Home");
-        await page.waitForFunction(
-          (weight) =>
-            (
-              document.querySelector(
-                "#priority-slider",
-              ) as HTMLInputElement | null
-            )?.value === String(weight),
-          action.weight,
-          { timeout: 90000 },
-        );
-      } else throw new Error(`Unsupported player action ${action.type}`);
+      await playAction(action);
       completed.push({
         planned: row.seconds,
         clock: await page.locator(".hud-mini").innerText(),
@@ -207,6 +210,8 @@ try {
       console.log(JSON.stringify(completed.at(-1)));
     }
   }
+}
+async function verifyVictory() {
   await page.screenshot({ path: `${output}/battle.png` });
   await page
     .locator("#match-result:not([hidden])")
@@ -230,6 +235,11 @@ try {
     `${output}/result.json`,
     JSON.stringify({ completed, errors, victory: true, victoryText }, null, 2),
   );
+}
+try {
+  await startSkirmish();
+  await playBuildPlan();
+  await verifyVictory();
 } catch (error) {
   await page.screenshot({ path: `${output}/failure.png` });
   writeFileSync(
