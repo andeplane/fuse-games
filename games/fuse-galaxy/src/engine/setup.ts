@@ -76,15 +76,19 @@ export function setupProblem(
   return undefined;
 }
 
+interface PlanetStart {
+  id: number;
+  kind: PlanetKind;
+  team: number;
+  x: number;
+  y: number;
+  resources: Readonly<Resources>;
+  asteroids: Readonly<Resources>;
+  ships: Readonly<ShipCounts>;
+}
+
 function planet(
-  id: number,
-  kind: PlanetKind,
-  team: number,
-  x: number,
-  y: number,
-  resources: Readonly<Resources>,
-  asteroids: Readonly<Resources>,
-  ships: Readonly<ShipCounts>,
+  { id, kind, team, x, y, resources, asteroids, ships }: PlanetStart,
   rules: Rules,
 ): Planet {
   return {
@@ -162,14 +166,16 @@ export function createWorld(
       team.votes.push(NONE);
       planets.push(
         planet(
-          planets.length,
-          "seat",
-          team.id,
-          anchorX + offsetX,
-          anchorY + offsetY,
-          rules.start.resources,
-          rules.start.asteroids,
-          rules.start.ships,
+          {
+            id: planets.length,
+            kind: "seat",
+            team: team.id,
+            x: anchorX + offsetX,
+            y: anchorY + offsetY,
+            resources: rules.start.resources,
+            asteroids: rules.start.asteroids,
+            ships: rules.start.ships,
+          },
           rules,
         ),
       );
@@ -181,14 +187,16 @@ export function createWorld(
       asteroids[resource] += roll(stream, rules.neutral.extraAsteroids + 1);
     planets.push(
       planet(
-        planets.length,
-        "neutral",
-        NONE,
-        x,
-        y,
-        rules.neutral.resources,
-        asteroids,
-        rules.neutral.ships,
+        {
+          id: planets.length,
+          kind: "neutral",
+          team: NONE,
+          x,
+          y,
+          resources: rules.neutral.resources,
+          asteroids,
+          ships: rules.neutral.ships,
+        },
         rules,
       ),
     );

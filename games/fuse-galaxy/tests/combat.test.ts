@@ -3,13 +3,11 @@ import assert from "node:assert/strict";
 import {
   NONE,
   RESOURCE_IDS,
-  SHIP_CLASSES,
   captureCap,
   createEnv,
   fightRound,
   hashWorld,
   income,
-  noResources,
   noShips,
   parseMatchLog,
   replay,
@@ -17,10 +15,7 @@ import {
   taxOn,
   type Command,
   type DeepReadonly,
-  type Force,
-  type Formation,
   type GameEvent,
-  type Resources,
   type Rules,
   type ShipCounts,
   type World,
@@ -42,78 +37,14 @@ import {
   withFleets,
   withPlanet,
 } from "./support.js";
-
-/** The cells of the battle grid by name: the line, then the column. */
-const CELL = {
-  frontLeft: 0,
-  frontCentre: 1,
-  frontRight: 2,
-  middleLeft: 3,
-  middleCentre: 4,
-  middleRight: 5,
-  rearLeft: 6,
-  rearCentre: 7,
-  rearRight: 8,
-} as const;
-
-/** A force for `fightRound`: these ships, standing where `cells` says and elsewhere as in the line formation. */
-const force = (
-  counts: Partial<ShipCounts>,
-  cells: Partial<Formation> = {},
-  owner = 0,
-  fleet = 1,
-): Force => ({
-  owner,
-  fleet,
-  formation: { ...LINE, ...cells },
-  ships: ships(counts),
-  damage: noShips(),
-});
-
-/** Whether any of these forces still has a ship that fights. */
-const standing = (forces: readonly Force[]): boolean =>
-  forces.some((one) =>
-    SHIP_CLASSES.some(
-      (shipClass) => one.ships[shipClass] > 0 && !RULES.ships[shipClass].probe,
-    ),
-  );
-
-/** A whole battle between two forces through `fightRound`, as many rounds as the rules allow. Returns the rounds. */
-function fightOut(attacker: Force, defender: Force, rules: Rules = RULES) {
-  let rounds = 0;
-  while (
-    rounds < rules.combat.rounds &&
-    standing([attacker]) &&
-    standing([defender])
-  ) {
-    fightRound([attacker], [defender], rules);
-    rounds += 1;
-  }
-  return rounds;
-}
-
-/** What a set of ships cost to build. */
-const costOf = (counts: Readonly<ShipCounts>): Resources => {
-  const cost = noResources();
-  for (const shipClass of SHIP_CLASSES)
-    for (const resource of RESOURCE_IDS)
-      cost[resource] +=
-        counts[shipClass] * RULES.ships[shipClass].cost[resource];
-  return cost;
-};
-
-const add = (a: Readonly<Resources>, b: Readonly<Resources>): Resources => ({
-  metal: a.metal + b.metal,
-  crystal: a.crystal + b.crystal,
-  eonium: a.eonium + b.eonium,
-});
-
-const share = (stock: Readonly<Resources>, percent: number): Resources => ({
-  metal: Math.floor((stock.metal * percent) / 100),
-  crystal: Math.floor((stock.crystal * percent) / 100),
-  eonium: Math.floor((stock.eonium * percent) / 100),
-});
-
+import {
+  CELL,
+  force,
+  fightOut,
+  costOf,
+  add,
+  share,
+} from "./battle-fixtures.js";
 type Round = Extract<DeepReadonly<GameEvent>, { type: "battleRound" }>;
 type Ended = Extract<DeepReadonly<GameEvent>, { type: "battleEnded" }>;
 

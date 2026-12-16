@@ -72,15 +72,19 @@ export function electCommander(team: Team): number {
   return commander;
 }
 
-/** Carries out one allowed command for a player. */
-export function execute(
-  world: WorldDraft,
-  player: number,
-  command: Command,
-  rules: Rules,
-): void {
-  const planet = world.planets[player]!;
-  const team = teamOf(world.teams, planet.team);
+type Order<T extends Command["type"]> = Extract<Command, { type: T }>;
+interface Issuer {
+  world: WorldDraft;
+  player: number;
+  planet: Planet;
+  rules: Rules;
+}
+function issueDevelopment(
+  { world, player, planet, rules }: Issuer,
+  command: Order<
+    "initiateAsteroid" | "buildStructure" | "startResearch" | "produceShips"
+  >,
+) {
   switch (command.type) {
     case "initiateAsteroid":
       pay(planet, asteroidCost(planet.asteroids[command.resource], rules));
@@ -116,67 +120,78 @@ export function execute(
         remaining: productionTicks(planet, command.shipClass, rules),
       });
       return;
-    case "launchFleet": {
-      const ships = noShips();
-      for (const shipClass of SHIP_CLASSES) {
-        ships[shipClass] = command.ships[shipClass] ?? 0;
-        planet.ships[shipClass] -= ships[shipClass];
-      }
-      // Ships taken out of a home fleet that is fighting a battle pay what any retreat does.
-      const battle = planet.sheltered ? undefined : battleAt(world, player);
-      if (battle) {
-        leaveBehind(battle, ships, rules);
-        if (shipTotal(ships) === 0) return;
-      }
-      const ticks = travelTicks(
-        planet,
-        world.planets[command.target]!,
-        ships,
-        planet.research.travel,
-        rules,
-        command.mission,
-      );
-      world.fleets.push({
-        id: world.nextFleetId,
-        owner: player,
-        mission: command.mission,
-        target: command.target,
-        ships,
-        // The fleet flies as the home fleet stands; `setFormation` can draw it up differently on the way.
-        formation: planet.formation,
-        phase: "outbound",
-        eta: ticks,
-        travelTicks: ticks,
-      });
-      world.nextFleetId += 1;
+  }
+}
+function launch(
+  { world, player, planet, rules }: Issuer,
+  command: Order<"launchFleet">,
+) {
+  const ships = noShips();
+  for (const shipClass of SHIP_CLASSES) {
+    ships[shipClass] = command.ships[shipClass] ?? 0;
+    planet.ships[shipClass] -= ships[shipClass];
+  }
+  // Ships taken out of a home fleet that is fighting a battle pay what any retreat does.
+  const battle = planet.sheltered ? undefined : battleAt(world, player);
+  if (battle) {
+    leaveBehind(battle, ships, rules);
+    if (shipTotal(ships) === 0) return;
+  }
+  const ticks = travelTicks(
+    planet,
+    world.planets[command.target]!,
+    ships,
+    planet.research.travel,
+    rules,
+    command.mission,
+  );
+  world.fleets.push({
+    id: world.nextFleetId,
+    owner: player,
+    mission: command.mission,
+    target: command.target,
+    ships,
+    // The fleet flies as the home fleet stands; `setFormation` can draw it up differently on the way.
+    formation: planet.formation,
+    phase: "outbound",
+    eta: ticks,
+    travelTicks: ticks,
+  });
+  world.nextFleetId += 1;
+}
+function recall(
+  { world, player, rules }: Issuer,
+  command: Order<"recallFleet">,
+) {
+  const fleet = world.fleets.find(
+    (candidate) => candidate.id === command.fleet,
+  )!;
+  // Leaving a battle costs ships, for an attacker and for a defender stationed at the planet.
+  const battle =
+    fleet.phase === "fighting" ||
+    (fleet.phase === "stationed" && fleet.mission === "defend")
+      ? battleAt(world, fleet.target)
+      : undefined;
+  if (battle) {
+    abandon(battle, fleet.id, fleet.ships, rules);
+    if (shipTotal(fleet.ships) === 0) {
+      world.fleets = world.fleets.filter((other) => other !== fleet);
+      world.events.push({ type: "fleetLost", player, fleet: fleet.id });
       return;
     }
-    case "recallFleet": {
-      const fleet = world.fleets.find(
-        (candidate) => candidate.id === command.fleet,
-      )!;
-      // Leaving a battle costs ships, for an attacker and for a defender stationed at the planet.
-      const battle =
-        fleet.phase === "fighting" ||
-        (fleet.phase === "stationed" && fleet.mission === "defend")
-          ? battleAt(world, fleet.target)
-          : undefined;
-      if (battle) {
-        abandon(battle, fleet.id, fleet.ships, rules);
-        if (shipTotal(fleet.ships) === 0) {
-          world.fleets = world.fleets.filter((other) => other !== fleet);
-          world.events.push({ type: "fleetLost", player, fleet: fleet.id });
-          return;
-        }
-      }
-      // A fleet on its way out flies back as far as it had come; one that had arrived flies the whole way.
-      fleet.eta =
-        fleet.phase === "outbound"
-          ? max(1, fleet.travelTicks - fleet.eta)
-          : fleet.travelTicks;
-      fleet.phase = "returning";
-      return;
-    }
+  }
+  // A fleet on its way out flies back as far as it had come; one that had arrived flies the whole way.
+  fleet.eta =
+    fleet.phase === "outbound"
+      ? max(1, fleet.travelTicks - fleet.eta)
+      : fleet.travelTicks;
+  fleet.phase = "returning";
+}
+function deploy(
+  { world, player, planet, rules }: Issuer,
+  command: Order<"setFormation" | "setShelter">,
+) {
+  switch (command.type) {
     case "setFormation": {
       if (command.fleet === NONE) {
         planet.formation = arranged(
@@ -199,40 +214,81 @@ export function execute(
       if (battle) abandon(battle, NONE, planet.ships, rules);
       return;
     }
+  }
+}
+function orderTeam(
+  { world, player, planet, rules }: Issuer,
+  team: Team,
+  command: Order<
+    "voteCommander" | "setTax" | "grant" | "setDefencePriority" | "donate"
+  >,
+) {
+  switch (command.type) {
     case "voteCommander": {
-      team!.votes[team!.members.indexOf(player)] = command.candidate;
-      const commander = electCommander(team!);
-      if (commander !== team!.commander) {
-        team!.commander = commander;
+      team.votes[team.members.indexOf(player)] = command.candidate;
+      const commander = electCommander(team);
+      if (commander !== team.commander) {
+        team.commander = commander;
         world.events.push({
           type: "commanderChanged",
-          team: team!.id,
+          team: team.id,
           commander,
         });
       }
       return;
     }
     case "setTax":
-      team!.taxPercent = command.percent;
+      team.taxPercent = command.percent;
       return;
     case "grant":
       transfer(
-        team!.fund,
+        team.fund,
         world.planets[command.to]!.resources,
         command.resources,
         rules.limits.resourceCap,
       );
       return;
     case "setDefencePriority":
-      team!.defencePriority = command.planet;
+      team.defencePriority = command.planet;
       return;
     case "donate":
       transfer(
         planet.resources,
-        team!.fund,
+        team.fund,
         command.resources,
         rules.limits.resourceCap,
       );
       return;
+  }
+}
+/** Carries out one allowed command for a player. */
+export function execute(
+  world: WorldDraft,
+  player: number,
+  command: Command,
+  rules: Rules,
+): void {
+  const planet = world.planets[player]!;
+  const team = teamOf(world.teams, planet.team);
+  const issuer = { world, player, planet, rules };
+  switch (command.type) {
+    case "initiateAsteroid":
+    case "buildStructure":
+    case "startResearch":
+    case "produceShips":
+      return issueDevelopment(issuer, command);
+    case "launchFleet":
+      return launch(issuer, command);
+    case "recallFleet":
+      return recall(issuer, command);
+    case "setFormation":
+    case "setShelter":
+      return deploy(issuer, command);
+    case "voteCommander":
+    case "setTax":
+    case "grant":
+    case "setDefencePriority":
+    case "donate":
+      return orderTeam(issuer, team!, command);
   }
 }
