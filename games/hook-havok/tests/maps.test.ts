@@ -64,23 +64,27 @@ test("a target crossing a ledge edge remains a valid checkpoint on both maps", (
   }
 });
 
+function checkSpawns(map: MapId) {
+  const positions = new Set<number>();
+  for (let slot = 0; slot < 5; slot++) {
+    const world = createWorld({ ...CLASSIC_TUNING, map }, slot);
+    const x = world.x,
+      feet = world.feet;
+    positions.add(x);
+    assert.ok(supported(x, feet, MAPS[map].platforms));
+    assert.equal(overlaps(x, feet, MAPS[map].platforms), false);
+    for (let i = 0; i < 120; i++) step(world);
+    assert.equal(world.x, x);
+    assert.equal(world.feet, feet);
+    assert.ok(decodeWorld(world));
+    assert.deepEqual(toView(world).platforms, MAPS[map].platforms);
+  }
+  assert.equal(positions.size, 5);
+}
+
 test("both maps have supported distinct spawns, stable idle and map-specific props", () => {
   for (const map of ids) {
-    const positions = new Set<number>();
-    for (let slot = 0; slot < 5; slot++) {
-      const world = createWorld({ ...CLASSIC_TUNING, map }, slot);
-      const x = world.x,
-        feet = world.feet;
-      positions.add(x);
-      assert.ok(supported(x, feet, MAPS[map].platforms));
-      assert.equal(overlaps(x, feet, MAPS[map].platforms), false);
-      for (let i = 0; i < 120; i++) step(world);
-      assert.equal(world.x, x);
-      assert.equal(world.feet, feet);
-      assert.ok(decodeWorld(world));
-      assert.deepEqual(toView(world).platforms, MAPS[map].platforms);
-    }
-    assert.equal(positions.size, 5);
+    checkSpawns(map);
     const target = createWorld({
       ...CLASSIC_TUNING,
       map,

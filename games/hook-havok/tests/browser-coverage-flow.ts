@@ -151,27 +151,7 @@ async function openMenu(page: Page) {
     .click();
 }
 
-// Ordinary room controls and rendered outcomes only. Native coverage is
-// collected by the shared harness when FUSE_GAME_COVERAGE_DIR is supplied.
-const origin = process.env.ONLINE_URL ?? "http://127.0.0.1:8787/";
-const nativeCoverage = !!process.env.FUSE_GAME_COVERAGE_DIR;
-const browser = await launchSelected("chrome", { args: ["--mute-audio"] });
-await mkdir("artifacts", { recursive: true });
-let page: Page | undefined;
-let events: unknown[] = [];
-let stage = "navigation";
-let initialTick: string | undefined;
-try {
-  page = await browser.newPage({
-    viewport: { width: 1440, height: 1100 },
-  });
-  const finishCoverage = await startGameCoverage(page, {
-    gameId: "hook-havok",
-  });
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  await page.goto(new URL("hook-havok/?mute&play", origin).href);
-  await page.locator('#status[data-state="ready"]').waitFor();
+async function startRound(page: Page) {
   // Single player opens a room of one; the keeper enters once it takes a seat.
   await openPlayOptions(page, "single");
   await takeHostSeat(page, "Keeper");
@@ -210,10 +190,8 @@ try {
         )
       );
     });
-  events = await observeControls(page);
-  initialTick =
-    (await page.locator("#scene").getAttribute("data-tick")) ?? undefined;
-  stage = "visible room controls select Neon Spire";
+}
+async function selectSpire(page: Page) {
   // Native precise coverage left the simulation at log tick 183 against room tick 543 on main CI
   // (run 38647662723), so the applied map change never rendered within 30 s. Quarantined under
   // flaky-test epic #250 only while collecting native coverage. Run 44129086984 also froze at
@@ -236,7 +214,8 @@ try {
         document.querySelector<HTMLElement>("#scene")?.dataset.map === "spire",
     );
   }
-  stage = "menu controls and focus restoration";
+}
+async function verifyControls(page: Page) {
   await openMenu(page);
   await page.getByRole("button", { name: "CONTROLS", exact: true }).click();
   const menu = page.locator(".fui-game-menu-panel");
@@ -255,67 +234,96 @@ try {
     true,
     "resuming the menu restores arena keyboard focus",
   );
+}
+async function verifyCharge(page: Page) {
+  stage = "K starts charge after Escape resumes the menu";
+  await page.keyboard.down("k");
+  await page.waitForFunction(
+    () =>
+      Number(document.querySelector<HTMLElement>("#scene")?.dataset.charge) > 0,
+  );
+  const before = await page.locator("#scene").evaluate((element) => {
+    const data = (element as HTMLElement).dataset;
+    const keeper = (JSON.parse(data.keepers ?? "[]") as HookKeeper[]).find(
+      (candidate) => candidate.id === data.playerId,
+    );
+    if (!keeper) throw new Error("The local Hook keeper is missing");
+    return keeper.tally.thrown;
+  });
+  stage = "menu cancels charge without throwing";
+  await openMenu(page);
+  await page.waitForFunction(
+    () =>
+      Number(document.querySelector<HTMLElement>("#scene")?.dataset.charge) ===
+      0,
+  );
+  const cancelled = await page.locator("#scene").evaluate((element) => {
+    const data = (element as HTMLElement).dataset;
+    return (JSON.parse(data.keepers ?? "[]") as HookKeeper[]).find(
+      (candidate) => candidate.id === data.playerId,
+    )?.tally.thrown;
+  });
+  assert.equal(
+    cancelled,
+    before,
+    "opening the menu cancels instead of throwing",
+  );
+  await page.keyboard.up("k");
+  stage = "fresh K starts charge after Back to Game";
+  await page.getByRole("button", { name: "BACK TO GAME", exact: true }).click();
+  await page.keyboard.down("k");
+  await page.waitForFunction(
+    () =>
+      Number(document.querySelector<HTMLElement>("#scene")?.dataset.charge) > 0,
+  );
+  await page.keyboard.up("k");
+  stage = "ordinary K release increments persistent throw tally";
+  // The bomb can finish between rendered frames; its throw tally persists.
+  await page.waitForFunction((count) => {
+    const data = document.querySelector<HTMLElement>("#scene")?.dataset;
+    if (!data) return false;
+    const keeper = (JSON.parse(data.keepers ?? "[]") as HookKeeper[]).find(
+      (candidate) => candidate.id === data.playerId,
+    );
+    return keeper?.tally.thrown === count + 1;
+  }, before);
+}
+
+// Ordinary room controls and rendered outcomes only. Native coverage is
+// collected by the shared harness when FUSE_GAME_COVERAGE_DIR is supplied.
+const origin = process.env.ONLINE_URL ?? "http://127.0.0.1:8787/";
+const nativeCoverage = !!process.env.FUSE_GAME_COVERAGE_DIR;
+const browser = await launchSelected("chrome", { args: ["--mute-audio"] });
+await mkdir("artifacts", { recursive: true });
+let page: Page | undefined;
+let events: unknown[] = [];
+let stage = "navigation";
+let initialTick: string | undefined;
+try {
+  page = await browser.newPage({
+    viewport: { width: 1440, height: 1100 },
+  });
+  const finishCoverage = await startGameCoverage(page, {
+    gameId: "hook-havok",
+  });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(new URL("hook-havok/?mute&play", origin).href);
+  await page.locator('#status[data-state="ready"]').waitFor();
+  await startRound(page);
+  events = await observeControls(page);
+  initialTick =
+    (await page.locator("#scene").getAttribute("data-tick")) ?? undefined;
+  stage = "visible room controls select Neon Spire";
+  await selectSpire(page);
+  stage = "menu controls and focus restoration";
+  await verifyControls(page);
   // Native precise coverage can leave simulation behind the room clock: CI
   // accepted cancellation at log 628 but had reached only 420 at timeout.
   // Quarantine this timing sequence under flaky-test epic #250 only while
   // collecting native coverage. Ordinary browser runs retain every assertion.
   if (!nativeCoverage) {
-    stage = "K starts charge after Escape resumes the menu";
-    await page.keyboard.down("k");
-    await page.waitForFunction(
-      () =>
-        Number(document.querySelector<HTMLElement>("#scene")?.dataset.charge) >
-        0,
-    );
-    const before = await page.locator("#scene").evaluate((element) => {
-      const data = (element as HTMLElement).dataset;
-      const keeper = (JSON.parse(data.keepers ?? "[]") as HookKeeper[]).find(
-        (candidate) => candidate.id === data.playerId,
-      );
-      if (!keeper) throw new Error("The local Hook keeper is missing");
-      return keeper.tally.thrown;
-    });
-    stage = "menu cancels charge without throwing";
-    await openMenu(page);
-    await page.waitForFunction(
-      () =>
-        Number(
-          document.querySelector<HTMLElement>("#scene")?.dataset.charge,
-        ) === 0,
-    );
-    const cancelled = await page.locator("#scene").evaluate((element) => {
-      const data = (element as HTMLElement).dataset;
-      return (JSON.parse(data.keepers ?? "[]") as HookKeeper[]).find(
-        (candidate) => candidate.id === data.playerId,
-      )?.tally.thrown;
-    });
-    assert.equal(
-      cancelled,
-      before,
-      "opening the menu cancels instead of throwing",
-    );
-    await page.keyboard.up("k");
-    stage = "fresh K starts charge after Back to Game";
-    await page
-      .getByRole("button", { name: "BACK TO GAME", exact: true })
-      .click();
-    await page.keyboard.down("k");
-    await page.waitForFunction(
-      () =>
-        Number(document.querySelector<HTMLElement>("#scene")?.dataset.charge) >
-        0,
-    );
-    await page.keyboard.up("k");
-    stage = "ordinary K release increments persistent throw tally";
-    // The bomb can finish between rendered frames; its throw tally persists.
-    await page.waitForFunction((count) => {
-      const data = document.querySelector<HTMLElement>("#scene")?.dataset;
-      if (!data) return false;
-      const keeper = (JSON.parse(data.keepers ?? "[]") as HookKeeper[]).find(
-        (candidate) => candidate.id === data.playerId,
-      );
-      return keeper?.tally.thrown === count + 1;
-    }, before);
+    await verifyCharge(page);
   }
   await page.screenshot({ path: "artifacts/hook-havok-coverage-flow.png" });
   assert.deepEqual(errors, []);
