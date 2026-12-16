@@ -92,6 +92,70 @@ export function pushMoment(state: GameState, moment: Moment): boolean {
   return true;
 }
 
+type RecordMoment = (
+  kind: MomentKind,
+  playerId: PlayerId,
+  targetIds: PlayerId[],
+  value: number,
+) => void;
+function recordKnockout(
+  state: GameState,
+  death: DeathObservation,
+  owner: PlayerId,
+  record: RecordMoment,
+) {
+  const tick = state.tick;
+  if (death.cause === "explosion") {
+    if (death.landingHit === owner)
+      record("directHit", owner, [death.victimId], 1);
+    const shell = death.shellHit;
+    if (
+      shell &&
+      shell.ownerId === owner &&
+      shell.bounces >= 1 &&
+      shell.age <= TRICK_SHOT_MAX_AGE_TICKS
+    )
+      record("trickShot", owner, [death.victimId], shell.bounces);
+  } else if (death.cause === "trail" && death.trailAge !== undefined) {
+    if (death.trailAge <= CUT_OFF_MAX_AGE_TICKS)
+      record("cutOff", owner, [death.victimId], death.trailAge);
+    const victim = state.players.get(death.victimId);
+    // Beer weaving looks exactly like being cornered, so a drunk victim is never boxed in.
+    const origin =
+      victim && !hasEffect(victim, "drunk", tick)
+        ? victim.trail.find(
+            (segment) => segment.createdTick === tick - BOXED_IN_LOOKBACK_TICKS,
+          )
+        : undefined;
+    if (origin) {
+      const displacement = hypot2(death.x - origin.x1, death.y - origin.y1);
+      if (displacement < BOXED_IN_MAX_DISPLACEMENT)
+        record("boxedIn", owner, [death.victimId], Math.round(displacement));
+    }
+  }
+}
+
+function recordDeaths(
+  state: GameState,
+  deaths: DeathObservation[],
+  record: RecordMoment,
+) {
+  const kills = new Map<PlayerId, PlayerId[]>();
+  for (const death of deaths) {
+    if (death.owners.length !== 1) continue;
+    const owner = death.owners[0]!;
+    if (owner === death.victimId) {
+      if (death.cause === "explosion") record("ownGoal", owner, [], 1);
+      continue;
+    }
+    const victims = kills.get(owner);
+    if (victims) victims.push(death.victimId);
+    else kills.set(owner, [death.victimId]);
+    recordKnockout(state, death, owner, record);
+  }
+  return kills;
+}
+
 /**
  * Folds one tick's observations into `state.moments`; runs after every elimination of the tick and before the round
  * resolves. Returns the moments it kept, in the order they were recorded, for the tick's events.
@@ -103,12 +167,7 @@ export function detectMoments(
 ): Moment[] {
   const { tick, round } = state;
   const recorded: Moment[] = [];
-  const record = (
-    kind: MomentKind,
-    playerId: PlayerId,
-    targetIds: PlayerId[],
-    value: number,
-  ): void => {
+  const record: RecordMoment = (kind, playerId, targetIds, value) => {
     const moment: Moment = {
       kind,
       round,
@@ -127,47 +186,7 @@ export function detectMoments(
         (a < b ? -1 : a > b ? 1 : 0),
     );
 
-  const kills = new Map<PlayerId, PlayerId[]>();
-  for (const death of observations.deaths) {
-    if (death.owners.length !== 1) continue;
-    const owner = death.owners[0]!;
-    if (owner === death.victimId) {
-      if (death.cause === "explosion") record("ownGoal", owner, [], 1);
-      continue;
-    }
-    const victims = kills.get(owner);
-    if (victims) victims.push(death.victimId);
-    else kills.set(owner, [death.victimId]);
-    if (death.cause === "explosion") {
-      if (death.landingHit === owner)
-        record("directHit", owner, [death.victimId], 1);
-      const shell = death.shellHit;
-      if (
-        shell &&
-        shell.ownerId === owner &&
-        shell.bounces >= 1 &&
-        shell.age <= TRICK_SHOT_MAX_AGE_TICKS
-      )
-        record("trickShot", owner, [death.victimId], shell.bounces);
-    } else if (death.cause === "trail" && death.trailAge !== undefined) {
-      if (death.trailAge <= CUT_OFF_MAX_AGE_TICKS)
-        record("cutOff", owner, [death.victimId], death.trailAge);
-      const victim = state.players.get(death.victimId);
-      // Beer weaving looks exactly like being cornered, so a drunk victim is never boxed in.
-      const origin =
-        victim && !hasEffect(victim, "drunk", tick)
-          ? victim.trail.find(
-              (segment) =>
-                segment.createdTick === tick - BOXED_IN_LOOKBACK_TICKS,
-            )
-          : undefined;
-      if (origin) {
-        const displacement = hypot2(death.x - origin.x1, death.y - origin.y1);
-        if (displacement < BOXED_IN_MAX_DISPLACEMENT)
-          record("boxedIn", owner, [death.victimId], Math.round(displacement));
-      }
-    }
-  }
+  const kills = recordDeaths(state, observations.deaths, record);
   for (const [owner, victims] of kills)
     if (victims.length >= 2)
       record("multiKill", owner, bySlot(victims), victims.length);

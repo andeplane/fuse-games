@@ -87,12 +87,7 @@ export function rankRound(
   return placements;
 }
 
-export function applyRoundScores(
-  entries: Map<string, SessionLeaderboardEntry>,
-  placements: readonly RoundPlacement[],
-  winnerId?: string,
-  matchWinnerId?: string,
-): void {
+function validatedParticipants(placements: readonly RoundPlacement[]) {
   const seen = new Set<string>();
   for (const placement of placements) {
     if (!placement.playerId || seen.has(placement.playerId))
@@ -114,6 +109,16 @@ export function applyRoundScores(
     }
     seen.add(placement.playerId);
   }
+  return seen;
+}
+
+export function applyRoundScores(
+  entries: Map<string, SessionLeaderboardEntry>,
+  placements: readonly RoundPlacement[],
+  winnerId?: string,
+  matchWinnerId?: string,
+): void {
+  const seen = validatedParticipants(placements);
   if (winnerId !== undefined && !seen.has(winnerId))
     throw new Error("Round winner must be a participant");
   if (matchWinnerId !== undefined && matchWinnerId !== winnerId) {
