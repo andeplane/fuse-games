@@ -9,10 +9,10 @@ import {
   findAiClearingWeapon,
   traceAiWeapon,
 } from "./ai-combat.js";
-import { requestAiSearch, MAX_AI_PATH_NODES } from "./ai-path.js";
-import { CLASSIC_PROJECTILES, weaponById } from "./catalog.js";
+import { advancePath, createAiPath, findAiShootingSpot } from "./ai-route.js";
+import { weaponById } from "./catalog.js";
 import { cos, sin } from "./math.js";
-import { checkOnGround, ropeForce, shootRope } from "./physics.js";
+import { ropeForce, shootRope } from "./physics.js";
 import {
   CLASSIC_PHYSICS,
   add,
@@ -34,140 +34,13 @@ import {
   traceLine,
   traceWorm,
   fastTrace,
-  aiAreaFree,
   PX_DIRT,
   PX_EMPTY,
   PX_ROCK,
   type AiPoint,
-  type AiTerrain,
 } from "./ai-geometry.js";
 
-export function aiIsInAir(terrain: AiTerrain, pos: AiPoint, area = 1): boolean {
-  if (
-    pos.x < 0 ||
-    pos.y < 0 ||
-    pos.x >= terrain.width ||
-    pos.y >= terrain.height
-  )
-    return false;
-  const width = area * 15,
-    x = Math.trunc(pos.x) - Math.trunc(width / 2),
-    y = Math.trunc(pos.y) - Math.trunc(width / 2);
-  return aiAreaFree(terrain, x, y, x + width, y + width, PX_DIRT | PX_ROCK);
-}
-
-export function findAiShootingSpot(frame: NativeAiFrame): AiPoint {
-  const enemy = frame.world.worms.find(
-    (entry) => entry.id === frame.ai.targetWormId,
-  );
-  if (!enemy) return point(0, 0);
-  let straight = false,
-    falling = false;
-  for (const slot of frame.worm.slots) {
-    const weapon = weaponById(slot.weaponId);
-    if (weapon?.type !== "projectile") continue;
-    const projectile = CLASSIC_PROJECTILES[weapon.projectileId]!;
-    const gravity = projectile.customGravity ? f(projectile.gravity!) : 100;
-    if (gravity >= 5) falling = true;
-    else if (gravity >= -5) straight = true;
-  }
-  const pi = f(Math.PI);
-  let lower = 0,
-    upper = 0;
-  if (falling || (straight && checkOnGround(enemy, frame.physicsTerrain))) {
-    lower = f(pi / 2);
-    upper = f(mul(3, pi) / 2);
-  } else if (straight) upper = mul(2, pi);
-  else {
-    lower = f(-pi / 2);
-    upper = f(pi / 2);
-  }
-  for (let angle = lower; angle <= upper; angle = add(angle, 0.3)) {
-    const pos = point(
-      add(mul(40, f(sin(angle))), enemy.x),
-      add(mul(40, f(cos(angle))), enemy.y),
-    );
-    if (
-      aiIsInAir(frame.terrain, pos) &&
-      traceLine(frame.terrain, pos, enemy).distance >= 40
-    )
-      return pos;
-  }
-  let pos = point(enemy.x, enemy.y);
-  for (let i = 0; i < 10; i++) {
-    pos.x = add(pos.x, 5);
-    if (!traceWorm(frame.terrain, pos, enemy).clear) {
-      pos.x = sub(pos.x, 5);
-      if (Math.abs(sub(enemy.x, pos.x)) >= 15) return pos;
-    }
-  }
-  pos = point(enemy.x, enemy.y);
-  for (let i = 0; i < 10; i++) {
-    pos.x = sub(pos.x, 5);
-    if (!traceWorm(frame.terrain, pos, enemy).clear) {
-      // Source subtracts a second time here, rather than undoing the first subtraction.
-      pos.x = sub(pos.x, 5);
-      if (Math.abs(sub(enemy.x, pos.x)) >= 15) return pos;
-    }
-  }
-  return pos;
-}
-
-/** AI_CreatePath preserves the old usable path until the scheduled search publishes a replacement. */
-export function createAiPath(
-  frame: NativeAiFrame,
-  forceBreak = false,
-): boolean {
-  const { ai, worm, world, terrain } = frame;
-  let target = aiTargetPosition(frame);
-  if (ai.targetType === "worm" && ai.targetWormId !== null)
-    target = findAiShootingSpot(frame);
-  const restart = (forced: boolean) => {
-    ai.pathFinished = false;
-    ai.searchStartedAtMs = aiNow(frame);
-    requestAiSearch(ai.search, worm, target, aiNow(frame), forced);
-  };
-  if (forceBreak) {
-    restart(true);
-    return false;
-  }
-  if (!ai.pathFinished) {
-    if (ai.search.status !== "searching") {
-      ai.pathFinished = true;
-      if (ai.search.status === "found" && ai.search.result.length) {
-        ai.path = ai.search.result.map((p) => ({ ...p }));
-        ai.currentNode = 0;
-        ai.lastPathCreatedMs = aiNow(frame);
-        return true;
-      }
-    } else {
-      if (
-        !ai.search.pendingRestart &&
-        (aiNow(frame) - ai.searchStartedAtMs >= 5000 ||
-          !traceWorm(terrain, worm, ai.search.start).clear ||
-          !traceWorm(terrain, target, ai.search.target).clear)
-      )
-        restart(true);
-      return false;
-    }
-  }
-  const last = ai.path.at(-1);
-  if (last && traceWorm(terrain, last, target).clear) {
-    for (let i = 0; i < ai.path.length; i++)
-      if (traceWorm(terrain, ai.path[i]!, worm).clear) {
-        if (ai.path.length >= MAX_AI_PATH_NODES) {
-          restart(false);
-          return false;
-        }
-        ai.currentNode = i;
-        ai.path.push({ ...target });
-        return true;
-      }
-  }
-  if (aiNow(frame) - ai.lastPathCreatedMs <= 500) return ai.path.length > 0;
-  restart(false);
-  return false;
-}
+export { aiIsInAir, createAiPath, findAiShootingSpot } from "./ai-route.js";
 
 export function bestAiRopeSpot(
   frame: NativeAiFrame,
@@ -269,9 +142,7 @@ export function simpleMoveAi(frame: NativeAiFrame, haveTarget: boolean): void {
   controls.move = true;
   controls.shoot = false;
   controls.jump = false;
-  ai.targetPosition = aiTargetPosition(frame);
-  if (ai.targetType === "worm" && ai.targetWormId !== null)
-    ai.targetPosition = findAiShootingSpot(frame);
+  refreshTarget(frame);
   setAiAim(frame, ai.targetPosition);
   const trace = traceLine(frame.terrain, ai.targetPosition, worm, 1);
   if (trace.fraction < 0.75 || ai.targetPosition.y < worm.y) {
@@ -297,19 +168,15 @@ export function simpleMoveAi(frame: NativeAiFrame, haveTarget: boolean): void {
   worm.rope = null;
 }
 
-export function moveAiToTarget(frame: NativeAiFrame): void {
-  const { worm, ai, world, controls, terrain } = frame;
-  if (
-    ai.targetType === "none" ||
-    (ai.targetType === "worm" &&
-      !world.worms.some((entry) => entry.id === ai.targetWormId))
-  ) {
-    ai.mode = "think";
-    return;
-  }
-  controls.move = false;
-  controls.shoot = false;
-  controls.jump = false;
+function refreshTarget(frame: NativeAiFrame) {
+  const { ai } = frame;
+  ai.targetPosition = aiTargetPosition(frame);
+  if (ai.targetType === "worm" && ai.targetWormId !== null)
+    ai.targetPosition = findAiShootingSpot(frame);
+}
+
+function updateRopeTimers(frame: NativeAiFrame) {
+  const { worm, ai } = frame;
   ai.ropeAttachedMs = aiRopeAttached(frame)
     ? ai.ropeAttachedMs + frame.deltaMs
     : 0;
@@ -325,52 +192,30 @@ export function moveAiToTarget(frame: NativeAiFrame): void {
     worm.rope = null;
     ai.ropeFlightMs = 0;
   }
-  ai.targetPosition = aiTargetPosition(frame);
-  if (ai.targetType === "worm" && ai.targetWormId !== null)
-    ai.targetPosition = findAiShootingSpot(frame);
+}
+
+function avoidNearbyWorms(frame: NativeAiFrame) {
+  const { worm, ai, terrain } = frame;
   if (ai.gameType === "100lt" && worm.onGround) {
     for (const enemy of frame.targets)
       if (enemy.id !== worm.id && len2(minus(worm, enemy)) <= 2500)
         if (traceLine(terrain, enemy, worm).type & PX_EMPTY) jumpAi(frame);
   }
-  if (ai.stuck) {
-    controls.move = true;
-    jumpAi(frame);
-    if (aiNow(frame) - ai.lastFaceMs >= 500) {
-      worm.facing = worm.facing === 1 ? -1 : 1;
-      ai.lastFaceMs = aiNow(frame);
-    }
-    if (aiNow(frame) - ai.stuckPauseAtMs > 2000) ai.stuck = false;
-    return;
+}
+
+function escapeStuckPosition(frame: NativeAiFrame) {
+  const { ai, worm, controls } = frame;
+  controls.move = true;
+  jumpAi(frame);
+  if (aiNow(frame) - ai.lastFaceMs >= 500) {
+    worm.facing = worm.facing === 1 ? -1 : 1;
+    ai.lastFaceMs = aiNow(frame);
   }
-  if (!ai.path.length || ai.currentNode === null) {
-    ai.mode = "think";
-    simpleMoveAi(frame, ai.targetWormId !== null);
-    return;
-  }
-  if (
-    len2(minus(ai.path[ai.currentNode]!, worm)) <= 100 &&
-    ai.currentNode + 1 < ai.path.length
-  )
-    ai.currentNode++;
-  let newNode = false;
-  for (let i = ai.currentNode + 1; i < ai.path.length; i++)
-    if (traceWorm(terrain, ai.path[i]!, worm).clear) {
-      ai.currentNode = i;
-      newNode = true;
-    }
-  if (!newNode && aiNow(frame) - ai.lastGoBackMs >= 1000) {
-    for (let i = ai.currentNode; i >= 0; i--)
-      if (traceWorm(terrain, ai.path[i]!, worm).clear) {
-        if (ai.currentNode !== i) {
-          ai.currentNode = i;
-          ai.lastGoBackMs = aiNow(frame);
-          newNode = true;
-        }
-        break;
-      }
-  }
-  const node = ai.path[ai.currentNode]!;
+  if (aiNow(frame) - ai.stuckPauseAtMs > 2000) ai.stuck = false;
+}
+
+function detachOpposingRope(frame: NativeAiFrame, node: AiPoint) {
+  const { worm, ai } = frame;
   if (aiRopeAttached(frame)) {
     const force = normalized(ropeForce(worm));
     if (len2(minus(plus(force, worm), node)) > len2(minus(worm, node))) {
@@ -378,27 +223,31 @@ export function moveAiToTarget(frame: NativeAiFrame): void {
       ai.ropeAttachedMs = 0;
     }
   }
-  const seeTarget = !!(traceAiWeapon(frame, ai.targetPosition).type & PX_EMPTY);
+}
+
+function waitForReload(frame: NativeAiFrame, seeTarget: boolean) {
+  const { worm, ai } = frame;
   if (
     ai.gameType === "rifles" &&
     ai.difficulty >= 2 &&
     worm.slots.filter((slot) => !slot.reloading).length <= 3 &&
     !seeTarget
   ) {
-    const missing = ai.path.length - 1 - ai.currentNode;
+    const missing = ai.path.length - 1 - ai.currentNode!;
     if (missing >= 3) reloadAiWeapons(frame);
     if (missing >= 3 && missing <= 5) {
       if (ai.ropeAttachedMs >= 700) worm.rope = null;
-      return;
+      return true;
     }
   }
-  let fireRope = false;
-  const trace = traceLine(terrain, node, worm);
-  const directPossible =
-    f(trace.distance * trace.distance) > len2(minus(node, worm));
+  return false;
+}
+
+function clearOverhead(frame: NativeAiFrame, node: AiPoint, material: number) {
+  const { worm, controls } = frame;
   if (
     Math.abs(sub(node.x, worm.x)) <= 50 &&
-    trace.type & PX_DIRT &&
+    material & PX_DIRT &&
     node.y < worm.y
   ) {
     const clearing = findAiClearingWeapon(frame);
@@ -412,40 +261,28 @@ export function moveAiToTarget(frame: NativeAiFrame): void {
     } else {
       setAiAim(frame, node);
       jumpAi(frame);
-      fireRope = true;
+      return true;
     }
   }
-  if (
-    !fireRope &&
-    !directPossible &&
-    trace.type & PX_DIRT &&
-    trace.distance < 10
-  ) {
-    if (
-      node.y < worm.y &&
-      sub(worm.y, node.y) >= 10 &&
-      sub(worm.y, node.y) <= 30
-    )
-      jumpAi(frame);
-  } else {
-    fireRope = true;
-    for (const [index, slot] of worm.slots.entries()) {
-      const weapon = weaponById(slot.weaponId);
-      if (weapon && weapon.recoil < 0 && !slot.reloading) {
-        worm.weapon = index;
-        controls.shoot = setAiAim(frame, node);
-        if (controls.shoot) fireRope = false;
-        break;
-      }
+  return false;
+}
+
+function useRecoil(frame: NativeAiFrame, node: AiPoint) {
+  const { worm, controls } = frame;
+  for (const [index, slot] of worm.slots.entries()) {
+    const weapon = weaponById(slot.weaponId);
+    if (weapon && weapon.recoil < 0 && !slot.reloading) {
+      worm.weapon = index;
+      controls.shoot = setAiAim(frame, node);
+      return !controls.shoot;
     }
   }
-  if (
-    fireRope &&
-    ai.gameType === "rifles" &&
-    seeTarget &&
-    len2(minus(worm, ai.targetPosition)) <= 3600
-  )
-    fireRope = false;
+  return true;
+}
+
+function aimRope(frame: NativeAiFrame, node: AiPoint, seeTarget: boolean) {
+  const { worm, ai } = frame;
+  let fireRope = needsRope(frame, node, seeTarget);
   let stillAiming = false,
     ropeSpot = point(0, 0);
   if (fireRope) {
@@ -459,6 +296,47 @@ export function moveAiToTarget(frame: NativeAiFrame): void {
       if (sub(worm.y, node.y) > 10) jumpAi(frame);
     }
   }
+  return { fireRope, stillAiming, ropeSpot };
+}
+
+function needsRope(frame: NativeAiFrame, node: AiPoint, seeTarget: boolean) {
+  const { worm, terrain, ai } = frame;
+  const trace = traceLine(terrain, node, worm);
+  const directPossible =
+    f(trace.distance * trace.distance) > len2(minus(node, worm));
+  let fireRope = clearOverhead(frame, node, trace.type);
+  if (
+    !fireRope &&
+    !directPossible &&
+    trace.type & PX_DIRT &&
+    trace.distance < 10
+  ) {
+    if (
+      node.y < worm.y &&
+      sub(worm.y, node.y) >= 10 &&
+      sub(worm.y, node.y) <= 30
+    )
+      jumpAi(frame);
+  } else {
+    fireRope = useRecoil(frame, node);
+  }
+  if (
+    fireRope &&
+    ai.gameType === "rifles" &&
+    seeTarget &&
+    len2(minus(worm, ai.targetPosition)) <= 3600
+  )
+    fireRope = false;
+  return fireRope;
+}
+
+function traverseToNode(
+  frame: NativeAiFrame,
+  node: AiPoint,
+  seeTarget: boolean,
+) {
+  const { worm, ai, controls } = frame;
+  const { fireRope, stillAiming, ropeSpot } = aimRope(frame, node, seeTarget);
   if (fireRope) {
     shootRope(worm, faceDirection(worm));
     ai.ropeFlightMs = 0;
@@ -472,9 +350,14 @@ export function moveAiToTarget(frame: NativeAiFrame): void {
       movingDisadvantages(frame, plus(worm, times(minus(ropeSpot, worm), 0.8)))
     ) {
       controls.move = false;
-      return;
+      return false;
     }
   }
+  return true;
+}
+
+function detachLowRope(frame: NativeAiFrame, node: AiPoint) {
+  const { worm } = frame;
   if (
     aiRopeAttached(frame) &&
     !worm.onGround &&
@@ -487,6 +370,10 @@ export function moveAiToTarget(frame: NativeAiFrame): void {
     // time estimate infinite and the resulting velocity comparison negative.
     worm.rope = null;
   }
+}
+
+function trackProgress(frame: NativeAiFrame) {
+  const { worm, controls, ai } = frame;
   if (
     Math.abs(sub(ai.stuckPosition.x, worm.x)) < 5 &&
     Math.abs(sub(ai.stuckPosition.y, worm.y)) < 5
@@ -503,7 +390,7 @@ export function moveAiToTarget(frame: NativeAiFrame): void {
         Math.min(60, sub(worm.aim, mul(100, seconds(frame.deltaMs)))),
       );
       if (ai.stuckMs >= 5000) {
-        if (ai.currentNode > 0) ai.currentNode--;
+        if (ai.currentNode! > 0) ai.currentNode = ai.currentNode! - 1;
         ai.stuckMs = 0;
       }
       createAiPath(frame);
@@ -514,5 +401,36 @@ export function moveAiToTarget(frame: NativeAiFrame): void {
     ai.stuckMs = 0;
     ai.stuckPosition = point(worm.x, worm.y);
   }
-  controls.move = Math.abs(sub(worm.x, ai.path[ai.currentNode]!.x)) > 3;
+  controls.move = Math.abs(sub(worm.x, ai.path[ai.currentNode!]!.x)) > 3;
+}
+
+export function moveAiToTarget(frame: NativeAiFrame): void {
+  const { worm, ai, world, controls } = frame;
+  if (
+    ai.targetType === "none" ||
+    (ai.targetType === "worm" &&
+      !world.worms.some((entry) => entry.id === ai.targetWormId))
+  ) {
+    ai.mode = "think";
+    return;
+  }
+  controls.move = false;
+  controls.shoot = false;
+  controls.jump = false;
+  updateRopeTimers(frame);
+  refreshTarget(frame);
+  avoidNearbyWorms(frame);
+  if (ai.stuck) return escapeStuckPosition(frame);
+  const node = advancePath(frame);
+  if (!node) {
+    ai.mode = "think";
+    simpleMoveAi(frame, ai.targetWormId !== null);
+    return;
+  }
+  detachOpposingRope(frame, node);
+  const seeTarget = !!(traceAiWeapon(frame, ai.targetPosition).type & PX_EMPTY);
+  if (waitForReload(frame, seeTarget)) return;
+  if (!traverseToNode(frame, node, seeTarget)) return;
+  detachLowRope(frame, node);
+  trackProgress(frame);
 }

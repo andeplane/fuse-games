@@ -48,7 +48,13 @@ function randomAiSpot(frame: NativeAiFrame, high = false): boolean {
   for (let i = 0; i < 10; i++) {
     const x = Math.trunc(mul(Math.abs(randomSigned(frame.world)), width));
     const y = Math.trunc(mul(Math.abs(randomSigned(frame.world)), height));
-    if (!aiAreaFree(frame.terrain, x - 3, y - 3, x + 3, y + 3, PX_ROCK))
+    if (
+      !aiAreaFree(
+        frame.terrain,
+        { x1: x - 3, y1: y - 3, x2: x + 3, y2: y + 3 },
+        PX_ROCK,
+      )
+    )
       continue;
     frame.ai.targetPosition = point(x, y);
     frame.ai.targetType = "position";
@@ -93,18 +99,8 @@ export function respawnAi(frame: NativeAiFrame): void {
   if (findNewAiTarget(frame)) createAiPath(frame, true);
 }
 
-/** One native input sample. The caller then executes the shared Classic physics/weapon kernels. */
-export function inputAi(frame: NativeAiFrame): void {
-  const { worm, ai, controls } = frame;
-  if (!worm.alive) {
-    if (worm.canRespawnNow) worm.respawnRequested = true;
-    return;
-  }
-  Object.assign(controls, emptyAiControls());
-  if (aiNow(frame) - ai.spawnedAtMs < 400) return;
-  worm.onGround = checkOnGround(worm, frame.physicsTerrain);
-  ai.randomSpread = 0;
-  ai.lastRandomChangeMs = 0;
+function reconsiderTarget(frame: NativeAiFrame) {
+  const { ai } = frame;
   if (aiNow(frame) - ai.lastThinkMs > 3000 && ai.mode !== "think")
     ai.mode = "think";
   if (aiNow(frame) - ai.lastThinkMs > 500 && !ai.pathFinished)
@@ -119,18 +115,38 @@ export function inputAi(frame: NativeAiFrame): void {
     )
       ai.mode = "think";
   }
+}
+
+function releaseObstructingRope(frame: NativeAiFrame) {
+  const { worm } = frame;
+  if (aiRopeAttached(frame)) {
+    const force = ropeForce(worm);
+    let angle = f(atan2(f(force.x / force.y), 1));
+    if (force.x < 0 || force.y > 0) angle = -angle;
+    angle = mul(angle, AI_R2D);
+    if (Math.abs(sub(worm.aim, angle)) <= 50) worm.rope = null;
+  }
+}
+
+/** One native input sample. The caller then executes the shared Classic physics/weapon kernels. */
+export function inputAi(frame: NativeAiFrame): void {
+  const { worm, ai, controls } = frame;
+  if (!worm.alive) {
+    if (worm.canRespawnNow) worm.respawnRequested = true;
+    return;
+  }
+  Object.assign(controls, emptyAiControls());
+  if (aiNow(frame) - ai.spawnedAtMs < 400) return;
+  worm.onGround = checkOnGround(worm, frame.physicsTerrain);
+  ai.randomSpread = 0;
+  ai.lastRandomChangeMs = 0;
+  reconsiderTarget(frame);
   if (aiNow(frame) - ai.lastCarveMs > 200) {
     ai.lastCarveMs = aiNow(frame);
     controls.carve = true;
   } else controls.carve = false;
   if (shootAi(frame)) {
-    if (aiRopeAttached(frame)) {
-      const force = ropeForce(worm);
-      let angle = f(atan2(f(force.x / force.y), 1));
-      if (force.x < 0 || force.y > 0) angle = -angle;
-      angle = mul(angle, AI_R2D);
-      if (Math.abs(sub(worm.aim, angle)) <= 50) worm.rope = null;
-    }
+    releaseObstructingRope(frame);
     controls.move = false;
   } else {
     reloadAiWeapons(frame);
