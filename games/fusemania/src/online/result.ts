@@ -205,6 +205,50 @@ export function captureHistoryReceipts(library: Library, room: Room): void {
   group.push(...structuredClone(current));
 }
 
+function validReceipt(
+  { result }: FusemaniaReceipt,
+  parent: string,
+  length: number,
+) {
+  return (
+    result.matchId === parent &&
+    validFusemaniaField(result.players) &&
+    !result.players.some((player) => (player.sessionLength ?? 1) !== length) &&
+    result.winnerId ===
+      result.players.find((player) => player.matchPlacement === 1)?.playerId
+  );
+}
+
+/** Song receipts advance by one. A completed session ends with its aggregate on the final song's tick. */
+function validSequence(
+  receipts: FusemaniaReceipt[],
+  parent: string,
+  length: number,
+) {
+  if (receipts.length > length + 1) return false;
+  let lastRoundTick = 0;
+  for (const [index, receipt] of receipts.entries()) {
+    const result = receipt.result;
+    if (!validReceipt(receipt, parent, length)) return false;
+    if (result.round === undefined) {
+      return (
+        index === receipts.length - 1 &&
+        index === length &&
+        result.length === length &&
+        receipt.tick === lastRoundTick
+      );
+    }
+    if (
+      result.round !== index + 1 ||
+      index >= length ||
+      receipt.tick <= lastRoundTick
+    )
+      return false;
+    lastRoundTick = receipt.tick;
+  }
+  return receipts.length < length;
+}
+
 /** Browser-safe checkpoint boundary, including game counters, parent identity, ordinal and field invariants. */
 export function parseRecentResults(
   raw: unknown,
@@ -235,39 +279,7 @@ export function parseRecentResults(
       return;
     const parent = first.result.matchId,
       length = first.result.players[0]!.sessionLength ?? 1;
-    if (receipts.length > length + 1) return;
-    let ordinal = 0,
-      lastRoundTick = 0;
-    for (const [index, receipt] of receipts.entries()) {
-      const result = receipt.result;
-      if (
-        result.matchId !== parent ||
-        !validFusemaniaField(result.players) ||
-        result.players.some(
-          (player) => (player.sessionLength ?? 1) !== length,
-        ) ||
-        result.winnerId !==
-          result.players.find((player) => player.matchPlacement === 1)?.playerId
-      )
-        return;
-      if (result.round !== undefined) {
-        if (
-          result.round !== ++ordinal ||
-          ordinal > length ||
-          receipt.tick <= lastRoundTick
-        )
-          return;
-        lastRoundTick = receipt.tick;
-      } else if (
-        index !== receipts.length - 1 ||
-        ordinal !== length ||
-        result.length !== length ||
-        receipt.tick !== lastRoundTick
-      )
-        return;
-    }
-    if (ordinal === length && receipts.at(-1)!.result.round !== undefined)
-      return;
+    if (!validSequence(receipts, parent, length)) return;
     previousTick = receipts.at(-1)!.tick;
     parents.add(parent);
     groups.push(receipts);
