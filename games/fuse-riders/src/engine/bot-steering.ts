@@ -50,7 +50,7 @@ function wallClearance(
   { game, open }: Forecast,
   { x, y }: RiderPose,
   future: number,
-) {
+): number {
   const elapsed = game.tick - (game.roundStartedTick ?? game.tick);
   const inset =
     game.boundaryInset +
@@ -59,8 +59,7 @@ function wallClearance(
       overtimeInsetPerTick(game);
   // Open edges stay open for as long as this plan looks: the walls only come in with overtime, and then from the
   // very edge, where the inset above already has them.
-  return;
-  open && inset <= 0
+  return open && inset <= 0
     ? Infinity
     : Math.min(
         x - inset,
