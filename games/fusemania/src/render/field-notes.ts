@@ -27,6 +27,13 @@ import {
 } from "./mods.js";
 import type { SpriteSet } from "./sprites.js";
 
+/** A hold's body and core, then a roll's: at rest and while it is being kept. */
+const HOLD_BODY = "rgba(22,201,235,0.62)",
+  HOLD_LIVE = "rgba(140,246,255,0.95)",
+  HOLD_CORE = "rgba(235,252,255,0.9)",
+  ROLL_BODY = "rgba(255,138,46,0.66)",
+  ROLL_LIVE = "rgba(255,196,110,0.96)",
+  ROLL_CORE = "rgba(255,244,190,0.95)";
 const BODY_EDGE = "rgba(3,9,25,0.85)";
 const at = noPlacement();
 
