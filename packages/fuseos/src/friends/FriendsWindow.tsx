@@ -1,19 +1,20 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useRef, useState, type RefObject } from "react";
 
 import { ContextMenu } from "../windows/ContextMenu";
 import type { ContextMenuItem } from "../windows/ContextMenu";
-import type { MenuDef } from "../windows/MenuBar";
 import { MenuBar } from "../windows/MenuBar";
 import type { MenuPosition } from "../windows/menuPosition";
-import { menuPositionAt } from "../windows/menuPosition";
 import { useWindowCommands } from "../windows/useWindowCommands";
 
 import { FriendsDepsContext } from "./friendsDepsContext";
 import { BuddyIcon, FuseMessengerMark, ToolbarIcon } from "./messengerArt";
 import "./messenger.css";
 import { MessengerGameContext } from "./MessengerGameContext";
-import type { Buddy, BuddyStatus, PlayerCard } from "./presenceService";
-import { isPublicId, STATUS_LABEL } from "./presenceService";
+import type { Buddy, BuddyStatus } from "./presenceService";
+import { STATUS_LABEL } from "./presenceService";
+import { AddFriendForm } from "./AddFriendForm";
+import { ContactList } from "./ContactList";
+import { contactActions, friendMenus } from "./friendActions";
 import type { FriendsViewModel } from "./useFriendsViewModel";
 import { useFriendsViewModel } from "./useFriendsViewModel";
 
@@ -39,100 +40,6 @@ export function StatusDot({ status }: { status: BuddyStatus }) {
         borderRadius: status === "playing" ? 0 : "50%",
       }}
     />
-  );
-}
-
-/** What follows a name in the list, in brackets the way 1999 did it: "(Away)", "(Playing Fuseball)". */
-function nameSuffix(buddy: Buddy, vm: FriendsViewModel): string | undefined {
-  if (buddy.status === "away") return "(Away)";
-  if (buddy.status === "playing" && buddy.room)
-    return `(Playing ${vm.gameName(buddy.room.gameId)})`;
-  return undefined;
-}
-
-function BuddyRow({
-  buddy,
-  vm,
-  selected,
-  onSelect,
-  onOpen,
-  onMenu,
-}: {
-  buddy: Buddy;
-  vm: FriendsViewModel;
-  selected: boolean;
-  onSelect: () => void;
-  onOpen: () => void;
-  onMenu: (position: MenuPosition) => void;
-}) {
-  const suffix = nameSuffix(buddy, vm);
-  const detail =
-    buddy.status === "playing" && buddy.room
-      ? `Playing ${vm.gameName(buddy.room.gameId)} · room ${buddy.room.code}`
-      : (buddy.statusLine ??
-        (buddy.lastSeen !== undefined
-          ? `Last seen ${vm.lastSeen(buddy.lastSeen)}`
-          : undefined));
-  return (
-    <li>
-      <button
-        type="button"
-        data-testid={`buddy-${buddy.publicId}`}
-        className={`flat msn-buddy${selected ? " msn-buddy-selected" : ""}`}
-        aria-pressed={selected}
-        title={detail}
-        onClick={onSelect}
-        onDoubleClick={onOpen}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") {
-            event.preventDefault();
-            onOpen();
-          }
-        }}
-        onContextMenu={(event) => {
-          event.preventDefault();
-          onSelect();
-          onMenu(menuPositionAt(event));
-        }}
-      >
-        <BuddyIcon status={buddy.status} />
-        <span className="msn-buddy-name">
-          <span className={buddy.status === "offline" ? "msn-offline" : ""}>
-            {buddy.name}
-          </span>
-          {suffix ? <span className="msn-buddy-suffix"> {suffix}</span> : null}
-          {detail ? <span className="msn-buddy-detail">{detail}</span> : null}
-        </span>
-      </button>
-    </li>
-  );
-}
-
-function GroupHeader({
-  label,
-  count,
-  open,
-  onToggle,
-}: {
-  label: string;
-  count: number;
-  open: boolean;
-  onToggle: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      className="flat msn-group"
-      aria-expanded={open}
-      onClick={onToggle}
-    >
-      <span className="msn-group-toggle" aria-hidden="true">
-        {open ? "▲" : "▼"}
-      </span>
-      <span>
-        {label} ({count})
-      </span>
-    </button>
   );
 }
 
@@ -169,145 +76,134 @@ function SignedOut({ vm }: { vm: FriendsViewModel }) {
   );
 }
 
-function AddFriendForm({
+function Invitations({ vm }: { vm: FriendsViewModel }) {
+  const { snapshot } = vm;
+  if (!snapshot.invites.length) return null;
+  return (
+    <ul className="msn-invites" aria-label="Invites">
+      {snapshot.invites.map((invite) => (
+        <li key={invite.id}>
+          <span className="min-w-0 flex-1 truncate">
+            <b>{invite.from.name}</b> invited you to{" "}
+            {vm.gameName(invite.gameId)} ({invite.code})
+          </span>
+          <button
+            type="button"
+            onClick={() => vm.joinRoom(invite.gameId, invite.code)}
+          >
+            Join
+          </button>
+          <button
+            type="button"
+            aria-label={`Dismiss invite from ${invite.from.name}`}
+            onClick={() => vm.dismissInvite(invite.id)}
+          >
+            ×
+          </button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function MessengerFooter({
   vm,
-  onDone,
+  myState,
 }: {
   vm: FriendsViewModel;
-  onDone: () => void;
+  myState: string;
 }) {
-  const [value, setValue] = useState("");
-  const [results, setResults] = useState<PlayerCard[]>();
-  const [error, setError] = useState<string>();
-  const [searching, setSearching] = useState(false);
-  const generation = useRef(0);
-  useEffect(
-    () => () => {
-      generation.current++;
-    },
-    [],
-  );
-  const add = async (id: string) => {
-    const mine = ++generation.current;
-    if ((await vm.addFriend(id)) && mine === generation.current) onDone();
-  };
-  const search = async () => {
-    const mine = ++generation.current;
-    setSearching(true);
-    setResults(undefined);
-    setError(undefined);
-    try {
-      const found = await vm.searchFriends(value.trim());
-      if (mine === generation.current) setResults(found);
-    } catch (cause) {
-      if (mine === generation.current)
-        setError(
-          cause instanceof Error
-            ? cause.message
-            : "Could not search. Try Search again.",
-        );
-    } finally {
-      if (mine === generation.current) setSearching(false);
-    }
-  };
+  const { snapshot } = vm;
+  const signedIn = snapshot.account.kind === "signed-in";
   return (
-    <form
-      className="msn-add"
-      aria-label="Add a Contact"
-      onSubmit={(event) => {
-        event.preventDefault();
-        if (isPublicId(value.trim().toLowerCase())) void add(value);
-        else if (value.trim().length >= 2 && value.length <= 64) void search();
-      }}
-    >
-      <label htmlFor="friends-add-id">Find a friend by name:</label>
-      <div className="msn-add-row">
-        <input
-          id="friends-add-id"
-          type="text"
-          placeholder="Name or player id"
-          value={value}
-          autoComplete="off"
-          spellCheck={false}
-          autoFocus
-          maxLength={64}
-          onChange={(event) => {
-            generation.current++;
-            setValue(event.target.value);
-            setResults(undefined);
-            setError(undefined);
-            setSearching(false);
-          }}
-          onKeyDown={(event) => {
-            if (event.key === "Escape") {
-              event.stopPropagation();
-              onDone();
-            }
-          }}
-        />
-        <button
-          type="submit"
-          disabled={vm.busy || searching || value.trim().length < 2}
-        >
-          {isPublicId(value.trim().toLowerCase()) ? "Add" : "Search"}
-        </button>
-        <button type="button" onClick={onDone}>
-          Cancel
-        </button>
+    <>
+      <div className="msn-brand" aria-hidden="true">
+        <FuseMessengerMark size={30} />
+        <span className="msn-brand-fuse">fuse</span>
+        <span className="msn-brand-word">Messenger</span>
       </div>
-      <p className="msn-search-hint">
-        Enter at least 2 characters from the start of their name.
-      </p>
-      <div role="status">
-        {searching
-          ? "Searching..."
-          : results?.length === 0
-            ? "No players found. Try another name."
-            : null}
-        {results?.length === 20
-          ? "Showing the first 20 matches. Type more of the name to narrow your search."
-          : null}
-      </div>
-      {error ? <p role="alert">{error}</p> : null}
-      {results && results.length > 0 ? (
-        <ul className="msn-search-results" aria-label="Player search results">
-          {results.map((card) => {
-            const friend = vm.snapshot.buddies.some(
-              (b) => b.publicId === card.publicId,
-            );
-            const pending = vm.snapshot.outgoing.some(
-              (b) => b.publicId === card.publicId,
-            );
-            const incoming = vm.snapshot.incoming.some(
-              (b) => b.publicId === card.publicId,
-            );
-            return (
-              <li key={card.publicId}>
-                <span>
-                  <strong>{card.name}</strong>
-                  <small>{card.publicId}</small>
-                </span>
-                <button
-                  type="button"
-                  disabled={vm.busy || friend || pending}
-                  onClick={() => void add(card.publicId)}
-                  aria-label={`${incoming ? "Accept" : "Add"} ${card.name} (${card.publicId})`}
-                >
-                  {friend
-                    ? "Already friends"
-                    : pending
-                      ? "Request sent"
-                      : incoming
-                        ? "Accept"
-                        : "Add"}
-                </button>
-              </li>
-            );
-          })}
-        </ul>
+      {vm.actionError || snapshot.error ? (
+        <p className="msn-error" role="alert">
+          {vm.actionError ?? snapshot.error}
+        </p>
       ) : null}
-    </form>
+      <div className="status-bar">
+        <p className="status-bar-field msn-statusbar">
+          <BuddyIcon status={signedIn ? "online" : "offline"} />
+          {signedIn
+            ? `${myState} · ${vm.onlineCount} of ${snapshot.buddies.length} buddies online${snapshot.loading ? " · refreshing" : ""}`
+            : "Signed out"}
+        </p>
+      </div>
+    </>
   );
+}
+
+function MessengerAccount({
+  vm,
+  myState,
+  statusButton,
+  statusMenu,
+  copyId,
+  copied,
+}: {
+  vm: FriendsViewModel;
+  myState: string;
+  statusButton: RefObject<HTMLButtonElement>;
+  statusMenu: () => void;
+  copyId: () => void;
+  copied: boolean;
+}) {
+  const { snapshot } = vm;
+  const demo = snapshot.mode === "demo";
+  const accountName =
+    snapshot.account.kind === "signed-in" ? snapshot.account.name : "";
+  return (
+    <>
+      <div className="msn-my-status">
+        <BuddyIcon status={snapshot.suspended ? "playing" : "online"} />
+        <div className="msn-my-status-text">
+          <button
+            ref={statusButton}
+            type="button"
+            className="flat msn-status-button"
+            aria-haspopup="menu"
+            aria-label={`My status: ${myState}`}
+            onClick={statusMenu}
+          >
+            <b>{snapshot.me?.name ?? accountName}</b> ({myState}
+            {demo ? ", demo" : ""}) <span aria-hidden="true">▾</span>
+          </button>
+          {snapshot.me ? (
+            <button
+              type="button"
+              className="flat msn-link"
+              onClick={copyId}
+              aria-label="Copy your player id"
+              title="Friends add you with this id. Click to copy it."
+            >
+              ✉ My player id:{" "}
+              <code data-testid="my-public-id">{snapshot.me.publicId}</code>
+              {copied ? " (copied)" : ""}
+            </button>
+          ) : null}
+        </div>
+      </div>
+      {snapshot.suspended ? (
+        <p className="msn-banner-note" role="status">
+          A game window is open: it reports where you are, and the list updates
+          again when it closes.
+        </p>
+      ) : null}
+    </>
+  );
+}
+
+function toggleMembership(current: ReadonlySet<string>, key: string) {
+  const next = new Set(current);
+  if (next.has(key)) next.delete(key);
+  else next.add(key);
+  return next;
 }
 
 /** Fuse Messenger: a late-90s buddy list. Double-click a buddy for an Instant Message window. */
@@ -332,81 +228,19 @@ export function FriendsWindow({ windowId }: FriendsWindowProps) {
   const statusButton = useRef<HTMLButtonElement>(null);
   const { snapshot } = vm;
   const signedIn = snapshot.account.kind === "signed-in";
-  const accountName =
-    snapshot.account.kind === "signed-in" ? snapshot.account.name : "";
+
   const demo = snapshot.mode === "demo";
   const selected = snapshot.buddies.find(
     (buddy) => buddy.publicId === selectedId,
   );
-  const online = snapshot.buddies
-    .filter((buddy) => buddy.status !== "offline")
-    .sort(
-      (a, b) =>
-        a.name.localeCompare(b.name) || a.publicId.localeCompare(b.publicId),
-    );
-  const offline = vm.groups.find(
-    (group) => group.status === "offline",
-  )!.buddies;
   const myState = snapshot.suspended ? "In a game" : "Online";
 
-  const openChat = (buddy: Buddy | undefined) => {
-    if (!buddy) {
-      commands.showInfo(
-        "Send an Instant Message",
-        "Click a contact in the list first, then press Send. Double-clicking a name opens a conversation too.",
-      );
-      return;
-    }
-    if (demo) {
-      commands.showInfo(
-        "Demo contacts",
-        "Demo buddies cannot chat. Switch off File > Demo buddies and sign in to chat with your real friends.",
-      );
-      return;
-    }
-    if (snapshot.account.kind !== "signed-in" || !snapshot.me) return;
-    commands.open({
-      kind: "im",
-      accountId: snapshot.me.publicId,
-      buddyId: buddy.publicId,
-      name: buddy.name,
-    });
-  };
-  const joinGame = (buddy: Buddy | undefined) => {
-    if (buddy?.room) vm.joinRoom(buddy.room.gameId, buddy.room.code);
-    else
-      commands.showInfo(
-        "Join a game",
-        buddy
-          ? `${buddy.name} is not in a game room right now.`
-          : "Click a contact who is playing, then press Join.",
-      );
-  };
-  const inviteToGame = async (buddy: Buddy | undefined) => {
-    if (!buddy || !snapshot.me || demo) {
-      commands.showInfo(
-        "Invite to a game",
-        "Click a contact in the list first, then press Invite.",
-      );
-      return;
-    }
-    if (!game.currentGame) {
-      commands.showInfo(
-        "Invite to a game",
-        "Open a game and join a room first; then invite friends into it from here.",
-      );
-      return;
-    }
-    setNotice(undefined);
-    try {
-      await game.invite(buddy.publicId, snapshot.me.publicId);
-      setNotice(`Invited ${buddy.name} to your game.`);
-    } catch (failure) {
-      setNotice(
-        failure instanceof Error ? failure.message : "Invitation not sent.",
-      );
-    }
-  };
+  const { openChat, joinGame, inviteToGame } = contactActions(
+    vm,
+    commands,
+    game,
+    setNotice,
+  );
   const copyId = () => {
     const id = snapshot.me?.publicId;
     if (!id) return;
@@ -416,87 +250,19 @@ export function FriendsWindow({ windowId }: FriendsWindowProps) {
     });
   };
   const toggleGroup = (key: string) =>
-    setClosedGroups((current) => {
-      const next = new Set(current);
-      if (next.has(key)) next.delete(key);
-      else next.add(key);
-      return next;
-    });
+    setClosedGroups((current) => toggleMembership(current, key));
 
-  const menus: MenuDef[] = [
-    {
-      label: "File",
-      items: [
-        signedIn
-          ? { label: "Sign out", onSelect: vm.signOut, disabled: vm.busy }
-          : { label: "Sign in...", onSelect: vm.signIn, disabled: vm.busy },
-        { label: "Refresh", onSelect: vm.refresh, disabled: !signedIn },
-        { separator: true },
-        {
-          label: "Demo buddies",
-          checked: demo,
-          disabled: !vm.capabilities.demo,
-          onSelect: () => vm.setDemo(!demo),
-        },
-        { separator: true },
-        { label: "Close", onSelect: () => commands.close(windowId) },
-      ],
-    },
-    {
-      label: "Actions",
-      items: [
-        {
-          label: "Send an Instant Message",
-          disabled: !signedIn,
-          onSelect: () => openChat(selected),
-        },
-        {
-          label: "Add a Contact...",
-          disabled: !signedIn,
-          onSelect: () => setAdding(true),
-        },
-        {
-          label: "Invite to my game",
-          disabled: !signedIn,
-          onSelect: () => void inviteToGame(selected),
-        },
-        {
-          label: "Join game",
-          disabled: !selected?.room,
-          onSelect: () => joinGame(selected),
-        },
-        { separator: true },
-        {
-          label: "Remove contact",
-          disabled: !selected,
-          onSelect: () => selected && vm.removeFriend(selected.publicId),
-        },
-      ],
-    },
-    {
-      label: "Tools",
-      items: [
-        {
-          label: "Copy my player id",
-          disabled: !snapshot.me,
-          onSelect: copyId,
-        },
-      ],
-    },
-    {
-      label: "Help",
-      items: [
-        {
-          label: "About Fuse Messenger",
-          onSelect: () =>
-            commands.showInfo(
-              "About Fuse Messenger",
-              "Friends from every Fuse game, in one list. Search for a contact by name, send a request, and double-click their name to chat once accepted. You can also paste a player id. A message from a friend opens its own window.\n\nYour Fuse world account is shared with the games. Contacts refresh every 20 seconds and an open conversation every few seconds. Messages are plain text; a conversation keeps up to 80 messages from the last seven days. Removing a friend clears that conversation.",
-            ),
-        },
-      ],
-    },
-  ];
+  const menus = friendMenus({
+    vm,
+    commands,
+    windowId,
+    openChat,
+    joinGame,
+    inviteToGame,
+    selected,
+    setAdding,
+    copyId,
+  });
   const buddyMenu = (buddy: Buddy, position: MenuPosition) =>
     setMenu({
       label: `${buddy.name} menu`,
@@ -543,19 +309,6 @@ export function FriendsWindow({ windowId }: FriendsWindowProps) {
       ],
     });
   };
-  const rows = (buddies: Buddy[]) =>
-    buddies.map((buddy) => (
-      <BuddyRow
-        key={buddy.publicId}
-        buddy={buddy}
-        vm={vm}
-        selected={buddy.publicId === selectedId}
-        onSelect={() => setSelectedId(buddy.publicId)}
-        onOpen={() => openChat(buddy)}
-        onMenu={(position) => buddyMenu(buddy, position)}
-      />
-    ));
-
   return (
     <div
       className="msn-root flex h-full min-h-0 flex-col"
@@ -602,66 +355,15 @@ export function FriendsWindow({ windowId }: FriendsWindowProps) {
               <span>Join</span>
             </button>
           </div>
-          <div className="msn-my-status">
-            <BuddyIcon status={snapshot.suspended ? "playing" : "online"} />
-            <div className="msn-my-status-text">
-              <button
-                ref={statusButton}
-                type="button"
-                className="flat msn-status-button"
-                aria-haspopup="menu"
-                aria-label={`My status: ${myState}`}
-                onClick={statusMenu}
-              >
-                <b>{snapshot.me?.name ?? accountName}</b> ({myState}
-                {demo ? ", demo" : ""}) <span aria-hidden="true">▾</span>
-              </button>
-              {snapshot.me ? (
-                <button
-                  type="button"
-                  className="flat msn-link"
-                  onClick={copyId}
-                  aria-label="Copy your player id"
-                  title="Friends add you with this id. Click to copy it."
-                >
-                  ✉ My player id:{" "}
-                  <code data-testid="my-public-id">{snapshot.me.publicId}</code>
-                  {copied ? " (copied)" : ""}
-                </button>
-              ) : null}
-            </div>
-          </div>
-          {snapshot.suspended ? (
-            <p className="msn-banner-note" role="status">
-              A game window is open: it reports where you are, and the list
-              updates again when it closes.
-            </p>
-          ) : null}
-          {snapshot.invites.length > 0 ? (
-            <ul className="msn-invites" aria-label="Invites">
-              {snapshot.invites.map((invite) => (
-                <li key={invite.id}>
-                  <span className="min-w-0 flex-1 truncate">
-                    <b>{invite.from.name}</b> invited you to{" "}
-                    {vm.gameName(invite.gameId)} ({invite.code})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => vm.joinRoom(invite.gameId, invite.code)}
-                  >
-                    Join
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Dismiss invite from ${invite.from.name}`}
-                    onClick={() => vm.dismissInvite(invite.id)}
-                  >
-                    ×
-                  </button>
-                </li>
-              ))}
-            </ul>
-          ) : null}
+          <MessengerAccount
+            vm={vm}
+            myState={myState}
+            statusButton={statusButton}
+            statusMenu={statusMenu}
+            copyId={copyId}
+            copied={copied}
+          />
+          <Invitations vm={vm} />
           {adding ? (
             <AddFriendForm
               key={`${vm.snapshot.mode}:${vm.snapshot.me?.publicId ?? vm.snapshot.account.kind}`}
@@ -669,84 +371,15 @@ export function FriendsWindow({ windowId }: FriendsWindowProps) {
               onDone={() => setAdding(false)}
             />
           ) : null}
-          <div className="msn-contact-list">
-            {snapshot.incoming.length > 0 || snapshot.outgoing.length > 0 ? (
-              <section aria-label="Requests" className="msn-requests">
-                <h3>Requests</h3>
-                <ul>
-                  {snapshot.incoming.map((card) => (
-                    <li key={card.publicId}>
-                      <span className="min-w-0 flex-1 truncate">
-                        <b>{card.name}</b> wants to be your friend
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Accept ${card.name}`}
-                        onClick={() => void vm.addFriend(card.publicId)}
-                      >
-                        Accept
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Decline ${card.name}`}
-                        onClick={() => vm.removeFriend(card.publicId)}
-                      >
-                        Decline
-                      </button>
-                    </li>
-                  ))}
-                  {snapshot.outgoing.map((card) => (
-                    <li key={card.publicId}>
-                      <span className="min-w-0 flex-1 truncate text-gray-600">
-                        Waiting for <b>{card.name}</b>
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Cancel request to ${card.name}`}
-                        onClick={() => vm.removeFriend(card.publicId)}
-                      >
-                        Cancel
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </section>
-            ) : null}
-            {!snapshot.loaded ? (
-              <p className="msn-list-note" role="status">
-                {snapshot.error
-                  ? "Could not load your contacts."
-                  : "Loading your contacts..."}
-              </p>
-            ) : snapshot.buddies.length === 0 ? (
-              <p className="msn-list-note">
-                No contacts yet. Press Add and search for a friend by name, or
-                send yours to a friend.
-              </p>
-            ) : null}
-            {snapshot.loaded ? (
-              <>
-                <GroupHeader
-                  label="Online"
-                  count={online.length}
-                  open={!closedGroups.has("online")}
-                  onToggle={() => toggleGroup("online")}
-                />
-                {closedGroups.has("online") ? null : (
-                  <ul aria-label="Online">{rows(online)}</ul>
-                )}
-                <GroupHeader
-                  label="Not Online"
-                  count={offline.length}
-                  open={!closedGroups.has("offline")}
-                  onToggle={() => toggleGroup("offline")}
-                />
-                {closedGroups.has("offline") ? null : (
-                  <ul aria-label="Not Online">{rows(offline)}</ul>
-                )}
-              </>
-            ) : null}
-          </div>
+          <ContactList
+            vm={vm}
+            selectedId={selectedId}
+            setSelectedId={setSelectedId}
+            openChat={openChat}
+            buddyMenu={buddyMenu}
+            toggleGroup={toggleGroup}
+            closedGroups={closedGroups}
+          />
           {notice ? (
             <p className="msn-chat-notice" role="status">
               {notice}
@@ -817,24 +450,7 @@ export function FriendsWindow({ windowId }: FriendsWindowProps) {
       ) : (
         <SignedOut vm={vm} />
       )}
-      <div className="msn-brand" aria-hidden="true">
-        <FuseMessengerMark size={30} />
-        <span className="msn-brand-fuse">fuse</span>
-        <span className="msn-brand-word">Messenger</span>
-      </div>
-      {vm.actionError || snapshot.error ? (
-        <p className="msn-error" role="alert">
-          {vm.actionError ?? snapshot.error}
-        </p>
-      ) : null}
-      <div className="status-bar">
-        <p className="status-bar-field msn-statusbar">
-          <BuddyIcon status={signedIn ? "online" : "offline"} />
-          {signedIn
-            ? `${myState} · ${vm.onlineCount} of ${snapshot.buddies.length} buddies online${snapshot.loading ? " · refreshing" : ""}`
-            : "Signed out"}
-        </p>
-      </div>
+      <MessengerFooter vm={vm} myState={myState} />
       {menu ? (
         <ContextMenu
           label={menu.label}

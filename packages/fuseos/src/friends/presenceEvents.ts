@@ -22,19 +22,10 @@ const present = (buddy: Buddy) =>
   buddy.status === "away" ||
   buddy.status === "playing";
 
-/** The events `next` brings compared with `previous`. A first load announces nothing: it is history, not news. */
-export function presenceEvents(
+function buddyEvents(
   previous: PresenceSnapshot,
   next: PresenceSnapshot,
 ): PresenceEvent[] {
-  if (
-    !previous.loaded ||
-    !next.loaded ||
-    previous.mode !== next.mode ||
-    previous.account.kind !== "signed-in" ||
-    next.account.kind !== "signed-in"
-  )
-    return [];
   const before = new Map(previous.buddies.map((b) => [b.publicId, b]));
   const events: PresenceEvent[] = [];
   for (const buddy of next.buddies) {
@@ -48,6 +39,23 @@ export function presenceEvents(
     if (buddy.status === "playing" && (was.status !== "playing" || !sameRoom))
       events.push({ type: "playing", buddy });
   }
+  return events;
+}
+
+/** The events `next` brings compared with `previous`. A first load announces nothing: it is history, not news. */
+export function presenceEvents(
+  previous: PresenceSnapshot,
+  next: PresenceSnapshot,
+): PresenceEvent[] {
+  if (
+    !previous.loaded ||
+    !next.loaded ||
+    previous.mode !== next.mode ||
+    previous.account.kind !== "signed-in" ||
+    next.account.kind !== "signed-in"
+  )
+    return [];
+  const events = buddyEvents(previous, next);
   const invitesBefore = new Map(previous.invites.map((i) => [i.id, i.at]));
   for (const invite of next.invites)
     if (invitesBefore.get(invite.id) !== invite.at)

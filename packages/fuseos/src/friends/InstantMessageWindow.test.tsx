@@ -116,72 +116,78 @@ function renderMessenger(options: {
   return { ...result, ...live, timers, user: userEvent.setup() };
 }
 
-describe("Instant Message window", () => {
-  for (const change of [
-    "sign-out",
-    "account-switch",
-    "unfriend",
-    "demo",
-  ] as const) {
-    for (const pending of ["load", "send"] as const) {
-      it(`closes private content on ${change} and ignores a late ${pending} result`, async () => {
-        let finish: ((value: FriendConversation) => void) | undefined;
-        const deferred = () =>
-          new Promise<FriendConversation>((resolve) => {
-            finish = resolve;
-          });
-        const load = vi.fn(
-          pending === "load" ? deferred : async () => ({ messages: [] }),
-        );
-        const send = vi.fn(deferred);
-        const { user, snapshots, timers } = renderMessenger({
-          windows: [friendsWindow, imWindow()],
-          client: { load, send },
-        });
-        const im = await screen.findByRole("dialog", {
-          name: `${BUDDY.name} - Instant Message`,
-        });
-        const input = within(im).getByLabelText(`Message to ${BUDDY.name}`);
-        await user.type(
-          input,
-          pending === "send"
-            ? "Old account draft{Enter}"
-            : "Private unsent draft",
-        );
-        expect(load).toHaveBeenCalledWith(BUDDY.publicId, DEMO_ME.publicId);
-        if (pending === "send") expect(send).toHaveBeenCalledTimes(1);
-        await act(async () => {
-          if (change === "sign-out")
-            snapshots.patch({
-              account: { kind: "signed-out" },
-              me: undefined,
-              buddies: [],
-            });
-          else if (change === "account-switch")
-            snapshots.patch({ me: { ...DEMO_ME, publicId: "f".repeat(20) } });
-          else if (change === "unfriend") snapshots.patch({ buddies: [] });
-          else snapshots.patch({ mode: "demo" });
-        });
-        expect(
-          screen.queryByRole("dialog", {
-            name: `${BUDDY.name} - Instant Message`,
-          }),
-        ).toBeNull();
-        expect(
-          screen.getByRole("dialog", { name: "Fuse Messenger" }),
-        ).toBeInTheDocument();
-        await act(async () => {
-          finish!({
-            messages: [message("9", BUDDY.publicId, "Private late response")],
-          });
-          timers.fire(10_000);
-        });
-        expect(screen.queryByText("Private late response")).toBeNull();
-        expect(
-          screen.queryByDisplayValue(/Private unsent draft|Old account draft/),
-        ).toBeNull();
-        expect(load).toHaveBeenCalledTimes(1);
+const SESSION_CHANGES = [
+  "sign-out",
+  "account-switch",
+  "unfriend",
+  "demo",
+] as const;
+
+async function verifyPrivateSession(
+  change: (typeof SESSION_CHANGES)[number],
+  pending: "load" | "send",
+) {
+  let finish: ((value: FriendConversation) => void) | undefined;
+  const deferred = () =>
+    new Promise<FriendConversation>((resolve) => {
+      finish = resolve;
+    });
+  const load = vi.fn(
+    pending === "load" ? deferred : async () => ({ messages: [] }),
+  );
+  const send = vi.fn(deferred);
+  const { user, snapshots, timers } = renderMessenger({
+    windows: [friendsWindow, imWindow()],
+    client: { load, send },
+  });
+  const im = await screen.findByRole("dialog", {
+    name: `${BUDDY.name} - Instant Message`,
+  });
+  const input = within(im).getByLabelText(`Message to ${BUDDY.name}`);
+  await user.type(
+    input,
+    pending === "send" ? "Old account draft{Enter}" : "Private unsent draft",
+  );
+  expect(load).toHaveBeenCalledWith(BUDDY.publicId, DEMO_ME.publicId);
+  if (pending === "send") expect(send).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    if (change === "sign-out")
+      snapshots.patch({
+        account: { kind: "signed-out" },
+        me: undefined,
+        buddies: [],
       });
+    else if (change === "account-switch")
+      snapshots.patch({ me: { ...DEMO_ME, publicId: "f".repeat(20) } });
+    else if (change === "unfriend") snapshots.patch({ buddies: [] });
+    else snapshots.patch({ mode: "demo" });
+  });
+  expect(
+    screen.queryByRole("dialog", {
+      name: `${BUDDY.name} - Instant Message`,
+    }),
+  ).toBeNull();
+  expect(
+    screen.getByRole("dialog", { name: "Fuse Messenger" }),
+  ).toBeInTheDocument();
+  await act(async () => {
+    finish!({
+      messages: [message("9", BUDDY.publicId, "Private late response")],
+    });
+    timers.fire(10_000);
+  });
+  expect(screen.queryByText("Private late response")).toBeNull();
+  expect(
+    screen.queryByDisplayValue(/Private unsent draft|Old account draft/),
+  ).toBeNull();
+  expect(load).toHaveBeenCalledTimes(1);
+}
+
+describe("Instant Message window", () => {
+  for (const change of SESSION_CHANGES) {
+    for (const pending of ["load", "send"] as const) {
+      it(`closes private content on ${change} and ignores a late ${pending} result`, () =>
+        verifyPrivateSession(change, pending));
     }
   }
 

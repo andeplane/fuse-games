@@ -11,9 +11,15 @@ import {
   type FriendMessage,
 } from "fuse-platform/messages-api";
 
-import { FriendsDepsContext } from "./friendsDepsContext";
-import { MessengerChatContext } from "./MessengerChatContext";
-import { MessengerGameContext } from "./MessengerGameContext";
+import { FriendsDepsContext, type FriendsDeps } from "./friendsDepsContext";
+import {
+  MessengerChatContext,
+  type MessengerChat,
+} from "./MessengerChatContext";
+import {
+  MessengerGameContext,
+  type MessengerGame,
+} from "./MessengerGameContext";
 import type { PlayerCard } from "./presenceService";
 
 /** While a conversation is lively (a message went either way this recently) it is checked this often. */
@@ -38,6 +44,178 @@ export interface Conversation {
   send(text: string): Promise<boolean>;
   invite(): Promise<void>;
   retry(): void;
+}
+
+interface ConversationOwner {
+  buddyId: string;
+  myId: string | undefined;
+  session: { current: object | undefined };
+  alive: { current: boolean };
+}
+type Activity = Pick<FriendsDeps, "now"> &
+  Pick<MessengerChat, "client"> & {
+    hurry: { current: () => void };
+    revision: { current: number };
+    lastActivity: { current: number };
+    accept: (messages: FriendMessage[]) => void;
+    setError: (error: string | undefined) => void;
+  };
+
+function stillOpen({
+  session,
+  alive,
+}: Pick<ConversationOwner, "alive" | "session">) {
+  const owner = session.current;
+  return () => alive.current && session.current === owner;
+}
+
+function failureMessage(cause: unknown, fallback: string) {
+  return cause instanceof Error ? cause.message : fallback;
+}
+
+function pollMessages({
+  buddyId,
+  myId,
+  client,
+  now,
+  schedule,
+  accept,
+  revision,
+  lastActivity,
+  setError,
+  setLoading,
+  hurry,
+}: Activity &
+  Pick<ConversationOwner, "buddyId" | "myId"> &
+  Pick<FriendsDeps, "schedule"> & { setLoading: (loading: boolean) => void }) {
+  if (!myId) return;
+  let current = true;
+  let cancel: (() => void) | undefined;
+  let quiet = false;
+  const later = (delay: number) => {
+    cancel?.();
+    quiet = delay > LIVELY_POLL_MS;
+    cancel = schedule(() => {
+      cancel = undefined;
+      void poll();
+    }, delay);
+  };
+  hurry.current = () => {
+    if (current && cancel && quiet) later(LIVELY_POLL_MS);
+  };
+  const poll = async () => {
+    const version = revision.current;
+    const latest = () => current && version === revision.current;
+    try {
+      const conversation = await client.load(buddyId, myId);
+      if (latest()) {
+        accept(conversation.messages);
+        setError(undefined);
+      }
+    } catch (failure) {
+      if (latest())
+        setError(
+          failureMessage(failure, "Could not load messages. Try again."),
+        );
+    } finally {
+      if (current) {
+        setLoading(false);
+        const lively = now() - lastActivity.current < LIVELY_FOR_MS;
+        later(lively ? LIVELY_POLL_MS : MESSAGES_POLL_MS);
+      }
+    }
+  };
+  void poll();
+  return () => {
+    current = false;
+    cancel?.();
+    hurry.current = () => undefined;
+  };
+}
+
+function createSend({
+  session,
+  alive,
+  myId,
+  buddyId,
+  client,
+  now,
+  hurry,
+  revision,
+  lastActivity,
+  accept,
+  setError,
+  sending,
+  setSending,
+  setSendError,
+  pending,
+  messageId,
+}: ConversationOwner &
+  Activity &
+  Pick<MessengerChat, "messageId"> & {
+    sending: boolean;
+    setSending: (sending: boolean) => void;
+    setSendError: (error: string | undefined) => void;
+    pending: { current: { id: string; text: string } | undefined };
+  }) {
+  return async (raw: string): Promise<boolean> => {
+    const text = raw.trim();
+    if (!text || sending || !myId) return false;
+    const current = stillOpen({ session, alive });
+    const message =
+      pending.current?.text === text
+        ? pending.current
+        : { id: messageId(), text };
+    pending.current = message;
+    revision.current++;
+    setSending(true);
+    setError(undefined);
+    setSendError(undefined);
+    try {
+      const conversation = await client.send(
+        buddyId,
+        message.id,
+        message.text,
+        myId,
+      );
+      if (!current()) return false;
+      revision.current++;
+      accept(conversation.messages);
+      lastActivity.current = now();
+      hurry.current();
+      pending.current = undefined;
+      return true;
+    } catch (failure) {
+      if (current())
+        setSendError(failureMessage(failure, "Message not sent. Try again."));
+      return false;
+    } finally {
+      if (current()) setSending(false);
+    }
+  };
+}
+
+function createInvite(
+  { session, alive, myId, buddyId }: ConversationOwner,
+  game: MessengerGame,
+  setInviting: (inviting: boolean) => void,
+  setNotice: (notice: string | undefined) => void,
+) {
+  return async () => {
+    if (!myId) return;
+    const current = stillOpen({ session, alive });
+    setInviting(true);
+    setNotice(undefined);
+    try {
+      await game.invite(buddyId, myId);
+      if (current()) setNotice("Game invitation sent.");
+    } catch (failure) {
+      if (current())
+        setNotice(failureMessage(failure, "Invitation not sent. Try again."));
+    } finally {
+      if (current()) setInviting(false);
+    }
+  };
 }
 
 /**
@@ -107,112 +285,40 @@ export function useConversation(
     },
     [now],
   );
-  useEffect(() => {
-    if (!myId) return;
-    let current = true;
-    let cancel: (() => void) | undefined;
-    let quiet = false;
-    const later = (delay: number) => {
-      cancel?.();
-      quiet = delay > LIVELY_POLL_MS;
-      cancel = schedule(() => {
-        cancel = undefined;
-        void poll();
-      }, delay);
-    };
-    hurry.current = () => {
-      if (current && cancel && quiet) later(LIVELY_POLL_MS);
-    };
-    const poll = async () => {
-      const version = revision.current;
-      try {
-        const conversation = await client.load(buddyId, myId);
-        if (current && version === revision.current) {
-          accept(conversation.messages);
-          setError(undefined);
-        }
-      } catch (failure) {
-        if (current && version === revision.current)
-          setError(
-            failure instanceof Error
-              ? failure.message
-              : "Could not load messages. Try again.",
-          );
-      } finally {
-        if (current) {
-          setLoading(false);
-          const lively = now() - lastActivity.current < LIVELY_FOR_MS;
-          later(lively ? LIVELY_POLL_MS : MESSAGES_POLL_MS);
-        }
-      }
-    };
-    void poll();
-    return () => {
-      current = false;
-      cancel?.();
-      hurry.current = () => undefined;
-    };
-  }, [client, buddyId, myId, schedule, now, accept, retry, signal]);
-
-  const send = async (raw: string): Promise<boolean> => {
-    const text = raw.trim();
-    if (!text || sending || !myId) return false;
-    const owner = session.current;
-    const message =
-      pending.current?.text === text
-        ? pending.current
-        : { id: messageId(), text };
-    pending.current = message;
-    revision.current++;
-    setSending(true);
-    setError(undefined);
-    setSendError(undefined);
-    try {
-      const conversation = await client.send(
+  useEffect(
+    () =>
+      pollMessages({
         buddyId,
-        message.id,
-        message.text,
         myId,
-      );
-      if (!alive.current || session.current !== owner) return false;
-      revision.current++;
-      accept(conversation.messages);
-      lastActivity.current = now();
-      hurry.current();
-      pending.current = undefined;
-      return true;
-    } catch (failure) {
-      if (alive.current && session.current === owner)
-        setSendError(
-          failure instanceof Error
-            ? failure.message
-            : "Message not sent. Try again.",
-        );
-      return false;
-    } finally {
-      if (alive.current && session.current === owner) setSending(false);
-    }
-  };
-  const invite = async () => {
-    if (!myId) return;
-    const owner = session.current;
-    setInviting(true);
-    setNotice(undefined);
-    try {
-      await game.invite(buddyId, myId);
-      if (alive.current && session.current === owner)
-        setNotice("Game invitation sent.");
-    } catch (failure) {
-      if (alive.current && session.current === owner)
-        setNotice(
-          failure instanceof Error
-            ? failure.message
-            : "Invitation not sent. Try again.",
-        );
-    } finally {
-      if (alive.current && session.current === owner) setInviting(false);
-    }
-  };
+        client,
+        now,
+        schedule,
+        accept,
+        revision,
+        lastActivity,
+        setError,
+        setLoading,
+        hurry,
+      }),
+    [client, buddyId, myId, schedule, now, accept, retry, signal],
+  );
+  const owner = { session, alive, myId, buddyId };
+  const send = createSend({
+    ...owner,
+    client,
+    now,
+    hurry,
+    revision,
+    lastActivity,
+    accept,
+    setError,
+    sending,
+    setSending,
+    setSendError,
+    pending,
+    messageId,
+  });
+  const invite = createInvite(owner, game, setInviting, setNotice);
   return {
     messages,
     loading,
