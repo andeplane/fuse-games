@@ -1,7 +1,6 @@
 import {
   ASSET_COUNT,
   BONDS,
-  BOOM,
   CATEGORIES,
   COMPANIES,
   CRYPTO,
@@ -37,7 +36,6 @@ import { COURSES, type JobData } from "./data/jobs.js";
 import {
   chance,
   clamp,
-  ln,
   normal,
   r2,
   r4,
@@ -45,6 +43,13 @@ import {
   randInt,
   type Seeded,
 } from "./random.js";
+import {
+  updateCycle,
+  updateDemand,
+  updateRates,
+  updatePrices,
+  type Market,
+} from "./market.js";
 
 /**
  * The city's economy (economy-sim.md §1–§5): a weekly macro step, category prices that players' demand pushes, nine
@@ -329,157 +334,7 @@ export const interest = (economy: Economy, balance: number): number =>
 
 // ---- the weekly step -----------------------------------------------------------------------------------------
 
-const pct = (value: number) => `${value >= 0 ? "+" : ""}${value.toFixed(1)}%`;
-
-function nextCycle(economy: Economy, seeded: Seeded): Cycle {
-  const row = C.transitions[economy.cycle]!;
-  let roll = random(seeded);
-  for (let next = 0; next < row.length; next++) {
-    roll -= row[next]!;
-    if (roll < 0) return next as Cycle;
-  }
-  return economy.cycle;
-}
-
-/**
- * One week of the economy, from last week's players' spending (`economy.spend`, company `spend`/`output`/`wages`).
- * `players` is how many players live in the city: the baseline their spending is compared with scales by it.
- */
-export function stepEconomy(
-  economy: Economy,
-  seeded: Seeded,
-  players: number,
-): EconomyNews {
-  const news: EconomyNews = {
-    crash: false,
-    boom: false,
-    dividends: COMPANIES.map(() => 0),
-    layoffs: [],
-    headlines: [],
-  };
-  economy.weeks++;
-  const before = economy.cycle,
-    cycle = nextCycle(economy, seeded);
-  economy.cycle = cycle;
-  if (cycle !== before) {
-    if (cycle === RECESSION && before !== 2) news.crash = true;
-    if (cycle === BOOM) news.boom = true;
-    news.headlines.push(
-      news.crash
-        ? "MARKETS CRASH: the city tips into recession overnight"
-        : cycle === BOOM
-          ? "BOOM TIMES: shoppers are back and hiring is hot"
-          : cycle === RECESSION
-            ? "It's official: the slowdown is now a recession"
-            : cycle === 2
-              ? "Economists spot a slowdown. Sales are cooling"
-              : "Recovery! The economy is growing again",
-    );
-  }
-
-  // Macro.
-  const oldGrowth = economy.growth;
-  economy.growth = r4(C.growth.mean[cycle] + normal(seeded) * C.growth.noise);
-  economy.demand = r4(
-    clamp(
-      economy.demand +
-        ((economy.growth - C.growth.trend) / 100) * C.demand.gain +
-        (1 - economy.demand) * C.demand.revert,
-      C.demand.min,
-      C.demand.max,
-    ),
-  );
-  const baseline = C.prices.baseline.reduce((sum, value) => sum + value, 0),
-    spent = economy.spend.reduce((sum, value) => sum + value, 0),
-    over = clamp(
-      players > 0 ? (spent - baseline * players) / (baseline * players) : 0,
-      -1,
-      2,
-    );
-  const inflation = C.inflation;
-  economy.inflation = r4(
-    clamp(
-      economy.inflation +
-        (inflation.target - economy.inflation) * inflation.revert +
-        inflation.cycle[cycle] +
-        over * inflation.spending +
-        normal(seeded) * inflation.noise,
-      inflation.min,
-      inflation.max,
-    ),
-  );
-  const oldRate = economy.policyRate;
-  const p = C.policy;
-  const rateTarget = clamp(
-    p.neutral +
-      p.inflationGain * (economy.inflation - inflation.target) * 52 +
-      p.growthGain * (economy.growth - C.growth.trend) * 13,
-    p.min,
-    p.max,
-  );
-  economy.policyRate =
-    Math.round(
-      clamp(
-        economy.policyRate +
-          clamp(rateTarget - economy.policyRate, -p.step, p.step),
-        p.min,
-        p.max,
-      ) * 20,
-    ) / 20;
-  const rateMove = economy.policyRate - oldRate;
-  if (Math.abs(rateMove) >= 0.25)
-    news.headlines.push(
-      `Central bank ${rateMove > 0 ? "hikes" : "cuts"} rates to ${economy.policyRate.toFixed(2)}%`,
-    );
-  economy.unemployment = r4(
-    economy.unemployment +
-      (C.unemployment.target[cycle] - economy.unemployment) *
-        C.unemployment.speed,
-  );
-  const sentimentBefore = economy.sentiment;
-  economy.sentiment = r4(
-    clamp(
-      economy.sentiment * C.sentiment.keep +
-        (1 - C.sentiment.keep) * clamp(economy.growth / 0.4, -1, 1) +
-        normal(seeded) * C.sentiment.noise +
-        (news.crash ? C.sentiment.crashShock : 0) +
-        (news.boom ? C.sentiment.boomShock : 0),
-      -1,
-      1,
-    ),
-  );
-  economy.wageIndex = r4(
-    economy.wageIndex *
-      (1 +
-        (economy.inflation / 100) * C.wages.inflationPass +
-        (5 - economy.unemployment) * C.wages.tightness),
-  );
-
-  economy.level = r4(economy.level * (1 + economy.inflation / 100));
-  // Category prices: inflation, a shock, and players' demand against the city's baseline; ±8% a week at most.
-  const pr = C.prices;
-  economy.prices = economy.prices.map((index, category) => {
-    const base = pr.baseline[category]! * Math.max(1, players),
-      pressure = clamp(
-        ((economy.spend[category]! - base) / base) * pr.pressure,
-        -pr.pressureMax,
-        pr.pressureMax,
-      ),
-      move = clamp(
-        economy.inflation / 100 +
-          normal(seeded) * pr.noise +
-          pressure -
-          (index / economy.level - 1) * pr.revert,
-        -pr.cap,
-        pr.cap,
-      );
-    if (Math.abs(move) >= 0.03)
-      news.headlines.push(
-        `${CATEGORIES[category]![0]!.toUpperCase()}${CATEGORIES[category]!.slice(1)} prices ${move > 0 ? "jump" : "slide"} ${pct(move * 100)}${pressure * move > 0 && Math.abs(pressure) > 0.01 ? ": shoppers did that" : ""}`,
-      );
-    return r4(clamp(index * (1 + move), pr.min, pr.max));
-  });
-
+function updateCompanies({ economy, seeded, news }: Market) {
   // Companies.
   const cc = C.companies,
     gap = economy.demand - 1;
@@ -536,7 +391,13 @@ export function stepEconomy(
       `${COMPANIES[bestMover]!.name} sales up thanks to local shoppers`,
     );
   economy.spend = economy.spend.map(() => 0);
+}
 
+function updateAssets(
+  { economy, seeded, news }: Market,
+  oldRate: number,
+  sentimentBefore: number,
+) {
   // Asset prices.
   const s = C.stocks;
   COMPANIES.forEach((_, index) => {
@@ -580,6 +441,11 @@ export function stepEconomy(
   economy.impact = economy.impact.map((value) => r4(value * C.impactDecay));
   economy.history.push(economy.price[INDEX_FUND]!);
   if (economy.history.length > HISTORY) economy.history.shift();
+}
+
+function publishNews({ economy, seeded, news }: Market, oldGrowth: number) {
+  const cycle = economy.cycle;
+  const k = C.crypto;
   if (oldGrowth > 0 && economy.growth < 0 && cycle !== RECESSION)
     news.headlines.push("Growth dips below zero this week");
   nextEvent(economy, seeded);
@@ -595,6 +461,35 @@ export function stepEconomy(
       ][economy.weeks % 4]!,
     );
   news.headlines.length = Math.min(news.headlines.length, 5);
+}
+
+/**
+ * One week of the economy, from last week's players' spending (`economy.spend`, company `spend`/`output`/`wages`).
+ * `players` is how many players live in the city: the baseline their spending is compared with scales by it.
+ */
+export function stepEconomy(
+  economy: Economy,
+  seeded: Seeded,
+  players: number,
+): EconomyNews {
+  const news: EconomyNews = {
+    crash: false,
+    boom: false,
+    dividends: COMPANIES.map(() => 0),
+    layoffs: [],
+    headlines: [],
+  };
+  const market = { economy, seeded, players, news };
+  updateCycle(economy, seeded, news);
+  const oldGrowth = economy.growth,
+    oldRate = economy.policyRate,
+    sentimentBefore = economy.sentiment;
+  updateDemand(market);
+  updateRates(market);
+  updatePrices(market);
+  updateCompanies(market);
+  updateAssets(market, oldRate, sentimentBefore);
+  publishNews(market, oldGrowth);
   return news;
 }
 

@@ -88,6 +88,56 @@ export interface FuseLaneView {
   goals: Record<string, Goals>;
 }
 
+function partOf(phase: FuseLaneRoom["phase"]): FuseLaneView["part"] {
+  if (phase === BRIEFING) return "briefing";
+  if (phase === HANDOFF) return "handoff";
+  return "week";
+}
+
+function playerMetrics(
+  state: PlayerState | undefined,
+  economy: FuseLaneRoom["economy"],
+) {
+  if (!state)
+    return {
+      hours: 0,
+      stats: [0, 0, 0, 0] as Goals,
+      progress: 0,
+      liquid: 0,
+      investments: 0,
+      netWorth: 0,
+    };
+  return {
+    hours: state.time / 15,
+    stats: stats(state, economy),
+    progress: progress(state, economy),
+    liquid: liquid(state, economy),
+    investments: investments(state, economy),
+    netWorth: netWorth(state, economy),
+  };
+}
+
+function playerView(room: FuseLaneRoom, id: string): FuseLanePlayerView {
+  const { economy } = room;
+  const seat = room.seats.get(id),
+    state = room.players[id];
+  // In the lobby a seat has no life yet: it shows a fresh one with the goals it picked.
+  const copy = state
+    ? structuredClone(state)
+    : createPlayer(room.goals[id] ?? defaultGoals());
+  return {
+    id,
+    name: nameOf(room, id),
+    slot: seat?.slot ?? room.roster[id]?.slot ?? 0,
+    avatarId: seat?.avatarId ?? AVATARS[0],
+    bot: seat?.bot ?? id.startsWith(BOT_PREFIX),
+    present:
+      seat !== undefined && !seat.watcher && (seat.bot || seat.connected),
+    state: copy,
+    ...playerMetrics(state, economy),
+  };
+}
+
 export function fuseLaneView(room: FuseLaneRoom): FuseLaneView {
   const economy = room.economy;
   const lobby = room.stage === "lobby";
@@ -97,30 +147,7 @@ export function fuseLaneView(room: FuseLaneRoom): FuseLaneView {
         .sort((a, b) => a.slot - b.slot)
         .map((seat) => seat.id)
     : playerOrder(room);
-  const players = ids.map((id): FuseLanePlayerView => {
-    const seat = room.seats.get(id),
-      state = room.players[id];
-    // In the lobby a seat has no life yet: it shows a fresh one with the goals it picked.
-    const copy = state
-      ? structuredClone(state)
-      : createPlayer(room.goals[id] ?? defaultGoals());
-    return {
-      id,
-      name: nameOf(room, id),
-      slot: seat?.slot ?? room.roster[id]?.slot ?? 0,
-      avatarId: seat?.avatarId ?? AVATARS[0],
-      bot: seat?.bot ?? id.startsWith(BOT_PREFIX),
-      present:
-        seat !== undefined && !seat.watcher && (seat.bot || seat.connected),
-      state: copy,
-      hours: state ? state.time / 15 : 0,
-      stats: state ? stats(state, economy) : [0, 0, 0, 0],
-      progress: state ? progress(state, economy) : 0,
-      liquid: state ? liquid(state, economy) : 0,
-      investments: state ? investments(state, economy) : 0,
-      netWorth: state ? netWorth(state, economy) : 0,
-    };
-  });
+  const players = ids.map((id) => playerView(room, id));
   const holders: Record<number, string> = {};
   if (!lobby)
     JOBS.forEach((_, index) => {
@@ -131,12 +158,7 @@ export function fuseLaneView(room: FuseLaneRoom): FuseLaneView {
   return {
     tick: room.tick,
     phase: room.stage,
-    part:
-      room.phase === BRIEFING
-        ? "briefing"
-        : room.phase === HANDOFF
-          ? "handoff"
-          : "week",
+    part: partOf(room.phase),
     turns: lobby ? room.settings.turns : room.turns,
     order: [...room.order],
     current:
