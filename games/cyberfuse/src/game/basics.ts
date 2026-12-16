@@ -30,57 +30,60 @@ export const DEFAULT_SETTINGS: CyberfuseSettings = {
 };
 export const plain = (raw: unknown): raw is Record<string, unknown> =>
   raw !== null && typeof raw === "object" && !Array.isArray(raw);
+const SETTING_FIELDS = new Set([
+  "display",
+  "mode",
+  "campaign",
+  "loadout",
+  "startMission",
+  "gameplay",
+]);
+
+function validIndex(value: unknown, length: number): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isInteger(value) &&
+    value >= 0 &&
+    value < length
+  );
+}
+
+function settingsLoadout(value: unknown): value is number[] {
+  return (
+    Array.isArray(value) &&
+    value.length <= 3 &&
+    new Set(value).size === value.length &&
+    value.every((id) => validIndex(id, WEAPONS.length))
+  );
+}
+
+function settingsHeader(
+  raw: unknown,
+): raw is Record<string, unknown> &
+  Pick<CyberfuseSettings, "display" | "mode"> {
+  return (
+    plain(raw) &&
+    Object.keys(raw).every((k) => SETTING_FIELDS.has(k)) &&
+    typeof raw.display === "boolean" &&
+    (raw.mode === "campaign" || raw.mode === "dogfight")
+  );
+}
+
+function missionCount(mode: CyberfuseSettings["mode"], campaign = 0) {
+  return mode === "campaign" ? CAMPAIGNS[campaign]!.missions.length : 1;
+}
+
 export function parseSettings(raw: unknown): CyberfuseSettings | undefined {
-  if (
-    !plain(raw) ||
-    Object.keys(raw).some(
-      (k) =>
-        ![
-          "display",
-          "mode",
-          "campaign",
-          "loadout",
-          "startMission",
-          "gameplay",
-        ].includes(k),
-    ) ||
-    typeof raw.display !== "boolean" ||
-    (raw.mode !== "campaign" && raw.mode !== "dogfight")
-  )
-    return;
+  if (!settingsHeader(raw)) return;
   const { campaign, loadout, startMission } = raw;
   const gameplay = parseGameplayOptions(raw.gameplay);
   if (raw.gameplay !== undefined && !gameplay) return;
-  if (
-    campaign !== undefined &&
-    (typeof campaign !== "number" ||
-      !Number.isInteger(campaign) ||
-      campaign < 0 ||
-      campaign >=
-        (raw.mode === "campaign" ? CAMPAIGNS.length : DOGFIGHTS.length))
-  )
-    return;
-  if (
-    startMission !== undefined &&
-    (typeof startMission !== "number" ||
-      !Number.isInteger(startMission) ||
-      startMission < 0 ||
-      startMission >=
-        (raw.mode === "campaign"
-          ? CAMPAIGNS[campaign ?? 0]!.missions.length
-          : 1))
-  )
-    return;
-  if (
-    loadout !== undefined &&
-    (!Array.isArray(loadout) ||
-      loadout.length > 3 ||
-      new Set(loadout).size !== loadout.length ||
-      !loadout.every(
-        (w) => Number.isInteger(w) && w >= 0 && w < WEAPONS.length,
-      ))
-  )
-    return;
+  const campaigns = raw.mode === "campaign" ? CAMPAIGNS : DOGFIGHTS;
+  if (campaign !== undefined && !validIndex(campaign, campaigns.length)) return;
+  if (startMission !== undefined) {
+    if (!validIndex(startMission, missionCount(raw.mode, campaign))) return;
+  }
+  if (loadout !== undefined && !settingsLoadout(loadout)) return;
   return {
     ...(gameplay ? { gameplay } : {}),
     display: raw.display,
