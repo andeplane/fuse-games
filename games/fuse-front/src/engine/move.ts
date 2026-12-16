@@ -172,6 +172,21 @@ export function chooseGoals(map: GameMap, world: World): void {
   }
 }
 
+/** Apply RALLY and the owner's BLITZ in the hero's sector. */
+function unitSpeed(map: GameMap, world: World, unit: Unit): number {
+  const hero = world.heroes.find((each) => each.seat === unit.owner);
+  const sector = ({ x, y }: { x: number; y: number }) =>
+    map.sectorOf[tileOf(y) * map.width + tileOf(x)];
+  const blitz =
+    hero !== undefined &&
+    hero.blitz > 0 &&
+    hero.hp > 0 &&
+    UNITS[unit.kind].robot &&
+    sector(hero) === sector(unit);
+  const boost = (unit.rally > 0 ? RALLY_SPEED : 0) + (blitz ? BLITZ_SPEED : 0);
+  return div(UNITS[unit.kind].speed * (100 + boost), 100);
+}
+
 /** The velocity toward the unit's goal: a capturing robot walks onto its flag's centre, others stop near the goal. */
 function seek(map: GameMap, world: World, unit: Unit): [number, number] {
   const goal = goalTile(map, world, unit);
@@ -199,18 +214,7 @@ function seek(map: GameMap, world: World, unit: Unit): [number, number] {
   const tx = target % map.width;
   const dx = centreOf(tx) - unit.x,
     dy = centreOf((target - tx) / map.width) - unit.y;
-  // RALLY CRY and its owner's BLITZ (in the sector its hero stands in) each add their share.
-  const hero = world.heroes.find((each) => each.seat === unit.owner);
-  const sector = (x: number, y: number) =>
-    map.sectorOf[tileOf(y) * map.width + tileOf(x)];
-  const blitz =
-    hero !== undefined &&
-    hero.blitz > 0 &&
-    hero.hp > 0 &&
-    UNITS[unit.kind].robot &&
-    sector(hero.x, hero.y) === sector(unit.x, unit.y);
-  const boost = (unit.rally > 0 ? RALLY_SPEED : 0) + (blitz ? BLITZ_SPEED : 0);
-  const speed = div(UNITS[unit.kind].speed * (100 + boost), 100);
+  const speed = unitSpeed(map, world, unit);
   const length = isqrt(dx * dx + dy * dy);
   if (length <= speed) return [dx, dy];
   return [div(dx * speed, length), div(dy * speed, length)];

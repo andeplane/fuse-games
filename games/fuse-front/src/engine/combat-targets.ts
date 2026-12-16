@@ -1,6 +1,6 @@
 import { better } from "./focus.js";
 import type { GameMap } from "./map.js";
-import { spatialGrid } from "./spatial-grid.js";
+import { spatialGrid, type VisitNearby } from "./spatial-grid.js";
 import { HERO, TILE } from "./tuning.js";
 import { MARKS, type Mark } from "./world.js";
 
@@ -38,12 +38,53 @@ function markIndex(targets: readonly Target[]) {
   return byKind;
 }
 
+/** Held targets are uncommon, so build the index once on the first request. */
+function heldTarget(targets: readonly Target[]) {
+  let byKind: ReturnType<typeof markIndex> | undefined;
+  /** Keep the first eligible occurrence, including for direct engine callers with repeated IDs. */
+  return function held(
+    from: Target,
+    reference: { of: number; id: number },
+    range: number,
+  ): Target | undefined {
+    const kind = MARKS[reference.of];
+    if (!kind) return;
+    const group = (byKind ??= markIndex(targets))[kind].get(reference.id);
+    const eligible = (target: Target) =>
+      target.team !== from.team &&
+      !target.hidden &&
+      distanceSquared(from, target) <= range * range;
+    if (Array.isArray(group)) return group.find(eligible);
+    if (group && eligible(group)) return group;
+  };
+}
+
 export function indexCombatTargets(map: GameMap, targets: readonly Target[]) {
   const nearby = spatialGrid(map, targets, CELL, (target) => target);
-  let byKind: ReturnType<typeof markIndex> | undefined;
 
+  /** Splash uses camp affiliation and applies damage in the original unit order. */
+  function splash(victim: Target, from: Target): Target[] {
+    const matches: Target[] = [];
+    nearby(victim, HERO.splash, (target) => {
+      if (
+        target.of !== "unit" ||
+        target === victim ||
+        target.team === from.team
+      )
+        return;
+      if (target.team < 0 !== victim.team < 0) return;
+      if (distanceSquared(victim, target) <= HERO.splash * HERO.splash)
+        matches.push(target);
+    });
+    return matches.sort((a, b) => a.index - b.index);
+  }
+
+  return { nearest: nearestTarget(nearby), held: heldTarget(targets), splash };
+}
+
+function nearestTarget(nearby: VisitNearby<Target>) {
   /** Targets currently in range, choosing a unit before a hero for a tower. */
-  function nearest(
+  return function nearest(
     from: Target,
     range: number,
     accept: (target: Target) => boolean,
@@ -70,41 +111,5 @@ export function indexCombatTargets(map: GameMap, targets: readonly Target[]) {
       bestPriority = priority;
     });
     return best;
-  }
-
-  /** Keep the first eligible occurrence, including for direct engine callers with repeated IDs. */
-  function held(
-    from: Target,
-    reference: { of: number; id: number },
-    range: number,
-  ): Target | undefined {
-    const kind = MARKS[reference.of];
-    if (!kind) return;
-    const group = (byKind ??= markIndex(targets))[kind].get(reference.id);
-    const eligible = (target: Target) =>
-      target.team !== from.team &&
-      !target.hidden &&
-      distanceSquared(from, target) <= range * range;
-    if (Array.isArray(group)) return group.find(eligible);
-    if (group && eligible(group)) return group;
-  }
-
-  /** Splash uses camp affiliation and applies damage in the original unit order. */
-  function splash(victim: Target, from: Target): Target[] {
-    const matches: Target[] = [];
-    nearby(victim, HERO.splash, (target) => {
-      if (
-        target.of !== "unit" ||
-        target === victim ||
-        target.team === from.team
-      )
-        return;
-      if (target.team < 0 !== victim.team < 0) return;
-      if (distanceSquared(victim, target) <= HERO.splash * HERO.splash)
-        matches.push(target);
-    });
-    return matches.sort((a, b) => a.index - b.index);
-  }
-
-  return { nearest, held, splash };
+  };
 }

@@ -51,6 +51,15 @@ export function enemyAt(
     return { of: "hero", id, x: hero.x, y: hero.y };
   }
   if (of !== 2) return;
+  return buildingAt(map, world, team, id);
+}
+
+function buildingAt(
+  map: GameMap,
+  world: World,
+  team: number,
+  id: number,
+): Aim | undefined {
   const building = world.buildings.find((each) => each.id === id);
   if (building === undefined || building.hp <= 0) return;
   const site = map.sites[id]!;
