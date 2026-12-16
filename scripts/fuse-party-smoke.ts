@@ -72,33 +72,41 @@ async function open(role: string, phone = false) {
   return page;
 }
 
+interface CupScreen {
+  gameId: string;
+  prefix: string | undefined;
+  screenType: "controller" | "stage";
+}
+
+// Inspect the live frame in one render. An unattended Surge round can
+// finish before several separate browser round trips have completed.
+function runningFrame({ gameId, prefix, screenType }: CupScreen) {
+  const frame = document.querySelector<HTMLIFrameElement>(
+    `body[data-playing="true"] iframe[data-party-game="${gameId}"]`,
+  );
+  const child = frame?.contentDocument;
+  if (!frame || !child || frame.inert) return;
+  if (prefix) {
+    const live = child.querySelector(`.${prefix}-room[data-stage="running"]`);
+    const screen = child.querySelector(`.${prefix}-${screenType}`);
+    if (!live || !screen?.getClientRects().length) return;
+    if (child.querySelector(".fui-invite")?.getClientRects().length)
+      throw new Error("A native invitation is visible during the Cup");
+  }
+  return frame.src;
+}
+
 async function running(page: Page, gameId: string) {
   const controller = shared && !new URL(page.url()).searchParams.has("display");
-  // Inspect the live frame in one render. An unattended Surge round can
-  // finish before several separate browser round trips have completed.
-  const observed = await page.waitForFunction(
-    ({ gameId, controller }) => {
-      const frame = document.querySelector<HTMLIFrameElement>(
-        `body[data-playing="true"] iframe[data-party-game="${gameId}"]`,
-      );
-      const child = frame?.contentDocument;
-      if (!frame || !child || frame.inert) return;
-      if (gameId === "fuse-freight" || gameId === "fuse-surge") {
-        const prefix = gameId === "fuse-freight" ? "ff" : "fs";
-        const live = child.querySelector(
-          `.${prefix}-room[data-stage="running"]`,
-        );
-        const screen = child.querySelector(
-          `.${prefix}-${controller ? "controller" : "stage"}`,
-        );
-        if (!live || !screen?.getClientRects().length) return;
-        if (child.querySelector(".fui-invite")?.getClientRects().length)
-          throw new Error("A native invitation is visible during the Cup");
-      }
-      return frame.src;
-    },
-    { gameId, controller },
-  );
+  const prefix =
+    gameId === "fuse-freight"
+      ? "ff"
+      : gameId === "fuse-surge"
+        ? "fs"
+        : undefined;
+  const screenType = controller ? "controller" : "stage";
+  const screen: CupScreen = { gameId, prefix, screenType };
+  const observed = await page.waitForFunction(runningFrame, screen);
   const url = await observed.jsonValue();
   assert.ok(url);
   const src = new URL(url);
@@ -168,39 +176,43 @@ async function settled(
   return { results, scores, ids: players.map(({ id }) => id) };
 }
 
-async function usePad(guest: Page, id: string, control: string) {
-  const target = await guest.waitForFunction(
-    ({ id, control }) => {
-      const frame = document.querySelector<HTMLIFrameElement>(
-        `body[data-playing="true"] iframe[data-party-game="${id}"]`,
-      );
-      const game = frame?.contentDocument;
-      if (
-        !frame ||
-        !game ||
-        frame.inert ||
-        !game.querySelector('[data-phase="play"]')
-      )
-        return;
-      for (const pad of game.querySelectorAll(control)) {
-        const box = pad.getBoundingClientRect();
-        if (!box.width || !box.height) continue;
-        const x = box.left + box.width / 2;
-        const y = box.top + box.height / 2;
-        if (!pad.contains(game.elementFromPoint(x, y))) continue;
-        const origin = frame.getBoundingClientRect();
-        pad.addEventListener(
-          "pointerdown",
-          (event) => {
-            if (event.isTrusted) document.body.dataset.padHit = id;
-          },
-          { once: true },
-        );
-        return { x: x + origin.left, y: y + origin.top };
-      }
-    },
-    { id, control },
+interface CupPad {
+  id: string;
+  control: string;
+}
+
+function locatePad({ id, control }: CupPad) {
+  const frame = document.querySelector<HTMLIFrameElement>(
+    `body[data-playing="true"] iframe[data-party-game="${id}"]`,
   );
+  const game = frame?.contentDocument;
+  if (
+    !frame ||
+    !game ||
+    frame.inert ||
+    !game.querySelector('[data-phase="play"]')
+  )
+    return;
+  for (const pad of game.querySelectorAll(control)) {
+    const box = pad.getBoundingClientRect();
+    if (!box.width || !box.height) continue;
+    const x = box.left + box.width / 2;
+    const y = box.top + box.height / 2;
+    if (!pad.contains(game.elementFromPoint(x, y))) continue;
+    const origin = frame.getBoundingClientRect();
+    pad.addEventListener(
+      "pointerdown",
+      (event) => {
+        if (event.isTrusted) document.body.dataset.padHit = id;
+      },
+      { once: true },
+    );
+    return { x: x + origin.left, y: y + origin.top };
+  }
+}
+async function usePad(guest: Page, pad: CupPad) {
+  const { id } = pad;
+  const target = await guest.waitForFunction(locatePad, pad);
   const point = await target.jsonValue();
   assert.ok(point);
   const { x, y } = point;
@@ -264,7 +276,7 @@ async function checkScores(pages: Page[], endpoint: string, games: string[]) {
   console.log(`Confirmed ${games.join(" → ")} on ${pages.length} devices`);
 }
 
-try {
+async function joinCup() {
   const host = await open("host", shared);
   const { endpoint, code } = await hostParty(host, base, names[0]!);
   const guests: Page[] = [];
@@ -285,45 +297,64 @@ try {
   await Promise.all(pages.map((page) => checkLobby(page, code)));
   for (const player of guests)
     await player.getByRole("button", { name: /^Ready$/i }).click();
+  return { host, guest, guests, pages, endpoint, code };
+}
+
+type Cup = Awaited<ReturnType<typeof joinCup>>;
+
+async function startCup({ host, guest, pages }: Cup) {
   await host.getByRole("button", { name: /^Start Cup$/i }).click();
   await Promise.all([
     ...pages.map((page) => running(page, first)),
-    ...(!launch ? [usePad(guest, first, ".ff-pad-left")] : []),
+    ...(!launch ? [usePad(guest, { id: first, control: ".ff-pad-left" })] : []),
   ]);
   console.log(`Started ${first} on ${pages.length} devices`);
+}
+
+async function finishCup({ host, guest, guests, pages, endpoint, code }: Cup) {
+  await checkScores(pages, endpoint, [first]);
+  await host.locator("[data-party-next]").click();
+  // Watch for the live input window before slower displays finish their checks.
+  await Promise.all([
+    ...pages.map((page) => running(page, second)),
+    checkScores(pages, endpoint, [first, second]),
+    usePad(guest, { id: second, control: ".fs-jump" }),
+  ]);
+  await host.locator("[data-party-rematch]").click();
+  await Promise.all(pages.map((page) => checkLobby(page, code)));
+  for (const player of guests)
+    await player.getByRole("button", { name: /^Ready$/i }).waitFor();
+  console.log(
+    `Returned to the same lobby with ${playerCount} players and the two-game playlist`,
+  );
+}
+
+async function rejoinAndLeave(guest: Page, code: string) {
+  // Lose persistent browser storage. The tab can still reclaim the same seat.
+  const key = `fuse.party.player.${code}`;
+  await guest.evaluate((key) => localStorage.removeItem(key), key);
+  await guest.reload();
+  await checkLobby(guest, code);
+  await guest
+    .locator(".party-lobby")
+    .getByRole("button", { name: /^Back$/i })
+    .click();
+  await guest.waitForURL(new URL("../?mute", base).href);
+  assert.ok(
+    await guest.evaluate(
+      (key) => !localStorage.getItem(key) && !sessionStorage.getItem(key),
+      key,
+    ),
+  );
+  console.log("Recovered the guest seat on reload and cleared it on leave");
+}
+
+try {
+  const cup = await joinCup();
+  await startCup(cup);
   if (!launch) {
-    await checkScores(pages, endpoint, [first]);
-    await host.locator("[data-party-next]").click();
-    // Watch for the live input window before slower displays finish their checks.
-    await Promise.all([
-      ...pages.map((page) => running(page, second)),
-      checkScores(pages, endpoint, [first, second]),
-      usePad(guest, second, ".fs-jump"),
-    ]);
-    await host.locator("[data-party-rematch]").click();
-    await Promise.all(pages.map((page) => checkLobby(page, code)));
-    for (const player of guests)
-      await player.getByRole("button", { name: /^Ready$/i }).waitFor();
-    console.log(
-      `Returned to the same lobby with ${playerCount} players and the two-game playlist`,
-    );
-    // Lose persistent browser storage. The tab can still reclaim the same seat.
-    const key = `fuse.party.player.${code}`;
-    await guest.evaluate((key) => localStorage.removeItem(key), key);
-    await guest.reload();
-    await checkLobby(guest, code);
-    await guest
-      .locator(".party-lobby")
-      .getByRole("button", { name: /^Back$/i })
-      .click();
-    await guest.waitForURL(new URL("../?mute", base).href);
-    assert.ok(
-      await guest.evaluate(
-        (key) => !localStorage.getItem(key) && !sessionStorage.getItem(key),
-        key,
-      ),
-    );
-    console.log("Recovered the guest seat on reload and cleared it on leave");
+    await finishCup(cup);
+    await rejoinAndLeave(cup.guest, cup.code);
   }
   assert.deepEqual(failures, []);
 } finally {
