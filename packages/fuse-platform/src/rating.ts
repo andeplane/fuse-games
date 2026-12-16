@@ -30,65 +30,82 @@ export const newRating = (): Rating => ({
   peak: INITIAL_ELO,
   points: [],
 });
-export function parseRating(raw: unknown): Rating | undefined {
-  if (!raw || typeof raw !== "object") return;
-  const r = raw as Record<string, unknown>;
-  const rating = (n: unknown): n is number =>
-    typeof n === "number" && Number.isFinite(n) && Math.abs(n) < 1_000_000;
-  if (
-    !rating(r.value) ||
-    !rating(r.peak) ||
+const rating = (n: unknown): n is number =>
+  typeof n === "number" && Number.isFinite(n) && Math.abs(n) < 1_000_000;
+function validGameCounts(r: Record<string, unknown>) {
+  return !(
     !Number.isSafeInteger(r.games) ||
     (r.games as number) < 0 ||
     (r.rounds !== undefined &&
       (!Number.isSafeInteger(r.rounds) ||
         (r.rounds as number) < 0 ||
-        (r.rounds as number) > (r.games as number))) ||
+        (r.rounds as number) > (r.games as number)))
+  );
+}
+function validRoundPoint(p: Record<string, unknown>) {
+  return !(
+    (p.round !== undefined &&
+      (!Number.isSafeInteger(p.round) ||
+        (p.round as number) < 1 ||
+        (p.round as number) > 1_000_000 ||
+        !Number.isSafeInteger(p.opponents) ||
+        (p.opponents as number) < 0 ||
+        (p.opponents as number) > MAX_RATED_PLAYERS - 1)) ||
+    (p.round === undefined && p.opponents !== undefined)
+  );
+}
+function readPoint(value: unknown): RatingPoint | undefined {
+  if (!value || typeof value !== "object") return;
+  const p = value as Record<string, unknown>;
+  if (
+    typeof p.match !== "string" ||
+    !/^[a-f0-9]{40}$/.test(p.match) ||
+    typeof p.at !== "number" ||
+    !Number.isFinite(p.at) ||
+    p.at < 0 ||
+    !rating(p.before) ||
+    !rating(p.after) ||
+    !validRoundPoint(p)
+  )
+    return;
+  return {
+    match: p.match,
+    at: p.at,
+    before: p.before,
+    after: p.after,
+    ...(p.round === undefined
+      ? {}
+      : { round: p.round as number, opponents: p.opponents as number }),
+  };
+}
+function consistentPoints(points: RatingPoint[], value: number) {
+  return !(
+    points.some(
+      (p, i) =>
+        i > 0 &&
+        (p.at < points[i - 1]!.at || p.before !== points[i - 1]!.after),
+    ) ||
+    (points.length && points.at(-1)!.after !== value)
+  );
+}
+export function parseRating(raw: unknown): Rating | undefined {
+  if (!raw || typeof raw !== "object") return;
+  const r = raw as Record<string, unknown>;
+  if (
+    !rating(r.value) ||
+    !rating(r.peak) ||
+    !validGameCounts(r) ||
     !Array.isArray(r.points) ||
     r.points.length > 100
   )
     return;
   const points: RatingPoint[] = [];
   for (const value of r.points) {
-    if (!value || typeof value !== "object") return;
-    const p = value as Record<string, unknown>;
-    if (
-      typeof p.match !== "string" ||
-      !/^[a-f0-9]{40}$/.test(p.match) ||
-      typeof p.at !== "number" ||
-      !Number.isFinite(p.at) ||
-      p.at < 0 ||
-      !rating(p.before) ||
-      !rating(p.after) ||
-      (p.round !== undefined &&
-        (!Number.isSafeInteger(p.round) ||
-          (p.round as number) < 1 ||
-          (p.round as number) > 1_000_000 ||
-          !Number.isSafeInteger(p.opponents) ||
-          (p.opponents as number) < 0 ||
-          (p.opponents as number) > MAX_RATED_PLAYERS - 1)) ||
-      (p.round === undefined && p.opponents !== undefined)
-    )
-      return;
-    points.push({
-      match: p.match,
-      at: p.at,
-      before: p.before,
-      after: p.after,
-      ...(p.round === undefined
-        ? {}
-        : { round: p.round as number, opponents: p.opponents as number }),
-    });
+    const point = readPoint(value);
+    if (!point) return;
+    points.push(point);
   }
-  if (
-    points.some(
-      (p, i) =>
-        i > 0 &&
-        (p.at < points[i - 1]!.at || p.before !== points[i - 1]!.after),
-    ) ||
-    (points.length && points.at(-1)!.after !== r.value)
-  )
-    return;
+  if (!consistentPoints(points, r.value)) return;
   return {
     value: r.value,
     peak: r.peak,

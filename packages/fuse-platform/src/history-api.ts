@@ -57,6 +57,14 @@ const KEYS = [
   "matchPlacement",
   "earlyExits",
 ];
+function historyScore(value: unknown): value is number {
+  return (
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= Number.MAX_SAFE_INTEGER
+  );
+}
 /** Browser-safe strict base-player parser for frozen game checkpoints. Account/seat rules remain game-owned. */
 export function parseHistoryPlayer(
   raw: unknown,
@@ -90,10 +98,7 @@ export function parseHistoryPlayer(
     !count(earlyExits, rounds) ||
     !count(matchPlacement, 128) ||
     matchPlacement < 1 ||
-    typeof matchScoreUnits !== "number" ||
-    !Number.isFinite(matchScoreUnits) ||
-    matchScoreUnits < 0 ||
-    matchScoreUnits > Number.MAX_SAFE_INTEGER
+    !historyScore(matchScoreUnits)
   )
     return;
   return {
@@ -123,6 +128,79 @@ function validRoundDuration(
   );
 }
 
+function matchKey(value: unknown): value is string {
+  return typeof value === "string" && /^[\x21-\x7e]{1,128}$/.test(value);
+}
+function validFormat(
+  length: unknown,
+  round: unknown,
+  roundDuration: unknown,
+): length is number {
+  return !(
+    typeof length !== "number" ||
+    !Number.isSafeInteger(length) ||
+    length < 1 ||
+    length > 99 ||
+    (round !== undefined &&
+      (typeof round !== "number" ||
+        !Number.isSafeInteger(round) ||
+        round < 1 ||
+        round > 1_000_000 ||
+        length !== 1)) ||
+    (roundDuration !== undefined &&
+      (round === undefined || !validRoundDuration(roundDuration)))
+  );
+}
+function historyPlayers<P extends PlayerResult>(
+  rawPlayers: unknown[],
+  length: number,
+  parsePlayer: (raw: unknown, rounds: number) => P | undefined,
+  validId: (id: unknown) => id is string,
+) {
+  const players: P[] = [];
+  for (const entry of rawPlayers) {
+    const player = parsePlayer(entry, length);
+    if (
+      !player ||
+      !validId(player.playerId) ||
+      !player.name.length ||
+      player.name.length > 100 ||
+      /[\x00-\x1f\x7f]/.test(player.name) ||
+      player.matchPlacement > rawPlayers.length ||
+      players.some((other) => other.playerId === player.playerId)
+    )
+      return;
+    players.push(player);
+  }
+  return players;
+}
+function validPlaces(
+  players: PlayerResult[],
+  winnerId: unknown,
+  finishers: unknown[],
+  isBot: (id: string) => boolean,
+): finishers is string[] {
+  const ids = new Set(players.map((player) => player.playerId));
+  return !(
+    (winnerId !== undefined &&
+      (typeof winnerId !== "string" || !ids.has(winnerId))) ||
+    new Set(finishers).size !== finishers.length ||
+    !finishers.every(
+      (id) => typeof id === "string" && ids.has(id) && !isBot(id),
+    )
+  );
+}
+function validLineup(
+  rawPlayers: unknown,
+  round: unknown,
+): rawPlayers is unknown[] {
+  return !(
+    !Array.isArray(rawPlayers) ||
+    !rawPlayers.length ||
+    rawPlayers.length > 128 ||
+    (round !== undefined && rawPlayers.length > MAX_RATED_PLAYERS)
+  );
+}
 /** Strict browser-safe checkpoint boundary; each game supplies its player, seat and bot rules. */
 export function parseHistoryResult<P extends PlayerResult>(
   raw: unknown,
@@ -156,53 +234,15 @@ export function parseHistoryResult<P extends PlayerResult>(
     players: rawPlayers,
   } = value;
   if (
-    typeof matchId !== "string" ||
-    !/^[\x21-\x7e]{1,128}$/.test(matchId) ||
-    typeof length !== "number" ||
-    !Number.isSafeInteger(length) ||
-    length < 1 ||
-    length > 99 ||
-    (round !== undefined &&
-      (typeof round !== "number" ||
-        !Number.isSafeInteger(round) ||
-        round < 1 ||
-        round > 1_000_000 ||
-        length !== 1)) ||
-    (roundDuration !== undefined &&
-      (round === undefined || !validRoundDuration(roundDuration))) ||
-    !Array.isArray(rawPlayers) ||
-    !rawPlayers.length ||
-    rawPlayers.length > 128 ||
-    (round !== undefined && rawPlayers.length > MAX_RATED_PLAYERS) ||
+    !matchKey(matchId) ||
+    !validFormat(length, round, roundDuration) ||
+    !validLineup(rawPlayers, round) ||
     !Array.isArray(finishers) ||
     finishers.length > MAX_RATED_PLAYERS
   )
     return;
-  const players: P[] = [];
-  for (const entry of rawPlayers) {
-    const player = parsePlayer(entry, length);
-    if (
-      !player ||
-      !validId(player.playerId) ||
-      !player.name.length ||
-      player.name.length > 100 ||
-      /[\x00-\x1f\x7f]/.test(player.name) ||
-      player.matchPlacement > rawPlayers.length ||
-      players.some((other) => other.playerId === player.playerId)
-    )
-      return;
-    players.push(player);
-  }
-  const ids = new Set(players.map((player) => player.playerId));
-  if (
-    (winnerId !== undefined &&
-      (typeof winnerId !== "string" || !ids.has(winnerId))) ||
-    new Set(finishers).size !== finishers.length ||
-    !finishers.every(
-      (id) => typeof id === "string" && ids.has(id) && !isBot(id),
-    )
-  )
-    return;
+  const players = historyPlayers(rawPlayers, length, parsePlayer, validId);
+  if (!players || !validPlaces(players, winnerId, finishers, isBot)) return;
   return {
     matchId,
     ...(round === undefined ? {} : { round: round as number }),

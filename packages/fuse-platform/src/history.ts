@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import {
   RoomError,
   digest,
@@ -24,7 +23,6 @@ import {
   type Rivalries,
 } from "./rating.js";
 import {
-  attestationsNeeded,
   humansOf,
   matchRecordId,
   parseMatchResult,
@@ -32,13 +30,22 @@ import {
   type MatchRecord,
   type MatchResult,
 } from "./result.js";
-import type {
-  Account,
-  Credit,
-  HistoryMutation,
-  Profile,
-} from "./settlement.js";
-import { publicIdOf } from "./friends.js";
+import type { Account, HistoryMutation, Profile } from "./settlement.js";
+import {
+  feedEntry,
+  historyEntry,
+  formatFeedCursor,
+  type FeedCursor,
+  type FeedRow,
+} from "./history-feed.js";
+import { recordReport, reportResult } from "./history-submission.js";
+export {
+  parseFeedCursor,
+  formatFeedCursor,
+  type FeedCursor,
+  type FeedRow,
+} from "./history-feed.js";
+export { PENDING_TTL_MS, GUEST_MATCH_TTL_MS } from "./history-submission.js";
 
 /**
  * Match history for every game. Gameplay is peer-to-peer, so the service never sees a match: every player's device
@@ -49,50 +56,6 @@ import { publicIdOf } from "./friends.js";
  * for one. A forged result can therefore never displace the honest one; without a majority of its own players it stays
  * pending and expires.
  */
-
-export interface FeedCursor {
-  at: number;
-  id?: string;
-}
-export interface FeedRow {
-  cursor: FeedCursor;
-  match?: MatchRecord;
-}
-
-/** A bounded, URL-safe cursor. A numeric cursor remains accepted for already-open clients. */
-export function parseFeedCursor(value: string): FeedCursor | undefined {
-  if (/^\d+$/.test(value)) {
-    const at = Number(value);
-    return Number.isSafeInteger(at) ? { at } : undefined;
-  }
-  const parts = /^c([A-Za-z0-9_-]{1,13000})$/.exec(value);
-  if (!parts) return;
-  try {
-    const bytes = Buffer.from(parts[1]!, "base64url");
-    if (bytes.toString("base64url") !== parts[1]) return;
-    const pair: unknown = JSON.parse(bytes.toString("utf8"));
-    if (!Array.isArray(pair) || pair.length !== 2) return;
-    const [at, id]: unknown[] = pair;
-    if (
-      typeof at !== "number" ||
-      !Number.isFinite(at) ||
-      at < 0 ||
-      typeof id !== "string" ||
-      !id ||
-      id.includes("/") ||
-      Buffer.byteLength(id) > 1500
-    )
-      return;
-    return { at, id };
-  } catch {
-    return;
-  }
-}
-export function formatFeedCursor(cursor: FeedCursor): string {
-  return cursor.id === undefined
-    ? String(cursor.at)
-    : `c${Buffer.from(JSON.stringify([cursor.at, cursor.id])).toString("base64url")}`;
-}
 
 export interface HistoryDatabase {
   /**
@@ -129,8 +92,6 @@ export interface HistoryDatabase {
   setUsername(uid: string, username: string, at: number): Promise<void>;
 }
 
-export const PENDING_TTL_MS = 24 * 3_600_000;
-export const GUEST_MATCH_TTL_MS = 30 * 24 * 3_600_000;
 export const HISTORY_PAGE = 20;
 const RENAMES_PER_HOUR = 20,
   SUBMISSIONS_PER_HOUR = 40,
@@ -180,48 +141,6 @@ export interface HistoryEntry<P extends PlayerResult = PlayerResult> {
   avatars: Record<string, string>;
   accounts: Record<string, string>;
   result: MatchResult<P>;
-}
-
-/** Every seat an account owns, as the public id other players may address. */
-const publicSeats = (record: MatchRecord): Record<string, string> =>
-  Object.fromEntries(
-    Object.entries(record.uidByPlayer).map(([seat, owner]) => [
-      seat,
-      publicIdOf(owner),
-    ]),
-  );
-
-/** Replace live seat identifiers throughout a match response, including game-specific nested stats. */
-function publicMatch<P extends PlayerResult>(record: MatchRecord<P>) {
-  const ids = new Map(
-    record.result.players.map(({ playerId }) => [
-      playerId,
-      /^[a-f0-9]{24}$/.test(playerId)
-        ? createHash("sha256")
-            .update(`match-seat:${record.id}:${playerId}`)
-            .digest("hex")
-            .slice(0, 24)
-        : playerId,
-    ]),
-  );
-  const remap = (value: unknown): unknown => {
-    if (typeof value === "string") return ids.get(value) ?? value;
-    if (Array.isArray(value)) return value.map(remap);
-    if (value && typeof value === "object")
-      return Object.fromEntries(
-        Object.entries(value).map(([key, item]) => [
-          ids.get(key) ?? key,
-          remap(item),
-        ]),
-      );
-    return value;
-  };
-  return {
-    id: (seat: string) => ids.get(seat) ?? seat,
-    avatars: remap(record.avatars) as Record<string, string>,
-    accounts: remap(publicSeats(record)) as Record<string, string>,
-    result: remap(record.result) as MatchResult<P>,
-  };
 }
 
 /**
@@ -415,32 +334,12 @@ export class GameHistory<
   ): Promise<SubmitOutcome> {
     const { code, rider } = reporter,
       game = this.game;
-    if (reporter.gameId !== game.id)
-      throw new RoomError(400, "Report for another game");
-    if (
-      !plain(body) ||
-      !Object.keys(body).every(
-        (key) => key === "result" || key === "avatarId",
-      ) ||
-      (body.avatarId !== undefined &&
-        !this.platform.account.validAvatar(body.avatarId))
-    )
-      throw new RoomError(400, "Invalid match result");
-    const result = this.parseResult(body.result),
-      avatarId = body.avatarId as string | undefined;
-    if (!result) throw new RoomError(400, "Invalid match result");
-    const humans = humansOf(game, result);
-    // A one-human result is self-reported personal progress, not proof that a
-    // room had no other players. Only corroborated results enter the feed.
-    const solo = humans.length === 1;
-    const needed =
-      result.round === undefined
-        ? solo
-          ? 1
-          : Math.max(2, attestationsNeeded(result))
-        : attestationsNeeded(result);
-    if (!humans.includes(rider))
-      throw new RoomError(403, "Only a rider in the match can report it");
+    const { result, avatarId, solo, needed } = reportResult(reporter, body, {
+      game,
+      rider,
+      platform: this.platform,
+      parse: (raw) => this.parseResult(raw),
+    });
     // Only an account makes a record permanent, and fresh room tokens are free, so the per-rider limit above cannot
     // bound permanent storage. This one can: past it a report still counts, as a guest's, and the record expires.
     const account =
@@ -467,124 +366,22 @@ export class GameHistory<
       );
     const id = matchRecordId(reporter.incarnation, result),
       player = result.players.find((entry) => entry.playerId === rider)!;
-    const creditFor = (
-      owner: string,
-      seat: PlayerResult,
-      avatar: string | undefined,
-      at: number,
-      players: PlayerResult[],
-    ): Credit => ({
-      uid: owner,
-      name: seat.name,
-      ...(avatar === undefined ? {} : { avatarId: avatar }),
-      at,
-      stats: game.credit(seat, players),
-    });
-    return this.database.transactMatch(game.id, id, (current) => {
-      // Record ids hash a room incarnation, and a room serves one game; this only fails on a forged or corrupt record.
-      if (current && current.gameId !== game.id)
-        throw new RoomError(409, "Match belongs to another game");
-      const now = this.now();
-      const match: MatchRecord = current
-        ? structuredClone(current)
-        : {
-            gameId: game.id,
-            ...(reporter.mode === undefined ? {} : { playMode: reporter.mode }),
-            groupScope: createHash("sha256")
-              .update(
-                JSON.stringify([game.id, reporter.incarnation, result.matchId]),
-              )
-              .digest("hex")
-              .slice(0, 40),
-            version: 1,
-            ratingScope: createHash("sha256")
-              .update(
-                JSON.stringify([
-                  reporter.incarnation,
-                  result.matchId,
-                  result.round ?? "game",
-                ]),
-              )
-              .digest("hex")
-              .slice(0, 40),
-            id,
-            roomCode: code,
-            status: "pending",
-            result,
-            attesters: [],
-            uidByPlayer: {},
-            avatars: {},
-            participantUids: [],
-            createdAt: now,
-            expiresAt: now + PENDING_TTL_MS,
-          };
-      const credits: Credit[] = [];
-      if (!match.attesters.includes(rider)) match.attesters.push(rider);
-      // Older records could be confirmed by one seat. Do not let a repeat report
-      // create new credits or publish one until another seat has corroborated it.
-      if (
-        result.round === undefined &&
-        !solo &&
-        match.status === "confirmed" &&
-        match.attesters.length < 2
-      )
-        throw new RoomError(409, "Match needs another player's report");
-      if (avatarId !== undefined) match.avatars[rider] = avatarId;
-      // One account per seat and one seat per account: a second device on the same account reports, but is not credited twice.
-      const linking =
-        account !== undefined &&
-        match.uidByPlayer[rider] === undefined &&
-        !Object.values(match.uidByPlayer).includes(account);
-      if (linking) match.uidByPlayer[rider] = account;
-      if (
-        match.status === "pending" &&
-        match.attesters.filter((id) => result.finishers.includes(id)).length >=
-          attestationsNeeded(result) &&
-        (result.round !== undefined || solo || match.attesters.length >= 2)
-      ) {
-        match.status = "confirmed";
-        match.endedAt = now;
-        for (const [seat, owner] of Object.entries(match.uidByPlayer))
-          credits.push(
-            creditFor(
-              owner,
-              match.result.players.find((entry) => entry.playerId === seat)!,
-              match.avatars[seat],
-              now,
-              match.result.players,
-            ),
-          );
-      } else if (match.status === "confirmed" && linking)
-        credits.push(
-          creditFor(
-            account,
-            player,
-            match.avatars[rider],
-            match.endedAt ?? now,
-            match.result.players,
-          ),
-        );
-      if (result.round !== undefined) credits.length = 0;
-      if (match.status === "confirmed") {
-        match.participantUids = [...new Set(Object.values(match.uidByPlayer))];
-        const hasAccounts = match.participantUids.length > 0;
-        // Round receipts remain durable and idempotent, but do not appear as career games or in the public feed.
-        if (result.round !== undefined) match.participantUids = [];
-        else if (!solo) match.feedAt ??= match.endedAt;
-        if (hasAccounts) delete match.expiresAt;
-        else match.expiresAt = (match.endedAt ?? now) + GUEST_MATCH_TTL_MS;
-      }
-      return {
-        match,
-        credits,
-        result: {
-          status: match.status,
-          attestations: match.attesters.length,
-          needed,
-          linked: account !== undefined && match.uidByPlayer[rider] === account,
-        },
-      };
-    });
+    const submission = {
+      game,
+      code,
+      rider,
+      id,
+      reporter,
+      result,
+      player,
+      account,
+      avatarId,
+      solo,
+      needed,
+    };
+    return this.database.transactMatch(game.id, id, (current) =>
+      recordReport(submission, current, () => this.now()),
+    );
   }
 
   /** The shared account with this game's rating, rank and totals. */
@@ -660,31 +457,9 @@ export class GameHistory<
       );
       for (const row of records) {
         cursor = row.cursor;
-        const record = row.match;
-        // A record the storage layer ordered by `feedAt` still has to earn its place here.
-        if (
-          !record ||
-          record.feedAt === undefined ||
-          record.result.round !== undefined ||
-          new Set(record.attesters).size < 2
-        )
-          continue;
-        const you =
-          uid === undefined
-            ? undefined
-            : Object.entries(record.uidByPlayer).find(
-                ([, account]) => account === uid,
-              )?.[0];
-        const safe = publicMatch(record);
-        matches.push({
-          id: record.id,
-          // When the game ended, not when it became public: `feedAt` orders the feed, `endedAt` dates the row.
-          endedAt: record.endedAt ?? record.createdAt,
-          ...(you ? { you: safe.id(you) } : {}),
-          avatars: safe.avatars,
-          accounts: safe.accounts,
-          result: safe.result as MatchResult<P>,
-        });
+        const entry = feedEntry<P>(row.match, uid);
+        if (!entry) continue;
+        matches.push(entry);
         if (matches.length === HISTORY_PAGE)
           return { matches, nextBefore: formatFeedCursor(cursor) };
       }
@@ -733,25 +508,7 @@ export class GameHistory<
     return {
       profile,
       rivals,
-      matches: records.map((record) => {
-        const you = Object.entries(record.uidByPlayer).find(
-          ([, account]) => account === uid,
-        )?.[0];
-        const safe = publicMatch(record);
-        return {
-          ...(you && record.ratings?.[you]
-            ? { rating: record.ratings[you] }
-            : {}),
-          id: record.id,
-          endedAt: record.endedAt ?? record.createdAt,
-          roomCode: record.roomCode,
-          ...(you ? { you: safe.id(you) } : {}),
-          attestations: record.attesters.length,
-          avatars: safe.avatars,
-          accounts: safe.accounts,
-          result: safe.result as MatchResult<P>,
-        };
-      }),
+      matches: records.map((record) => historyEntry<P>(record, uid)),
     };
   }
 }

@@ -57,46 +57,11 @@ export function settlementUsers<T>(next: HistoryMutation<T>): string[] {
     ]),
   ];
 }
-/**
- * Shared transaction body for memory and Firestore. All required profiles (of `game`) have been read before any
- * writes. The rules here are the platform's and the same for every game: totals only from whole matches, rivalries
- * once per pair, and a rating per round once every player who stayed has reported, for the signed-in ones on
- * distinct accounts (guests are left out).
- */
-export function settleHistory<T>(
+function creditRivals(
   game: AnyGame,
-  next: HistoryMutation<T>,
-  profiles: Map<string, Profile>,
-  now: number,
-  ratingClaimed: boolean,
-): {
-  profiles: Map<string, Profile>;
-  rivals: RivalCredit[];
-  claimed: boolean;
-} {
-  const updated = new Map<string, Profile>(),
-    rivals: RivalCredit[] = [];
-  const profileFor = (uid: string): Profile => {
-    const existing = updated.get(uid);
-    if (existing) return existing;
-    const value = structuredClone(
-      profiles.get(uid) ?? { updatedAt: 0, ...game.emptyTotals() },
-    );
-    updated.set(uid, value);
-    return value;
-  };
-  for (const credit of next.credits ?? []) {
-    const profile = profileFor(credit.uid);
-    game.addTotals(profile, credit.stats);
-    if (credit.at >= profile.updatedAt) {
-      profile.name = credit.name;
-      if (credit.avatarId) profile.avatarId = credit.avatarId;
-    }
-    profile.updatedAt = Math.max(profile.updatedAt, credit.at);
-  }
-  const match = next.match;
-  if (!match || match.status !== "confirmed")
-    return { profiles: updated, rivals, claimed: false };
+  match: MatchRecord,
+  rivals: RivalCredit[],
+) {
   const linked = Object.entries(match.uidByPlayer).sort(([a], [b]) =>
     a.localeCompare(b),
   );
@@ -142,6 +107,28 @@ export function settleHistory<T>(
       creditedPairs.add(pair);
     }
   if (creditedPairs.size) match.rivalryPairs = [...creditedPairs];
+}
+function ratingsEnabled(
+  game: AnyGame,
+  match: MatchRecord,
+  ratingClaimed: boolean,
+) {
+  return (
+    game.ratesRounds !== false &&
+    match.result.round !== undefined &&
+    game.minRatedRoundTicks !== undefined &&
+    match.result.roundDuration !== undefined &&
+    match.result.roundDuration.ticks >= game.minRatedRoundTicks &&
+    !ratingClaimed &&
+    !match.ratings &&
+    match.ratingScope
+  );
+}
+function ratedPlayers(
+  game: AnyGame,
+  match: MatchRecord,
+  ratingClaimed: boolean,
+) {
   // Who could be rated is fixed by the agreed result: the humans who completed this individual round. A mid-round
   // leaver is left out rather than voiding the round for the players who stayed.
   const stayed = match.result.players.filter(
@@ -155,20 +142,57 @@ export function settleHistory<T>(
   // than the rest; one who reports as a guest is then left out too.
   const humans = stayed.filter((p) => match.uidByPlayer[p.playerId]);
   const eligible =
-    game.ratesRounds !== false &&
-    match.result.round !== undefined &&
-    game.minRatedRoundTicks !== undefined &&
-    match.result.roundDuration !== undefined &&
-    match.result.roundDuration.ticks >= game.minRatedRoundTicks &&
-    !ratingClaimed &&
-    !match.ratings &&
-    match.ratingScope &&
+    ratingsEnabled(game, match, ratingClaimed) &&
     stayed.length >= 2 &&
     stayed.every((p) => match.attesters.includes(p.playerId)) &&
     humans.length >= 1 &&
     new Set(humans.map((p) => match.uidByPlayer[p.playerId])).size ===
       humans.length;
-  if (!eligible) return { profiles: updated, rivals, claimed: false };
+  return eligible ? humans : undefined;
+}
+/**
+ * Shared transaction body for memory and Firestore. All required profiles (of `game`) have been read before any
+ * writes. The rules here are the platform's and the same for every game: totals only from whole matches, rivalries
+ * once per pair, and a rating per round once every player who stayed has reported, for the signed-in ones on
+ * distinct accounts (guests are left out).
+ */
+export function settleHistory<T>(
+  game: AnyGame,
+  next: HistoryMutation<T>,
+  profiles: Map<string, Profile>,
+  now: number,
+  ratingClaimed: boolean,
+): {
+  profiles: Map<string, Profile>;
+  rivals: RivalCredit[];
+  claimed: boolean;
+} {
+  const updated = new Map<string, Profile>(),
+    rivals: RivalCredit[] = [];
+  const profileFor = (uid: string): Profile => {
+    const existing = updated.get(uid);
+    if (existing) return existing;
+    const value = structuredClone(
+      profiles.get(uid) ?? { updatedAt: 0, ...game.emptyTotals() },
+    );
+    updated.set(uid, value);
+    return value;
+  };
+  for (const credit of next.credits ?? []) {
+    const profile = profileFor(credit.uid);
+    game.addTotals(profile, credit.stats);
+    if (credit.at >= profile.updatedAt) {
+      profile.name = credit.name;
+      if (credit.avatarId) profile.avatarId = credit.avatarId;
+    }
+    profile.updatedAt = Math.max(profile.updatedAt, credit.at);
+  }
+  const match = next.match;
+  if (!match || match.status !== "confirmed")
+    return { profiles: updated, rivals, claimed: false };
+  creditRivals(game, match, rivals);
+  const humans = ratedPlayers(game, match, ratingClaimed);
+  if (!humans) return { profiles: updated, rivals, claimed: false };
   const field = humans.map((p) => ({
     id: p.playerId,
     uid: match.uidByPlayer[p.playerId]!,
