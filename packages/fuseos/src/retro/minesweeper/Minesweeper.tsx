@@ -46,12 +46,13 @@ function Counter({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** Windows 98 Minesweeper: counters, smiley, a grid of raised cells and a Game menu for the difficulty. */
-export function Minesweeper({
-  onBoardSizeChange,
-}: { onBoardSizeChange?: (size: Size) => void } = {}) {
-  const game = useMinesweeperGame("beginner", onBoardSizeChange);
-  const [menuOpen, setMenuOpen] = useState(false);
+function describeCell(cell: Cell) {
+  if (cell.state === "flagged") return " flagged";
+  if (cell.state !== "revealed") return "";
+  if (cell.mine) return " revealed mine";
+  return cell.adjacent ? ` revealed ${cell.adjacent}` : " revealed";
+}
+function Minefield({ game }: { game: ReturnType<typeof useMinesweeperGame> }) {
   const { board, status, exploded } = game.state;
   const finished = status === "won" || status === "lost";
 
@@ -61,6 +62,59 @@ export function Minesweeper({
     else if (event.button === 0) game.reveal(index);
   };
 
+  return (
+    <div
+      role="grid"
+      aria-label="Minefield"
+      data-status={status}
+      className="sunken grid bg-[silver]"
+      style={{
+        gridTemplateColumns: `repeat(${board.width}, ${CELL}px)`,
+        borderWidth: 3,
+        width: board.width * CELL + 6,
+      }}
+    >
+      {board.cells.map((cell, index) => {
+        const revealed = cell.state === "revealed";
+        const text = cellText(cell, status, exploded === index);
+        return (
+          <button
+            key={index}
+            type="button"
+            role="gridcell"
+            aria-label={`Cell ${(index % board.width) + 1},${Math.floor(index / board.width) + 1}${describeCell(cell)}`}
+            data-state={cell.state}
+            disabled={finished}
+            className={`flex items-center justify-center overflow-hidden text-[11px] font-bold leading-none ${revealed ? "" : "raised"}`}
+            style={{
+              width: CELL,
+              height: CELL,
+              minWidth: 0,
+              minHeight: 0,
+              padding: 0,
+              boxShadow: revealed ? "none" : undefined,
+              border: revealed ? "1px solid grey" : "none",
+              borderWidth: revealed ? "0 0 1px 1px" : 0,
+              background: revealed && exploded === index ? "#ff0000" : "silver",
+              color: NUMBER_COLOURS[cell.adjacent] ?? "#000",
+            }}
+            onMouseDown={(event) => onCell(index, event)}
+            onContextMenu={(event) => event.preventDefault()}
+          >
+            {text}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+/** Windows 98 Minesweeper: counters, smiley, a grid of raised cells and a Game menu for the difficulty. */
+export function Minesweeper({
+  onBoardSizeChange,
+}: { onBoardSizeChange?: (size: Size) => void } = {}) {
+  const game = useMinesweeperGame("beginner", onBoardSizeChange);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const { status } = game.state;
   const choose = (difficulty: Difficulty) => {
     setMenuOpen(false);
     game.setDifficulty(difficulty);
@@ -137,50 +191,7 @@ export function Minesweeper({
             </button>
             <Counter label="Time" value={game.time} />
           </div>
-          <div
-            role="grid"
-            aria-label="Minefield"
-            data-status={status}
-            className="sunken grid bg-[silver]"
-            style={{
-              gridTemplateColumns: `repeat(${board.width}, ${CELL}px)`,
-              borderWidth: 3,
-              width: board.width * CELL + 6,
-            }}
-          >
-            {board.cells.map((cell, index) => {
-              const revealed = cell.state === "revealed";
-              const text = cellText(cell, status, exploded === index);
-              return (
-                <button
-                  key={index}
-                  type="button"
-                  role="gridcell"
-                  aria-label={`Cell ${(index % board.width) + 1},${Math.floor(index / board.width) + 1}${revealed ? ` revealed${cell.mine ? " mine" : cell.adjacent ? ` ${cell.adjacent}` : ""}` : cell.state === "flagged" ? " flagged" : ""}`}
-                  data-state={cell.state}
-                  disabled={finished}
-                  className={`flex items-center justify-center overflow-hidden text-[11px] font-bold leading-none ${revealed ? "" : "raised"}`}
-                  style={{
-                    width: CELL,
-                    height: CELL,
-                    minWidth: 0,
-                    minHeight: 0,
-                    padding: 0,
-                    boxShadow: revealed ? "none" : undefined,
-                    border: revealed ? "1px solid grey" : "none",
-                    borderWidth: revealed ? "0 0 1px 1px" : 0,
-                    background:
-                      revealed && exploded === index ? "#ff0000" : "silver",
-                    color: NUMBER_COLOURS[cell.adjacent] ?? "#000",
-                  }}
-                  onMouseDown={(event) => onCell(index, event)}
-                  onContextMenu={(event) => event.preventDefault()}
-                >
-                  {text}
-                </button>
-              );
-            })}
-          </div>
+          <Minefield game={game} />
         </div>
       </div>
     </div>

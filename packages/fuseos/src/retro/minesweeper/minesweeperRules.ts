@@ -180,47 +180,52 @@ function seconds(startedAt: number, now: number): number {
   );
 }
 
+function revealCell(
+  state: MinesweeperState,
+  action: Extract<MinesweeperAction, { type: "reveal" }>,
+): MinesweeperState {
+  if (state.status === "won" || state.status === "lost") return state;
+  const cell = state.board.cells[action.index];
+  if (!cell || cell.state !== "hidden") return state;
+  const started =
+    state.status === "ready"
+      ? placeMines(state.board, action.index, action.random)
+      : state.board;
+  const startedAt = state.startedAt ?? action.now;
+  if (started.cells[action.index]?.mine) {
+    return {
+      ...state,
+      board: revealMines(reveal(started, action.index)),
+      status: "lost",
+      startedAt,
+      elapsed: seconds(startedAt, action.now),
+      exploded: action.index,
+    };
+  }
+  const board = reveal(started, action.index);
+  if (isWon(board))
+    return {
+      ...state,
+      board: flagMines(board),
+      status: "won",
+      startedAt,
+      elapsed: seconds(startedAt, action.now),
+    };
+  return {
+    ...state,
+    board,
+    status: "playing",
+    startedAt,
+    elapsed: seconds(startedAt, action.now),
+  };
+}
 export function minesweeperReducer(
   state: MinesweeperState,
   action: MinesweeperAction,
 ): MinesweeperState {
   switch (action.type) {
-    case "reveal": {
-      if (state.status === "won" || state.status === "lost") return state;
-      const cell = state.board.cells[action.index];
-      if (!cell || cell.state !== "hidden") return state;
-      const started =
-        state.status === "ready"
-          ? placeMines(state.board, action.index, action.random)
-          : state.board;
-      const startedAt = state.startedAt ?? action.now;
-      if (started.cells[action.index]?.mine) {
-        return {
-          ...state,
-          board: revealMines(reveal(started, action.index)),
-          status: "lost",
-          startedAt,
-          elapsed: seconds(startedAt, action.now),
-          exploded: action.index,
-        };
-      }
-      const board = reveal(started, action.index);
-      if (isWon(board))
-        return {
-          ...state,
-          board: flagMines(board),
-          status: "won",
-          startedAt,
-          elapsed: seconds(startedAt, action.now),
-        };
-      return {
-        ...state,
-        board,
-        status: "playing",
-        startedAt,
-        elapsed: seconds(startedAt, action.now),
-      };
-    }
+    case "reveal":
+      return revealCell(state, action);
     case "flag":
       if (state.status === "won" || state.status === "lost") return state;
       return { ...state, board: toggleFlag(state.board, action.index) };

@@ -9,7 +9,7 @@ import { useWindowCommands } from "../windows/useWindowCommands";
 
 import type { TaskStatus } from "./frameSampler";
 import { FrameSampler, History } from "./frameSampler";
-import type { HeapSample } from "./taskManagerDeps";
+import type { HeapSample, TaskManagerDeps } from "./taskManagerDeps";
 import { TaskManagerDepsContext } from "./taskManagerDeps";
 
 /** Columns on a Performance graph: one sample per tick, so a minute of history at the default tick. */
@@ -54,6 +54,98 @@ export type TaskManagerViewModel = {
   switchTo: () => void;
 };
 
+type TaskSamples = {
+  statuses: ReadonlyMap<string, TaskStatus>;
+  frames: Map<string, { fps: number; history: readonly number[] }>;
+  heap: HeapSample | undefined;
+  heapHistory: readonly number[];
+};
+function subscribeToSamples(
+  deps: TaskManagerDeps,
+  windowsRef: { current: readonly WindowState[] },
+  publish: (samples: TaskSamples) => void,
+) {
+  const tracked = new Map<string, Tracked>();
+  const desktop: Tracked = {
+    sampler: new FrameSampler(deps.desktopFrame, deps.now),
+    history: new History(HISTORY_LENGTH),
+  };
+  const heapHistory = new History(HISTORY_LENGTH);
+
+  const readFrame = (
+    window: WindowState,
+    statuses: Map<string, TaskStatus>,
+    frames: TaskSamples["frames"],
+  ) => {
+    const frame = deps.frameWindowFor(window.id);
+    let entry = tracked.get(window.id);
+    if (entry && (!frame || entry.sampler.frame !== frame)) {
+      entry.sampler.dispose();
+      tracked.delete(window.id);
+      entry = undefined;
+    }
+    if (!frame) {
+      statuses.set(window.id, "running");
+      return;
+    }
+    if (!entry) {
+      // A page found on this tick starts counting now and reports from the next one.
+      tracked.set(window.id, {
+        sampler: new FrameSampler(frame, deps.now),
+        history: new History(HISTORY_LENGTH),
+      });
+      statuses.set(window.id, "running");
+      return;
+    }
+    const sample = entry.sampler.sample();
+    entry.history.push(sample.fps);
+    statuses.set(window.id, sample.status);
+    frames.set(window.id, {
+      fps: sample.fps,
+      history: entry.history.toArray(),
+    });
+  };
+  const tick = () => {
+    const statuses = new Map<string, TaskStatus>();
+    const frames = new Map<
+      string,
+      { fps: number; history: readonly number[] }
+    >();
+    const desktopSample = desktop.sampler.sample();
+    desktop.history.push(desktopSample.fps);
+    frames.set(DESKTOP_SERIES_ID, {
+      fps: desktopSample.fps,
+      history: desktop.history.toArray(),
+    });
+
+    const open = new Set(windowsRef.current.map((window) => window.id));
+    for (const [id, entry] of tracked) {
+      if (!open.has(id)) {
+        entry.sampler.dispose();
+        tracked.delete(id);
+      }
+    }
+    for (const window of windowsRef.current) {
+      readFrame(window, statuses, frames);
+    }
+
+    const heap = deps.heap();
+    if (heap) heapHistory.push(heap.usedBytes);
+    publish({
+      statuses,
+      frames,
+      heap,
+      heapHistory: heapHistory.toArray(),
+    });
+  };
+
+  const unsubscribe = deps.subscribeTicks(tick);
+  return () => {
+    unsubscribe();
+    desktop.sampler.dispose();
+    for (const entry of tracked.values()) entry.sampler.dispose();
+  };
+}
 /**
  * Samples every open window once per tick: the page inside an iframe gets a frame sampler
  * on its own `requestAnimationFrame`, so a game that stops painting shows "Not Responding"
@@ -66,12 +158,7 @@ export function useTaskManagerViewModel(): TaskManagerViewModel {
   const deps = useContext(TaskManagerDepsContext);
   const commands = useWindowCommands();
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [samples, setSamples] = useState<{
-    statuses: ReadonlyMap<string, TaskStatus>;
-    frames: Map<string, { fps: number; history: readonly number[] }>;
-    heap: HeapSample | undefined;
-    heapHistory: readonly number[];
-  }>({
+  const [samples, setSamples] = useState<TaskSamples>({
     statuses: new Map(),
     frames: new Map(),
     heap: undefined,
@@ -81,81 +168,7 @@ export function useTaskManagerViewModel(): TaskManagerViewModel {
   const windowsRef = useRef<readonly WindowState[]>(state.windows);
   windowsRef.current = state.windows;
 
-  useEffect(() => {
-    const tracked = new Map<string, Tracked>();
-    const desktop: Tracked = {
-      sampler: new FrameSampler(deps.desktopFrame, deps.now),
-      history: new History(HISTORY_LENGTH),
-    };
-    const heapHistory = new History(HISTORY_LENGTH);
-
-    const tick = () => {
-      const statuses = new Map<string, TaskStatus>();
-      const frames = new Map<
-        string,
-        { fps: number; history: readonly number[] }
-      >();
-      const desktopSample = desktop.sampler.sample();
-      desktop.history.push(desktopSample.fps);
-      frames.set(DESKTOP_SERIES_ID, {
-        fps: desktopSample.fps,
-        history: desktop.history.toArray(),
-      });
-
-      const open = new Set(windowsRef.current.map((window) => window.id));
-      for (const [id, entry] of tracked) {
-        if (!open.has(id)) {
-          entry.sampler.dispose();
-          tracked.delete(id);
-        }
-      }
-      for (const window of windowsRef.current) {
-        const frame = deps.frameWindowFor(window.id);
-        let entry = tracked.get(window.id);
-        if (entry && (!frame || entry.sampler.frame !== frame)) {
-          entry.sampler.dispose();
-          tracked.delete(window.id);
-          entry = undefined;
-        }
-        if (!frame) {
-          statuses.set(window.id, "running");
-          continue;
-        }
-        if (!entry) {
-          // A page found on this tick starts counting now and reports from the next one.
-          tracked.set(window.id, {
-            sampler: new FrameSampler(frame, deps.now),
-            history: new History(HISTORY_LENGTH),
-          });
-          statuses.set(window.id, "running");
-          continue;
-        }
-        const sample = entry.sampler.sample();
-        entry.history.push(sample.fps);
-        statuses.set(window.id, sample.status);
-        frames.set(window.id, {
-          fps: sample.fps,
-          history: entry.history.toArray(),
-        });
-      }
-
-      const heap = deps.heap();
-      if (heap) heapHistory.push(heap.usedBytes);
-      setSamples({
-        statuses,
-        frames,
-        heap,
-        heapHistory: heapHistory.toArray(),
-      });
-    };
-
-    const unsubscribe = deps.subscribeTicks(tick);
-    return () => {
-      unsubscribe();
-      desktop.sampler.dispose();
-      for (const entry of tracked.values()) entry.sampler.dispose();
-    };
-  }, [deps]);
+  useEffect(() => subscribeToSamples(deps, windowsRef, setSamples), [deps]);
 
   const rows: TaskRow[] = state.windows.map((window) => {
     const meta = windowMeta(window, games);
