@@ -20,6 +20,7 @@ import {
   hashState,
   encodeState,
   type Command,
+  type World,
   type MapDefinition,
 } from "../games/fuse-craft/src/engine/index.js";
 import { verifyCraftReplay } from "./lib/fuse-craft-replay.js";
@@ -217,22 +218,10 @@ if (resume) {
     throw new Error("Output already exists; use --resume or a new directory");
   writeFileSync(manifestPath, JSON.stringify(run, null, 2));
 }
-for (const { map, pair, slot, key, sampleReplay } of plan) {
-  if (completed.has(key)) continue;
-  let world = createMatch(
-    map,
-    powerups ? { powerups: true, matchId: key } : {},
-    [
-      { id: "alpha", slot },
-      { id: "beta", slot: 1 - slot },
-    ],
-  );
-  const initial = encodeState(world);
-  const claims: Record<string, number> = { alpha: 0, beta: 0 };
-  const commands: { tick: number; commands: Command[] }[] = [];
-  let contact: number | null = null,
-    rejected = 0;
-  const sampled = world.players.map(() => ({
+
+const TICKS_PER_SECOND = 20;
+function playerMetrics(initialWorld: World) {
+  return initialWorld.players.map(() => ({
     samples: 0,
     emptyFront: 0,
     disconnected: 0,
@@ -242,50 +231,77 @@ for (const { map, pair, slot, key, sampleReplay } of plan) {
     paidCancellations: 0,
     shieldAbsorbed: 0,
   }));
+}
+type Samples = ReturnType<typeof playerMetrics>;
+function paidJobs(
+  sampled: Samples,
+  {
+    prior,
+    world,
+    inputs,
+  }: { prior: World; world: World; inputs: readonly Command[] },
+) {
+  prior.players.forEach((p, i) => {
+    for (const job of p.queue.filter((j) => j.paid)) {
+      if (
+        world.players[i]!.queue.some((j) => j.cell === job.cell) ||
+        // An upgrade leaves its neuron behind when cancelled, so only
+        // a structure of the job's own kind means it finished.
+        world.structures.some(
+          (s) =>
+            s.ownerId === p.id && s.cell === job.cell && s.kind === job.kind,
+        )
+      )
+        continue;
+      const metric = sampled[i]!;
+      if (
+        inputs.some(
+          (c) =>
+            c.playerId === p.id &&
+            c.action.type === "cancelConstruction" &&
+            c.action.cell === job.cell,
+        )
+      )
+        metric.paidCancellations++;
+      else {
+        // This diagnostic includes upgrade-source loss and elimination
+        // cleanup. Actual combat site losses are engine statistics.
+        metric.unfinishedPaidJobsRemoved++;
+        metric.biomassOnRemovedJobs += CONSTRUCTIONS[job.kind].cost;
+      }
+    }
+  });
+}
+function samplePlayers(sampled: Samples, world: World) {
+  world.players.forEach((p, i) => {
+    const metric = sampled[i]!;
+    metric.samples++;
+    metric.idleBuilder += Number(p.worker.mode === "idle");
+    metric.disconnected += world.structures.filter(
+      (s) => s.ownerId === p.id && !s.connected,
+    ).length;
+    metric.emptyFront += Object.keys(p.priorities).filter(
+      (cell) =>
+        !world.particles.some(
+          (q) =>
+            q.ownerId === p.id &&
+            q.mode === "stationed" &&
+            q.cell === Number(cell),
+        ),
+    ).length;
+  });
+}
+function recordMatch(initialWorld: World) {
+  const claims: Record<string, number> = { alpha: 0, beta: 0 };
+  let contact: number | null = null,
+    rejected = 0;
+  const sampled = playerMetrics(initialWorld);
   const builds: Record<string, Record<string, number>> = {
     alpha: {},
     beta: {},
   };
-  while (!world.finished && world.tick < seconds * 20) {
-    const inputs = [
-      ...aiCommands(world, "alpha", pair[0]),
-      ...aiCommands(world, "beta", pair[1]),
-    ];
-    if (inputs.length) commands.push({ tick: world.tick, commands: inputs });
-    const prior = world;
-    world = step(world, inputs);
-    for (const o of world.outcomes)
-      if (o.type === "claimed") claims[o.playerId]!++;
-    prior.players.forEach((p, i) => {
-      for (const job of p.queue.filter((j) => j.paid)) {
-        if (
-          world.players[i]!.queue.some((j) => j.cell === job.cell) ||
-          // An upgrade leaves its neuron behind when cancelled, so only
-          // a structure of the job's own kind means it finished.
-          world.structures.some(
-            (s) =>
-              s.ownerId === p.id && s.cell === job.cell && s.kind === job.kind,
-          )
-        )
-          continue;
-        const metric = sampled[i]!;
-        if (
-          inputs.some(
-            (c) =>
-              c.playerId === p.id &&
-              c.action.type === "cancelConstruction" &&
-              c.action.cell === job.cell,
-          )
-        )
-          metric.paidCancellations++;
-        else {
-          // This diagnostic includes upgrade-source loss and elimination
-          // cleanup. Actual combat site losses are engine statistics.
-          metric.unfinishedPaidJobsRemoved++;
-          metric.biomassOnRemovedJobs += CONSTRUCTIONS[job.kind].cost;
-        }
-      }
-    });
+
+  function countEvents(world: World) {
     for (const event of world.outcomes) {
       if (event.type === "damage") contact ??= world.tick;
       if (event.type === "rejected") rejected++;
@@ -300,25 +316,46 @@ for (const { map, pair, slot, key, sampleReplay } of plan) {
             (builds[event.playerId]![kind] ?? 0) + 1;
       }
     }
-    if (world.tick % 20 === 0)
-      world.players.forEach((p, i) => {
-        const metric = sampled[i]!;
-        metric.samples++;
-        metric.idleBuilder += Number(p.worker.mode === "idle");
-        metric.disconnected += world.structures.filter(
-          (s) => s.ownerId === p.id && !s.connected,
-        ).length;
-        metric.emptyFront += Object.keys(p.priorities).filter(
-          (cell) =>
-            !world.particles.some(
-              (q) =>
-                q.ownerId === p.id &&
-                q.mode === "stationed" &&
-                q.cell === Number(cell),
-            ),
-        ).length;
-      });
   }
+  function observe(prior: World, world: World, inputs: readonly Command[]) {
+    for (const o of world.outcomes)
+      if (o.type === "claimed") claims[o.playerId]!++;
+
+    paidJobs(sampled, { prior, world, inputs });
+    countEvents(world);
+    if (world.tick % TICKS_PER_SECOND === 0) samplePlayers(sampled, world);
+  }
+  return {
+    observe,
+    summary: () => ({ contact, rejected, sampled, builds, claims }),
+  };
+}
+
+function playMatch({ map, pair, slot, key, sampleReplay }: PlannedMatch) {
+  let world = createMatch(
+    map,
+    powerups ? { powerups: true, matchId: key } : {},
+    [
+      { id: "alpha", slot },
+      { id: "beta", slot: 1 - slot },
+    ],
+  );
+  const initial = encodeState(world);
+  const commands: { tick: number; commands: Command[] }[] = [];
+
+  const recorder = recordMatch(world);
+  while (!world.finished && world.tick < seconds * TICKS_PER_SECOND) {
+    const inputs = [
+      ...aiCommands(world, "alpha", pair[0]),
+      ...aiCommands(world, "beta", pair[1]),
+    ];
+    if (inputs.length) commands.push({ tick: world.tick, commands: inputs });
+    const prior = world;
+    world = step(world, inputs);
+
+    recorder.observe(prior, world, inputs);
+  }
+  const { contact, rejected, sampled, builds, claims } = recorder.summary();
   const hash = hashState(world);
   // Replay logged public commands from a validated checkpoint, independent of AI.
   if (recordAll || sampleReplay) {
@@ -331,14 +368,14 @@ for (const { map, pair, slot, key, sampleReplay } of plan) {
     verifyCraftReplay(recording, undefined, `Replay diverged: ${key}`);
     writeFileSync(`${output}/${key}.replay.json`, JSON.stringify(recording));
   }
-  const row = {
+  return {
     key,
     source,
     rules: world.rulesVersion,
     strategies: pair,
     slot,
-    seconds: world.tick / 20,
-    contact: contact === null ? null : contact / 20,
+    seconds: world.tick / TICKS_PER_SECOND,
+    contact: contact === null ? null : contact / TICKS_PER_SECOND,
     result: world.finished ? (world.winnerId ?? "draw") : "timeout",
     victory: world.victory,
     rejected,
@@ -362,6 +399,11 @@ for (const { map, pair, slot, key, sampleReplay } of plan) {
       ...sampled[i],
     })),
   };
+}
+
+for (const match of plan) {
+  if (completed.has(match.key)) continue;
+  const row = playMatch(match);
   rows.push(row);
   writeFileSync(
     `${output}/results.jsonl.tmp`,

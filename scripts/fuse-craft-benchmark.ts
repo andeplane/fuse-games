@@ -54,6 +54,100 @@ function checkParticles(world: World): void {
   }
 }
 
+const FIRST_TOWER_TICK = 121;
+const RESEARCH_TICK = 401;
+const FIRST_EXPANSION_TICK = 241;
+const EXPANSION_INTERVAL = 160;
+const PRIORITY_INTERVAL = 80;
+function expansionCells(world: World, id: string) {
+  const occupied = new Set(world.structures.map((s) => s.cell));
+  for (const p of world.players)
+    for (const job of p.queue) occupied.add(job.cell);
+  const candidates = [
+    ...new Set(
+      world.structures
+        .filter((s) => s.ownerId === id)
+        .flatMap((s) => neighbors(map, s.cell)),
+    ),
+  ].filter(
+    (cell) => map.cells[cell]?.terrain === "open" && !occupied.has(cell),
+  );
+
+  return candidates;
+}
+
+type Issue = (action: Command["action"]) => void;
+
+function openingOrders(tick: number, cell: number, issue: Issue) {
+  if (tick === 1)
+    issue({
+      type: "queueConstruction",
+      cell,
+      kind: "neuron",
+    });
+  // Neurons are unarmed: upgrading the first one to a Pulse tower brings
+  // combat (a and b, c and d start next to each other).
+  if (tick === FIRST_TOWER_TICK)
+    issue({
+      type: "queueConstruction",
+      cell,
+      kind: "tower",
+    });
+  if (tick === RESEARCH_TICK)
+    issue({ type: "startResearch", research: "excitation" });
+}
+
+function orders(
+  world: World,
+  tick: number,
+  nextRandom: () => number,
+): Command[] {
+  const commands: Command[] = [];
+  for (const [i, id] of PLAYERS.entries()) {
+    const player = world.players.find((p) => p.id === id)!;
+    if (!player.alive) continue;
+    const issue = (action: Command["action"]) => {
+      commands.push({
+        playerId: id,
+        sequence:
+          player.sequence +
+          1 +
+          commands.filter((c) => c.playerId === id).length,
+        matchId: world.matchId,
+        action,
+      });
+    };
+
+    openingOrders(tick, FIRST_CELLS[i]!, issue);
+    if (tick >= 160 && tick % PRIORITY_INTERVAL === 0) {
+      const owned = world.structures.filter(
+        (s) => s.ownerId === id && canAttack(s.kind),
+      );
+      if (owned.length)
+        issue({
+          type: "setPriority",
+          cell: owned[Math.floor(nextRandom() * owned.length)]!.cell,
+          weight: 3,
+        });
+    }
+    const towerUnpaid = player.queue.some((q) => q.kind === "tower" && !q.paid);
+    if (
+      !towerUnpaid &&
+      tick >= FIRST_EXPANSION_TICK &&
+      (tick - FIRST_EXPANSION_TICK) % EXPANSION_INTERVAL === 0
+    ) {
+      const candidates = expansionCells(world, id);
+      if (candidates.length)
+        issue({
+          type: "queueConstruction",
+          cell: candidates[Math.floor(nextRandom() * candidates.length)]!,
+          kind: "neuron",
+        });
+    }
+  }
+  return commands;
+}
+
 function run(recorded?: readonly (readonly Command[])[]) {
   let world = initial();
   const nextRandom = random(SEED);
@@ -63,75 +157,9 @@ function run(recorded?: readonly (readonly Command[])[]) {
   let peakParticles = world.particles.length;
   const started = performance.now();
   for (let tick = 1; tick <= TICKS; tick++) {
-    const commands: Command[] = recorded ? [...recorded[tick - 1]!] : [];
-    if (!recorded) {
-      for (const [i, id] of PLAYERS.entries()) {
-        const player = world.players.find((p) => p.id === id)!;
-        if (!player.alive) continue;
-        const issue = (action: Command["action"]) => {
-          commands.push({
-            playerId: id,
-            sequence:
-              player.sequence +
-              1 +
-              commands.filter((c) => c.playerId === id).length,
-            matchId: world.matchId,
-            action,
-          });
-        };
-        if (tick === 1)
-          issue({
-            type: "queueConstruction",
-            cell: FIRST_CELLS[i]!,
-            kind: "neuron",
-          });
-        // Neurons are unarmed: upgrading the first one to a Pulse tower brings
-        // combat (a and b, c and d start next to each other).
-        if (tick === 121)
-          issue({
-            type: "queueConstruction",
-            cell: FIRST_CELLS[i]!,
-            kind: "tower",
-          });
-        if (tick === 401)
-          issue({ type: "startResearch", research: "excitation" });
-        if (tick >= 160 && tick % 80 === 0) {
-          const owned = world.structures.filter(
-            (s) => s.ownerId === id && canAttack(s.kind),
-          );
-          if (owned.length)
-            issue({
-              type: "setPriority",
-              cell: owned[Math.floor(nextRandom() * owned.length)]!.cell,
-              weight: 3,
-            });
-        }
-        const towerUnpaid = player.queue.some(
-          (q) => q.kind === "tower" && !q.paid,
-        );
-        if (!towerUnpaid && tick >= 241 && (tick - 241) % 160 === 0) {
-          const occupied = new Set(world.structures.map((s) => s.cell));
-          for (const p of world.players)
-            for (const job of p.queue) occupied.add(job.cell);
-          const candidates = [
-            ...new Set(
-              world.structures
-                .filter((s) => s.ownerId === id)
-                .flatMap((s) => neighbors(map, s.cell)),
-            ),
-          ].filter(
-            (cell) =>
-              map.cells[cell]?.terrain === "open" && !occupied.has(cell),
-          );
-          if (candidates.length)
-            issue({
-              type: "queueConstruction",
-              cell: candidates[Math.floor(nextRandom() * candidates.length)]!,
-              kind: "neuron",
-            });
-        }
-      }
-    }
+    const commands = recorded
+      ? [...recorded[tick - 1]!]
+      : orders(world, tick, nextRandom);
     commandsByTick.push(commands);
     commandsSent += commands.length;
     world = step(world, commands);

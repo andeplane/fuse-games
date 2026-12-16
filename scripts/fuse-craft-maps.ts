@@ -220,7 +220,7 @@ const designs: Design[] = [
   },
 ];
 
-function build(d: Design): MapDefinition {
+function initialTerrain(d: Design) {
   const { width: W, height: H } = d;
   const N = W * H;
   if (d.symmetry === "point" && H % 2)
@@ -233,7 +233,7 @@ function build(d: Design): MapDefinition {
       c = i % W;
     terrain.push(d.terrain(c + 0.5 * (r & 1), r));
   }
-  const at = (r: number, c: number) => r * W + c;
+
   for (const [r, c, kind] of d.deposits) {
     const representative =
       d.symmetry === "point"
@@ -241,8 +241,14 @@ function build(d: Design): MapDefinition {
         : r <= (H - 1) / 2 && c + 0.5 * (r & 1) <= (W - 1) / 2;
     if (!representative)
       throw new Error(`${d.id}: deposit ${r},${c} is mirrored`);
-    terrain[at(r, c)] = kind;
+    terrain[r * W + c] = kind;
   }
+
+  return terrain;
+}
+function symmetry(d: Design) {
+  const { width: W, height: H } = d;
+  const at = (r: number, c: number) => r * W + c;
   const mirrorH = (r: number, c: number): [number, number] | null =>
     r & 1 ? (c === W - 1 ? null : [r, W - 2 - c]) : [r, W - 1 - c];
   const mirrorV = (r: number, c: number): [number, number] => [H - 1 - r, c];
@@ -257,6 +263,13 @@ function build(d: Design): MapDefinition {
     if (h) cells.push(h, mirrorV(...h));
     return cells;
   };
+
+  return { at, orbit };
+}
+type Symmetry = ReturnType<typeof symmetry>;
+function mirrorTerrain(d: Design, terrain: Terrain[], { at, orbit }: Symmetry) {
+  const W = d.width;
+  const N = terrain.length;
   // Every orbit takes the terrain of its first member in reading order.
   const done = new Set<number>();
   for (let i = 0; i < N; i++) {
@@ -273,6 +286,10 @@ function build(d: Design): MapDefinition {
       done.add(at(rr, cc));
     }
   }
+}
+
+function spawnOrder(d: Design, { at, orbit }: Symmetry) {
+  const { width: W, height: H } = d;
   const spawnCells: number[] = [];
   for (const [r, c] of d.spawns)
     for (const [rr, cc] of orbit(r, c))
@@ -285,12 +302,19 @@ function build(d: Design): MapDefinition {
     d.symmetry === "point"
       ? spawnCells
       : [...spawnCells].sort((a, b) => angle(a) - angle(b));
-  const seats =
-    d.symmetry === "point"
-      ? ordered
-      : ordered.length === 4
-        ? [ordered[0]!, ordered[2]!, ordered[1]!, ordered[3]!]
-        : [0, 3, 1, 4, 2, 5].map((k) => ordered[k]!);
+  return d.symmetry === "point"
+    ? ordered
+    : ordered.length === 4
+      ? [ordered[0]!, ordered[2]!, ordered[1]!, ordered[3]!]
+      : [0, 3, 1, 4, 2, 5].map((k) => ordered[k]!);
+}
+
+function build(d: Design): MapDefinition {
+  const { width: W, height: H } = d;
+  const terrain = initialTerrain(d);
+  const axes = symmetry(d);
+  mirrorTerrain(d, terrain, axes);
+  const seats = spawnOrder(d, axes);
   for (const cell of seats) {
     // Brains and their first ring are open ground.
     terrain[cell] = "open";
