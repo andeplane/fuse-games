@@ -49,11 +49,23 @@ test("a game is worth one set of placements, whether it had one round or thirty"
 });
 test("counted rounds have no clock cutoff and timed games end at a completed round", () => {
   const pick = defaultPick("fuse-freight", 2);
-  assert.equal(partyRoundComplete(pick, 7, 700000), false);
-  assert.equal(partyRoundComplete(pick, 8, 300000), true);
+  assert.equal(
+    partyRoundComplete(pick, { rounds: 7, elapsedMs: 700000 }),
+    false,
+  );
+  assert.equal(
+    partyRoundComplete(pick, { rounds: 8, elapsedMs: 300000 }),
+    true,
+  );
   const timed = { ...pick, minutes: 4 };
-  assert.equal(partyRoundComplete(timed, 12, 239999), false);
-  assert.equal(partyRoundComplete(timed, 3, 250000), true);
+  assert.equal(
+    partyRoundComplete(timed, { rounds: 12, elapsedMs: 239999 }),
+    false,
+  );
+  assert.equal(
+    partyRoundComplete(timed, { rounds: 3, elapsedMs: 250000 }),
+    true,
+  );
 });
 test("only distinct playable titles and enough home picks can be locked in", () => {
   const picks = [defaultPick("fuseball", 2), defaultPick("killer-fuse", 2)];

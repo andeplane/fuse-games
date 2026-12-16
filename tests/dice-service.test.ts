@@ -103,7 +103,7 @@ test("the service hosts dice rooms beside Fuse Riders, and a room refuses the ot
           { origin },
         );
         sockets.push(socket);
-        socket.once("open", () => socket.send(authFrame(value, gameId)));
+        socket.once("open", () => socket.send(authFrame(value, { gameId })));
         socket.once("message", () => resolve({ welcomed: true }));
         socket.once("close", (closeCode, reason) =>
           resolve({

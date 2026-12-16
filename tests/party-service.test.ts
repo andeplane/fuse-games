@@ -14,7 +14,8 @@ import {
   type PartyReceipt,
 } from "fuse-network-protocol";
 import { MemoryPartyDatabase } from "../service/party-database.js";
-import { parseStoredParty, PARTY_LIFETIME_MS } from "../service/party-state.js";
+import { PARTY_LIFETIME_MS } from "../service/party-state.js";
+import { parseStoredParty } from "../service/party-storage.js";
 import { partyHttp, PartyService } from "../service/party.js";
 
 const host = "a".repeat(64),
@@ -276,7 +277,9 @@ test("conflicting reports hold the Cup, retries preserve confirmed time, and a n
 });
 
 test("home selections, active roster and malformed inputs are checked independently of the client", async () => {
-  const { send, created, checkStored } = await setup();
+  const { a, send, created, checkStored } = await setup();
+  await assert.rejects(a.run(null, "test"), { status: 400 });
+  await assert.rejects(a.run([], "test"), { status: 401 });
   await assert.rejects(send(guest, sync), { status: 403 });
   await assert.rejects(send("bad", join("Ben")), { status: 401 });
   await assert.rejects(
@@ -327,6 +330,19 @@ test("home selections, active roster and malformed inputs are checked independen
   );
   assert.equal((await send(host, sync)).pendingReports, 0);
   const saved = await checkStored();
+  assert.ok(saved);
+  const duplicateSeats = saved.players.map((player) => ({
+    ...player,
+    slot: 0,
+  }));
+  assert.throws(
+    () =>
+      parseStoredParty(
+        { payload: JSON.stringify({ ...saved, players: duplicateSeats }) },
+        created.code,
+      ),
+    /Invalid stored party/,
+  );
   assert.throws(() =>
     parseStoredParty(
       { payload: JSON.stringify({ ...saved, hostId: "unknown" }) },

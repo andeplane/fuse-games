@@ -1,8 +1,14 @@
+import { isRecord, isFiniteNumber } from "./fields.js";
+
 /** Service-owned lease decisions. Call inside the room's serialized storage transaction. */
 export const LEASE_MS = 10_000;
 export const LEASE_GUARD_MS = 250;
 /** Checks further apart than this (the authority's own tick loop stalled) drop the sample; a GC pause or a busy frame does not. */
 export const STALL_MS = 1500;
+const MAX_ID_LENGTH = 128;
+const MAX_AUTHORITY_ROUND_TRIP_MS = 500;
+const MAX_SAMPLE_AGE_MS = 4000;
+const CLOCK_DRIFT_PER_MS = 0.001;
 export interface AuthorityGrant {
   incarnation: string;
   epoch: number;
@@ -19,9 +25,7 @@ export interface GrantIdentity {
 }
 export function reserveAuthority(
   previous: AuthorityGrant | undefined,
-  incarnation: string,
-  holder: string,
-  grantId: string,
+  { incarnation, holder, grantId }: Omit<GrantIdentity, "epoch">,
   now: number,
 ): AuthorityGrant {
   if (!Number.isFinite(now) || now < 0 || !incarnation || !holder || !grantId)
@@ -66,22 +70,27 @@ export function renewAuthority(
     return;
   return { ...current, expiresAt: Math.max(current.expiresAt, now + LEASE_MS) };
 }
-export function isAuthorityGrant(value: unknown): value is AuthorityGrant {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const v = value as Record<string, unknown>;
+function validIdentity(v: Record<string, unknown>): boolean {
   return (
     ["incarnation", "holder", "grantId"].every(
       (key) =>
-        typeof v[key] === "string" && v[key].length > 0 && v[key].length <= 128,
+        typeof v[key] === "string" &&
+        v[key].length > 0 &&
+        v[key].length <= MAX_ID_LENGTH,
     ) &&
     typeof v.epoch === "number" &&
     Number.isSafeInteger(v.epoch) &&
-    v.epoch > 0 &&
-    typeof v.validFrom === "number" &&
-    Number.isFinite(v.validFrom) &&
+    v.epoch > 0
+  );
+}
+
+export function isAuthorityGrant(v: unknown): v is AuthorityGrant {
+  return (
+    isRecord(v) &&
+    validIdentity(v) &&
+    isFiniteNumber(v.validFrom) &&
     v.validFrom >= 0 &&
-    typeof v.expiresAt === "number" &&
-    Number.isFinite(v.expiresAt) &&
+    isFiniteNumber(v.expiresAt) &&
     v.expiresAt > v.validFrom
   );
 }
@@ -101,7 +110,15 @@ export class AuthorityClock {
   }
   constructor(private readonly now: () => number) {}
   /** `maxRoundTrip`: the authority's fence keeps the tight 500 ms bound; a view accepts a slower probe. */
-  synchronize(sent: number, service: number, maxRoundTrip = 500): boolean {
+  synchronize({
+    sent,
+    service,
+    maxRoundTrip = MAX_AUTHORITY_ROUND_TRIP_MS,
+  }: {
+    sent: number;
+    service: number;
+    maxRoundTrip?: number;
+  }): boolean {
     const received = this.now();
     this.roundTripMs = received - sent;
     if (
@@ -142,7 +159,7 @@ export class AuthorityClock {
     // A stall longer than this between checks means the tab was suspended: the sample is gone, not just old.
     if (
       age < 0 ||
-      age > 4000 ||
+      age > MAX_SAMPLE_AGE_MS ||
       (strict && this.observed !== undefined && now - this.observed > STALL_MS)
     ) {
       this.invalidate();
@@ -150,7 +167,7 @@ export class AuthorityClock {
       return;
     }
     this.observed = now;
-    const drift = age * 0.001;
+    const drift = age * CLOCK_DRIFT_PER_MS;
     // A slow probe widens the interval, and the lease check below is conservative in both directions, so it is
     // never refused outright: a host reaching its room service over a real network sees 100–400 ms round trips.
     return {

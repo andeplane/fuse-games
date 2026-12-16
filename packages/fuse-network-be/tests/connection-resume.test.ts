@@ -560,15 +560,21 @@ test("a stopping instance holds its seats: the pages resume elsewhere and their 
 test("the first frame carries the connection to resume, within the frame's bound and refused when malformed", () => {
   const token = "f".repeat(64),
     id = "0b2f6c0e-3d0a-4c58-9a6e-0d2b7c1e4a55";
-  assert.deepEqual(readAuthFrame(authFrame(token, "fuse-riders", id), false), {
-    token,
-    gameId: "fuse-riders",
-    resume: id,
-  });
+  assert.deepEqual(
+    readAuthFrame(
+      authFrame(token, { gameId: "fuse-riders", resume: id }),
+      false,
+    ),
+    {
+      token,
+      gameId: "fuse-riders",
+      resume: id,
+    },
+  );
   assert.deepEqual(readAuthFrame(authFrame(token), false), { token });
   // An id too long for the frame's bound is not offered: the page then reconnects as a new connection.
   assert.deepEqual(
-    readAuthFrame(authFrame(token, undefined, "x".repeat(65)), false),
+    readAuthFrame(authFrame(token, { resume: "x".repeat(65) }), false),
     {
       token,
     },
@@ -597,7 +603,7 @@ test("over real sockets: a socket that just stops is resumed, one that closes is
       ),
       frames: Record<string, unknown>[] = [],
       waiting: ((frame: Record<string, unknown>) => void)[] = [];
-    socket.on("open", () => socket.send(authFrame(token, undefined, resume)));
+    socket.on("open", () => socket.send(authFrame(token, { resume })));
     socket.on("message", (raw) => {
       const frame = JSON.parse(raw.toString());
       frames.push(frame);

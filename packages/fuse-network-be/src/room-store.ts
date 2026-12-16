@@ -446,9 +446,11 @@ export class RoomStore {
           ? (renewAuthority(kept, kept, now) ?? kept)
           : reserveAuthority(
               room.grant,
-              room.incarnation,
-              member.connectionId,
-              grantId,
+              {
+                incarnation: room.incarnation,
+                holder: member.connectionId,
+                grantId,
+              },
               now,
             );
       }

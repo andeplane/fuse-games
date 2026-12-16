@@ -28,16 +28,19 @@ test("a game id is short, lowercase and dash-separated, and fits the auth frame"
   for (const id of ["", "Dice", "-dice", "dice game", "x".repeat(33), 7, null])
     assert.equal(validGameId(id), false, String(id));
   assert.ok(
-    Buffer.byteLength(authFrame(token(1), "x".repeat(32))) <
+    Buffer.byteLength(authFrame(token(1), { gameId: "x".repeat(32) })) <
       AUTH_FRAME_MAX_BYTES,
   );
   assert.deepEqual(readAuthFrame(authFrame(token(1)), false), {
     token: token(1),
   });
-  assert.deepEqual(readAuthFrame(authFrame(token(1), "dice"), false), {
-    token: token(1),
-    gameId: "dice",
-  });
+  assert.deepEqual(
+    readAuthFrame(authFrame(token(1), { gameId: "dice" }), false),
+    {
+      token: token(1),
+      gameId: "dice",
+    },
+  );
   assert.equal(
     readAuthFrame(
       JSON.stringify({ type: "auth", token: token(1), gameId: "Dice!" }),
@@ -138,7 +141,7 @@ test("over the wire: creation names a hosted game, and a socket for another game
           `ws://127.0.0.1:${port}/api/rooms/${code}/ws`,
           { origin },
         );
-        socket.once("open", () => socket.send(authFrame(value, gameId)));
+        socket.once("open", () => socket.send(authFrame(value, { gameId })));
         socket.once("message", () => {
           socket.close();
           resolve({ welcomed: true });

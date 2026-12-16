@@ -39,6 +39,27 @@ test("diagnostic parser reconstructs safe fields and strips secrets at every dep
   assert.equal(JSON.stringify(parsed).includes("secret"), false);
   assert.deepEqual(readLinkReport(report([])), report([]));
 });
+test("accept boundary values but reject the whole frame if a later link is invalid", () => {
+  const complete = {
+    ...link,
+    attempts: 4,
+    ageMs: 1_000_000_000,
+    channel: "drained",
+    local: { host: 1_000_000_000 },
+  };
+  const full = report(Array.from({ length: 10 }, () => complete));
+  assert.deepEqual(readLinkReport(full), full);
+  for (const invalid of [
+    { connection: "complete" },
+    { gathering: "connected" },
+    { signaling: 0 },
+    { local: { host: 1_000_000_001 } },
+  ])
+    assert.equal(
+      readLinkReport(report([link, { ...complete, ...invalid }])),
+      undefined,
+    );
+});
 test("malformed, oversized and freeform operational records are refused", () => {
   for (const value of [
     null,

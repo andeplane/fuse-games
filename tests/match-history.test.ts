@@ -1177,7 +1177,7 @@ test("the HTTP surface: a report needs a seat, history needs a sign-in, and a ba
         { origin },
       );
       sockets.push(socket);
-      socket.once("open", () => socket.send(authFrame(value, gameId)));
+      socket.once("open", () => socket.send(authFrame(value, { gameId })));
       socket.once("message", () => resolve());
       socket.once("error", reject);
     });
