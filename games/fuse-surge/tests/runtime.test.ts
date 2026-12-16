@@ -116,6 +116,58 @@ test("solo is one player against three bots with the chosen settings, never a sh
   assert.equal(heldBits(8 | DUCK), DUCK);
 });
 
+test("hiding a solo match releases held controls before the clock pauses", (t) => {
+  let hidden = false;
+  let now = 0;
+  let tick: (() => void) | undefined;
+  let visibilityChanged: (() => void) | undefined;
+  const dependencies: RuntimeDependencies = {
+    now: () => now,
+    hidden: () => hidden,
+    token: () => "match",
+    generation: () => 1,
+    schedule(callback) {
+      tick = callback;
+      return () => {
+        tick = undefined;
+      };
+    },
+    onVisibilityChange(callback) {
+      visibilityChanged = callback;
+      return () => {
+        visibilityChanged = undefined;
+      };
+    },
+  };
+  const runtime = new FuseSurgeRuntime(
+    "SOLO",
+    DEFAULT_SETTINGS,
+    { state: () => {}, event: () => {}, status: () => {}, ready: () => {} },
+    { humanName: "Ada", dependencies },
+  );
+  t.after(() => runtime.stop());
+  runtime.start();
+  assert.ok(visibilityChanged);
+  assert.ok(tick);
+  runtime.input(DUCK | JUMP);
+  assert.equal(runtime.heldNow, DUCK | JUMP);
+  now += 100;
+  tick();
+  assert.equal(runtime.roomState()!.held.solo, DUCK | JUMP);
+  hidden = true;
+  visibilityChanged();
+  assert.equal(runtime.heldNow, 0);
+  assert.equal(runtime.roomState()!.held.solo, undefined);
+  hidden = false;
+  visibilityChanged();
+  now += 100;
+  tick();
+  assert.equal(runtime.heldNow, 0);
+  assert.equal(runtime.roomState()!.held.solo, undefined);
+  runtime.input(JUMP);
+  assert.equal(runtime.heldNow, JUMP);
+});
+
 test("two devices play over a mesh that drops, duplicates and reorders, and agree on the world", () => {
   const { mesh, host, guest } = duel();
   lossy(mesh, 4);

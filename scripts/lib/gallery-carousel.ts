@@ -18,10 +18,7 @@ const exec = promisify(execFile);
 const agentBrowser =
   process.env.AGENT_BROWSER_BINARY ?? "/opt/homebrew/bin/agent-browser";
 
-/** Real title and controls screens, supplementing each game's existing gameplay image. */
-export async function captureCarousel(
-  wanted: readonly string[],
-): Promise<void> {
+async function portalGames(wanted: readonly string[]) {
   const portalIds: string[] = [];
   for (const entry of await readdir("games", { withFileTypes: true })) {
     if (!entry.isDirectory()) continue;
@@ -35,6 +32,45 @@ export async function captureCarousel(
   const ids = wanted.length ? [...wanted] : portalIds.sort();
   for (const id of ids)
     if (!portalIds.includes(id)) throw new Error(`No portal game named ${id}`);
+  return ids;
+}
+
+type Capture = (id: string, screen: string) => Promise<void>;
+
+async function captureGame(
+  page: Page,
+  { root, id }: { root: string; id: string },
+  capture: Capture,
+) {
+  const portalPath = `games/${id}/portal.json`;
+  const portal = JSON.parse(await readFile(portalPath, "utf8")) as {
+    screenshot?: string;
+    screenshots?: string[];
+  };
+  if (!portal.screenshot)
+    throw new Error(`${id} needs a gameplay cover before carousel capture`);
+  await page.goto(new URL(`${id.replaceAll("-", "")}/?mute`, root).href);
+  const howTo = page.getByRole("button", { name: /^how to play$/i });
+  await howTo.waitFor({ state: "visible", timeout: 30_000 });
+  await settle(page);
+  await capture(id, "menu");
+  await howTo.click();
+  await settle(page);
+  await capture(id, "controls");
+  portal.screenshots = [
+    portal.screenshot,
+    `gallery/${id}-menu.jpg`,
+    `gallery/${id}-controls.jpg`,
+  ];
+  await writeFile(portalPath, `${JSON.stringify(portal, null, 2)}\n`);
+  console.log(`${id}: gameplay, menu, controls`);
+}
+
+/** Real title and controls screens, supplementing each game's existing gameplay image. */
+export async function captureCarousel(
+  wanted: readonly string[],
+): Promise<void> {
+  const ids = await portalGames(wanted);
 
   await exec(agentBrowser, ["skills", "get", "core"]);
   const session = (
@@ -66,30 +102,7 @@ export async function captureCarousel(
     await mkdir("public/gallery", { recursive: true });
     for (const id of ids) {
       try {
-        const portalPath = `games/${id}/portal.json`;
-        const portal = JSON.parse(await readFile(portalPath, "utf8")) as {
-          screenshot?: string;
-          screenshots?: string[];
-        };
-        if (!portal.screenshot)
-          throw new Error(
-            `${id} needs a gameplay cover before carousel capture`,
-          );
-        await page.goto(new URL(`${id.replaceAll("-", "")}/?mute`, root).href);
-        const howTo = page.getByRole("button", { name: /^how to play$/i });
-        await howTo.waitFor({ state: "visible", timeout: 30_000 });
-        await settle(page);
-        await capture(id, "menu");
-        await howTo.click();
-        await settle(page);
-        await capture(id, "controls");
-        portal.screenshots = [
-          portal.screenshot,
-          `gallery/${id}-menu.jpg`,
-          `gallery/${id}-controls.jpg`,
-        ];
-        await writeFile(portalPath, `${JSON.stringify(portal, null, 2)}\n`);
-        console.log(`${id}: gameplay, menu, controls`);
+        await captureGame(page, { root, id }, capture);
       } catch (error) {
         failed.push(id);
         console.error(
