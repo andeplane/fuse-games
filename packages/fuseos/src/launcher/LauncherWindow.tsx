@@ -129,6 +129,43 @@ const DATE_COLUMNS = [
   { key: "releaseDate", label: "Release date", className: "fst-release-date" },
 ] as const;
 
+function GamesSortHeader({ vm }: { vm: LauncherViewModel }) {
+  return (
+    <div className="fst-list-head" role="group" aria-label="Sort games">
+      <button
+        type="button"
+        aria-label="Sort by game name"
+        aria-pressed={vm.sort.column === "name"}
+        onClick={vm.sortByName}
+      >
+        Game
+      </button>
+      {DATE_COLUMNS.map(({ key, label, className }) => {
+        const direction =
+          vm.sort.column === key ? vm.sort.direction : undefined;
+        return (
+          <button
+            key={key}
+            type="button"
+            className={className}
+            aria-label={`Sort by ${label.toLowerCase()}`}
+            aria-pressed={direction !== undefined}
+            aria-description={
+              direction &&
+              (direction === "oldest" ? "Oldest first" : "Newest first")
+            }
+            data-sort-direction={
+              direction === "newest" ? "descending" : undefined
+            }
+            onClick={() => vm.toggleDateSort(key)}
+          >
+            {label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 function GamesPage({ vm, active }: { vm: LauncherViewModel; active: boolean }) {
   const list = useRef<HTMLDivElement>(null);
   // The window that boots focused answers the arrow keys at once, like the old client's list.
@@ -168,39 +205,7 @@ function GamesPage({ vm, active }: { vm: LauncherViewModel; active: boolean }) {
         <h2 className="fst-heading" id="fst-my-games">
           My Games
         </h2>
-        <div className="fst-list-head" role="group" aria-label="Sort games">
-          <button
-            type="button"
-            aria-label="Sort by game name"
-            aria-pressed={vm.sort.column === "name"}
-            onClick={vm.sortByName}
-          >
-            Game
-          </button>
-          {DATE_COLUMNS.map(({ key, label, className }) => {
-            const direction =
-              vm.sort.column === key ? vm.sort.direction : undefined;
-            return (
-              <button
-                key={key}
-                type="button"
-                className={className}
-                aria-label={`Sort by ${label.toLowerCase()}`}
-                aria-pressed={direction !== undefined}
-                aria-description={
-                  direction &&
-                  (direction === "oldest" ? "Oldest first" : "Newest first")
-                }
-                data-sort-direction={
-                  direction === "newest" ? "descending" : undefined
-                }
-                onClick={() => vm.toggleDateSort(key)}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
+        <GamesSortHeader vm={vm} />
         <div
           ref={list}
           className="fst-list"

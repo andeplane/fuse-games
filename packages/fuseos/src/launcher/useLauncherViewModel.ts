@@ -5,6 +5,8 @@ import {
   FRIENDS_WINDOW_ID,
   StartMenuRegistryContext,
 } from "../desktop/startMenuRegistry";
+import type { FuseGameRegistry } from "../fusegames/registry";
+import type { LastPlayed } from "./lastPlayedStore";
 import { FuseGamesContext } from "../fusegames/registry";
 import { useFuseGameLauncher } from "../fusegames/useFuseGameLauncher";
 import { openNetworkNeighborhood } from "../network/openNetworkNeighborhood";
@@ -111,65 +113,50 @@ export type LauncherViewModel = {
 export const ADD_GAME_MESSAGE =
   "Fusteam cannot add games from this desktop yet.\n\nEvery Fuse game lives in the fuse-games repository: fork it, run scripts/new-game.ts and open a pull request. Your game appears here when it merges.";
 
-export function useLauncherViewModel(): LauncherViewModel {
-  const registry = useContext(FuseGamesContext);
-  const desktopDeps = useContext(DesktopDepsContext);
-  const launcherDeps = useContext(LauncherDepsContext);
-  const commands = useWindowCommands();
-  // Fuse Messenger and Network Neighborhood dial in the first time one is opened by hand.
-  const online = useDialUpCommands();
-  const registrations = useContext(StartMenuRegistryContext);
-  const { viewport } = useContext(WindowManagerContext);
-  const { launch } = useFuseGameLauncher();
-
-  const [sort, setSort] = useState<LauncherSort>({
-    column: "lastPlayed",
-    direction: "newest",
-  });
-  const [lastPlayed, setLastPlayed] = useState(() =>
-    launcherDeps.lastPlayed.get(),
-  );
-  const { games, groups } = useMemo(() => {
-    const sorted = [...registry.games]
-      .sort((a, b) => {
-        if (sort.column === "name") return a.name.localeCompare(b.name);
-        const first =
-          sort.column === "lastPlayed" ? lastPlayed[a.id] : a.releaseDate;
-        const second =
-          sort.column === "lastPlayed" ? lastPlayed[b.id] : b.releaseDate;
-        if (first === second) return 0;
-        if (first === undefined) return 1;
-        if (second === undefined) return -1;
-        const ascending = first < second ? -1 : 1;
-        return sort.direction === "oldest" ? ascending : -ascending;
-      })
-      .map((game) => ({
-        id: game.id,
-        name: game.name,
-        tagline: game.tagline,
-        mark: game.mark,
-        accent: game.accent,
-        icon: registry.icon(game),
-        screenshotUrl: registry.screenshotUrl(game),
-        screenshotUrls: registry.screenshotUrls(game),
-        url: registry.embedUrl(game),
-        lastPlayed: lastPlayed[game.id],
-        releaseDate: game.releaseDate,
-      }));
-    const groups: LauncherGroup[] = [
-      {
-        tier: "AAA",
-        games: sorted.filter((game) => AAA_GAME_IDS.has(game.id)),
-      },
-      { tier: "B", games: sorted.filter((game) => !AAA_GAME_IDS.has(game.id)) },
-    ];
-    return {
-      games: groups.flatMap((group) => group.games),
-      groups: groups.filter((group) => group.games.length > 0),
-    };
-  }, [registry, sort, lastPlayed]);
-
-  const [tab, setTab] = useState<LauncherPage>("games");
+function gameList(
+  registry: FuseGameRegistry,
+  sort: LauncherSort,
+  lastPlayed: LastPlayed,
+) {
+  const sorted = [...registry.games]
+    .sort((a, b) => {
+      if (sort.column === "name") return a.name.localeCompare(b.name);
+      const first =
+        sort.column === "lastPlayed" ? lastPlayed[a.id] : a.releaseDate;
+      const second =
+        sort.column === "lastPlayed" ? lastPlayed[b.id] : b.releaseDate;
+      if (first === second) return 0;
+      if (first === undefined) return 1;
+      if (second === undefined) return -1;
+      const ascending = first < second ? -1 : 1;
+      return sort.direction === "oldest" ? ascending : -ascending;
+    })
+    .map((game) => ({
+      id: game.id,
+      name: game.name,
+      tagline: game.tagline,
+      mark: game.mark,
+      accent: game.accent,
+      icon: registry.icon(game),
+      screenshotUrl: registry.screenshotUrl(game),
+      screenshotUrls: registry.screenshotUrls(game),
+      url: registry.embedUrl(game),
+      lastPlayed: lastPlayed[game.id],
+      releaseDate: game.releaseDate,
+    }));
+  const groups: LauncherGroup[] = [
+    {
+      tier: "AAA",
+      games: sorted.filter((game) => AAA_GAME_IDS.has(game.id)),
+    },
+    { tier: "B", games: sorted.filter((game) => !AAA_GAME_IDS.has(game.id)) },
+  ];
+  return {
+    games: groups.flatMap((group) => group.games),
+    groups: groups.filter((group) => group.games.length > 0),
+  };
+}
+function useGameSelection(games: LauncherGame[]) {
   const [selectedId, setSelectedId] = useState<string | undefined>(
     games[0]?.id,
   );
@@ -191,6 +178,33 @@ export function useLauncherViewModel(): LauncherViewModel {
     if (previous) setSelectedId(previous.id);
   }, [games, index]);
 
+  return { selected, select, selectNext, selectPrevious };
+}
+export function useLauncherViewModel(): LauncherViewModel {
+  const registry = useContext(FuseGamesContext);
+  const desktopDeps = useContext(DesktopDepsContext);
+  const launcherDeps = useContext(LauncherDepsContext);
+  const commands = useWindowCommands();
+  // Fuse Messenger and Network Neighborhood dial in the first time one is opened by hand.
+  const online = useDialUpCommands();
+  const registrations = useContext(StartMenuRegistryContext);
+  const { viewport } = useContext(WindowManagerContext);
+  const { launch } = useFuseGameLauncher();
+
+  const [sort, setSort] = useState<LauncherSort>({
+    column: "lastPlayed",
+    direction: "newest",
+  });
+  const [lastPlayed, setLastPlayed] = useState(() =>
+    launcherDeps.lastPlayed.get(),
+  );
+  const { games, groups } = useMemo(
+    () => gameList(registry, sort, lastPlayed),
+    [registry, sort, lastPlayed],
+  );
+  const [tab, setTab] = useState<LauncherPage>("games");
+  const { selected, select, selectNext, selectPrevious } =
+    useGameSelection(games);
   const playGame = useCallback(
     (gameId: string) => {
       const game = games.find((candidate) => candidate.id === gameId);

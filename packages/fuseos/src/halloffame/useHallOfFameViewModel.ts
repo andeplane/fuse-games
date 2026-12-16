@@ -54,6 +54,22 @@ export function failureMessage(failure: LeaderboardFailure): string {
   }
 }
 
+function boardCaption(status: HallOfFameStatus) {
+  switch (status.kind) {
+    case "loading":
+      return "Loading...";
+    case "error":
+      return failureMessage(status.failure).split("\n")[0] ?? "";
+    case "ready": {
+      const count = status.entries.length;
+      return count === 0
+        ? "No rated players yet"
+        : `${count} player${count === 1 ? "" : "s"}`;
+    }
+    case "idle":
+      return "No Fuse games installed";
+  }
+}
 /**
  * Picks the game, loads its board through the injected service and keeps the sort. The chosen game is kept
  * in the window's state so it survives a reload; a game that is no longer installed falls back to the first.
@@ -128,17 +144,7 @@ export function useHallOfFameViewModel(
     [status, sort],
   );
 
-  const statusText =
-    status.kind === "loading"
-      ? "Loading..."
-      : status.kind === "error"
-        ? (failureMessage(status.failure).split("\n")[0] ?? "")
-        : status.kind === "ready"
-          ? status.entries.length === 0
-            ? "No rated players yet"
-            : `${status.entries.length} player${status.entries.length === 1 ? "" : "s"}`
-          : "No Fuse games installed";
-
+  const statusText = boardCaption(status);
   return {
     games,
     game,

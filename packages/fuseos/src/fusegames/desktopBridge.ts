@@ -76,6 +76,23 @@ export class DesktopBridge {
       },
     };
   }
+  private resolveInvitation(
+    frame: Frame,
+    { requestId, ok }: { requestId: string; ok: boolean },
+  ) {
+    const pending = this.pending.get(requestId);
+    if (!pending || pending.frame !== frame || pending.room !== frame.room)
+      return;
+    this.pending.delete(requestId);
+    pending.cancel();
+    if (ok) pending.resolve();
+    else
+      pending.reject(
+        new Error(
+          "The invitation could not be sent. Check your sign-in and room, then try again.",
+        ),
+      );
+  }
   receive(event: BridgeEvent) {
     if (event.origin !== this.deps.origin) return;
     const message = desktopMessage(event.data);
@@ -109,18 +126,7 @@ export class DesktopBridge {
       this.publish();
       this.deps.openFriends();
     } else if (message.type === "invited") {
-      const pending = this.pending.get(message.requestId);
-      if (!pending || pending.frame !== frame || pending.room !== frame.room)
-        return;
-      this.pending.delete(message.requestId);
-      pending.cancel();
-      if (message.ok) pending.resolve();
-      else
-        pending.reject(
-          new Error(
-            "The invitation could not be sent. Check your sign-in and room, then try again.",
-          ),
-        );
+      this.resolveInvitation(frame, message);
     }
   }
   invite(publicId: string, accountId: string): Promise<void> {
