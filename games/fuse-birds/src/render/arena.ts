@@ -7,12 +7,13 @@ import {
   type Vector,
   type Fact,
 } from "../engine/view.js";
-import { projectShot } from "../engine/view-kit.js";
+import { paintWater, paintShots, paintBlast } from "./effects.js";
 import {
   constrainCamera,
   edgeMarker,
   fitScale,
   type Camera,
+  type Viewport,
 } from "./camera.js";
 import {
   GUTTER,
@@ -21,12 +22,20 @@ import {
   paintTerrain,
   terrainKey,
 } from "./terrain-art.js";
+import { COLORS, createSprites } from "./sprites.js";
 
-const COLORS = ["#6df4ed", "#ff6ec7", "#bded76", "#ffb75e", "#b797ff"];
 interface Tile {
   image: Phaser.GameObjects.Image;
   texture: Phaser.Textures.CanvasTexture;
   key: number | null;
+}
+interface ActorView {
+  view: WorldView;
+  frame: ArenaFrame;
+  camera: Camera;
+  cssViewport: Viewport;
+  pixelRatio: number;
+  live: Set<string>;
 }
 export interface ArenaFrame {
   world: WorldView;
@@ -163,8 +172,7 @@ class BirdsScene extends Phaser.Scene {
     mask.width = mask.height = TILE_SIZE;
     this.mask = mask.getContext("2d")!;
     this.effects = this.add.graphics().setDepth(10);
-    for (let slot = 0; slot < COLORS.length; slot++) this.birdTexture(slot);
-    this.crateTexture();
+    createSprites(this.textures);
     this.started();
   }
   invalidate(): void {
@@ -179,114 +187,6 @@ class BirdsScene extends Phaser.Scene {
       return;
     this.bursts.push({ fact: { ...fact }, scope, at });
     if (this.bursts.length > 48) this.bursts.shift();
-  }
-  private birdTexture(slot: number): void {
-    const tex = this.textures.createCanvas(`bird-${slot}`, 96, 96)!;
-    const c = tex.context,
-      color = COLORS[slot]!;
-    c.translate(48, 51);
-    // Original painted sprite: plumage, shaded wing, crest, cream face and gold beak.
-    const body = c.createRadialGradient(-10, -15, 1, 0, 1, 37);
-    body.addColorStop(0, "#e1ffff");
-    body.addColorStop(0.3, color);
-    body.addColorStop(1, "#163954");
-    c.fillStyle = "#fcac5c";
-    c.fillRect(-17, 28, 13, 7);
-    c.fillRect(6, 28, 13, 7);
-    c.fillStyle = color;
-    c.beginPath();
-    c.moveTo(-24, 13);
-    c.lineTo(-44, -4);
-    c.lineTo(-36, 22);
-    c.closePath();
-    c.fill();
-    c.fillStyle = body;
-    c.beginPath();
-    c.ellipse(0, 0, 31, 32, -0.1, 0, Math.PI * 2);
-    c.fill();
-    c.strokeStyle = "rgba(187,255,248,.85)";
-    c.lineWidth = 1.5;
-    c.stroke();
-    c.fillStyle = color;
-    c.beginPath();
-    c.moveTo(-12, -27);
-    c.lineTo(-18, -44);
-    c.lineTo(-2, -33);
-    c.lineTo(7, -42);
-    c.lineTo(11, -26);
-    c.fill();
-    c.fillStyle = "rgba(2,31,60,.4)";
-    c.beginPath();
-    c.ellipse(-12, 11, 15, 18, -0.65, 0, Math.PI * 2);
-    c.fill();
-    c.strokeStyle = "rgba(198,255,250,.35)";
-    c.lineWidth = 2;
-    for (let i = 0; i < 3; i++) {
-      c.beginPath();
-      c.moveTo(-24 + i * 6, 2);
-      c.quadraticCurveTo(-21 + i * 6, 15, -7 + i * 3, 20);
-      c.stroke();
-    }
-    c.fillStyle = "#fff1ce";
-    c.beginPath();
-    c.ellipse(14, -3, 15, 19, 0.1, 0, Math.PI * 2);
-    c.fill();
-    c.fillStyle = "#091629";
-    c.beginPath();
-    c.ellipse(19, -9, 4, 6, 0, 0, Math.PI * 2);
-    c.fill();
-    c.fillStyle = "#ffffff";
-    c.fillRect(18, -12, 2, 2);
-    c.fillStyle = "#ffce70";
-    c.beginPath();
-    c.moveTo(24, -1);
-    c.lineTo(42, 4);
-    c.lineTo(25, 10);
-    c.closePath();
-    c.fill();
-    c.fillStyle = "#b96c4b";
-    c.beginPath();
-    c.moveTo(25, 5);
-    c.lineTo(42, 4);
-    c.lineTo(25, 10);
-    c.fill();
-    tex.refresh();
-  }
-  private crateTexture(): void {
-    const tex = this.textures.createCanvas("bird-crate", 64, 64)!,
-      c = tex.context;
-    c.fillStyle = "#152d46";
-    c.fillRect(6, 8, 52, 48);
-    const fill = c.createLinearGradient(0, 10, 0, 56);
-    fill.addColorStop(0, "#e4b980");
-    fill.addColorStop(1, "#75504f");
-    c.fillStyle = fill;
-    c.fillRect(9, 11, 46, 42);
-    c.strokeStyle = "#402c40";
-    c.lineWidth = 2;
-    for (let y = 20; y < 52; y += 10) {
-      c.beginPath();
-      c.moveTo(10, y);
-      c.lineTo(54, y);
-      c.stroke();
-    }
-    c.fillStyle = "#397c87";
-    c.fillRect(12, 9, 7, 46);
-    c.fillRect(45, 9, 7, 46);
-    c.fillStyle = "#87fff2";
-    // Three pellets identify the actual Scatter refill, rather than a medical cross.
-    for (const [x, y] of [
-      [25, 37],
-      [32, 27],
-      [40, 37],
-    ]) {
-      c.beginPath();
-      c.arc(x!, y!, 4, 0, Math.PI * 2);
-      c.fill();
-    }
-    c.strokeStyle = "#78d9d7";
-    c.strokeRect(7, 9, 50, 46);
-    tex.refresh();
   }
   paint(
     frame: ArenaFrame,
@@ -330,6 +230,31 @@ class BirdsScene extends Phaser.Scene {
       this.invalidate();
       this.worldId = worldId;
     }
+    // Retain the last complete frame until its replacement terrain is ready. Yielding
+    // between bounded batches lets room clocks and snapshot delivery keep progressing.
+    if (!this.uploadTerrain(view)) return false;
+    paintWater(this.effects, view, this.reducedMotion ? 0 : now, {
+      left,
+      right,
+      bottom,
+    });
+    const actors = {
+      view,
+      frame,
+      camera,
+      cssViewport,
+      pixelRatio,
+      live: new Set<string>(),
+    };
+    this.paintBirds(actors);
+    this.paintCrates(actors);
+    this.removeInactive(actors.live);
+    paintShots(this.effects, frame, view);
+    this.paintBursts(worldId, now);
+    return true;
+  }
+
+  private uploadTerrain(view: WorldView) {
     const cols = Math.ceil(view.width / CHUNK),
       rows = Math.ceil(view.height / CHUNK);
     const rock = this.textures
@@ -371,44 +296,18 @@ class BirdsScene extends Phaser.Scene {
           uploads++;
         }
       }
-    // Retain the last complete frame until its replacement terrain is ready. Yielding
-    // between bounded batches lets room clocks and snapshot delivery keep progressing.
-    if (!complete) return false;
-    const g = this.effects,
-      waterTime = this.reducedMotion ? 0 : now;
-    g.clear();
-    g.fillStyle(0x071e39, 0.93).fillRect(
-      left,
-      view.water,
-      right - left,
-      bottom - view.water,
-    );
-    const glowDepth = Math.min(120, view.height - view.water);
-    for (let depth = 0; depth < glowDepth; depth += 4)
-      g.fillStyle(0x096ce3, 0.34 * (1 - depth / glowDepth) ** 2).fillRect(
-        left,
-        view.water + depth,
-        right - left,
-        Math.min(4, glowDepth - depth),
-      );
-    g.lineStyle(1.2, 0x48e4f5, 0.8).beginPath();
-    const waveStart = Math.floor(left / 4) * 4;
-    for (let x = waveStart; x <= Math.ceil(right / 4) * 4; x += 4) {
-      const y = view.water + Math.sin(x / 32 + waterTime / 1000) * 0.7;
-      if (x === waveStart) g.moveTo(x, y);
-      else g.lineTo(x, y);
-    }
-    g.strokePath();
-    for (let i = 0; i < 25; i++) {
-      const x = (i * 71 + waterTime / 100) % view.width;
-      g.lineStyle(0.7, 0x44a8e5, 0.32).lineBetween(
-        x,
-        view.water + 8 + (i % 4) * 11,
-        x + 25,
-        view.water + 8 + (i % 4) * 11,
-      );
-    }
-    const live = new Set<string>();
+    return complete;
+  }
+
+  private paintBirds({
+    view,
+    live,
+    frame,
+    camera,
+    cssViewport,
+    pixelRatio,
+  }: ActorView) {
+    const g = this.effects;
     for (const bird of view.players) {
       if (bird.hp <= 0) continue;
       const key = `bird:${bird.id}`;
@@ -463,6 +362,17 @@ class BirdsScene extends Phaser.Scene {
         Phaser.Display.Color.HexStringToColor(COLORS[bird.slot]!).color,
       ).fillRect(x - 7, y - 11, (14 * bird.hp) / 100, 1.5);
     }
+  }
+
+  private paintCrates({
+    view,
+    live,
+    frame,
+    camera,
+    cssViewport,
+    pixelRatio,
+  }: ActorView) {
+    const g = this.effects;
     for (const crate of view.crates) {
       const key = `crate:${crate.id}`;
       live.add(key);
@@ -509,6 +419,9 @@ class BirdsScene extends Phaser.Scene {
           .fillPath();
       }
     }
+  }
+
+  private removeInactive(live: Set<string>) {
     for (const [key, image] of this.entities)
       if (!live.has(key)) {
         image.destroy();
@@ -516,68 +429,38 @@ class BirdsScene extends Phaser.Scene {
         this.names.get(key)?.destroy();
         this.names.delete(key);
       }
-    for (const p of view.projectiles) {
-      const x = p.x / UNIT,
-        y = p.y / UNIT;
-      g.fillStyle(p.kind === "pebble" ? 0xd4f5f4 : 0xffb472, 0.12).fillCircle(
-        x,
-        y,
-        6,
-      );
-      g.fillStyle(p.kind === "pebble" ? 0xecffef : 0xffca80).fillCircle(
-        x,
-        y,
-        p.kind === "scatter" ? 2.6 : 1.6,
-      );
+  }
+
+  private floatingText(labels: number) {
+    let text = this.floating[labels];
+    if (!text) {
+      text = this.add
+        .text(0, 0, "", {
+          fontFamily: "monospace",
+          fontSize: "11px",
+          color: "#fff7cd",
+          stroke: "#071126",
+          strokeThickness: 3,
+        })
+        .setDepth(14)
+        .setOrigin(0.5);
+      this.floating[labels] = text;
     }
-    if (frame.aim && view.phase === "aiming") {
-      const bird = view.players[view.active]!,
-        x = bird.x / UNIT,
-        y = bird.y / UNIT;
-      const direction = frame.aim.vx >= 0 ? 1 : -1,
-        sx = x + direction * 11;
-      g.lineStyle(2, 0xbc855d)
-        .lineBetween(sx, y + 6, sx, y - 8)
-        .lineBetween(sx, y - 4, sx - 4, y - 11)
-        .lineBetween(sx, y - 4, sx + 4, y - 11);
-      const pullX = sx - frame.aim.vx / 170,
-        pullY = y - 10 - frame.aim.vy / 170;
-      g.lineStyle(0.8, 0xffafd0)
-        .lineBetween(sx - 4, y - 11, pullX, pullY)
-        .lineBetween(sx + 4, y - 11, pullX, pullY);
-      g.fillStyle(0xe7eeee).fillCircle(pullX, pullY, 2);
-      const points = projectShot(view, frame.aim);
-      points.forEach((p, i) =>
-        g
-          .fillStyle(0xc5fff4, 0.8 * (1 - i / (points.length + 1)))
-          .fillCircle(p.x, p.y, 1.2),
-      );
-    }
+    return text;
+  }
+  private paintBursts(worldId: string, now: number) {
+    const g = this.effects;
     this.bursts = this.bursts.filter(
       (b) => b.scope === worldId && now - b.at < 850,
     );
     let labels = 0;
     for (const { fact, at } of this.bursts) {
-      const age = Math.max(0, (now - at) / 850),
-        x = fact.x!,
-        y = fact.y!,
-        fade = 1 - age;
+      const age = Math.max(0, (now - at) / 850);
       if (fact.type === "damage" || fact.type === "pickup") {
-        let text = this.floating[labels];
-        if (!text) {
-          text = this.add
-            .text(0, 0, "", {
-              fontFamily: "monospace",
-              fontSize: "11px",
-              color: "#fff7cd",
-              stroke: "#071126",
-              strokeThickness: 3,
-            })
-            .setDepth(14)
-            .setOrigin(0.5);
-          this.floating[labels] = text;
-        }
-        text
+        const x = fact.x!,
+          y = fact.y!,
+          fade = 1 - age;
+        this.floatingText(labels)
           .setVisible(true)
           .setText(
             fact.type === "damage"
@@ -590,24 +473,10 @@ class BirdsScene extends Phaser.Scene {
           .setAlpha(fade);
         labels++;
       } else {
-        const radius = fact.radius ?? 10,
-          size = this.reducedMotion ? radius : radius * (0.2 + age * 1.3);
-        g.fillStyle(0xffbe76, fade * 0.16).fillCircle(x, y, size);
-        g.lineStyle(1.5, 0xffe3a7, fade).strokeCircle(x, y, size);
-        if (!this.reducedMotion)
-          for (let i = 0; i < 9; i++) {
-            const angle = (i * Math.PI * 2) / 9,
-              reach = radius * age * 1.9;
-            g.fillStyle(i % 2 ? 0x75fff1 : 0xffb475, fade).fillCircle(
-              x + Math.cos(angle) * reach,
-              y + Math.sin(angle) * reach + age * age * 14,
-              1.8 * fade,
-            );
-          }
+        paintBlast(g, fact, age, this.reducedMotion);
       }
     }
     for (let i = labels; i < this.floating.length; i++)
       this.floating[i]!.setVisible(false);
-    return true;
   }
 }

@@ -128,56 +128,67 @@ export class SoloBattle implements Session {
   }
   command(command: RoomCommand<BirdsSettings>) {
     if (!this.admitted) return false;
-    if (command.type === "action") {
-      const finished =
-        this.match?.phase === "over" || this.match?.phase === "fault";
-      if (command.action === "lobby" && finished) this.match = null;
-      else if (
-        ((command.action === "start" && !this.match) ||
-          (command.action === "rematch" && finished)) &&
-        this.seats.length >= 2
-      ) {
-        this.round++;
-        const seed = (this.options.seed + this.round - 1) >>> 0;
-        this.match = createMatch(
-          `solo-${seed}-${this.round}`,
-          seed,
-          this.seats,
-          this.round,
-        );
-      } else return false;
-      this.pending = undefined;
-      this.callbacks.status(
-        this.match ? "Battle started." : "Solo · you and the AI",
-      );
-    } else if (
-      !this.match &&
-      command.type === "bot" &&
-      command.action === "remove"
+    const applied =
+      command.type === "action"
+        ? this.changeStage(command)
+        : !this.match && this.changeSeats(command);
+    if (!applied) return false;
+    this.publish();
+    return true;
+  }
+
+  private changeStage(
+    command: Extract<RoomCommand<BirdsSettings>, { type: "action" }>,
+  ) {
+    const finished =
+      this.match?.phase === "over" || this.match?.phase === "fault";
+    if (command.action === "lobby" && finished) this.match = null;
+    else if (
+      ((command.action === "start" && !this.match) ||
+        (command.action === "rematch" && finished)) &&
+      this.seats.length >= 2
     ) {
+      this.round++;
+      const seed = (this.options.seed + this.round - 1) >>> 0;
+      this.match = createMatch(
+        `solo-${seed}-${this.round}`,
+        seed,
+        this.seats,
+        this.round,
+      );
+    } else return false;
+    this.pending = undefined;
+    this.callbacks.status(
+      this.match ? "Battle started." : "Solo · you and the AI",
+    );
+    return true;
+  }
+
+  private changeSeats(command: RoomCommand<BirdsSettings>) {
+    if (command.type === "bot" && command.action === "remove") {
       const index = this.seats.findIndex((s) => s.bot && s.id === command.id);
       if (index < 0) return false;
       this.seats.splice(index, 1);
-    } else if (
-      !this.match &&
-      (command.type === "join" ||
-        (command.type === "bot" && command.action === "add"))
-    ) {
-      const slot =
-        command.slot ??
-        names.findIndex((_, i) => !this.seats.some((s) => s.slot === i));
-      if (
-        !Number.isInteger(slot) ||
-        slot < 0 ||
-        slot >= names.length ||
-        this.seats.some((s) => s.slot === slot)
-      )
-        return false;
-      if (command.type === "join")
-        this.seats[0] = seat(slot, this.options.name, false);
-      else this.seats.push(seat(slot, names[slot]!, true));
-    } else return false;
-    this.publish();
+      return true;
+    }
+    if (
+      command.type !== "join" &&
+      !(command.type === "bot" && command.action === "add")
+    )
+      return false;
+    const slot =
+      command.slot ??
+      names.findIndex((_, i) => !this.seats.some((s) => s.slot === i));
+    if (
+      !Number.isInteger(slot) ||
+      slot < 0 ||
+      slot >= names.length ||
+      this.seats.some((s) => s.slot === slot)
+    )
+      return false;
+    if (command.type === "join")
+      this.seats[0] = seat(slot, this.options.name, false);
+    else this.seats.push(seat(slot, names[slot]!, true));
     return true;
   }
   private publish() {

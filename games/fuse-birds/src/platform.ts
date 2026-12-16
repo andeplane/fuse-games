@@ -15,6 +15,21 @@ const keys = [
 ] as const;
 const count = (x: unknown, max: number): x is number =>
   typeof x === "number" && Number.isSafeInteger(x) && x >= 0 && x <= max;
+function validParticipant(
+  p: Record<string, unknown>,
+): p is Record<string, unknown> & { playerId: string; name: string } {
+  if (
+    typeof p.playerId !== "string" ||
+    !/^[a-f0-9]{24}$/.test(p.playerId) ||
+    typeof p.name !== "string" ||
+    !p.name.trim() ||
+    p.name.length > 48 ||
+    /[\u0000-\u001f\u007f]/.test(p.name)
+  )
+    return false;
+  return true;
+}
+
 export function parseBirdStats(
   raw: unknown,
   rounds: number,
@@ -27,15 +42,7 @@ export function parseBirdStats(
     !keys.every((k) => Object.hasOwn(p, k))
   )
     return;
-  if (
-    typeof p.playerId !== "string" ||
-    !/^[a-f0-9]{24}$/.test(p.playerId) ||
-    typeof p.name !== "string" ||
-    !p.name.trim() ||
-    p.name.length > 48 ||
-    /[\u0000-\u001f\u007f]/.test(p.name)
-  )
-    return;
+  if (!validParticipant(p)) return;
   if (
     !count(p.slot, 4) ||
     p.roundsPlayed !== 1 ||

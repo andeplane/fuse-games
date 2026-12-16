@@ -221,6 +221,41 @@ export interface TouchSource extends InputSource {
   layout(): TouchPad[];
 }
 
+function trackTouches(hold: (device: DeviceId, bits: number) => void) {
+  const fingers = new Map<number, { side: number; bits: number }>();
+  const report = (side: number): void => {
+    let bits = 0;
+    for (const finger of fingers.values())
+      if (finger.side === side) bits |= finger.bits;
+    hold(`touch:${side}`, bits);
+  };
+
+  const releaseWhere = (release: (side: number) => boolean): void => {
+    const released = new Set<number>();
+    for (const [id, finger] of fingers)
+      if (release(finger.side)) {
+        fingers.delete(id);
+        released.add(finger.side);
+      }
+    for (const side of released) report(side);
+  };
+  const releaseAll = (): void => releaseWhere(() => true);
+
+  return { fingers, report, releaseAll, releaseWhere };
+}
+
+function captureTouch(event: PointerLike) {
+  const element = event.target as Partial<
+    Pick<Element, "setPointerCapture">
+  > | null;
+  try {
+    // Moves and the lift come back here even once the finger slides off; a pointer no longer tracked cannot be.
+    element?.setPointerCapture?.(event.pointerId);
+  } catch {
+    /* without capture the page's own pointerup and pointercancel listeners still hear the lift */
+  }
+}
+
 /**
  * Report each side's held bits (`hold`, the hub's `setHeld`) as fingers go down, slide and lift. The touched element
  * captures its finger, so sliding off FIRE still holds fire and a thumb past the D-pad's edge still steers, until it
@@ -246,7 +281,7 @@ export function attachTouch(
 ): TouchSource {
   let sides: readonly number[] = [],
     place: PadLayout = touchPadLayout;
-  const fingers = new Map<number, { side: number; bits: number }>();
+  const { fingers, report, releaseAll, releaseWhere } = trackTouches(hold);
   const pads = (): TouchPad[] => {
     const { width, height } = locate(0, 0);
     return place(width, height, sides);
@@ -255,42 +290,17 @@ export function attachTouch(
     const at = locate(event.clientX, event.clientY);
     return [at.x, at.y];
   };
-  const report = (side: number): void => {
-    let bits = 0;
-    for (const finger of fingers.values())
-      if (finger.side === side) bits |= finger.bits;
-    hold(`touch:${side}`, bits);
-  };
   const steer = (side: number, x: number, y: number): number => {
     const pad = pads().find((p) => p.side === side);
     return pad ? dpadBits(pad.dpad, x, y) : 0;
   };
-  const releaseWhere = (release: (side: number) => boolean): void => {
-    const released = new Set<number>();
-    for (const [id, finger] of fingers)
-      if (release(finger.side)) {
-        fingers.delete(id);
-        released.add(finger.side);
-      }
-    for (const side of released) report(side);
-  };
-  const releaseAll = (): void => releaseWhere(() => true);
-
   const onDown = (event: PointerLike): void => {
     if (blocked()) return;
     const [x, y] = point(event);
     const control = touchControlAt(x, y, pads());
     if (!control) return;
     event.preventDefault(); // No emulated mouse events, focus or double-tap zoom from a pad.
-    const element = event.target as Partial<
-      Pick<Element, "setPointerCapture">
-    > | null;
-    try {
-      // Moves and the lift come back here even once the finger slides off; a pointer no longer tracked cannot be.
-      element?.setPointerCapture?.(event.pointerId);
-    } catch {
-      /* without capture the page's own pointerup and pointercancel listeners still hear the lift */
-    }
+    captureTouch(event);
     const bits = control.fire ? FIRE : steer(control.side, x, y);
     fingers.set(event.pointerId, { side: control.side, bits });
     report(control.side);
