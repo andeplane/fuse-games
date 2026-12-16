@@ -46,55 +46,48 @@ const ARROWS: Readonly<Record<number, readonly [number, number]>> = {
   [GRAVITY_RIGHT]: [1, 0],
 };
 
-export function drawApple(
-  g: G,
-  x: number,
-  y: number,
-  seconds: number,
-  gravity: number,
-  image?: CanvasImageSource,
-): void {
-  g.save();
-  g.translate(x, y + Math.sin(seconds * 2.4 + x) * 0.04);
-  halo(g, GOLD, R * 1.7, 0.28);
-  if (image) sprite(g, image, (R * 2) / APPLE_FILL);
-  else {
-    const body = g.createRadialGradient(-0.1, 0.12, 0.04, 0, 0, R);
-    body.addColorStop(0, "#fff8d6");
-    body.addColorStop(0.35, GOLD);
-    body.addColorStop(1, PINK);
-    g.fillStyle = body;
-    g.beginPath();
-    // Two lobes and a dimple: an apple, not a ball.
-    g.moveTo(0, R * 0.62);
-    g.bezierCurveTo(R * 0.55, R * 1.05, R * 1.1, R * 0.5, R * 0.9, -R * 0.2);
-    g.bezierCurveTo(R * 0.75, -R * 0.85, R * 0.25, -R * 1.02, 0, -R * 0.82);
-    g.bezierCurveTo(
-      -R * 0.25,
-      -R * 1.02,
-      -R * 0.75,
-      -R * 0.85,
-      -R * 0.9,
-      -R * 0.2,
-    );
-    g.bezierCurveTo(-R * 1.1, R * 0.5, -R * 0.55, R * 1.05, 0, R * 0.62);
-    g.fill();
-    g.strokeStyle = hexA(WHITE, 0.7);
-    g.lineWidth = 0.025;
-    g.stroke();
-    // Stem and leaf.
-    g.beginPath();
-    g.moveTo(0, R * 0.6);
-    g.lineTo(0.05, R * 1.02);
-    g.strokeStyle = "#7a4a2a";
-    g.lineWidth = 0.045;
-    g.lineCap = "round";
-    g.stroke();
-    g.beginPath();
-    g.ellipse(0.17, R * 0.98, 0.13, 0.06, 0.5, 0, TAU);
-    g.fillStyle = "#4dff7c";
-    g.fill();
-  }
+function appleBody(g: G) {
+  const body = g.createRadialGradient(-0.1, 0.12, 0.04, 0, 0, R);
+  body.addColorStop(0, "#fff8d6");
+  body.addColorStop(0.35, GOLD);
+  body.addColorStop(1, PINK);
+  g.fillStyle = body;
+  g.beginPath();
+  // Two lobes and a dimple: an apple, not a ball.
+  g.moveTo(0, R * 0.62);
+  g.bezierCurveTo(R * 0.55, R * 1.05, R * 1.1, R * 0.5, R * 0.9, -R * 0.2);
+  g.bezierCurveTo(R * 0.75, -R * 0.85, R * 0.25, -R * 1.02, 0, -R * 0.82);
+  g.bezierCurveTo(
+    -R * 0.25,
+    -R * 1.02,
+    -R * 0.75,
+    -R * 0.85,
+    -R * 0.9,
+    -R * 0.2,
+  );
+  g.bezierCurveTo(-R * 1.1, R * 0.5, -R * 0.55, R * 1.05, 0, R * 0.62);
+  g.fill();
+  g.strokeStyle = hexA(WHITE, 0.7);
+  g.lineWidth = 0.025;
+  g.stroke();
+}
+
+function appleStem(g: G) {
+  // Stem and leaf.
+  g.beginPath();
+  g.moveTo(0, R * 0.6);
+  g.lineTo(0.05, R * 1.02);
+  g.strokeStyle = "#7a4a2a";
+  g.lineWidth = 0.045;
+  g.lineCap = "round";
+  g.stroke();
+  g.beginPath();
+  g.ellipse(0.17, R * 0.98, 0.13, 0.06, 0.5, 0, TAU);
+  g.fillStyle = "#4dff7c";
+  g.fill();
+}
+
+function gravityArrow(g: G, gravity: number) {
   const arrow = ARROWS[gravity];
   if (arrow) {
     // A gravity apple says which way down will be.
@@ -115,6 +108,25 @@ export function drawApple(
     g.lineWidth = 0.05;
     g.stroke();
   }
+}
+
+export function drawApple(
+  g: G,
+  x: number,
+  y: number,
+  seconds: number,
+  gravity: number,
+  image?: CanvasImageSource,
+): void {
+  g.save();
+  g.translate(x, y + Math.sin(seconds * 2.4 + x) * 0.04);
+  halo(g, GOLD, R * 1.7, 0.28);
+  if (image) sprite(g, image, (R * 2) / APPLE_FILL);
+  else {
+    appleBody(g);
+    appleStem(g);
+  }
+  gravityArrow(g, gravity);
   g.restore();
 }
 
@@ -164,6 +176,41 @@ export function drawFlower(
   g.restore();
 }
 
+function killerSpikes(g: G, angle: number) {
+  g.rotate(angle);
+  const spikes = 10;
+  g.beginPath();
+  for (let i = 0; i < spikes * 2; i++) {
+    const radius = i % 2 ? R * 0.58 : R,
+      at = (i * TAU) / (spikes * 2);
+    const px = Math.cos(at) * radius,
+      py = Math.sin(at) * radius;
+    if (i) g.lineTo(px, py);
+    else g.moveTo(px, py);
+  }
+  g.closePath();
+  g.fillStyle = "#2a0a2c";
+  g.fill();
+  g.lineJoin = "miter";
+  g.strokeStyle = hexA(PINK, 0.3);
+  g.lineWidth = 0.1;
+  g.stroke();
+  g.strokeStyle = PINK;
+  g.lineWidth = 0.035;
+  g.stroke();
+}
+
+function killerCentre(g: G) {
+  g.beginPath();
+  g.arc(0, 0, R * 0.3, 0, TAU);
+  g.fillStyle = WHITE;
+  g.fill();
+  g.beginPath();
+  g.arc(0, 0, R * 0.14, 0, TAU);
+  g.fillStyle = PINK;
+  g.fill();
+}
+
 export function drawKiller(
   g: G,
   x: number,
@@ -177,35 +224,8 @@ export function drawKiller(
   const angle = seconds * 2.2 + x;
   if (image) sprite(g, image, (R * 2) / KILLER_FILL, angle);
   else {
-    g.rotate(angle);
-    const spikes = 10;
-    g.beginPath();
-    for (let i = 0; i < spikes * 2; i++) {
-      const radius = i % 2 ? R * 0.58 : R,
-        at = (i * TAU) / (spikes * 2);
-      const px = Math.cos(at) * radius,
-        py = Math.sin(at) * radius;
-      if (i) g.lineTo(px, py);
-      else g.moveTo(px, py);
-    }
-    g.closePath();
-    g.fillStyle = "#2a0a2c";
-    g.fill();
-    g.lineJoin = "miter";
-    g.strokeStyle = hexA(PINK, 0.3);
-    g.lineWidth = 0.1;
-    g.stroke();
-    g.strokeStyle = PINK;
-    g.lineWidth = 0.035;
-    g.stroke();
-    g.beginPath();
-    g.arc(0, 0, R * 0.3, 0, TAU);
-    g.fillStyle = WHITE;
-    g.fill();
-    g.beginPath();
-    g.arc(0, 0, R * 0.14, 0, TAU);
-    g.fillStyle = PINK;
-    g.fill();
+    killerSpikes(g, angle);
+    killerCentre(g);
   }
   g.restore();
 }

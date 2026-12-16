@@ -1,21 +1,11 @@
 import {
-  encodeCheckpointBase,
   orderedSeats,
-  createCheckpointRoundDecoder,
-  hashCheckpointJson,
   applyManagementTick,
-  createRosterDecoder,
-  decodeSingleWinner as decodeDecided,
-  createSeatListDecoder,
-  createHeldInputDecoder,
-  createCheckpointBaseDecoder,
-  CHECKPOINT_HEADER_FIELDS,
   defaultText,
   hasLogPosition,
   isManagementEntry,
   uint32,
   type LifecycleHooks,
-  type ManagedRoom,
   type ManagementEntry,
   type RollbackGame,
   type SeatRecord,
@@ -27,15 +17,12 @@ import {
   COUNTDOWN,
   FINISHED,
   INPUT_MASK,
-  LEVEL_COUNT,
   RACE_LIMIT,
   RIDER_AHEAD,
   SOLO_COUNTDOWN,
   STEPS_PER_TICK,
   advanceRider,
   createWorld,
-  decodeWorld,
-  encodeWorld,
   isInput,
   isLevel,
   ranking,
@@ -54,72 +41,40 @@ import {
   validMatchId,
 } from "./names.js";
 
+import { encode, decode, hash } from "./checkpoint.js";
+import {
+  INTERMISSION,
+  MAX_ROUNDS,
+  MAX_WATCHERS,
+  levelsOf,
+  order,
+  parseSettings,
+  type Entrant,
+  type Room,
+  type RoomStage,
+  type Settings,
+  type Standing,
+} from "./match.js";
+
+export { encode, decode, hash } from "./checkpoint.js";
+export {
+  DEFAULT_SETTINGS,
+  INTERMISSION,
+  MAX_ROUNDS,
+  MAX_WATCHERS,
+  levelsOf,
+  order,
+  parseSettings,
+  type Decided,
+  type Entrant,
+  type Room,
+  type RoomStage,
+  type Settings,
+  type Standing,
+} from "./match.js";
+
 /** Room wire compatibility is versioned separately from level-time physics. */
 export const ROOM_RULES = "elasto-fuse-7";
-
-/**
- * Elasto Fuse behind the netcode's `RollbackGame`. The room keeps the seats, the lobby's settings and one match: a
- * solo race or a bounded consecutive/random series with points for the places. Riders never touch, so each rides on
- * its own device's clock: a device logs what it holds and how far its bike has run, and the fold replays each
- * rider's steps from that, never from the room's clock. Nothing the network does can move a rider's own bike; the
- * others are seen as far as their devices have said. Between two races of a series the room rests on the finished
- * one for a few seconds.
- */
-export interface Settings {
-  /** One shared screen with phones as controllers. */
-  display: boolean;
-  /** First level for a consecutive series. */
-  level: number;
-  count: 1 | 3 | 5 | 10;
-  order: "consecutive" | "random";
-}
-export const DEFAULT_SETTINGS: Settings = {
-  display: false,
-  level: 0,
-  count: 3,
-  order: "consecutive",
-};
-const SETTING_KEYS = ["display", "level", "count", "order"];
-/** The settings boundary, for a logged entry, a command and a checkpoint alike: exactly the fields, each checked. */
-export function parseSettings(raw: unknown): Settings | undefined {
-  if (!plain(raw)) return;
-  const keys = Object.keys(raw);
-  if (
-    keys.length !== SETTING_KEYS.length ||
-    !SETTING_KEYS.every((key) => Object.hasOwn(raw, key))
-  )
-    return;
-  const { display, level, count, order } = raw;
-  if (
-    typeof display !== "boolean" ||
-    !isLevel(level) ||
-    (count !== 1 && count !== 3 && count !== 5 && count !== 10) ||
-    (order !== "consecutive" && order !== "random")
-  )
-    return;
-  return { display, level: level as number, count, order };
-}
-/** Pure sequence derived from settings and the checkpointed match id; no mutable random state. */
-export function levelsOf(settings: Settings, matchId: string): number[] {
-  if (settings.order === "consecutive")
-    return Array.from(
-      { length: settings.count },
-      (_, i) => (settings.level + i) % LEVEL_COUNT,
-    );
-  let seed = 2166136261;
-  for (let i = 0; i < matchId.length; i++)
-    seed = Math.imul(seed ^ matchId.charCodeAt(i), 16777619) >>> 0;
-  if (!seed) seed = 1;
-  const pool = Array.from({ length: LEVEL_COUNT }, (_, i) => i);
-  for (let i = pool.length - 1; i > 0; i--) {
-    seed ^= seed << 13;
-    seed ^= seed >>> 17;
-    seed ^= seed << 5;
-    const j = (seed >>> 0) % (i + 1);
-    [pool[i], pool[j]] = [pool[j]!, pool[i]!];
-  }
-  return pool.slice(0, settings.count);
-}
 
 export const PLAY = 0;
 export const PROGRESSION = 1;
@@ -144,64 +99,6 @@ type ProgressionEntry = [
   level: number,
 ];
 export type Entry = ManagementEntry<Settings> | PlayEntry | ProgressionEntry;
-
-export const MAX_WATCHERS = 5;
-/** The longest series. */
-export const MAX_ROUNDS = 10;
-/** Steps a tour rests on a finished race before the next one. */
-export const INTERMISSION = 6 * 20 * STEPS_PER_TICK;
-export type RoomStage = "lobby" | "running" | "between" | "over";
-
-/** A rider of the current match as it started: the result names them even if the seat is gone by the end. */
-export interface Entrant {
-  id: string;
-  name: string;
-  slot: number;
-  bot: boolean;
-}
-/** A rider's match so far, by roster slot. */
-export interface Standing {
-  points: number;
-  /** Races finished first. */
-  wins: number;
-  /** Races finished at all. */
-  finishes: number;
-  /** Crashes and restarts. */
-  deaths: number;
-  /** Race steps over the races finished, and the full limit for each one not: the tie-break, lower is better. */
-  clock: number;
-}
-/** The finished match, frozen on the tick it was decided so every replica reports the same thing. */
-export interface Decided {
-  /** The game clock (`simulationTick`) as of the deciding tick: a report waits until it is confirmed. */
-  clock: number;
-  winner: string;
-  /** The humans still seated when it ended, sorted: who can attest the result. */
-  finishers: string[];
-}
-
-export interface Room extends ManagedRoom<Settings> {
-  /** Highest unlocked starting level reported by each rider's current seat generation. */
-  progress: Record<string, [generation: number, level: number]>;
-  tick: number;
-  simulationTick: number;
-  matchStartTick: number;
-  matchId: string;
-  stage: RoomStage;
-  /** The settings the current match plays with, fixed at its start. */
-  play: Settings;
-  /** Each rider's held bits, from the latest entry its seat logged this match; absent when nothing is held. */
-  held: Record<string, number>;
-  /** The match's riders in slot order; empty in the lobby. */
-  roster: Entrant[];
-  /** Which of the match's levels is being raced, from 0. */
-  round: number;
-  standings: Standing[];
-  /** Between two races: steps until the next one. */
-  pause: number;
-  decided: Decided | null;
-  world: World | null;
-}
 
 export interface SeatView {
   id: string;
@@ -241,9 +138,6 @@ export interface View {
   winner: string;
   world: WorldView | null;
 }
-
-const plain = (value: unknown): value is Record<string, unknown> =>
-  value !== null && typeof value === "object" && !Array.isArray(value);
 
 const payloads = {
   name: validName,
@@ -420,22 +314,6 @@ function playEntries(
 export const MAX_STEPS_PER_TICK = STEPS_PER_TICK;
 export const steps = (_room: Room): number => STEPS_PER_TICK;
 
-/** Roster slots from the leader down: points, then wins, then the lower clock, then the seat. */
-export function order(standings: readonly Standing[]): number[] {
-  return standings
-    .map((_, slot) => slot)
-    .sort((a, b) => {
-      const sa = standings[a]!,
-        sb = standings[b]!;
-      return (
-        sb.points - sa.points ||
-        sb.wins - sa.wins ||
-        sa.clock - sb.clock ||
-        a - b
-      );
-    });
-}
-
 /** Books a finished race into the standings, then rests before the next one or decides the match. */
 function canAdvance(room: Room, world: World): boolean {
   const nextLevel = levelsOf(room.play, room.matchId)[room.round + 1];
@@ -489,6 +367,71 @@ function endMatch(room: Room, clock: number): void {
   };
 }
 
+type Streams = ReadonlyMap<string, StreamEntries<Entry>>;
+
+function betweenRaces(
+  room: Room,
+  world: World,
+  streams: Streams,
+  tick: number,
+) {
+  // Controls let go (or taken up) between two races still count: the next race starts on what is held then.
+  for (const rider of world.riders) {
+    const seat = room.seats.get(rider.id);
+    if (!seat || seat.bot || !seat.connected) continue;
+    for (const entry of playEntries(room, seat, streams, tick)) {
+      const bits = entry[4] & INPUT_MASK;
+      if (bits) room.held[rider.id] = bits;
+      else delete room.held[rider.id];
+    }
+  }
+  room.pause -= STEPS_PER_TICK;
+  if (room.pause <= 0) {
+    if (canAdvance(room, world)) {
+      room.round++;
+      beginRace(room);
+    } else endMatch(room, room.simulationTick + STEPS_PER_TICK);
+  }
+}
+
+function foldRiders(room: Room, world: World, streams: Streams, tick: number) {
+  const present = world.riders.map(() => false);
+  for (const [slot, rider] of world.riders.entries()) {
+    const seat = room.seats.get(rider.id);
+    let held = room.held[rider.id] ?? 0;
+    // A bot's seat rides nothing: its bike stays on the start and the race does not wait for it.
+    if (seat && !seat.bot && seat.connected) {
+      present[slot] = true;
+      for (const entry of playEntries(room, seat, streams, tick)) {
+        // A late word from the race before says nothing about this one.
+        if (entry[6] !== room.round) continue;
+        advanceRider(
+          world,
+          slot,
+          Math.min(entry[5], world.step + RIDER_AHEAD),
+          held,
+        );
+        held = entry[4] & INPUT_MASK;
+      }
+    } else held = 0;
+    if (held) room.held[rider.id] = held;
+    else delete room.held[rider.id];
+  }
+  return present;
+}
+
+function runningRace(room: Room, world: World, streams: Streams, tick: number) {
+  // The race's own clock: the countdown, then the steps since the start. Nobody's bike runs on it.
+  if (world.phase === "countdown") {
+    world.go = Math.max(0, world.go - STEPS_PER_TICK);
+    if (world.go === 0) world.phase = "racing";
+  } else world.step += STEPS_PER_TICK;
+  const present = foldRiders(room, world, streams, tick);
+  settleRace(world, present);
+  if (world.phase === "over")
+    closeRace(room, world, room.simulationTick + STEPS_PER_TICK);
+}
+
 export function foldTick(
   room: Room,
   creatorId: string,
@@ -498,247 +441,13 @@ export function foldTick(
   applyManagementTick(room, tick, creatorId, streams, lifecycle);
   foldProgress(room, streams, tick);
   const world = room.world;
-  if (room.stage === "between" && world) {
-    // Controls let go (or taken up) between two races still count: the next race starts on what is held then.
-    for (const rider of world.riders) {
-      const seat = room.seats.get(rider.id);
-      if (!seat || seat.bot || !seat.connected) continue;
-      for (const entry of playEntries(room, seat, streams, tick)) {
-        const bits = entry[4] & INPUT_MASK;
-        if (bits) room.held[rider.id] = bits;
-        else delete room.held[rider.id];
-      }
-    }
-    room.pause -= STEPS_PER_TICK;
-    if (room.pause <= 0) {
-      if (canAdvance(room, world)) {
-        room.round++;
-        beginRace(room);
-      } else endMatch(room, room.simulationTick + STEPS_PER_TICK);
-    }
-  } else if (room.stage === "running" && world) {
-    // The race's own clock: the countdown, then the steps since the start. Nobody's bike runs on it.
-    if (world.phase === "countdown") {
-      world.go = Math.max(0, world.go - STEPS_PER_TICK);
-      if (world.go === 0) world.phase = "racing";
-    } else world.step += STEPS_PER_TICK;
-    const present = world.riders.map(() => false);
-    for (const [slot, rider] of world.riders.entries()) {
-      const seat = room.seats.get(rider.id);
-      let held = room.held[rider.id] ?? 0;
-      // A bot's seat rides nothing: its bike stays on the start and the race does not wait for it.
-      if (seat && !seat.bot && seat.connected) {
-        present[slot] = true;
-        for (const entry of playEntries(room, seat, streams, tick)) {
-          // A late word from the race before says nothing about this one.
-          if (entry[6] !== room.round) continue;
-          advanceRider(
-            world,
-            slot,
-            Math.min(entry[5], world.step + RIDER_AHEAD),
-            held,
-          );
-          held = entry[4] & INPUT_MASK;
-        }
-      } else held = 0;
-      if (held) room.held[rider.id] = held;
-      else delete room.held[rider.id];
-    }
-    settleRace(world, present);
-    if (world.phase === "over")
-      closeRace(room, world, room.simulationTick + STEPS_PER_TICK);
-  }
+  if (room.stage === "between" && world)
+    betweenRaces(room, world, streams, tick);
+  else if (room.stage === "running" && world)
+    runningRace(room, world, streams, tick);
   room.tick = tick;
   room.simulationTick += STEPS_PER_TICK;
   return [];
-}
-
-// ---- checkpoint ----
-const STAGES: readonly RoomStage[] = ["lobby", "running", "between", "over"];
-const FIELDS = 15;
-
-export function encode(room: Room): unknown[] {
-  const checkpoint = encodeCheckpointBase(room);
-  checkpoint.push(
-    room.round,
-    room.standings.map((standing) => [
-      standing.points,
-      standing.wins,
-      standing.finishes,
-      standing.deaths,
-      standing.clock,
-    ]),
-    room.pause,
-    room.decided
-      ? [room.decided.clock, room.decided.winner, [...room.decided.finishers]]
-      : null,
-    room.world ? encodeWorld(room.world) : null,
-    room.simulationTick,
-    room.matchStartTick,
-    Object.entries(room.progress).sort(([a], [b]) =>
-      a < b ? -1 : a > b ? 1 : 0,
-    ),
-  );
-  return checkpoint;
-}
-
-const decodeSeats = createSeatListDecoder({
-  capacity: CAPACITY,
-  maxWatchers: MAX_WATCHERS,
-  playerKey,
-  validName,
-  validAvatar: isAvatar,
-});
-
-const decodeHeld = createHeldInputDecoder({
-  capacity: CAPACITY,
-  playerKey,
-  isInput,
-});
-
-const decodeRoster = createRosterDecoder({
-  validLength: (length) => length <= CAPACITY,
-  playerKey,
-  validName,
-  slotAt: (index) => index,
-});
-
-const MOST_CLOCK = 0xffff_ffff;
-function decodeStandings(
-  raw: unknown,
-  riders: number,
-  rounds: number,
-): Standing[] | undefined {
-  if (!Array.isArray(raw) || raw.length !== riders) return;
-  const standings: Standing[] = [];
-  for (const item of raw) {
-    if (!Array.isArray(item) || item.length !== 5 || !item.every(uint32))
-      return;
-    const [points, wins, finishes, deaths, clock] = item as number[];
-    if (
-      finishes! > rounds ||
-      wins! > finishes! ||
-      points! > finishes! * PLACE_POINTS[0] ||
-      clock! > MOST_CLOCK
-    )
-      return;
-    standings.push({
-      points: points!,
-      wins: wins!,
-      finishes: finishes!,
-      deaths: deaths!,
-      clock: clock!,
-    });
-  }
-  return standings;
-}
-
-const decodeBase = createCheckpointBaseDecoder({
-  stages: STAGES,
-  minStepsPerTick: STEPS_PER_TICK,
-  validMatchId,
-  parseSettings,
-  decodeSeats,
-  decodeHeld,
-  decodeRoster,
-});
-
-const decodeRound = createCheckpointRoundDecoder({
-  decodeDecided,
-  decodeWorld,
-  players: (world) => world.riders,
-});
-
-/**
- * The room a checkpoint describes, or nothing: every field is checked on its own and against the others, and the
- * room is built only once all of them hold, so a refused checkpoint leaves no half-read state behind.
- */
-export function decode(
-  fields: readonly unknown[],
-  tick: number,
-): Room | undefined {
-  if (fields.length !== FIELDS || !uint32(tick)) return;
-  const [
-    round,
-    rawStandings,
-    pause,
-    rawDecided,
-    rawWorld,
-    rawSimulationTick,
-    matchStartTick,
-    rawProgress,
-  ] = fields.slice(CHECKPOINT_HEADER_FIELDS);
-  const base = decodeBase(fields, rawSimulationTick, tick);
-  if (
-    !base ||
-    !uint32(matchStartTick) ||
-    matchStartTick > base.simulationTick ||
-    !uint32(round) ||
-    !uint32(pause)
-  )
-    return;
-  const { simulationTick, ...match } = base;
-  if (!Array.isArray(rawProgress) || rawProgress.length > CAPACITY) return;
-  const progress: Room["progress"] = {};
-  for (const row of rawProgress) {
-    if (!Array.isArray(row) || row.length !== 2 || !playerKey(row[0])) return;
-    const [id, value] = row;
-    const seat = match.seats.get(id);
-    if (
-      !seat ||
-      seat.bot ||
-      seat.watcher ||
-      Object.hasOwn(progress, id) ||
-      !Array.isArray(value) ||
-      value.length !== 2 ||
-      !uint32(value[0]) ||
-      value[0] !== seat.generation ||
-      !isLevel(value[1])
-    )
-      return;
-    progress[id] = [value[0], value[1]];
-  }
-  const { roster, stage, play } = match;
-  const levels = levelsOf(play, base.matchId);
-  const standings = decodeStandings(rawStandings, roster.length, levels.length);
-  const roundState = decodeRound(base, rawDecided, rawWorld);
-  if (!standings || !roundState) return;
-  const { decided, world } = roundState;
-  if (world === null) {
-    if (round !== 0 || pause !== 0) return;
-  } else if (
-    roster.length === 0 ||
-    round >= levels.length ||
-    world.level !== levels[round] ||
-    (stage === "over" &&
-      round !== levels.length - 1 &&
-      (play.order === "random" ||
-        world.riders.some((rider) => rider.status === FINISHED))) ||
-    (stage === "between"
-      ? pause === 0 || pause > INTERMISSION || round === levels.length - 1
-      : pause !== 0) ||
-    (decided &&
-      (decided.clock < matchStartTick ||
-        decided.clock > simulationTick ||
-        decided.winner !== roster[order(standings)[0]!]!.id))
-  )
-    return;
-  return {
-    tick,
-    simulationTick,
-    matchStartTick,
-    ...match,
-    progress,
-    round,
-    standings,
-    pause,
-    decided,
-    world,
-  };
-}
-
-export function hash(room: Room): string {
-  return hashCheckpointJson([room.tick, ...encode(room)]);
 }
 
 export function view(room: Room): View {

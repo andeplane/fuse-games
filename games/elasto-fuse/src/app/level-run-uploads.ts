@@ -22,19 +22,12 @@ export interface LevelRunUpload {
 const KEEP = 32;
 const SIGN_IN = "Sign in to save your time";
 
-/**
- * Sends every run this device finishes, solo or in a room, to its level's board once: the board keeps each account's
- * best, so every finish counts towards it. A run finished signed out waits and is sent once the rider signs in.
- */
-export function createLevelRunUploads(
+function levelSender(
   ports: LevelRunPorts,
-  changed: () => void = () => {},
+  changed: () => void,
+  sending: Set<LevelRunUpload>,
 ) {
-  const uploads: LevelRunUpload[] = [];
-  const sending = new Set<LevelRunUpload>();
-  /** Finished signed out: sent once the rider signs in. */
-  const waiting = new Set<LevelRunUpload>();
-  const send = async (upload: LevelRunUpload) => {
+  return async (upload: LevelRunUpload) => {
     if (sending.has(upload)) return;
     sending.add(upload);
     upload.status = "Verifying time…";
@@ -55,6 +48,39 @@ export function createLevelRunUploads(
       changed();
     }
   };
+}
+function summarize(
+  mine: LevelRunUpload[],
+  sending: ReadonlySet<LevelRunUpload>,
+) {
+  const latest = mine.at(-1);
+  if (!latest) return;
+  const failed = mine.some(
+    (upload) => upload.failed && upload.status !== SIGN_IN,
+  );
+  if (mine.length === 1) return { status: latest.status, failed };
+  const saved = mine.filter(
+    (upload) => !upload.failed && !sending.has(upload),
+  ).length;
+  return {
+    status: `${saved} of ${mine.length} times sent to the level boards`,
+    failed,
+  };
+}
+
+/**
+ * Sends every run this device finishes, solo or in a room, to its level's board once: the board keeps each account's
+ * best, so every finish counts towards it. A run finished signed out waits and is sent once the rider signs in.
+ */
+export function createLevelRunUploads(
+  ports: LevelRunPorts,
+  changed: () => void = () => {},
+) {
+  const uploads: LevelRunUpload[] = [];
+  const sending = new Set<LevelRunUpload>();
+  /** Finished signed out: sent once the rider signs in. */
+  const waiting = new Set<LevelRunUpload>();
+  const send = levelSender(ports, changed, sending);
   return {
     /** A finished run: sent now when signed in, otherwise kept until `signedIn`. Each race's run is taken once. */
     offer(race: string, run: LevelRun, signedIn: boolean): void {
@@ -86,19 +112,7 @@ export function createLevelRunUploads(
       const mine = uploads.filter((upload) =>
         upload.race.startsWith(`${match}:`),
       );
-      const latest = mine.at(-1);
-      if (!latest) return;
-      const failed = mine.some(
-        (upload) => upload.failed && upload.status !== SIGN_IN,
-      );
-      if (mine.length === 1) return { status: latest.status, failed };
-      const saved = mine.filter(
-        (upload) => !upload.failed && !sending.has(upload),
-      ).length;
-      return {
-        status: `${saved} of ${mine.length} times sent to the level boards`,
-        failed,
-      };
+      return summarize(mine, sending);
     },
   };
 }

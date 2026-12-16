@@ -1,81 +1,43 @@
 import { BRAKE, GAS, VOLT_LEFT, VOLT_RIGHT, TURN } from "./input.js";
-import { edgesNear, WORLD_LIMIT, type Compiled } from "./level.js";
+import type { Compiled } from "./level.js";
 import { PI, TAU, cos, length, sin } from "./math.js";
+import {
+  BODY_UP,
+  DT,
+  HEAD_AHEAD,
+  HEAD_RADIUS,
+  HEAD_UP,
+  OBJECT_RADIUS,
+  VOLT_GAP,
+  VOLT_LENGTH,
+  WHEEL_DX,
+  WHEEL_DY,
+  WHEEL_RADIUS,
+  runaway,
+  type Bike,
+} from "./bike-state.js";
+import { touchesGround, WHEEL_MASS, wheelStep } from "./wheel-contact.js";
+export {
+  BIKE_KEYS,
+  BODY_UP,
+  DT,
+  GRAVITY_DOWN,
+  HEAD_AHEAD,
+  HEAD_RADIUS,
+  HEAD_UP,
+  OBJECT_RADIUS,
+  WHEEL_DX,
+  WHEEL_DY,
+  WHEEL_RADIUS,
+  resetBike,
+  validBike,
+  type Bike,
+  type BikeKey,
+} from "./bike-state.js";
 
-/**
- * The bike: a frame, two wheels on springs and the rider's sprung body point, stepped with a fixed time step. The
- * model and every constant follow `docs/design/elasto-fuse-mechanics.md`. Time is in the model's own unit (`DT` a
- * step); lengths are world units, angles radians counter-clockwise, y up.
- *
- * The state is numbers only (flags are 0 or 1), so a checkpoint is the list of them in `BIKE_KEYS` order.
- */
-export const BIKE_KEYS = [
-  "fx",
-  "fy",
-  "fvx",
-  "fvy",
-  "frot",
-  "fspin",
-  "lx",
-  "ly",
-  "lvx",
-  "lvy",
-  "lrot",
-  "lspin",
-  "rx",
-  "ry",
-  "rvx",
-  "rvy",
-  "rrot",
-  "rspin",
-  "bx",
-  "by",
-  "bvx",
-  "bvy",
-  "hx",
-  "hy",
-  "flipped",
-  "gravity",
-  "braking",
-  "relL",
-  "relR",
-  "voltR",
-  "voltL",
-  "voltRAt",
-  "voltLAt",
-  "savedR",
-  "savedL",
-  "lastVolt",
-  "clock",
-] as const;
-export type BikeKey = (typeof BIKE_KEYS)[number];
-/**
- * `f*` the frame, `l*`/`r*` the left and right wheel (position, velocity, rotation, spin), `b*` the rider's body
- * point, `h*` the head's centre. `relL`/`relR` are the wheels' angles to the frame as the brake caught them.
- * `flipped` is 1 when the bike faces right (the original's bike starts facing left, unflipped).
- * `voltR`/`voltL` say a volt's kick is still to be taken back, `volt*At` and `lastVolt` are steps of `clock`, the
- * steps this bike has been ridden.
- */
-export type Bike = Record<BikeKey, number>;
-
-/** The model's time per step: a 50 ms log tick is four steps, just under the original's cap of 0.0055 a step. */
-export const DT = (0.05 * 0.4368) / 4;
-
-export const WHEEL_RADIUS = 0.4,
-  HEAD_RADIUS = 0.238,
-  OBJECT_RADIUS = 0.4;
 const FRAME_MASS = 200,
-  FRAME_INERTIA = 60.5,
-  WHEEL_MASS = 10,
-  WHEEL_INERTIA = 0.32;
+  FRAME_INERTIA = 60.5;
 const GRAVITY = 10;
-/** The wheels' rest places in the frame, and the rider's body point above its centre. */
-export const WHEEL_DX = 0.85,
-  WHEEL_DY = -0.6,
-  BODY_UP = 0.44;
-/** The head's centre from the body point: towards the way the bike faces, and up. */
-export const HEAD_AHEAD = 0.09,
-  HEAD_UP = 0.63;
 const SPRING = 10000,
   DAMPING = 1000;
 const BODY_SPRING = 50000,
@@ -86,11 +48,6 @@ const BRAKE_SPRING = 1000,
   BRAKE_DAMPING = 100;
 const VOLT_SPIN = 12,
   VOLT_BLEED = 3;
-/** A wheel is held this far inside a contact, leaves it only when moving away faster than `LEAVING`, and two touch points closer than `MERGE` are one. */
-const SINK = 0.005,
-  LEAVING = -0.01,
-  MERGE = 0.1;
-const CONTACT_EPSILON = 1e-12;
 /** The rider's body point stays inside this region of the frame, in the frame's axes with x towards the bike's back. */
 const LEAN_AX = -0.35,
   LEAN_AY = 0.13,
@@ -99,9 +56,6 @@ const LEAN_AX = -0.35,
   LEAN_TOP = 0.48,
   LEAN_FRONT = -0.5,
   LEAN_BACK = 0.26;
-/** A volt's kick is taken back after this long, and the next volt waits this long, in steps. */
-const VOLT_LENGTH = 0.1 / DT,
-  VOLT_GAP = 0.4 / DT;
 
 /** What a step did, as flags. */
 export const DIED = 1,
@@ -115,89 +69,6 @@ export interface Outcome {
 /** Which way gravity pulls, by `gravity`: 0 up, 1 down, 2 left, 3 right. */
 const GX = [0, 0, -1, 1],
   GY = [1, -1, 0, 0];
-export const GRAVITY_DOWN = 1;
-
-/** The bike at rest on the level's start: its left wheel on it, facing right unless the level says left. */
-export function resetBike(level: Compiled): Bike {
-  const lx = level.level.start.x,
-    ly = level.level.start.y;
-  const fx = lx + WHEEL_DX,
-    fy = ly - WHEEL_DY;
-  const flipped = level.level.faceLeft ? 0 : 1;
-  return {
-    fx,
-    fy,
-    fvx: 0,
-    fvy: 0,
-    frot: 0,
-    fspin: 0,
-    lx,
-    ly,
-    lvx: 0,
-    lvy: 0,
-    lrot: 0,
-    lspin: 0,
-    rx: fx + WHEEL_DX,
-    ry: ly,
-    rvx: 0,
-    rvy: 0,
-    rrot: 0,
-    rspin: 0,
-    bx: fx,
-    by: fy + BODY_UP,
-    bvx: 0,
-    bvy: 0,
-    hx: fx + (flipped ? HEAD_AHEAD : -HEAD_AHEAD),
-    hy: fy + BODY_UP + HEAD_UP,
-    flipped,
-    gravity: GRAVITY_DOWN,
-    braking: 0,
-    relL: 0,
-    relR: 0,
-    voltR: 0,
-    voltL: 0,
-    voltRAt: 0,
-    voltLAt: 0,
-    savedR: 0,
-    savedL: 0,
-    lastVolt: -VOLT_GAP - 1,
-    clock: 0,
-  };
-}
-
-const flag = (value: number): boolean => value === 0 || value === 1;
-const BOUND = WORLD_LIMIT * 4,
-  SPEED_BOUND = 1e5;
-/** Whether `bike` is a state the step can have left: flags are flags and nothing has run away. */
-export function validBike(bike: Bike): boolean {
-  return (
-    flag(bike.flipped) &&
-    flag(bike.braking) &&
-    flag(bike.voltR) &&
-    flag(bike.voltL) &&
-    Number.isInteger(bike.gravity) &&
-    bike.gravity >= 0 &&
-    bike.gravity <= 3 &&
-    Number.isInteger(bike.clock) &&
-    bike.clock >= 0 &&
-    !runaway(bike)
-  );
-}
-function runaway(bike: Bike): boolean {
-  for (const key of BIKE_KEYS) {
-    const value = bike[key];
-    // NaN fails every comparison, so it is caught here too.
-    if (!(Math.abs(value) <= SPEED_BOUND)) return true;
-  }
-  return !(
-    Math.abs(bike.fx) <= BOUND &&
-    Math.abs(bike.fy) <= BOUND &&
-    Math.abs(bike.lx) <= BOUND &&
-    Math.abs(bike.ly) <= BOUND &&
-    Math.abs(bike.rx) <= BOUND &&
-    Math.abs(bike.ry) <= BOUND
-  );
-}
 
 /** `angle` brought back towards (−π, π] by one turn, as the original does once a step. */
 const wrap = (angle: number): number =>
@@ -488,215 +359,6 @@ function lean(b: Bike, ax: number, ay: number, ux: number, uy: number): void {
   b.by = b.fy + uy * y + ay * x;
 }
 
-// The touch points of the last `contacts` call: how many (0 to 2) and where.
-let touches = 0,
-  p1x = 0,
-  p1y = 0,
-  p2x = 0,
-  p2y = 0;
-/**
- * Where a circle at (`x`, `y`) of radius `r` touches the level's edges: the closest point of each edge nearer than
- * `r`, the first two distinct ones in edge order. Points closer than `MERGE` are one point, their average.
- */
-function contacts(level: Compiled, x: number, y: number, r: number): void {
-  touches = 0;
-  const edges = level.edges;
-  for (const edge of edgesNear(level, x, y)) {
-    const o = edge * 4;
-    const ex = edges[o]!,
-      ey = edges[o + 1]!,
-      dx = edges[o + 2]! - ex,
-      dy = edges[o + 3]! - ey;
-    let t = ((x - ex) * dx + (y - ey) * dy) / (dx * dx + dy * dy);
-    t = t < 0 ? 0 : t > 1 ? 1 : t;
-    const qx = ex + t * dx,
-      qy = ey + t * dy;
-    if (length(x - qx, y - qy) >= r) continue;
-    if (touches === 0) {
-      p1x = qx;
-      p1y = qy;
-      touches = 1;
-    } else if (length(p1x - qx, p1y - qy) < MERGE) {
-      p1x = (p1x + qx) * 0.5;
-      p1y = (p1y + qy) * 0.5;
-    } else {
-      p2x = qx;
-      p2y = qy;
-      touches = 2;
-      return;
-    }
-  }
-}
-
-// The wheel being stepped, copied out of the bike and back so one routine serves both.
-let wx = 0,
-  wy = 0,
-  wvx = 0,
-  wvy = 0,
-  wrot = 0,
-  wspin = 0;
-
-function pushOut(px: number, py: number): void {
-  const dx = wx - px,
-    dy = wy - py;
-  const d = length(dx, dy);
-  if (d < WHEEL_RADIUS - SINK && d > CONTACT_EPSILON) {
-    const move = (WHEEL_RADIUS - SINK - d) / d;
-    wx += dx * move;
-    wy += dy * move;
-  }
-}
-/** Whether the wheel presses on the point; if it does, its speed into the point is taken away (no bounce). */
-function pressing(px: number, py: number, fx: number, fy: number): boolean {
-  let nx = wx - px,
-    ny = wy - py;
-  const d = length(nx, ny) || CONTACT_EPSILON;
-  nx /= d;
-  ny /= d;
-  const into = nx * wvx + ny * wvy;
-  if (into > LEAVING && nx * fx + ny * fy > 0) return false;
-  wvx -= nx * into;
-  wvy -= ny * into;
-  return true;
-}
-/** Does motion or force about this pivot carry the wheel towards its other contact? */
-function movesTowardsContact(
-  ox: number,
-  oy: number,
-  px: number,
-  py: number,
-  vx: number,
-  vy: number,
-  spin: number,
-): boolean {
-  const rx = wx - px,
-    ry = wy - py;
-  const d = length(rx, ry) || CONTACT_EPSILON;
-  const tx = -ry / d,
-    ty = rx / d;
-  return (
-    ((ox - px) * tx + (oy - py) * ty) * ((tx * vx + ty * vy) * d + spin) >= 0
-  );
-}
-/** Rolling about a touch point without slipping: the spin follows the wheel's speed along the ground. */
-function roll(
-  px: number,
-  py: number,
-  fx: number,
-  fy: number,
-  tq: number,
-): void {
-  const rx = wx - px,
-    ry = wy - py;
-  const d = length(rx, ry) || CONTACT_EPSILON;
-  const tx = -ry / d,
-    ty = rx / d;
-  wspin = (wvx * tx + wvy * ty) / WHEEL_RADIUS;
-  wspin +=
-    (((fx * tx + fy * ty) * WHEEL_RADIUS + tq) /
-      (WHEEL_MASS * d * d + WHEEL_INERTIA)) *
-    DT;
-  wrot += wspin * DT;
-  wvx = tx * (wspin * WHEEL_RADIUS);
-  wvy = ty * (wspin * WHEEL_RADIUS);
-  wx += wvx * DT;
-  wy += wvy * DT;
-}
-function fly(fx: number, fy: number, tq: number): void {
-  wspin += (tq / WHEEL_INERTIA) * DT;
-  wrot += wspin * DT;
-  wvx += (fx / WHEEL_MASS) * DT;
-  wvy += (fy / WHEEL_MASS) * DT;
-  wx += wvx * DT;
-  wy += wvy * DT;
-}
-
-/**
- * The scratch wheel's step under the force (`fx`, `fy`) and the drive torque `tq`. Off the ground it flies. On one
- * touch point it rolls about it; on two it either turns away from one of them and rolls about the other, or is
- * wedged and does not move this step.
- */
-function wheelMove(level: Compiled, fx: number, fy: number, tq: number): void {
-  contacts(level, wx, wy, WHEEL_RADIUS);
-  let n = touches,
-    ax = p1x,
-    ay = p1y;
-  const bx = p2x,
-    by = p2y;
-  if (n === 0) return fly(fx, fy, tq);
-  pushOut(ax, ay);
-  if (n === 2) {
-    pushOut(bx, by);
-    const speed = length(wvx, wvy);
-    let dropped = false;
-    // At exactly the threshold neither rule applies. Above it the motion dominates; below it use force.
-    if (speed > 1 || speed < 1) {
-      const moving = speed > 1;
-      const x = moving ? wvx : fx;
-      const y = moving ? wvy : fy;
-      const spin = moving ? wspin : tq;
-      if (!movesTowardsContact(ax, ay, bx, by, x, y, spin)) {
-        ax = bx;
-        ay = by;
-        dropped = true;
-      } else if (!movesTowardsContact(bx, by, ax, ay, x, y, spin))
-        dropped = true;
-    }
-    if (dropped || !pressing(bx, by, fx, fy)) n = 1;
-  }
-  if (pressing(ax, ay, fx, fy)) {
-    if (n === 2) {
-      wvx = 0;
-      wvy = 0;
-      wspin = 0;
-      return;
-    }
-    return roll(ax, ay, fx, fy, tq);
-  }
-  if (n === 2) return roll(bx, by, fx, fy, tq);
-  fly(fx, fy, tq);
-}
-
-/** One wheel's step: `which` is 0 for the left wheel, 1 for the right. */
-function wheelStep(
-  level: Compiled,
-  b: Bike,
-  which: 0 | 1,
-  fx: number,
-  fy: number,
-  tq: number,
-): void {
-  if (which === 0) {
-    wx = b.lx;
-    wy = b.ly;
-    wvx = b.lvx;
-    wvy = b.lvy;
-    wrot = b.lrot;
-    wspin = b.lspin;
-    wheelMove(level, fx, fy, tq);
-    b.lx = wx;
-    b.ly = wy;
-    b.lvx = wvx;
-    b.lvy = wvy;
-    b.lrot = wrot;
-    b.lspin = wspin;
-  } else {
-    wx = b.rx;
-    wy = b.ry;
-    wvx = b.rvx;
-    wvy = b.rvy;
-    wrot = b.rrot;
-    wspin = b.rspin;
-    wheelMove(level, fx, fy, tq);
-    b.rx = wx;
-    b.ry = wy;
-    b.rvx = wvx;
-    b.rvy = wvy;
-    b.rrot = wrot;
-    b.rspin = wspin;
-  }
-}
-
 const near = (
   x: number,
   y: number,
@@ -715,8 +377,7 @@ const reaches = (b: Bike, ox: number, oy: number): boolean =>
  * is eaten (and may turn gravity); the flower finishes the run once every apple is eaten.
  */
 function touch(level: Compiled, b: Bike): void {
-  contacts(level, b.hx, b.hy, HEAD_RADIUS);
-  if (touches > 0) {
+  if (touchesGround(level, b.hx, b.hy, HEAD_RADIUS)) {
     outcome.flags |= DIED;
     return;
   }

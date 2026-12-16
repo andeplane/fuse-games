@@ -75,6 +75,19 @@ const count = (value: unknown, most: number): value is number =>
 const plain = (value: unknown): value is Record<string, unknown> =>
   Boolean(value) && typeof value === "object" && !Array.isArray(value);
 
+function validResult(number: (key: Counter) => number): boolean {
+  if (
+    number("roundsPlayed") !== 1 ||
+    number("matchPlacement") < 1 ||
+    number("roundWins") !== (number("matchPlacement") === 1 ? 1 : 0) ||
+    number("points") !== number("matchScoreUnits") ||
+    // Points come from finishing: ten at most for each race finished.
+    number("points") > number("finishes") * 10
+  )
+    return false;
+  return true;
+}
+
 /**
  * The storage and wire boundary for one rider: every field checked, unknown ones refused, rebuilt in one key order.
  * An Elasto Fuse match is one round to the platform, so a result of any other length is not one of ours.
@@ -98,15 +111,7 @@ export function parseElastoFuseStats(
     return;
   if (!COUNTERS.every((key) => count(raw[key], MOST[key]))) return;
   const number = (key: Counter) => raw[key] as number;
-  if (
-    number("roundsPlayed") !== 1 ||
-    number("matchPlacement") < 1 ||
-    number("roundWins") !== (number("matchPlacement") === 1 ? 1 : 0) ||
-    number("points") !== number("matchScoreUnits") ||
-    // Points come from finishing: ten at most for each race finished.
-    number("points") > number("finishes") * 10
-  )
-    return;
+  if (!validResult(number)) return;
   return {
     playerId,
     name,

@@ -195,12 +195,7 @@ function resultRows(view: View, me: string, tour: boolean): ResultRow[] {
   return rows;
 }
 
-export function present(
-  view: View,
-  viewer: Viewer,
-  /** Solo: the level's best time before this ride, in hundredths, if there was one. */
-  bestBefore?: number,
-): Model {
+function localView(view: View, viewer: Viewer) {
   const seats = view.seats.filter((seat) => !seat.watcher);
   const mine = view.seats.find((seat) => seat.id === viewer.me);
   const seated = !!mine && !mine.watcher;
@@ -219,6 +214,130 @@ export function present(
     : shared && !viewer.display && localSlot !== -1
       ? "controller"
       : "play";
+
+  return {
+    seats,
+    mine,
+    seated,
+    world,
+    inMatch,
+    localSlot,
+    rider,
+    riding,
+    screen,
+  };
+}
+type LocalView = ReturnType<typeof localView>;
+
+function raceStatus(
+  view: View,
+  viewer: Viewer,
+  local: LocalView,
+  title: string,
+) {
+  const { inMatch, world, rider, localSlot } = local;
+  if (!inMatch || !world) return "";
+  if (view.stage === "over")
+    return !rider
+      ? "RACE OVER"
+      : view.winner === viewer.me
+        ? "YOU WIN!"
+        : `${ordinal(view.order.indexOf(localSlot) + 1)} PLACE`;
+  if (view.stage === "between") return `NEXT MAP IN ${seconds(view.pause)}`;
+  if (world.phase === "countdown") return "GET READY";
+  if (!rider) return title;
+  if (rider.status === "finished")
+    return `FINISHED ${clockText(centiseconds(rider.run))}`;
+  if (rider.status === "dead") return "CRASHED";
+
+  return `APPLES ${rider.apples} / ${world.apples}${world.riders.length > 1 ? ` · ${ordinal(rider.place)}` : ""}`;
+}
+function spectatorNote(view: View, viewer: Viewer, local: LocalView) {
+  const { inMatch, localSlot, seated, mine } = local;
+  let note = "";
+  if (inMatch && !viewer.display && localSlot === -1 && view.stage !== "over")
+    note = seated
+      ? "You ride in the next match"
+      : mine
+        ? "Watching"
+        : "Pick a name to ride in the next match";
+
+  return note;
+}
+
+interface MatchResult {
+  world: View["world"];
+  levelName: string;
+  tour: boolean;
+  bestBefore: number | undefined;
+}
+
+function matchResult(
+  view: View,
+  viewer: Viewer,
+  { world, levelName, tour, bestBefore }: MatchResult,
+): Model["result"] {
+  if (view.stage !== "over" || !world) return null;
+  const alone = viewer.solo && view.roster.length === 1;
+  const winner = view.roster.find((entrant) => entrant.id === view.winner);
+  const won = winner && (view.standings[winner.slot]?.finishes ?? 0) > 0;
+  const base = {
+    level: levelName,
+    rounds: view.rounds,
+    rows: resultRows(view, viewer.me, tour),
+  };
+  if (alone) {
+    const finished = world.riders[0]?.status === "finished";
+    return {
+      ...base,
+      title: finished ? levelName : "TIME IS UP",
+      winnerSlot: finished ? 0 : -1,
+      best: bestBefore ?? null,
+      host: true,
+      waiting: "",
+      solo: {
+        ...(view.play.order === "random" ? ({ random: true } as const) : {}),
+        level: world.level,
+        next: (world.level + 1) % LEVELS.length,
+        finished,
+      },
+    };
+  }
+  return {
+    ...base,
+    title: !won
+      ? "RACE OVER"
+      : winner.id === viewer.me
+        ? "YOU WIN!"
+        : `${winner.name.toUpperCase()} WINS`,
+    winnerSlot: won ? winner.slot : -1,
+    best: null,
+    host: viewer.host,
+    waiting: viewer.host ? "" : "Waiting for the host to start a rematch",
+    solo: null,
+  };
+}
+function lobbyGuidance(view: View, viewer: Viewer, seats: LocalView["seats"]) {
+  return !seats.length
+    ? "Pick a name to take a seat"
+    : viewer.host
+      ? view.settings.display
+        ? "Shared screen: open the TV screen, then every rider uses a phone"
+        : seats.length === 1
+          ? "Start alone, or invite up to four friends to race you."
+          : ""
+      : "Waiting for the host to start";
+}
+
+export function present(
+  view: View,
+  viewer: Viewer,
+  /** Solo: the level's best time before this ride, in hundredths, if there was one. */
+  bestBefore?: number,
+): Model {
+  const local = localView(view, viewer);
+  const { seats, mine, seated, world, inMatch, localSlot, riding, screen } =
+    local;
   const tour = view.rounds > 1;
   const levelName = world
     ? (LEVELS[world.level]?.name ?? "").toUpperCase()
@@ -230,33 +349,8 @@ export function present(
         : levelName
       : "";
 
-  let status = "";
-  if (inMatch && world) {
-    if (view.stage === "over")
-      status = !rider
-        ? "RACE OVER"
-        : view.winner === viewer.me
-          ? "YOU WIN!"
-          : `${ordinal(view.order.indexOf(localSlot) + 1)} PLACE`;
-    else if (view.stage === "between")
-      status = `NEXT MAP IN ${seconds(view.pause)}`;
-    else if (world.phase === "countdown") status = "GET READY";
-    else if (!rider) status = title;
-    else if (rider.status === "finished")
-      status = `FINISHED ${clockText(centiseconds(rider.run))}`;
-    else if (rider.status === "dead") status = "CRASHED";
-    else
-      status = `APPLES ${rider.apples} / ${world.apples}${world.riders.length > 1 ? ` · ${ordinal(rider.place)}` : ""}`;
-  }
-
-  let note = "";
-  if (inMatch && !viewer.display && localSlot === -1 && view.stage !== "over")
-    note = seated
-      ? "You ride in the next match"
-      : mine
-        ? "Watching"
-        : "Pick a name to ride in the next match";
-
+  const status = raceStatus(view, viewer, local, title);
+  const note = spectatorNote(view, viewer, local);
   const table: Model["table"] =
     view.stage === "between" && world
       ? {
@@ -266,57 +360,13 @@ export function present(
         }
       : null;
 
-  let result: Model["result"] = null;
-  if (view.stage === "over" && world) {
-    const alone = viewer.solo && view.roster.length === 1;
-    const winner = view.roster.find((entrant) => entrant.id === view.winner);
-    const won = winner && (view.standings[winner.slot]?.finishes ?? 0) > 0;
-    const base = {
-      level: levelName,
-      rounds: view.rounds,
-      rows: resultRows(view, viewer.me, tour),
-    };
-    if (alone) {
-      const finished = world.riders[0]?.status === "finished";
-      result = {
-        ...base,
-        title: finished ? levelName : "TIME IS UP",
-        winnerSlot: finished ? 0 : -1,
-        best: bestBefore ?? null,
-        host: true,
-        waiting: "",
-        solo: {
-          ...(view.play.order === "random" ? ({ random: true } as const) : {}),
-          level: world.level,
-          next: (world.level + 1) % LEVELS.length,
-          finished,
-        },
-      };
-    } else
-      result = {
-        ...base,
-        title: !won
-          ? "RACE OVER"
-          : winner.id === viewer.me
-            ? "YOU WIN!"
-            : `${winner.name.toUpperCase()} WINS`,
-        winnerSlot: won ? winner.slot : -1,
-        best: null,
-        host: viewer.host,
-        waiting: viewer.host ? "" : "Waiting for the host to start a rematch",
-        solo: null,
-      };
-  }
-
-  const lobbyNote = !seats.length
-    ? "Pick a name to take a seat"
-    : viewer.host
-      ? view.settings.display
-        ? "Shared screen: open the TV screen, then every rider uses a phone"
-        : seats.length === 1
-          ? "Start alone, or invite up to four friends to race you."
-          : ""
-      : "Waiting for the host to start";
+  const result = matchResult(view, viewer, {
+    world,
+    levelName,
+    tour,
+    bestBefore,
+  });
+  const lobbyNote = lobbyGuidance(view, viewer, seats);
   return {
     screen,
     askName: !seated && !viewer.display && !viewer.solo && !mine,

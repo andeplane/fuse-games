@@ -1,3 +1,14 @@
+function channels(hue: number, chroma: number): [number, number, number] {
+  // HSV back to RGB with the value and chroma it had.
+  const x = chroma * (1 - Math.abs((hue % 2) - 1));
+  if (hue < 1) return [chroma, x, 0];
+  if (hue < 2) return [x, chroma, 0];
+  if (hue < 3) return [0, chroma, x];
+  if (hue < 4) return [0, x, chroma];
+  if (hue < 5) return [x, 0, chroma];
+  return [chroma, 0, x];
+}
+
 /**
  * Turns a sprite's hue, pixel by pixel: the art is painted with one cyan accent and each roster slot gets its own
  * colour at load. Done on the pixels because `ctx.filter` is missing on some phones. Greys (the graphite, the
@@ -22,20 +33,7 @@ export function shiftHue(pixels: Uint8ClampedArray, degrees: number): void {
           ? (b - r) / chroma + 2
           : (r - g) / chroma + 4;
     hue = (hue + turn) % 6;
-    // HSV back to RGB with the value and chroma it had.
-    const x = chroma * (1 - Math.abs((hue % 2) - 1));
-    const [r1, g1, b1] =
-      hue < 1
-        ? [chroma, x, 0]
-        : hue < 2
-          ? [x, chroma, 0]
-          : hue < 3
-            ? [0, chroma, x]
-            : hue < 4
-              ? [0, x, chroma]
-              : hue < 5
-                ? [x, 0, chroma]
-                : [chroma, 0, x];
+    const [r1, g1, b1] = channels(hue, chroma);
     pixels[i] = Math.round(r1 + min);
     pixels[i + 1] = Math.round(g1 + min);
     pixels[i + 2] = Math.round(b1 + min);

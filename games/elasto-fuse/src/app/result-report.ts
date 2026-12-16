@@ -23,6 +23,18 @@ const count = (n: number, one: string, many = `${one}s`) =>
 const time = (row: ResultRow) =>
   row.time === null ? "DNF" : clockText(row.time);
 
+function rideSummary(
+  ridden: number | null,
+  fresh: boolean,
+  best: number | null,
+) {
+  return ridden === null
+    ? "The race closed before you reached the flower."
+    : fresh
+      ? `${clockText(ridden)} · NEW BEST!`
+      : `${clockText(ridden)} · best ${clockText(best ?? ridden)}`;
+}
+
 /** A solo ride: the time against the best for the map. */
 function soloReport(result: Result, parts: ReportParts): ResultsReport {
   const me = result.rows[0],
@@ -56,12 +68,7 @@ function soloReport(result: Result, parts: ReportParts): ResultsReport {
     kicker: ridden === null ? "RIDE OVER" : "MAP COMPLETE",
     context: `${result.level} · solo ride`,
     headline: result.title,
-    summary:
-      ridden === null
-        ? "The race closed before you reached the flower."
-        : fresh
-          ? `${clockText(ridden)} · NEW BEST!`
-          : `${clockText(ridden)} · best ${clockText(best ?? ridden)}`,
+    summary: rideSummary(ridden, fresh, best),
     ...(ridden !== null ? { accent: color } : {}),
     standings: {
       title: "YOUR RIDE",

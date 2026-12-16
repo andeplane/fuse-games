@@ -126,6 +126,46 @@ const hash = (n: number): number => {
   return s - Math.floor(s);
 };
 
+function gridTrack(n: number, cell: number) {
+  let x = Math.floor(hash(n) * 12) * cell,
+    y = Math.floor(hash(n + 50) * 12) * cell;
+  const points = [[x, y]];
+  const turns = 2 + Math.floor(hash(n + 90) * 3);
+  for (let i = 0; i < turns; i++) {
+    const way = Math.floor(hash(n * 7 + i) * 4),
+      far = (1 + Math.floor(hash(n * 13 + i) * 3)) * cell;
+    // Runs along the grid and at 45°, like tracks on a board.
+    x += way === 0 ? far : way === 1 ? 0 : way === 2 ? far : -far;
+    y += way === 0 ? 0 : far;
+    points.push([x, y]);
+  }
+  return points;
+}
+
+function drawTrack(
+  g: G,
+  points: number[][],
+  bright: boolean,
+  dx: number,
+  dy: number,
+) {
+  g.beginPath();
+  points.forEach(([px, py], i) => {
+    const sx = px! + dx * TILE_PX,
+      sy = py! + dy * TILE_PX;
+    if (i) g.lineTo(sx, sy);
+    else g.moveTo(sx, sy);
+  });
+  g.strokeStyle = bright ? hexA(CYAN, 0.16) : hexA(GROUND_TRACE, 0.7);
+  g.lineWidth = bright ? 1.5 : 2;
+  g.stroke();
+  const [ex, ey] = points[points.length - 1]!;
+  g.beginPath();
+  g.arc(ex! + dx * TILE_PX, ey! + dy * TILE_PX, 3, 0, Math.PI * 2);
+  g.fillStyle = bright ? hexA(CYAN, 0.3) : GROUND_TRACE;
+  g.fill();
+}
+
 /** A dark circuit-board tile that repeats in both directions, drawn once. */
 export function groundTile(
   create: CanvasFactory,
@@ -139,37 +179,12 @@ export function groundTile(
   g.lineCap = "round";
   g.lineJoin = "round";
   for (let n = 0; n < 34; n++) {
-    let x = Math.floor(hash(n) * 12) * cell,
-      y = Math.floor(hash(n + 50) * 12) * cell;
-    const points = [[x, y]];
-    const turns = 2 + Math.floor(hash(n + 90) * 3);
-    for (let i = 0; i < turns; i++) {
-      const way = Math.floor(hash(n * 7 + i) * 4),
-        far = (1 + Math.floor(hash(n * 13 + i) * 3)) * cell;
-      // Runs along the grid and at 45°, like tracks on a board.
-      x += way === 0 ? far : way === 1 ? 0 : way === 2 ? far : -far;
-      y += way === 0 ? 0 : way === 1 ? far : way === 2 ? far : far;
-      points.push([x, y]);
-    }
+    const points = gridTrack(n, cell);
     const bright = hash(n + 200) > 0.82;
     // Drawn on the tile and on its eight neighbours, so a track that leaves one edge comes in at the other.
     for (let dx = -1; dx <= 1; dx++)
       for (let dy = -1; dy <= 1; dy++) {
-        g.beginPath();
-        points.forEach(([px, py], i) => {
-          const sx = px! + dx * TILE_PX,
-            sy = py! + dy * TILE_PX;
-          if (i) g.lineTo(sx, sy);
-          else g.moveTo(sx, sy);
-        });
-        g.strokeStyle = bright ? hexA(CYAN, 0.16) : hexA(GROUND_TRACE, 0.7);
-        g.lineWidth = bright ? 1.5 : 2;
-        g.stroke();
-        const [ex, ey] = points[points.length - 1]!;
-        g.beginPath();
-        g.arc(ex! + dx * TILE_PX, ey! + dy * TILE_PX, 3, 0, Math.PI * 2);
-        g.fillStyle = bright ? hexA(CYAN, 0.3) : GROUND_TRACE;
-        g.fill();
+        drawTrack(g, points, bright, dx, dy);
       }
   }
   return canvas;

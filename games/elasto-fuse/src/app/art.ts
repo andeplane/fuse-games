@@ -52,17 +52,13 @@ export const BIKE_KEYS = [
 export const artBase = (base: string): string =>
   `${base}games/elasto-fuse/art/v1/`;
 
-export function loadArt(
-  base: string,
-  loader: ImageLoader,
-  tint: Tinter,
-): () => SceneArt {
-  const root = artBase(base);
-  const got: Partial<Record<ArtKey, CanvasImageSource>> = {};
+type LoadedArt = Partial<Record<ArtKey, CanvasImageSource>>;
+function spriteCache(got: LoadedArt, tint: Tinter) {
   /** Each slot's tinted sprites, by the plain image they were made from. */
   const tinted = new Map<number, Map<CanvasImageSource, CanvasImageSource>>();
   const bikes = new Map<number, BikeSprites>();
-  const bike = (slot: number): BikeSprites | undefined => {
+
+  function bike(slot: number): BikeSprites | undefined {
     const known = bikes.get(slot);
     if (known) return known;
     const shift = slotHueShift(slot);
@@ -85,7 +81,18 @@ export function loadArt(
     if (!any) return undefined;
     bikes.set(slot, sprites);
     return sprites;
-  };
+  }
+  return { bikes, bike };
+}
+
+export function loadArt(
+  base: string,
+  loader: ImageLoader,
+  tint: Tinter,
+): () => SceneArt {
+  const root = artBase(base);
+  const got: LoadedArt = {};
+  const { bikes, bike } = spriteCache(got, tint);
   let art: SceneArt = { bike };
   const update = () => {
     // A sprite arrived: every slot's set is put together again, reusing what was tinted.
