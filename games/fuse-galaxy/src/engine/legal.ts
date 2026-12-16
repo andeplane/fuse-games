@@ -149,10 +149,11 @@ export function minimalCommand(option: CommandOption): Command {
   }
 }
 
-/** Everything the player could ask for, allowed or not. */
-function candidates(view: PlayerView, rules: Rules): CommandOption[] {
-  const { planet, team } = view;
-  const options: CommandOption[] = [];
+function development(
+  options: CommandOption[],
+  planet: PlayerView["planet"],
+  rules: Rules,
+) {
   for (const resource of RESOURCE_IDS)
     options.push({
       type: "initiateAsteroid",
@@ -188,6 +189,10 @@ function candidates(view: PlayerView, rules: Rules): CommandOption[] {
       ticks: productionTicks(planet, shipClass, rules),
     });
   }
+}
+
+function fleets(options: CommandOption[], view: PlayerView, rules: Rules) {
+  const { planet, team } = view;
   // Probes fly the observing missions and nothing else does.
   const probes = noShips(),
     warships = noShips();
@@ -218,6 +223,13 @@ function candidates(view: PlayerView, rules: Rules): CommandOption[] {
     }
   for (const sheltered of [true, false])
     options.push({ type: "setShelter", sheltered });
+}
+/** Everything the player could ask for, allowed or not. */
+function candidates(view: PlayerView, rules: Rules): CommandOption[] {
+  const { planet, team } = view;
+  const options: CommandOption[] = [];
+  development(options, planet, rules);
+  fleets(options, view, rules);
   if (!team) return options;
   for (const candidate of team.members)
     options.push({ type: "voteCommander", candidate });
