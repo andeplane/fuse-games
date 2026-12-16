@@ -5,6 +5,17 @@
  */
 /** A charge is full after 0.6 s of holding; holding longer stays full. */
 export const CHARGE_TICKS = 36;
+
+/** Three low-order slot bits and two child bits in each tick's ordered IDs. */
+export const IDS_PER_SLOT = 4;
+const SLOT_COUNT = 8;
+const IDS_PER_TICK = IDS_PER_SLOT * SLOT_COUNT;
+export const slotOfBomb = (id: number) =>
+  Math.floor(id / IDS_PER_SLOT) % SLOT_COUNT;
+export const firstBombId = (tick: number, slot: number) =>
+  tick * IDS_PER_TICK + slot * IDS_PER_SLOT;
+export const lastBombId = (tick: number) =>
+  tick * IDS_PER_TICK + IDS_PER_TICK - 1;
 /** Launch speed in units/s at a tap and at full charge, before the carry. */
 export const TAP_SPEED = 450,
   FULL_SPEED = 950;
@@ -41,13 +52,15 @@ export const BOMBLET_SPREAD = 3,
 /** Blast and knockout events stay in the state this long for presentation. */
 export const EVENT_TICKS = 30,
   MAX_EVENTS = 8;
-/** Normal speed kept by a bounce, and tangential speed kept by a bounce or roll. */
-export const RESTITUTION = 0.45,
-  BOUNCE_FRICTION = 0.8,
-  ROLL_FRICTION = 0.95;
-/** Units per tick: bounces slower than this rest, rolls slower than STILL stop. */
-export const REST_SPEED = 1.5,
-  STILL_SPEED = 0.1;
+/** The share of speed retained on each surface contact. */
+export const CONTACT = {
+  restitution: 0.45,
+  bounceFriction: 0.8,
+  rollFriction: 0.95,
+  /** Units per tick. Slower bounces rest and slower rolls stop. */
+  restSpeed: 1.5,
+  stillSpeed: 0.1,
+} as const;
 /** Terminal speed in units per tick (1800 units/s). */
 export const MAX_BOMB_SPEED = 30;
 /**

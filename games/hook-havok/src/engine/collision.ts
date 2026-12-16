@@ -6,6 +6,61 @@ export interface Hit {
   ny: number;
   platform: number;
 }
+const TIME_EPSILON = 1e-9;
+const MAX_CONTACTS = 4;
+type MovingBody = Pick<World, "x" | "feet" | "vx" | "vy" | "grounded">;
+
+function missesSlab(
+  position: number,
+  delta: number,
+  low: number,
+  high: number,
+): boolean {
+  return !delta && (position <= low || position >= high);
+}
+
+function intersectsTick(enter: number, leave: number): boolean {
+  return !(enter < -TIME_EPSILON || enter > 1 || enter > leave || leave < 0);
+}
+
+function resolveBlock(
+  world: MovingBody,
+  dx: number,
+  dy: number,
+  hit: Hit,
+): [number, number] {
+  world.x += Math.round(dx * hit.time) + hit.nx;
+  world.feet += Math.round(dy * hit.time) + hit.ny;
+  dx = hit.nx ? 0 : Math.round(dx * (1 - hit.time));
+  dy = hit.ny ? 0 : Math.round(dy * (1 - hit.time));
+  if (hit.nx) world.vx = 0;
+  if (hit.ny) world.vy = 0;
+
+  return [dx, dy];
+}
+
+function firstLanding(
+  world: MovingBody,
+  dx: number,
+  dy: number,
+  platforms: readonly Platform[],
+) {
+  let ledge = Infinity;
+  if (dy > 0)
+    for (const [px, py, w] of platforms) {
+      const time = (py * S - world.feet) / dy;
+      if (time < 0 || time > 1 || time >= ledge) continue;
+      const x = world.x + dx * time;
+      if (x + HALF > px * S && x - HALF < (px + w) * S) ledge = time;
+    }
+
+  return ledge;
+}
+
+function earlier(hit: Hit | null, enter: number): boolean {
+  return !hit || enter < hit.time - TIME_EPSILON;
+}
+
 /** Slab sweep. Stable platform index breaks equal-time ties; no frame-rate substeps. */
 export function sweep(
   x: number,
@@ -16,16 +71,15 @@ export function sweep(
   platforms: readonly Platform[] = PLATFORMS,
 ): Hit | null {
   let hit: Hit | null = null;
+  const padX = body ? HALF : 0,
+    padY = body ? BODY : 0;
   for (let i = 0; i < platforms.length; i++) {
     const [px, py, w, h] = platforms[i]!;
-    const left = px * S - (body ? HALF : 0),
-      right = (px + w) * S + (body ? HALF : 0);
+    const left = px * S - padX,
+      right = (px + w) * S + padX;
     const top = py * S,
-      bottom = (py + h) * S + (body ? BODY : 0);
-    if (
-      (!dx && (x <= left || x >= right)) ||
-      (!dy && (y <= top || y >= bottom))
-    )
+      bottom = (py + h) * S + padY;
+    if (missesSlab(x, dx, left, right) || missesSlab(y, dy, top, bottom))
       continue;
     const tx1 = dx ? (left - x) / dx : -Infinity,
       tx2 = dx ? (right - x) / dx : Infinity;
@@ -35,36 +89,31 @@ export function sweep(
       nearY = Math.min(ty1, ty2);
     const enter = Math.max(nearX, nearY),
       leave = Math.min(Math.max(tx1, tx2), Math.max(ty1, ty2));
-    if (enter < -1e-9 || enter > 1 || enter > leave || leave < 0) continue;
+    if (!intersectsTick(enter, leave)) continue;
     const nx = nearX > nearY ? -Math.sign(dx) : 0,
       ny = nearX > nearY ? 0 : -Math.sign(dy);
     if (dx * nx + dy * ny >= 0) continue;
-    if (!hit || enter < hit.time - 1e-9)
+    if (earlier(hit, enter))
       hit = { time: Math.max(0, enter), nx, ny, platform: i };
   }
   return hit;
 }
 export function move(
-  world: Pick<World, "x" | "feet" | "vx" | "vy" | "grounded">,
+  world: MovingBody,
   platforms: readonly Platform[] = PLATFORMS,
   width = WIDTH,
 ): void {
   let dx = world.vx,
     dy = world.vy;
   world.grounded = false;
-  for (let iteration = 0; iteration < 4 && (dx || dy); iteration++) {
+  for (let iteration = 0; iteration < MAX_CONTACTS && (dx || dy); iteration++) {
     const hit = sweep(world.x, world.feet, dx, dy, true, platforms);
     if (!hit) {
       world.x += dx;
       world.feet += dy;
       break;
     }
-    world.x += Math.round(dx * hit.time) + hit.nx;
-    world.feet += Math.round(dy * hit.time) + hit.ny;
-    dx = hit.nx ? 0 : Math.round(dx * (1 - hit.time));
-    dy = hit.ny ? 0 : Math.round(dy * (1 - hit.time));
-    if (hit.nx) world.vx = 0;
-    if (hit.ny) world.vy = 0;
+    [dx, dy] = resolveBlock(world, dx, dy, hit);
     if (hit.ny === -1) world.grounded = true;
   }
   if (world.x < HALF || world.x > width * S - HALF) {
@@ -95,7 +144,7 @@ export function overlaps(
  * block. With no blocks this is exactly the ledge-only solver of 10A.
  */
 export function movePlayer(
-  world: Pick<World, "x" | "feet" | "vx" | "vy" | "grounded">,
+  world: MovingBody,
   platforms: readonly Platform[] = PLATFORMS,
   blocks: readonly Platform[] = [],
   width = WIDTH,
@@ -103,25 +152,13 @@ export function movePlayer(
   let dx = world.vx,
     dy = world.vy,
     landed = false;
-  for (let i = 0; i < 4 && (dx || dy); i++) {
-    let ledge = Infinity;
-    if (dy > 0)
-      for (const [px, py, w] of platforms) {
-        const time = (py * S - world.feet) / dy;
-        if (time < 0 || time > 1 || time >= ledge) continue;
-        const x = world.x + dx * time;
-        if (x + HALF > px * S && x - HALF < (px + w) * S) ledge = time;
-      }
+  for (let i = 0; i < MAX_CONTACTS && (dx || dy); i++) {
+    const ledge = firstLanding(world, dx, dy, platforms);
     const hit = blocks.length
       ? sweep(world.x, world.feet, dx, dy, true, blocks)
       : null;
     if (hit && hit.time <= ledge) {
-      world.x += Math.round(dx * hit.time) + hit.nx;
-      world.feet += Math.round(dy * hit.time) + hit.ny;
-      dx = hit.nx ? 0 : Math.round(dx * (1 - hit.time));
-      dy = hit.ny ? 0 : Math.round(dy * (1 - hit.time));
-      if (hit.nx) world.vx = 0;
-      if (hit.ny) world.vy = 0;
+      [dx, dy] = resolveBlock(world, dx, dy, hit);
       if (hit.ny === -1) landed = true;
       continue;
     }

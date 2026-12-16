@@ -1,11 +1,10 @@
 import type { Arena, Keeper } from "./arena.js";
 import { MAPS } from "./maps.js";
-import { BODY, S, cancel, readyHook } from "./world.js";
+import { incrementCounter, BODY, S, cancel, readyHook } from "./world.js";
 import { KO_RESPAWN } from "./bomb-rules.js";
 import { gain } from "./zones.js";
 import { clearPower } from "./power-ups.js";
 
-const saturate = (n: number) => Math.min(0xffffffff, n + 1);
 /**
  * One knockout path for bombs (11B) and hazards (12B): the event for the feed,
  * the body leaving below the arena, the tallies and the score. `by` is the
@@ -31,7 +30,7 @@ export function knockout(
   // Like a fall the body leaves below the arena, so every respawn invariant holds.
   Object.assign(w, {
     respawn: KO_RESPAWN,
-    deaths: saturate(w.deaths),
+    deaths: incrementCounter(w.deaths),
     feet: MAPS[arena.tuning.map].height * S + BODY + S,
     vx: 0,
     vy: 0,
@@ -47,19 +46,32 @@ export function knockout(
   victim.pushedBy = "";
   const kit = victim.bomb,
     scorer = by ? arena.keepers.find((k) => k.id === by) : undefined;
-  if (self) kit.selfKnockouts = saturate(kit.selfKnockouts);
-  else if (cause === "bomb") kit.bombed = saturate(kit.bombed);
-  else kit.zapped = saturate(kit.zapped);
-  if (!self && scorer) scorer.bomb.knockouts = saturate(scorer.bomb.knockouts);
+  if (self) kit.selfKnockouts = incrementCounter(kit.selfKnockouts);
+  else if (cause === "bomb") kit.bombed = incrementCounter(kit.bombed);
+  else kit.zapped = incrementCounter(kit.zapped);
+  if (!self && scorer)
+    scorer.bomb.knockouts = incrementCounter(scorer.bomb.knockouts);
   kit.fate = self ? "self" : cause;
   kit.by = self ? "" : by;
+  scoreKnockout(arena, victim, { by, self, scorer });
+}
+
+function scoreKnockout(
+  arena: Arena,
+  victim: Keeper,
+  {
+    by,
+    self,
+    scorer,
+  }: { by: string; self: boolean; scorer: Keeper | undefined },
+) {
   const c = arena.contest;
   if (arena.tuning.rules === "free" || c.phase !== "active") return;
   const entry = c.entries.find((e) => e.id === victim.id);
   if (!entry) return;
   if (arena.tuning.rules === "elimination") {
     entry.out = true;
-    cancel(w);
+    cancel(victim.world);
     return;
   }
   // The victim's usual death penalty; the thrower or pusher +1 (three times

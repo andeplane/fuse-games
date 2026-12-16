@@ -1,4 +1,5 @@
 import {
+  incrementCounter,
   BALL_RADII,
   BODY,
   S,
@@ -83,6 +84,53 @@ export function strike(
   const h = world.hook,
     c = world.combat,
     target = c.target;
+  const { time, id, rival } = firstContact(world, dx, dy, terrainTime, context);
+  if (id < 0 && rival === undefined) return false;
+  h.x += Math.round(dx * time);
+  h.y += Math.round(dy * time);
+  if (rival !== undefined) {
+    // Player impulses are applied together after every keeper has moved.
+    const length = Math.sqrt(h.vx * h.vx + h.vy * h.vy) || 1;
+    context!.hit(
+      rival,
+      Math.round((h.vx / length) * 9 * S),
+      Math.min(-3 * S, Math.round((h.vy / length) * 7 * S) - 3 * S),
+      h.x,
+      h.y,
+    );
+  } else {
+    c.hits = incrementCounter(c.hits);
+    c.impact = { tick: world.tick, x: h.x, y: h.y };
+    if (id === 0 && target) {
+      const length = Math.sqrt(h.vx * h.vx + h.vy * h.vy) || 1;
+      target.vx = Math.round((h.vx / length) * 9 * S);
+      target.vy = Math.min(-3 * S, Math.round((h.vy / length) * 7 * S) - 3 * S);
+      target.grounded = false;
+    } else {
+      const ball = c.balls.find((b) => b.id === id)!;
+      splitBall(world, ball);
+      if (world.tuning.wire === "spiked") {
+        // A spiked rope is lethal while it retracts, so a pop ends the shot at
+        // once: the children never meet the same rope and nothing drawn is harmless.
+        Object.assign(h, readyHook());
+        return true;
+      }
+    }
+  }
+  h.phase = "retracting";
+  h.life = 6;
+  return true;
+}
+function firstContact(
+  world: World,
+  dx: number,
+  dy: number,
+  terrainTime: number,
+  context?: CombatContext,
+) {
+  const h = world.hook,
+    c = world.combat,
+    target = c.target;
   let time = terrainTime,
     id = -1;
   let rival: string | undefined;
@@ -117,50 +165,13 @@ export function strike(
       rival = undefined;
     }
   }
-  if (id < 0 && rival === undefined) return false;
-  h.x += Math.round(dx * time);
-  h.y += Math.round(dy * time);
-  if (rival !== undefined) {
-    const length = Math.sqrt(h.vx * h.vx + h.vy * h.vy) || 1;
-    context!.hit(
-      rival,
-      Math.round((h.vx / length) * 9 * S),
-      Math.min(-3 * S, Math.round((h.vy / length) * 7 * S) - 3 * S),
-      h.x,
-      h.y,
-    );
-  } else {
-    c.hits = Math.min(0xffffffff, c.hits + 1);
-    c.impact = { tick: world.tick, x: h.x, y: h.y };
-  }
-  if (rival !== undefined) {
-    // Player impulses are applied together after every keeper has moved.
-  } else if (id === 0 && target) {
-    const length = Math.sqrt(h.vx * h.vx + h.vy * h.vy) || 1;
-    target.vx = Math.round((h.vx / length) * 9 * S);
-    target.vy = Math.min(-3 * S, Math.round((h.vy / length) * 7 * S) - 3 * S);
-    target.grounded = false;
-  } else {
-    const ball = c.balls.find((b) => b.id === id)!;
-    splitBall(world, ball);
-    if (world.tuning.wire === "spiked") {
-      // A spiked rope is lethal while it retracts, so a pop ends the shot at
-      // once: the children never meet the same rope and nothing drawn is harmless.
-      Object.assign(h, readyHook());
-      return true;
-    }
-  }
-  h.phase = "retracting";
-  h.life = 6;
-  return true;
+
+  return { time, id, rival };
 }
-export function stepCombat(
-  world: World,
-  owners: readonly World[] = [world],
-): void {
+
+function stepTrainingTarget(world: World) {
   const map = MAPS[world.tuning.map],
-    field = map.ballField;
-  const c = world.combat,
+    c = world.combat,
     target = c.target;
   if (target) {
     if (target.respawn) {
@@ -172,10 +183,56 @@ export function stepCombat(
       if (target.feet - BODY > map.height * S) {
         target.respawn = 30;
         target.vx = target.vy = 0;
-        c.falls = Math.min(0xffffffff, c.falls + 1);
+        c.falls = incrementCounter(c.falls);
       }
     }
   }
+}
+
+function interceptOrb(
+  world: World,
+  ball: Ball,
+  owners: readonly World[],
+  dx: number,
+  dy: number,
+  terrainTime: number,
+) {
+  const c = world.combat;
+  let first = terrainTime,
+    owner: World | undefined;
+  for (const candidate of owners) {
+    const t = wireContact(
+      ball.x,
+      ball.y,
+      dx,
+      dy,
+      BALL_RADII[ball.tier]! * S,
+      candidate,
+    );
+    if (t !== undefined && t < first - 1e-9) {
+      first = t;
+      owner = candidate;
+    }
+  }
+  if (!owner) return false;
+  ball.x += Math.round(dx * first);
+  ball.y += Math.round(dy * first);
+  c.hits = incrementCounter(c.hits);
+  c.impact = { tick: world.tick, x: ball.x, y: ball.y };
+  splitBall(world, ball);
+  // One shot pops one orb: the rope is gone at once (see strike).
+  Object.assign(owner.hook, readyHook());
+  return true;
+}
+
+export function stepCombat(
+  world: World,
+  owners: readonly World[] = [world],
+): void {
+  const map = MAPS[world.tuning.map],
+    field = map.ballField;
+  const c = world.combat;
+  stepTrainingTarget(world);
   // New children wait until next tick; ascending ball IDs and owner slot order break ties.
   for (const ball of [...c.balls]) {
     const intercept = (
@@ -183,69 +240,53 @@ export function stepCombat(
       dy: number,
       terrainTime: number,
     ): boolean => {
-      let first = terrainTime,
-        owner: World | undefined;
-      for (const candidate of owners) {
-        const t = wireContact(
-          ball.x,
-          ball.y,
-          dx,
-          dy,
-          BALL_RADII[ball.tier]! * S,
-          candidate,
-        );
-        if (t !== undefined && t < first - 1e-9) {
-          first = t;
-          owner = candidate;
-        }
-      }
-      if (!owner) return false;
-      ball.x += Math.round(dx * first);
-      ball.y += Math.round(dy * first);
-      c.hits = Math.min(0xffffffff, c.hits + 1);
-      c.impact = { tick: world.tick, x: ball.x, y: ball.y };
-      splitBall(world, ball);
-      // One shot pops one orb: the rope is gone at once (see strike).
-      Object.assign(owner.hook, readyHook());
-      return true;
+      return interceptOrb(world, ball, owners, dx, dy, terrainTime);
     };
     if (world.tuning.experiment !== "ball") {
       ricochet(ball, world, intercept);
       continue;
     }
-    const radius = BALL_RADII[ball.tier]! * S;
-    ball.vy = Math.min(8 * S, ball.vy + S / 8);
-    const oldX = ball.x,
-      oldY = ball.y;
-    ball.x += ball.vx;
-    ball.y += ball.vy;
-    const left = field[0] * S + radius,
-      right = (field[0] + field[2]) * S - radius;
-    const top = field[1] * S + radius,
-      bottom = (field[1] + field[3]) * S - radius;
-    if (ball.x < left) {
-      ball.x = left;
-      ball.vx = Math.abs(ball.vx);
-    }
-    if (ball.x > right) {
-      ball.x = right;
-      ball.vx = -Math.abs(ball.vx);
-    }
-    if (ball.y < top) {
-      ball.y = top;
-      ball.vy = Math.abs(ball.vy);
-    }
-    if (ball.y > bottom) {
-      ball.y = bottom;
-      ball.vy = -5 * S;
-    }
-    const dx = ball.x - oldX,
-      dy = ball.y - oldY;
-    ball.x = oldX;
-    ball.y = oldY;
-    if (!intercept(dx, dy, Infinity)) {
-      ball.x += dx;
-      ball.y += dy;
-    }
+    advanceInField(ball, field, intercept);
+  }
+}
+
+function advanceInField(
+  ball: Ball,
+  field: ReturnType<typeof ballField>,
+  intercept: NonNullable<Parameters<typeof ricochet>[2]>,
+) {
+  const radius = BALL_RADII[ball.tier]! * S;
+  ball.vy = Math.min(8 * S, ball.vy + S / 8);
+  const oldX = ball.x,
+    oldY = ball.y;
+  ball.x += ball.vx;
+  ball.y += ball.vy;
+  const left = field[0] * S + radius,
+    right = (field[0] + field[2]) * S - radius;
+  const top = field[1] * S + radius,
+    bottom = (field[1] + field[3]) * S - radius;
+  if (ball.x < left) {
+    ball.x = left;
+    ball.vx = Math.abs(ball.vx);
+  }
+  if (ball.x > right) {
+    ball.x = right;
+    ball.vx = -Math.abs(ball.vx);
+  }
+  if (ball.y < top) {
+    ball.y = top;
+    ball.vy = Math.abs(ball.vy);
+  }
+  if (ball.y > bottom) {
+    ball.y = bottom;
+    ball.vy = -5 * S;
+  }
+  const dx = ball.x - oldX,
+    dy = ball.y - oldY;
+  ball.x = oldX;
+  ball.y = oldY;
+  if (!intercept(dx, dy, Infinity)) {
+    ball.x += dx;
+    ball.y += dy;
   }
 }

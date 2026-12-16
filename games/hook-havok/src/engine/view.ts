@@ -431,15 +431,17 @@ export function throwPreview(
 ): { x: number; y: number }[] {
   if (!view.charge || view.respawn || view.bombMode === "off") return [];
   return bombArc(
-    Math.round(view.charge * CHARGE_TICKS),
-    view.x,
-    view.feet - view.body.height * 0.6,
-    view.vx,
-    view.vy,
-    Math.round(aim.x),
-    Math.round(aim.y),
-    view.facing,
-    view.gravity,
+    {
+      charge: Math.round(view.charge * CHARGE_TICKS),
+      x: view.x,
+      y: view.feet - view.body.height * 0.6,
+      vx: view.vx,
+      vy: view.vy,
+      aimX: Math.round(aim.x),
+      aimY: Math.round(aim.y),
+      facing: view.facing,
+      gravity: view.gravity,
+    },
     {
       map: view.map,
       lifts: view.zones.lifts.length ? "on" : "off",
