@@ -99,6 +99,33 @@ export function campTip(
   return left > 0 ? `Jungle camp: back in ${left}s` : "Jungle camp: guarded";
 }
 
+function paintStructure(out: Img, m: MiniMark, colour: string | Rgba) {
+  // A standing tower, gate or fort is a solid square; a razed one only its outline.
+  const r = m.kind === "fort" ? 2 : 1,
+    [x0, y0, x1, y1] = [m.x - r, m.y - r, m.x + r, m.y + r];
+  if (!m.down) out.rect(x0, y0, 2 * r + 1, 2 * r + 1, colour);
+  else
+    for (const [ax, ay, bx, by] of [
+      [x0, y0, x1, y0],
+      [x1, y0, x1, y1],
+      [x1, y1, x0, y1],
+      [x0, y1, x0, y0],
+    ] as const)
+      out.line(ax, ay, bx, by, colour);
+}
+
+function paintMark(out: Img, m: MiniMark) {
+  const colour = m.team < 0 ? "#d8d8d8" : DOT[m.team]!;
+  if (m.kind === "unit") out.px(m.x, m.y, colour);
+  else if (m.kind === "camp")
+    out.rect(m.x - 1, m.y - 1, 2, 2, m.down ? CAMP_DOWN : CAMP);
+  else if (m.kind === "building") out.rect(m.x, m.y, 2, 2, colour);
+  else if (m.kind === "hero") {
+    if (m.self) out.rect(m.x - 2, m.y - 2, 5, 5, "#ffffff");
+    out.rect(m.x - 1, m.y - 1, 3, 3, m.self ? "#ffe070" : colour);
+  } else paintStructure(out, m, colour);
+}
+
 /** Paints `base` plus territory and `minimapMarks` into `out` (the same size), in place. */
 export function paintMinimap(
   out: Img,
@@ -113,29 +140,6 @@ export function paintMinimap(
       const owner = sector < 0 ? -1 : world.sectorOwners[sector]!;
       if (owner >= 0) out.px(x, y, TINT[owner % 2]);
     }
-  for (const m of minimapMarks(world, seat)) {
-    const colour = m.team < 0 ? "#d8d8d8" : DOT[m.team]!;
-    if (m.kind === "unit") out.px(m.x, m.y, colour);
-    else if (m.kind === "camp")
-      out.rect(m.x - 1, m.y - 1, 2, 2, m.down ? CAMP_DOWN : CAMP);
-    else if (m.kind === "building") out.rect(m.x, m.y, 2, 2, colour);
-    else if (m.kind === "hero") {
-      if (m.self) out.rect(m.x - 2, m.y - 2, 5, 5, "#ffffff");
-      out.rect(m.x - 1, m.y - 1, 3, 3, m.self ? "#ffe070" : colour);
-    } else {
-      // A standing tower, gate or fort is a solid square; a razed one only its outline.
-      const r = m.kind === "fort" ? 2 : 1,
-        [x0, y0, x1, y1] = [m.x - r, m.y - r, m.x + r, m.y + r];
-      if (!m.down) out.rect(x0, y0, 2 * r + 1, 2 * r + 1, colour);
-      else
-        for (const [ax, ay, bx, by] of [
-          [x0, y0, x1, y0],
-          [x1, y0, x1, y1],
-          [x1, y1, x0, y1],
-          [x0, y1, x0, y0],
-        ] as const)
-          out.line(ax, ay, bx, by, colour);
-    }
-  }
+  for (const mark of minimapMarks(world, seat)) paintMark(out, mark);
   return out;
 }

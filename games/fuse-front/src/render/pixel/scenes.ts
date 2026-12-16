@@ -2,7 +2,7 @@
 import { boom, flame, hpBar, puffs, selRing, tracer } from "./effects.js";
 import { Img } from "./image.js";
 import { hash } from "./noise.js";
-import { BIOME, type BiomeId, TEAM, type TeamId } from "./palette.js";
+import { BIOME, type BiomeId, TEAM, teamRamp, type TeamId } from "./palette.js";
 import { bevel } from "./shape.js";
 import { type FactoryKind, factory, flag, fort, turret } from "./structures.js";
 import {
@@ -332,8 +332,8 @@ export function mapThumb(biome: BiomeId, s: number): Img {
     ] as const)
       blob(img, a, b, 5, 3, B.rock, a);
   }
-  bevel(img, 3, 15, 10, 8, TEAM.red.t, TEAM.red.u, TEAM.red.T);
-  bevel(img, 67, 15, 10, 8, TEAM.blue.t, TEAM.blue.u, TEAM.blue.T);
+  bevel(img, 3, 15, 10, 8, teamRamp(TEAM.red));
+  bevel(img, 67, 15, 10, 8, teamRamp(TEAM.blue));
   for (const [a, b] of [
     [22, 30],
     [58, 6],

@@ -7,6 +7,36 @@ export type Ramp = readonly [Colour, Colour, Colour, Colour, Colour?];
 /** Whether a pixel lies inside a shape. */
 export type Inside = (x: number, y: number) => boolean;
 
+function onEdge(ins: Inside, x: number, y: number) {
+  return !ins(x - 1, y) || !ins(x + 1, y) || !ins(x, y - 1) || !ins(x, y + 1);
+}
+
+function bevelShade(
+  ins: Inside,
+  x: number,
+  y: number,
+  P: Ramp,
+  bev: number,
+): Colour {
+  if (onEdge(ins, x, y)) return P[0];
+  let up = false;
+  let dn = false;
+  for (let k = 2; k <= bev + 1; k++) {
+    if (!ins(x, y - k) || !ins(x - k, y)) up = true;
+    if (!ins(x, y + k) || !ins(x + k, y)) dn = true;
+  }
+  const sparkle = P[4];
+  if (
+    up &&
+    sparkle &&
+    !ins(x - 2, y - 2) &&
+    ins(x + 2, y + 2) &&
+    hash(x, y, 9) < 0.5
+  )
+    return sparkle;
+  return up && !dn ? P[3] : dn ? P[1] : P[2];
+}
+
 /** Fills every pixel of the box (x0, y0)–(x1, y1) inside `ins`, bevelled `bev` pixels deep. */
 export function shape(
   img: Img,
@@ -20,30 +50,7 @@ export function shape(
 ): void {
   for (let y = y0; y <= y1; y++)
     for (let x = x0; x <= x1; x++) {
-      if (!ins(x, y)) continue;
-      const edge =
-        !ins(x - 1, y) || !ins(x + 1, y) || !ins(x, y - 1) || !ins(x, y + 1);
-      let c: Colour;
-      if (edge) c = P[0];
-      else {
-        let up = false;
-        let dn = false;
-        for (let k = 2; k <= bev + 1; k++) {
-          if (!ins(x, y - k) || !ins(x - k, y)) up = true;
-          if (!ins(x, y + k) || !ins(x + k, y)) dn = true;
-        }
-        c = up && !dn ? P[3] : dn ? P[1] : P[2];
-        const sparkle = P[4];
-        if (
-          up &&
-          sparkle &&
-          !ins(x - 2, y - 2) &&
-          ins(x + 2, y + 2) &&
-          hash(x, y, 9) < 0.5
-        )
-          c = sparkle;
-      }
-      img.px(x, y, c);
+      if (ins(x, y)) img.px(x, y, bevelShade(ins, x, y, P, bev));
     }
 }
 
@@ -107,10 +114,7 @@ export function bevel(
   y: number,
   w: number,
   h: number,
-  fill: Colour,
-  hi: Colour,
-  lo: Colour,
-  out: Colour = "#101010",
+  [out, lo, fill, hi]: Ramp,
 ): void {
   img.rect(x, y, w, h, out);
   img.rect(x + 1, y + 1, w - 2, h - 2, fill);
@@ -118,4 +122,13 @@ export function bevel(
   img.rect(x + 1, y + 1, 1, h - 2, hi);
   img.rect(x + 1, y + h - 2, w - 2, 1, lo);
   img.rect(x + w - 2, y + 1, 1, h - 2, lo);
+}
+
+/** A 2×2 rivet head with a one-pixel shadow. */
+export function bolt(img: Img, x: number, y: number): void {
+  img.px(x, y, "#d8dce0");
+  img.px(x + 1, y, "#8a8e92");
+  img.px(x, y + 1, "#8a8e92");
+  img.px(x + 1, y + 1, "#2a2e32");
+  img.px(x + 2, y + 2, [0, 0, 0, 90]);
 }
