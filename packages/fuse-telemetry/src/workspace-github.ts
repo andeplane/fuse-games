@@ -11,6 +11,32 @@ import { boundedResponse } from "./workspace-assistant.js";
 import type { TelemetryQuota } from "./limits.js";
 class GithubRejected extends RoomError {}
 
+type IssueDraft = {
+  actionId: string;
+  revision: number;
+  title: string;
+  body: string;
+  existingIssue?: number;
+};
+type Publication = {
+  uid: string;
+  issueKey: string;
+  marker: string;
+  token: string;
+};
+
+function validateDraft(input: IssueDraft) {
+  if (
+    !/^[A-Za-z0-9_-]{1,160}$/.test(input.actionId) ||
+    !Number.isSafeInteger(input.revision) ||
+    !input.title.trim() ||
+    input.title.length > 140 ||
+    !input.body.trim() ||
+    input.body.length > 6000
+  )
+    throw new RoomError(400, "Invalid issue draft");
+}
+
 /** Credentials are scoped to the verified Firebase UID, encrypted at rest and never returned. */
 export class WorkspaceGithub {
   private key: Buffer;
@@ -105,44 +131,10 @@ export class WorkspaceGithub {
     });
     return { connected: false, login: null };
   }
-  async publish(
+  private connectionToken(
     uid: string,
-    input: {
-      actionId: string;
-      revision: number;
-      title: string;
-      body: string;
-      existingIssue?: number;
-    },
+    data: Record<string, unknown> | undefined,
   ) {
-    if (
-      !/^[A-Za-z0-9_-]{1,160}$/.test(input.actionId) ||
-      !Number.isSafeInteger(input.revision) ||
-      !input.title.trim() ||
-      input.title.length > 140 ||
-      !input.body.trim() ||
-      input.body.length > 6000
-    )
-      throw new RoomError(400, "Invalid issue draft");
-    await this.options.quota.consume([
-      {
-        dimension: "github-issues-user",
-        identity: uid,
-        cost: 1,
-        limit: 10,
-        windowMs: 86400_000,
-      },
-      {
-        dimension: "github-issues-global",
-        identity: "global",
-        cost: 1,
-        limit: 30,
-        windowMs: 86400_000,
-      },
-    ]);
-    const data = record(
-      (await this.options.database.readMany([this.keyFor(uid)]))[0],
-    );
     if (
       typeof data?.encrypted !== "string" ||
       typeof data.nonce !== "string" ||
@@ -165,34 +157,97 @@ export class WorkspaceGithub {
     } catch {
       throw new RoomError(409, "Reconnect GitHub after the server key changed");
     }
+    return token;
+  }
+
+  private async attach(
+    number: number,
+    { uid, marker, issueKey, token }: Publication,
+  ) {
+    if (!Number.isSafeInteger(number) || number < 1 || number > 1_000_000_000)
+      throw new RoomError(400, "Invalid existing issue number");
+    const issue = record(
+      await this.api(token, `/repos/andeplane/fuse-games/issues/${number}`),
+    );
+    if (
+      typeof issue?.body !== "string" ||
+      !issue.body.includes(`<!-- fuse-proposal:${marker} -->`) ||
+      typeof issue.html_url !== "string" ||
+      !/^https:\/\/github.com\/andeplane\/fuse-games\/issues\/\d+$/.test(
+        issue.html_url,
+      )
+    )
+      throw new RoomError(
+        409,
+        "That issue does not match this proposal revision",
+      );
+    await this.options.database.transact(async (tx) => {
+      tx.set(issueKey, { status: "created", url: issue.html_url, uid });
+    });
+    return { url: issue.html_url, existing: true };
+  }
+
+  private async findPending({ uid, marker, issueKey, token }: Publication) {
+    // Reconcile an uncertain POST outcome; never issue a second POST for the same proposal revision.
+    const issues = await this.api(
+      token,
+      "/repos/andeplane/fuse-games/issues?state=all&sort=created&direction=desc&per_page=100",
+    );
+    const found = Array.isArray(issues)
+      ? issues
+          .map(record)
+          .find(
+            (issue) =>
+              typeof issue?.body === "string" &&
+              issue.body.includes(`<!-- fuse-proposal:${marker} -->`),
+          )
+      : undefined;
+    if (
+      typeof found?.html_url === "string" &&
+      /^https:\/\/github.com\/andeplane\/fuse-games\/issues\/\d+$/.test(
+        found.html_url,
+      )
+    ) {
+      await this.options.database.transact(async (tx) => {
+        tx.set(issueKey, { status: "created", url: found.html_url, uid });
+      });
+      return { url: found.html_url, existing: true };
+    }
+    throw new RoomError(
+      409,
+      "Issue publication has an uncertain result. Check GitHub before retrying; no duplicate was sent",
+    );
+  }
+
+  async publish(uid: string, input: IssueDraft) {
+    validateDraft(input);
+    await this.options.quota.consume([
+      {
+        dimension: "github-issues-user",
+        identity: uid,
+        cost: 1,
+        limit: 10,
+        windowMs: 86400_000,
+      },
+      {
+        dimension: "github-issues-global",
+        identity: "global",
+        cost: 1,
+        limit: 30,
+        windowMs: 86400_000,
+      },
+    ]);
+    const data = record(
+      (await this.options.database.readMany([this.keyFor(uid)]))[0],
+    );
+    const token = this.connectionToken(uid, data);
     const marker = createHash("sha256")
       .update(`${input.actionId}:${input.revision}`)
       .digest("hex");
     const issueKey = `telemetry-issues/${marker}`;
-    const attach = async (number: number) => {
-      if (!Number.isSafeInteger(number) || number < 1 || number > 1_000_000_000)
-        throw new RoomError(400, "Invalid existing issue number");
-      const issue = record(
-        await this.api(token, `/repos/andeplane/fuse-games/issues/${number}`),
-      );
-      if (
-        typeof issue?.body !== "string" ||
-        !issue.body.includes(`<!-- fuse-proposal:${marker} -->`) ||
-        typeof issue.html_url !== "string" ||
-        !/^https:\/\/github.com\/andeplane\/fuse-games\/issues\/\d+$/.test(
-          issue.html_url,
-        )
-      )
-        throw new RoomError(
-          409,
-          "That issue does not match this proposal revision",
-        );
-      await this.options.database.transact(async (tx) => {
-        tx.set(issueKey, { status: "created", url: issue.html_url, uid });
-      });
-      return { url: issue.html_url, existing: true };
-    };
-    if (input.existingIssue !== undefined) return attach(input.existingIssue);
+    const publication = { uid, issueKey, marker, token };
+    if (input.existingIssue !== undefined)
+      return this.attach(input.existingIssue, publication);
     const existing = await this.options.database.transact(async (tx) => {
       const previous = record((await tx.getMany([issueKey]))[0]);
       if (previous && previous.status !== "rejected") return previous;
@@ -201,37 +256,7 @@ export class WorkspaceGithub {
     });
     if (typeof existing?.url === "string")
       return { url: existing.url, existing: true };
-    if (existing) {
-      // Reconcile an uncertain POST outcome; never issue a second POST for the same proposal revision.
-      const issues = await this.api(
-        token,
-        "/repos/andeplane/fuse-games/issues?state=all&sort=created&direction=desc&per_page=100",
-      );
-      const found = Array.isArray(issues)
-        ? issues
-            .map(record)
-            .find(
-              (issue) =>
-                typeof issue?.body === "string" &&
-                issue.body.includes(`<!-- fuse-proposal:${marker} -->`),
-            )
-        : undefined;
-      if (
-        typeof found?.html_url === "string" &&
-        /^https:\/\/github.com\/andeplane\/fuse-games\/issues\/\d+$/.test(
-          found.html_url,
-        )
-      ) {
-        await this.options.database.transact(async (tx) => {
-          tx.set(issueKey, { status: "created", url: found.html_url, uid });
-        });
-        return { url: found.html_url, existing: true };
-      }
-      throw new RoomError(
-        409,
-        "Issue publication has an uncertain result. Check GitHub before retrying; no duplicate was sent",
-      );
-    }
+    if (existing) return this.findPending(publication);
     let result: Record<string, unknown> | undefined;
     try {
       result = record(

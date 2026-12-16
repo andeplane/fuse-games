@@ -29,35 +29,33 @@ export class AdmissionGate {
     }) => void = () => {},
   ) {}
 
-  async run<T>(address: string, admit: () => Promise<T>): Promise<T> {
-    const key = digest(`admission:${address}`),
-      hour = Math.floor(this.now() / HOUR_MS);
+  private clearSpace(hour: number): void {
+    if (this.entries.size < MAX_KEYS) return;
+    for (const [key, value] of this.entries)
+      if (value.pending === 0 && value.hour !== hour) this.entries.delete(key);
+    if (this.entries.size < MAX_KEYS) return;
+    // The map is only a cache of shared allowance decisions. Evict an idle
+    // blocked entry rather than refusing an unrelated address. Never evict
+    // pending work: it must retain the per-address concurrency bound.
+    for (const [cachedKey, value] of this.entries) {
+      if (value.pending === 0) {
+        this.entries.delete(cachedKey);
+        break;
+      }
+    }
+    if (this.saturatedHour !== hour) {
+      this.saturatedHour = hour;
+      this.log({ kind: "admission-map-saturated" });
+    }
+  }
+  private reserve(key: string, hour: number): Entry {
     let entry = this.entries.get(key);
     if (entry && entry.hour !== hour && entry.pending === 0) {
       this.entries.delete(key);
       entry = undefined;
     }
     if (!entry) {
-      if (this.entries.size >= MAX_KEYS) {
-        for (const [key, value] of this.entries)
-          if (value.pending === 0 && value.hour !== hour)
-            this.entries.delete(key);
-        if (this.entries.size >= MAX_KEYS) {
-          // The map is only a cache of shared allowance decisions. Evict an idle
-          // blocked entry rather than refusing an unrelated address. Never evict
-          // pending work: it must retain the per-address concurrency bound.
-          for (const [cachedKey, value] of this.entries) {
-            if (value.pending === 0) {
-              this.entries.delete(cachedKey);
-              break;
-            }
-          }
-          if (this.saturatedHour !== hour) {
-            this.saturatedHour = hour;
-            this.log({ kind: "admission-map-saturated" });
-          }
-        }
-      }
+      this.clearSpace(hour);
       entry = { hour, pending: 0, blocked: false };
       this.entries.set(key, entry);
     }
@@ -71,6 +69,13 @@ export class AdmissionGate {
     }
     entry.pending++;
     this.pending++;
+    return entry;
+  }
+
+  async run<T>(address: string, admit: () => Promise<T>): Promise<T> {
+    const key = digest(`admission:${address}`),
+      hour = Math.floor(this.now() / HOUR_MS);
+    const entry = this.reserve(key, hour);
     try {
       if (
         !(await this.database.allowance(key, this.now(), FAILURE_LIMIT, false))

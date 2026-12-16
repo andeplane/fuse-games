@@ -47,19 +47,21 @@ const ownerIdentifier = (value: unknown): value is string =>
   typeof value === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(value);
 const integer = (value: unknown) =>
   Number.isSafeInteger(value) && Number(value) >= 0;
-/** Reject corrupt persisted documents rather than expose them or restore partial state. */
-export function validateActionState(value: unknown): ActionState | undefined {
-  if (value === undefined) return;
-  if (!value || typeof value !== "object")
-    throw new Error("Invalid action state");
-  const state = value as ActionState;
-  if (
+
+function invalidMetadata(state: ActionState) {
+  return (
     Buffer.byteLength(JSON.stringify(state)) > 500_000 ||
     !actionIdentifier(state.recordingId) ||
     !actionIdentifier(state.gameId) ||
     !integer(state.expiresAt) ||
     !Array.isArray(state.items) ||
     state.items.length > ACTION_LIMITS.perRecording ||
+    invalidExtraction(state)
+  );
+}
+
+function invalidExtraction(state: ActionState) {
+  return (
     !state.leaseSecrets ||
     typeof state.leaseSecrets !== "object" ||
     Object.keys(state.leaseSecrets).length > ACTION_LIMITS.perRecording ||
@@ -77,86 +79,156 @@ export function validateActionState(value: unknown): ActionState | undefined {
       (actionIdentifier(state.extractionLease?.token) &&
         integer(state.extractionLease.expiresAt))
     )
+  );
+}
+
+function invalidItemIdentity(
+  item: ActionItem,
+  state: ActionState,
+  ids: Set<string>,
+) {
+  return (
+    !actionItemIdentifier(item.id) ||
+    !item.id.startsWith(`${state.recordingId}_`) ||
+    ids.has(item.id) ||
+    item.recordingId !== state.recordingId ||
+    !actionIdentifier(item.gameId)
+  );
+}
+
+function validateItem(item: ActionItem, state: ActionState, ids: Set<string>) {
+  if (
+    invalidItemIdentity(item, state, ids) ||
+    invalidDescription(item) ||
+    !integer(item.createdAt) ||
+    !integer(item.updatedAt) ||
+    !integer(item.revision) ||
+    !Array.isArray(item.evidence) ||
+    item.evidence.length < 1 ||
+    item.evidence.length > ACTION_LIMITS.evidence ||
+    (item.status === "claimed") !== (item.lease !== null)
   )
+    throw new Error("Invalid action item");
+  ids.add(item.id);
+}
+
+function invalidDescription(item: ActionItem) {
+  return (
+    typeof item.title !== "string" ||
+    !item.title ||
+    item.title.length > ACTION_LIMITS.titleChars ||
+    typeof item.detail !== "string" ||
+    !item.detail ||
+    item.detail.length > ACTION_LIMITS.detailChars ||
+    !["proposed", "claimed", "done", "dismissed", "retracted"].includes(
+      item.status,
+    )
+  );
+}
+
+function validateCorrection(item: ActionItem) {
+  if (
+    item.correction !== null &&
+    (!item.correction ||
+      typeof item.correction.title !== "string" ||
+      item.correction.title.length > ACTION_LIMITS.titleChars ||
+      typeof item.correction.detail !== "string" ||
+      item.correction.detail.length > ACTION_LIMITS.detailChars ||
+      !integer(item.correction.revision) ||
+      !Array.isArray(item.correction.evidence) ||
+      item.correction.evidence.length > ACTION_LIMITS.evidence)
+  )
+    throw new Error("Invalid action correction");
+}
+function validateEvidence(item: ActionItem) {
+  validateCorrection(item);
+  for (const proof of [
+    ...item.evidence,
+    ...(item.retraction ? [item.retraction] : []),
+    ...(item.correction?.evidence ?? []),
+  ])
+    validateProof(proof);
+}
+
+function invalidProofTiming(proof: ActionItem["evidence"][number]) {
+  return (
+    !integer(proof.sequence) ||
+    proof.sequence >= ACTION_LIMITS.segments ||
+    !integer(proof.startMs) ||
+    !integer(proof.endMs) ||
+    proof.endMs <= proof.startMs
+  );
+}
+function validateProof(proof: ActionItem["evidence"][number]) {
+  if (
+    invalidProofTiming(proof) ||
+    typeof proof.quote !== "string" ||
+    !proof.quote ||
+    proof.quote.length > ACTION_LIMITS.quoteChars ||
+    !Array.isArray(proof.reportIds) ||
+    proof.reportIds.length > 20 ||
+    !proof.reportIds.every(actionIdentifier)
+  )
+    throw new Error("Invalid action evidence");
+}
+
+function validateLease(item: ActionItem, state: ActionState) {
+  if (
+    item.lease !== null &&
+    (!ownerIdentifier(item.lease.ownerId) ||
+      !actionIdentifier(state.leaseSecrets[item.id]) ||
+      !integer(item.lease.expiresAt) ||
+      !integer(item.lease.revision) ||
+      typeof item.lease.agentName !== "string" ||
+      item.lease.agentName.length > 80)
+  )
+    throw new Error("Invalid action lease");
+}
+function validateResolution(item: ActionItem) {
+  if (
+    item.resolution !== null &&
+    (!integer(item.resolution.at) ||
+      !ownerIdentifier(item.resolution.ownerId) ||
+      typeof item.resolution.note !== "string" ||
+      item.resolution.note.length > 1000)
+  )
+    throw new Error("Invalid action resolution");
+}
+
+/** Reject corrupt persisted documents rather than expose them or restore partial state. */
+export function validateActionState(value: unknown): ActionState | undefined {
+  if (value === undefined) return;
+  if (!value || typeof value !== "object")
+    throw new Error("Invalid action state");
+  const state = value as ActionState;
+  if (invalidMetadata(state))
     throw new Error("Invalid action state or metadata capacity exceeded");
   const ids = new Set<string>();
   for (const item of state.items) {
-    if (
-      !actionItemIdentifier(item.id) ||
-      !item.id.startsWith(`${state.recordingId}_`) ||
-      ids.has(item.id) ||
-      item.recordingId !== state.recordingId ||
-      !actionIdentifier(item.gameId) ||
-      typeof item.title !== "string" ||
-      !item.title ||
-      item.title.length > ACTION_LIMITS.titleChars ||
-      typeof item.detail !== "string" ||
-      !item.detail ||
-      item.detail.length > ACTION_LIMITS.detailChars ||
-      !["proposed", "claimed", "done", "dismissed", "retracted"].includes(
-        item.status,
-      ) ||
-      !integer(item.createdAt) ||
-      !integer(item.updatedAt) ||
-      !integer(item.revision) ||
-      !Array.isArray(item.evidence) ||
-      item.evidence.length < 1 ||
-      item.evidence.length > ACTION_LIMITS.evidence ||
-      (item.status === "claimed") !== (item.lease !== null)
-    )
-      throw new Error("Invalid action item");
-    ids.add(item.id);
-    if (
-      item.correction !== null &&
-      (!item.correction ||
-        typeof item.correction.title !== "string" ||
-        item.correction.title.length > ACTION_LIMITS.titleChars ||
-        typeof item.correction.detail !== "string" ||
-        item.correction.detail.length > ACTION_LIMITS.detailChars ||
-        !integer(item.correction.revision) ||
-        !Array.isArray(item.correction.evidence) ||
-        item.correction.evidence.length > ACTION_LIMITS.evidence)
-    )
-      throw new Error("Invalid action correction");
-    for (const proof of [
-      ...item.evidence,
-      ...(item.retraction ? [item.retraction] : []),
-      ...(item.correction?.evidence ?? []),
-    ])
-      if (
-        !integer(proof.sequence) ||
-        proof.sequence >= ACTION_LIMITS.segments ||
-        !integer(proof.startMs) ||
-        !integer(proof.endMs) ||
-        proof.endMs <= proof.startMs ||
-        typeof proof.quote !== "string" ||
-        !proof.quote ||
-        proof.quote.length > ACTION_LIMITS.quoteChars ||
-        !Array.isArray(proof.reportIds) ||
-        proof.reportIds.length > 20 ||
-        !proof.reportIds.every(actionIdentifier)
-      )
-        throw new Error("Invalid action evidence");
-    if (
-      item.lease !== null &&
-      (!ownerIdentifier(item.lease.ownerId) ||
-        !actionIdentifier(state.leaseSecrets[item.id]) ||
-        !integer(item.lease.expiresAt) ||
-        !integer(item.lease.revision) ||
-        typeof item.lease.agentName !== "string" ||
-        item.lease.agentName.length > 80)
-    )
-      throw new Error("Invalid action lease");
-    if (
-      item.resolution !== null &&
-      (!integer(item.resolution.at) ||
-        !ownerIdentifier(item.resolution.ownerId) ||
-        typeof item.resolution.note !== "string" ||
-        item.resolution.note.length > 1000)
-    )
-      throw new Error("Invalid action resolution");
+    validateItem(item, state, ids);
+    validateEvidence(item);
+    validateLease(item, state);
+    validateResolution(item);
   }
   return structuredClone(state);
+}
+
+function invalidOwner(token: ActionAgentToken) {
+  return (
+    (token.ownerGeneration !== undefined && !integer(token.ownerGeneration)) ||
+    (token.ownerEmail !== undefined &&
+      (typeof token.ownerEmail !== "string" ||
+        token.ownerEmail.length > 254 ||
+        !token.ownerEmail.includes("@")))
+  );
+}
+
+function invalidScope(token: ActionAgentToken) {
+  return (
+    !(token.recordingId === null || actionIdentifier(token.recordingId)) ||
+    !(token.gameId === null || actionIdentifier(token.gameId)) ||
+    (!token.recordingId && !token.gameId)
+  );
 }
 export function validateActionToken(
   value: unknown,
@@ -170,14 +242,8 @@ export function validateActionToken(
     !/^[a-f0-9]{64}$/.test(token.hash) ||
     !integer(token.expiresAt) ||
     typeof token.revoked !== "boolean" ||
-    (token.ownerGeneration !== undefined && !integer(token.ownerGeneration)) ||
-    (token.ownerEmail !== undefined &&
-      (typeof token.ownerEmail !== "string" ||
-        token.ownerEmail.length > 254 ||
-        !token.ownerEmail.includes("@"))) ||
-    !(token.recordingId === null || actionIdentifier(token.recordingId)) ||
-    !(token.gameId === null || actionIdentifier(token.gameId)) ||
-    (!token.recordingId && !token.gameId)
+    invalidOwner(token) ||
+    invalidScope(token)
   )
     throw new Error("Invalid agent token");
   return structuredClone(token);

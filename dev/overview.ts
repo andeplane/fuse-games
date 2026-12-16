@@ -6,6 +6,8 @@ import type {
 import type { Dom } from "./dom.js";
 import { coverageNote } from "./events.js";
 import { isParticipation } from "fuse-telemetry/explorer-contracts";
+import { activityChart } from "./activity-chart.js";
+
 const count = (events: readonly ExplorerEvent[], name: string) =>
   events.filter((event) => event.name === name && isParticipation(event))
     .length;
@@ -13,64 +15,74 @@ const unique = (
   events: readonly ExplorerEvent[],
   key: "userId" | "sessionId",
 ) => new Set(events.map((event) => event[key])).size;
-export function renderOverview(
-  dom: Dom,
-  data: ExplorerResult,
-  activeMonth: ExplorerResult,
-  from: string,
-  to: string,
-  drill: (rule?: EventConstraint) => void,
-  activeCounts?: { daily: number; monthly: number },
-): HTMLElement {
-  const { node, button } = dom;
-  const section = node("section", "overview");
-  const top = node("div", "section-heading");
-  top.append(
-    node("h2", "", "Who is playing, and how much?"),
-    button("Explore raw events", () => drill(), "quiet"),
+
+interface OverviewContext {
+  dom: Dom;
+  data: ExplorerResult;
+  section: HTMLElement;
+  from: string;
+  to: string;
+}
+type ActiveCounts = { daily: number; monthly: number };
+
+function gameStarts(event: ExplorerEvent) {
+  return (
+    isParticipation(event) &&
+    (event.name === "fuse.Round Started" || event.name === "fuse.Match Started")
   );
-  section.append(top);
+}
+
+function activeLabel(
+  summary: ActiveCounts | undefined,
+  period: keyof ActiveCounts,
+  month: ExplorerResult,
+  daily: ExplorerEvent[],
+) {
+  if (summary) return String(summary[period]);
+  if (month.truncated) return "—";
+  return String(unique(period === "daily" ? daily : month.events, "userId"));
+}
+
+function showActivity(
+  { section, dom, data, to }: OverviewContext,
+  activeMonth: ExplorerResult,
+  activeCounts?: ActiveCounts,
+) {
+  const { node } = dom;
   const daily = activeMonth.events.filter(
     (event) => new Date(event.occurredAt).toISOString().slice(0, 10) === to,
   );
   const stats = node("dl", "activity-summary");
+  const countPrefix = data.truncated ? "≥ " : "";
   const measures = [
     [
       "DAU",
-      activeCounts
-        ? String(activeCounts.daily)
-        : activeMonth.truncated
-          ? "—"
-          : String(unique(daily, "userId")),
+      activeLabel(activeCounts, "daily", activeMonth, daily),
       `Active browsers · ${to}`,
     ],
     [
       "MAU",
-      activeCounts
-        ? String(activeCounts.monthly)
-        : activeMonth.truncated
-          ? "—"
-          : String(unique(activeMonth.events, "userId")),
+      activeLabel(activeCounts, "monthly", activeMonth, daily),
       `Active browsers · ${to.slice(0, 7)} to date`,
     ],
     [
       "Round plays",
-      `${data.truncated ? "≥ " : ""}${data.summary.roundPlays}`,
+      `${countPrefix}${data.summary.roundPlays}`,
       "Participating browsers · selected dates",
     ],
     [
       "Match plays",
-      `${data.truncated ? "≥ " : ""}${data.summary.matchPlays}`,
+      `${countPrefix}${data.summary.matchPlays}`,
       "Match starts · selected dates",
     ],
     [
       "Sessions",
-      `${data.truncated ? "≥ " : ""}${data.summary.sessions}`,
+      `${countPrefix}${data.summary.sessions}`,
       "Visits with matching events",
     ],
     [
       "Games played",
-      `${data.truncated ? "≥ " : ""}${new Set(data.events.filter((event) => isParticipation(event) && (event.name === "fuse.Round Started" || event.name === "fuse.Match Started")).map((event) => event.gameId)).size}`,
+      `${countPrefix}${new Set(data.events.filter(gameStarts).map((event) => event.gameId)).size}`,
       "Games with a round or match start",
     ],
   ];
@@ -108,6 +120,10 @@ export function renderOverview(
         "Complete active-browser history is unavailable within the query or retention limit. DAU/MAU are withheld rather than undercounted. Narrow the game or filters, or choose a recent month.",
       ),
     );
+}
+
+function showCharts({ section, dom, data, from, to }: OverviewContext) {
+  const { node } = dom;
   const charts = node("div", "activity-charts");
   const days: string[] = [];
   for (
@@ -122,21 +138,19 @@ export function renderOverview(
     ),
   );
   charts.append(
-    activityChart(
-      dom,
-      "Daily active browsers",
-      days,
-      dailyEvents.map((events) => unique(events, "userId")),
-      "browsers",
-    ),
-    activityChart(
-      dom,
-      "Rounds played and completed",
-      days,
-      dailyEvents.map((events) => count(events, "fuse.Round Started")),
-      "round plays",
-      dailyEvents.map((events) => count(events, "fuse.Round Ended")),
-    ),
+    activityChart(dom, {
+      title: "Daily active browsers",
+      dates: days,
+      values: dailyEvents.map((events) => unique(events, "userId")),
+      unit: "browsers",
+    }),
+    activityChart(dom, {
+      title: "Rounds played and completed",
+      dates: days,
+      values: dailyEvents.map((events) => count(events, "fuse.Round Started")),
+      unit: "round plays",
+      secondary: dailyEvents.map((events) => count(events, "fuse.Round Ended")),
+    }),
   );
   if (data.truncated)
     section.append(
@@ -147,6 +161,13 @@ export function renderOverview(
       ),
     );
   else section.append(charts);
+}
+
+function showGames(
+  { section, dom, data, from, to }: OverviewContext,
+  drill: (rule?: EventConstraint) => void,
+) {
+  const { node, button } = dom;
   const heading = node("div", "section-heading");
   heading.append(
     node("h2", "", "Which games are people playing?"),
@@ -217,6 +238,29 @@ export function renderOverview(
         "No matching activity. Choose another game or date range, or clear a constraint.",
       ),
     );
+}
+
+export function renderOverview(
+  dom: Dom,
+  data: ExplorerResult,
+  activeMonth: ExplorerResult,
+  from: string,
+  to: string,
+  drill: (rule?: EventConstraint) => void,
+  activeCounts?: ActiveCounts,
+): HTMLElement {
+  const { node, button } = dom;
+  const section = node("section", "overview");
+  const top = node("div", "section-heading");
+  top.append(
+    node("h2", "", "Who is playing, and how much?"),
+    button("Explore raw events", () => drill(), "quiet"),
+  );
+  section.append(top);
+  const context = { section, dom, data, from, to };
+  showActivity(context, activeMonth, activeCounts);
+  showCharts(context);
+  showGames(context, drill);
   const details = node("details", "metric-definitions");
   details.append(
     node("summary", "", "How these numbers are counted"),
@@ -228,116 +272,4 @@ export function renderOverview(
   );
   section.append(details);
   return section;
-}
-function activityChart(
-  dom: Dom,
-  title: string,
-  dates: string[],
-  values: number[],
-  unit: string,
-  secondary?: number[],
-): HTMLElement {
-  const { node } = dom;
-  const figure = node("figure", "activity-chart");
-  figure.append(node("figcaption", "", title));
-  const document = figure.ownerDocument,
-    ns = "http://www.w3.org/2000/svg";
-  const svg = document.createElementNS(ns, "svg");
-  svg.setAttribute("viewBox", "0 0 620 220");
-  svg.setAttribute("role", "img");
-  svg.setAttribute(
-    "aria-label",
-    `${title}. ${unit}; exact daily values below.`,
-  );
-  const max = Math.max(1, ...values, ...(secondary ?? [])),
-    ceiling = Math.max(1, Math.ceil(max / 4) * 4);
-  for (let index = 0; index <= 4; index++) {
-    const y = 180 - index * 40;
-    const line = document.createElementNS(ns, "line");
-    for (const [key, value] of Object.entries({
-      x1: 44,
-      x2: 608,
-      y1: y,
-      y2: y,
-    }))
-      line.setAttribute(key, String(value));
-    line.setAttribute("class", "chart-grid");
-    const text = document.createElementNS(ns, "text");
-    text.setAttribute("x", "34");
-    text.setAttribute("y", String(y + 4));
-    text.setAttribute("text-anchor", "end");
-    text.textContent = String((index * ceiling) / 4);
-    svg.append(line, text);
-  }
-  const draw = (numbers: number[], className: string) => {
-    const line = document.createElementNS(ns, "polyline");
-    line.setAttribute(
-      "points",
-      numbers
-        .map(
-          (value, index) =>
-            `${numbers.length < 2 ? 326 : 44 + (index / (numbers.length - 1)) * 564},${180 - (value / ceiling) * 160}`,
-        )
-        .join(" "),
-    );
-    line.setAttribute("class", className);
-    svg.append(line);
-    numbers.forEach((value, index) => {
-      const dot = document.createElementNS(ns, "circle");
-      dot.setAttribute(
-        "cx",
-        String(
-          numbers.length < 2 ? 326 : 44 + (index / (numbers.length - 1)) * 564,
-        ),
-      );
-      dot.setAttribute("cy", String(180 - (value / ceiling) * 160));
-      dot.setAttribute("r", "3");
-      dot.setAttribute("class", className);
-      const tooltip = document.createElementNS(ns, "title");
-      tooltip.textContent = `${dates[index]}: ${value} ${className === "chart-secondary" ? "completions" : unit}`;
-      dot.append(tooltip);
-      svg.append(dot);
-    });
-  };
-  draw(values, "chart-primary");
-  if (secondary) draw(secondary, "chart-secondary");
-  for (const [x, anchor, text] of [
-    [44, "start", dates[0]],
-    [608, "end", dates.at(-1)],
-  ] as const) {
-    const label = document.createElementNS(ns, "text");
-    label.setAttribute("x", String(x));
-    label.setAttribute("y", "210");
-    label.setAttribute("text-anchor", anchor);
-    label.textContent = text ?? "";
-    svg.append(label);
-  }
-  figure.append(svg);
-  if (secondary)
-    figure.append(
-      node("p", "chart-legend", "Cyan: round plays · Lime: completions"),
-    );
-  const details = node("details");
-  details.append(node("summary", "", "Daily values"));
-  const table = node("table"),
-    head = node("tr");
-  for (const label of [
-    "Date · UTC",
-    unit,
-    ...(secondary ? ["Completions"] : []),
-  ])
-    head.append(node("th", "", label));
-  const thead = node("thead");
-  thead.append(head);
-  const body = node("tbody");
-  dates.forEach((day, index) => {
-    const row = node("tr");
-    row.append(node("th", "", day), node("td", "", String(values[index])));
-    if (secondary) row.append(node("td", "", String(secondary[index])));
-    body.append(row);
-  });
-  table.append(thead, body);
-  details.append(table);
-  figure.append(details);
-  return figure;
 }

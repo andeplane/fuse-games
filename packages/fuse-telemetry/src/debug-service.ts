@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { RoomError } from "fuse-network-be";
 import {
   DEBUG_LIMITS as L,
@@ -21,25 +20,31 @@ import {
   type LimitRecord,
 } from "./debug-store.js";
 import type { PrivateObjectStorage } from "./storage.js";
+import {
+  checksum,
+  debugAssert,
+  debugUuid,
+  integer,
+  plain,
+  readScreenshot,
+  validateWav,
+} from "./debug-media.js";
+import {
+  recordingSummary,
+  reportView,
+  recordingSegments,
+  reportPage,
+  recordingPage,
+} from "./debug-views.js";
+export {
+  checksum,
+  debugAssert,
+  debugUuid,
+  validateWav,
+  recordingSummary,
+  reportView,
+};
 
-export const debugUuid = (v: unknown): v is string =>
-  typeof v === "string" &&
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(
-    v,
-  );
-const integer = (v: unknown): v is number =>
-  Number.isSafeInteger(v) && Number(v) >= 0;
-const plain = (v: unknown): v is Record<string, unknown> =>
-  !!v && typeof v === "object" && !Array.isArray(v);
-export function debugAssert(
-  condition: unknown,
-  status = 400,
-  message = "Invalid playtest request",
-): asserts condition {
-  if (!condition) throw new RoomError(status, message);
-}
-export const checksum = (bytes: Uint8Array | string): string =>
-  createHash("sha256").update(bytes).digest("hex");
 function ofKind<K extends DebugRecord["kind"]>(
   value: DebugRecord | undefined,
   kind: K,
@@ -65,115 +70,88 @@ function quota(value: DebugRecord | undefined, now: number): LimitRecord {
     }
   );
 }
-export function recordingSummary(r: RecordingRecord): RecordingSummary {
-  const {
-    id,
-    gameId,
-    startedAt,
-    lastUploadAt,
-    status,
-    durationMs,
-    bytes,
-    expiresAt,
-  } = r;
-  return {
-    id,
-    gameId,
-    startedAt,
-    lastUploadAt,
-    status,
-    durationMs,
-    bytes,
-    expiresAt,
-    ...(r.handled !== undefined ? { handled: r.handled } : {}),
-  };
+interface ReportReservation {
+  now: number;
+  bytes: number;
+  fingerprint: string;
+  trusted: boolean;
+  hasScreenshot: boolean;
 }
-export function reportView(r: ReportRecord, now: number): ReportView {
-  const {
-    id,
-    gameId,
-    category,
-    text,
-    createdAt,
-    receivedAt,
-    recordingId,
-    offsetMs,
-    gameState,
-  } = r;
+
+function newReport(
+  body: Omit<ReportSubmission, "screenshot">,
+  { now, fingerprint, trusted, hasScreenshot }: ReportReservation,
+): ReportRecord {
   return {
-    id,
-    gameId,
-    category,
-    text,
-    createdAt,
-    receivedAt,
-    ...(gameState === undefined ? {} : { gameState }),
-    ...(recordingId ? { recordingId, offsetMs } : {}),
-    ...(r.handled !== undefined ? { handled: r.handled } : {}),
-    ...(r.screenshotKey && r.ready && r.mediaExpiresAt > now
-      ? { screenshotUrl: `/api/dev/reports/${id}/screenshot` }
+    kind: "report",
+    ...body,
+    fingerprint,
+    receivedAt: now,
+    expiresAt: now + (trusted ? L.textRetentionMs : L.anonymousRetentionMs),
+    mediaExpiresAt:
+      now + (trusted ? L.mediaRetentionMs : L.anonymousRetentionMs),
+    ready: !hasScreenshot,
+    ...(hasScreenshot
+      ? {
+          screenshotKey: `${trusted ? "screenshots" : "anonymous-screenshots"}/${body.id}`,
+        }
       : {}),
   };
 }
 
-/** Strict canonical PCM16 mono WAV. No claimed MIME/duration can bypass sample counting. */
-export function validateWav(bytes: Uint8Array): {
-  durationMs: number;
-  sampleRate: number;
-} {
+function requireRecordingOwner(
+  recording: RecordingRecord | undefined,
+  owner: string,
+  ownerGeneration: number,
+): asserts recording is RecordingRecord {
   debugAssert(
-    bytes.byteLength >= 46 && bytes.byteLength <= L.segmentBytes,
-    413,
-    "Audio size outside bounds",
+    recording && recording.owner === owner,
+    403,
+    "Recording owner required",
   );
-  const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   debugAssert(
-    b.toString("ascii", 0, 4) === "RIFF" &&
-      b.toString("ascii", 8, 12) === "WAVE" &&
-      b.readUInt32LE(4) === b.length - 8,
+    (recording.ownerGeneration ?? 0) === ownerGeneration,
+    412,
+    "Recording access changed",
   );
-  let offset = 12,
-    sampleRate = 0,
-    dataBytes = 0,
-    format = false,
-    data = false;
-  while (offset + 8 <= b.length) {
-    const tag = b.toString("ascii", offset, offset + 4),
-      length = b.readUInt32LE(offset + 4),
-      start = offset + 8;
-    debugAssert(start + length <= b.length);
-    if (tag === "fmt ") {
-      debugAssert(
-        !format &&
-          length === 16 &&
-          b.readUInt16LE(start) === 1 &&
-          b.readUInt16LE(start + 2) === 1 &&
-          b.readUInt16LE(start + 14) === 16 &&
-          b.readUInt16LE(start + 12) === 2,
-      );
-      sampleRate = b.readUInt32LE(start + 4);
-      debugAssert(
-        sampleRate >= 8000 &&
-          sampleRate <= 96000 &&
-          b.readUInt32LE(start + 8) === sampleRate * 2,
-      );
-      format = true;
-    } else if (tag === "data") {
-      debugAssert(!data && length > 0 && length % 2 === 0);
-      dataBytes = length;
-      data = true;
-    } else debugAssert(false, 400, "Unsupported WAV chunk");
-    offset = start + length + (length % 2);
-  }
+}
+
+function validateLinkedRecording(
+  recording: RecordingRecord | undefined,
+  owner: string | undefined,
+  ownerGeneration: number,
+) {
+  // Reports expose a single denial, even when the owner generation changed.
   debugAssert(
-    format && data && offset === b.length && dataBytes / 2 <= sampleRate * 10,
+    recording &&
+      owner &&
+      recording.owner === owner &&
+      (recording.ownerGeneration ?? 0) === ownerGeneration,
+    403,
+    "Recording owner required",
   );
-  return {
-    sampleRate,
-    // A focus boundary can leave a sub-ms tail after a full ten-second WAV.
-    // Keep every sample and give each nonempty segment a monotonic ms span.
-    durationMs: Math.max(1, Math.round((dataBytes / 2 / sampleRate) * 1000)),
-  };
+}
+
+function hasReportContent(
+  input: Record<string, unknown>,
+): input is Record<string, unknown> &
+  Pick<ReportSubmission, "category" | "text"> {
+  return (
+    typeof input.category === "string" &&
+    ["bug", "feature", "idea", "other"].includes(input.category) &&
+    typeof input.text === "string" &&
+    input.text.length <= 8000 &&
+    input.text.trim().length > 0
+  );
+}
+
+function validateReportLink(input: Record<string, unknown>) {
+  debugAssert(
+    (input.recordingId === undefined && input.offsetMs === undefined) ||
+      (debugUuid(input.recordingId) &&
+        integer(input.offsetMs) &&
+        input.offsetMs <= L.recordingMs),
+  );
 }
 
 export interface DebugServiceOptions {
@@ -306,16 +284,7 @@ export class DebugService {
       [rkey, skey, previous, next, day],
       (records) => {
         const recording = ofKind(live(records.get(rkey), now), "recording");
-        debugAssert(
-          recording && recording.owner === owner,
-          403,
-          "Recording owner required",
-        );
-        debugAssert(
-          (recording.ownerGeneration ?? 0) === ownerGeneration,
-          412,
-          "Recording access changed",
-        );
+        requireRecordingOwner(recording, owner, ownerGeneration);
         debugAssert(
           recording.mediaExpiresAt > now,
           410,
@@ -412,79 +381,27 @@ export class DebugService {
       now = this.now();
     return this.database.transact([key], (records) => {
       const record = ofKind(live(records.get(key), now), "recording");
-      debugAssert(
-        record && record.owner === owner,
-        403,
-        "Recording owner required",
-      );
-      debugAssert(
-        (record.ownerGeneration ?? 0) === ownerGeneration,
-        412,
-        "Recording access changed",
-      );
+      requireRecordingOwner(record, owner, ownerGeneration);
       const next: RecordingRecord = { ...record, status: "finished" };
       return { writes: new Map([[key, next]]), result: recordingSummary(next) };
     });
   }
-  async submitReport(
-    identity: string,
-    owner: string | undefined,
-    input: unknown,
-    ownerGeneration = 0,
-    trusted = Boolean(owner),
-  ) {
+  private parseReport(input: unknown) {
     debugAssert(
       plain(input) &&
         debugUuid(input.id) &&
         this.validGame(input.gameId) &&
-        typeof input.category === "string" &&
-        ["bug", "feature", "idea", "other"].includes(input.category) &&
-        typeof input.text === "string" &&
-        input.text.length <= 8000 &&
-        input.text.trim().length > 0 &&
+        hasReportContent(input) &&
         this.validTime(input.createdAt),
     );
-    debugAssert(
-      (input.recordingId === undefined && input.offsetMs === undefined) ||
-        (debugUuid(input.recordingId) &&
-          integer(input.offsetMs) &&
-          input.offsetMs <= L.recordingMs),
-    );
+    validateReportLink(input);
     const gameState = input.gameState;
     debugAssert(gameState === undefined || isReportGameState(gameState));
-    let screenshot: Uint8Array | undefined,
-      mime: "image/png" | "image/jpeg" | undefined;
-    if (input.screenshot !== undefined) {
-      debugAssert(
-        plain(input.screenshot) &&
-          typeof input.screenshot.mime === "string" &&
-          ["image/png", "image/jpeg"].includes(input.screenshot.mime) &&
-          typeof input.screenshot.base64 === "string" &&
-          input.screenshot.base64.length <=
-            Math.ceil(L.screenshotBytes / 3) * 4 &&
-          /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-            input.screenshot.base64,
-          ),
-      );
-      mime = input.screenshot.mime as typeof mime;
-      screenshot = Buffer.from(input.screenshot.base64, "base64");
-      debugAssert(
-        screenshot.length > 8 &&
-          screenshot.length <= L.screenshotBytes &&
-          (mime === "image/png"
-            ? Buffer.from(screenshot.subarray(0, 8)).equals(
-                Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
-              )
-            : screenshot[0] === 255 &&
-              screenshot[1] === 216 &&
-              screenshot[screenshot.length - 2] === 255 &&
-              screenshot[screenshot.length - 1] === 217),
-      );
-    }
+    const { screenshot, mime } = readScreenshot(input);
     const body: Omit<ReportSubmission, "screenshot"> = {
       id: input.id,
       gameId: input.gameId,
-      category: input.category as ReportSubmission["category"],
+      category: input.category,
       text: input.text,
       ...(gameState === undefined ? {} : { gameState }),
       createdAt: input.createdAt,
@@ -492,6 +409,33 @@ export class DebugService {
         ? { recordingId: input.recordingId, offsetMs: input.offsetMs as number }
         : {}),
     };
+    return { body, screenshot, mime };
+  }
+
+  private checkReportBudget(
+    global: LimitRecord,
+    { now, bytes }: ReportReservation,
+  ) {
+    if (
+      global.reports >= L.dailyGlobalReports ||
+      global.durationMs + bytes > L.dailyGlobalReportBytes
+    ) {
+      if (now - this.lastReportWarning >= 60_000) {
+        this.lastReportWarning = now;
+        console.error("Telemetry global report budget exceeded");
+      }
+      throw new RoomError(429, "Daily report budget reached");
+    }
+  }
+
+  async submitReport(
+    identity: string,
+    owner: string | undefined,
+    input: unknown,
+    ownerGeneration = 0,
+    trusted = Boolean(owner),
+  ) {
+    const { body, screenshot, mime } = this.parseReport(input);
     const now = this.now(),
       key = reportKey(body.id),
       day = `limit:report:${checksum(identity)}:${Math.floor(now / 86400_000)}`,
@@ -509,14 +453,7 @@ export class DebugService {
       (records) => {
         if (rkey) {
           const recording = ofKind(live(records.get(rkey), now), "recording");
-          debugAssert(
-            recording &&
-              owner &&
-              recording.owner === owner &&
-              (recording.ownerGeneration ?? 0) === ownerGeneration,
-            403,
-            "Recording owner required",
-          );
+          validateLinkedRecording(recording, owner, ownerGeneration);
         }
         const current = ofKind(records.get(key), "report");
         if (current) {
@@ -540,32 +477,15 @@ export class DebugService {
           4096 +
           Buffer.byteLength(JSON.stringify(body)) +
           (screenshot?.length ?? 0);
-        if (
-          global.reports >= L.dailyGlobalReports ||
-          global.durationMs + bytes > L.dailyGlobalReportBytes
-        ) {
-          if (now - this.lastReportWarning >= 60_000) {
-            this.lastReportWarning = now;
-            console.error("Telemetry global report budget exceeded");
-          }
-          throw new RoomError(429, "Daily report budget reached");
-        }
-        const value: ReportRecord = {
-          kind: "report",
-          ...body,
+        const reservation = {
+          now,
+          bytes,
           fingerprint,
-          receivedAt: now,
-          expiresAt:
-            now + (trusted ? L.textRetentionMs : L.anonymousRetentionMs),
-          mediaExpiresAt:
-            now + (trusted ? L.mediaRetentionMs : L.anonymousRetentionMs),
-          ready: !screenshot,
-          ...(screenshot
-            ? {
-                screenshotKey: `${trusted ? "screenshots" : "anonymous-screenshots"}/${body.id}`,
-              }
-            : {}),
+          trusted,
+          hasScreenshot: Boolean(screenshot),
         };
+        this.checkReportBudget(global, reservation);
+        const value = newReport(body, reservation);
         return {
           writes: new Map<string, DebugRecord>([
             [key, value],
@@ -641,24 +561,13 @@ export class DebugService {
         (!recordingId || debugUuid(recordingId)),
     );
     const rows = await this.database.list(
-        "report",
-        "report:",
-        cursor,
-        limit + 1,
-        recordingId,
-      ),
-      visible = rows.slice(0, limit);
-    return {
-      reports: visible.flatMap(({ value }) =>
-        value.kind === "report" &&
-        value.ready &&
-        value.expiresAt > this.now() &&
-        (!recordingId || value.recordingId === recordingId)
-          ? [reportView(value, this.now())]
-          : [],
-      ),
-      ...(rows.length > limit ? { nextCursor: visible.at(-1)!.key } : {}),
-    };
+      "report",
+      "report:",
+      cursor,
+      limit + 1,
+      recordingId,
+    );
+    return reportPage(rows, limit, recordingId, () => this.now());
   }
   async listRecordings(limit = 25, cursor?: string) {
     debugAssert(
@@ -668,20 +577,12 @@ export class DebugService {
         (!cursor || /^recording:[\da-f-]{36}$/i.test(cursor)),
     );
     const rows = await this.database.list(
-        "recording",
-        "recording:",
-        cursor,
-        limit + 1,
-      ),
-      visible = rows.slice(0, limit);
-    return {
-      recordings: visible.flatMap(({ value }) =>
-        value.kind === "recording" && value.expiresAt > this.now()
-          ? [recordingSummary(value)]
-          : [],
-      ),
-      ...(rows.length > limit ? { nextCursor: visible.at(-1)!.key } : {}),
-    };
+      "recording",
+      "recording:",
+      cursor,
+      limit + 1,
+    );
+    return recordingPage(rows, limit, () => this.now());
   }
   async detail(id: string): Promise<RecordingDetail> {
     const recording = await this.recording(id),
@@ -692,28 +593,7 @@ export class DebugService {
       undefined,
       L.recordingSegments,
     );
-    const segments = rows.flatMap(({ value: s }) =>
-      s.kind === "segment" && s.expiresAt > now
-        ? [
-            {
-              sequence: s.sequence,
-              ...(s.gameId ? { gameId: s.gameId } : {}),
-              startMs: s.startMs,
-              endMs: s.endMs,
-              status: s.status,
-              ...(s.transcript !== undefined
-                ? { transcript: s.transcript }
-                : {}),
-              ...(s.error ? { error: s.error } : {}),
-              ...(s.generation && s.mediaExpiresAt > now
-                ? {
-                    audioUrl: `/api/dev/recordings/${id}/segments/${s.sequence}/audio`,
-                  }
-                : {}),
-            },
-          ]
-        : [],
-    );
+    const segments = recordingSegments(rows, id, now);
     // Reports are paginated separately; detail exposes the first bounded page explicitly via the reports list API.
     const page = await this.listReports(50, undefined, id);
     return {
