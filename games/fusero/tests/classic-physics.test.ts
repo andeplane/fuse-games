@@ -6,7 +6,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
-  CLASSIC_PHYSICS,
   LEFT,
   RIGHT,
   UP,
@@ -21,15 +20,20 @@ import {
   SLOT5,
   SELECT_MOD,
   STRAFE,
+} from "../src/engine/classic/physics-types.js";
+import {
+  shootRope,
+  stepClassicRope,
+  ropeForce,
+} from "../src/engine/classic/rope.js";
+import {
+  CLASSIC_PHYSICS,
   stepWorm,
   stepWormWithControls,
   stepClassicControls,
   stepClassicMovement,
   stepClassicAim,
   checkOnGround,
-  shootRope,
-  stepClassicRope,
-  ropeForce,
   faceDirection,
   seconds,
   f,

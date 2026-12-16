@@ -3,10 +3,8 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { inflateSync } from "node:zlib";
 import { test } from "node:test";
+import { AIR, DIRT, ROCK } from "../src/engine/classic/terrain-types.js";
 import {
-  AIR,
-  DIRT,
-  ROCK,
   asPhysicsTerrain,
   canHook,
   carveHole,
@@ -32,6 +30,57 @@ import {
   HOLE_MASKS,
 } from "../src/engine/classic/terrain-masks.js";
 
+interface Neighbors {
+  left: number;
+  above: number;
+  upperLeft: number;
+}
+
+function paeth({ left: a, above: b, upperLeft: c }: Neighbors) {
+  const p = a + b - c,
+    pa = Math.abs(p - a),
+    pb = Math.abs(p - b),
+    pc = Math.abs(p - c);
+  return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+}
+
+function predict(filter: number, neighbors: Neighbors) {
+  const { left, above } = neighbors;
+  switch (filter) {
+    case 0:
+      return 0;
+    case 1:
+      return left;
+    case 2:
+      return above;
+    case 3:
+      return Math.floor((left + above) / 2);
+    default:
+      return paeth(neighbors);
+  }
+}
+
+function decodeRows(
+  filtered: Buffer,
+  { width, height }: { width: number; height: number },
+) {
+  const stride = width * 3;
+  const rgb = new Uint8Array(stride * height);
+  for (let y = 0; y < height; y++) {
+    const filter = filtered[y * (stride + 1)]!;
+    for (let x = 0; x < stride; x++) {
+      const at = y * stride + x,
+        left = x >= 3 ? rgb[at - 3]! : 0,
+        above = y > 0 ? rgb[at - stride]! : 0,
+        upperLeft = y > 0 && x >= 3 ? rgb[at - stride - 3]! : 0;
+      const predictor = predict(filter, { left, above, upperLeft });
+      rgb[at] = filtered[y * (stride + 1) + 1 + x]! + predictor;
+    }
+  }
+
+  return rgb;
+}
+
 /** Read the original RGB PNG fixtures independently of generated mask constants. */
 function png(name: string) {
   const bytes = readFileSync(new URL(`../upstream/${name}`, import.meta.url));
@@ -48,36 +97,7 @@ function png(name: string) {
       chunks.push(bytes.subarray(offset + 8, offset + 8 + length));
     offset += length + 12;
   }
-  const filtered = inflateSync(Buffer.concat(chunks)),
-    stride = width * 3;
-  const rgb = new Uint8Array(stride * height);
-  const paeth = (a: number, b: number, c: number) => {
-    const p = a + b - c,
-      pa = Math.abs(p - a),
-      pb = Math.abs(p - b),
-      pc = Math.abs(p - c);
-    return pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
-  };
-  for (let y = 0; y < height; y++) {
-    const filter = filtered[y * (stride + 1)]!;
-    for (let x = 0; x < stride; x++) {
-      const at = y * stride + x,
-        left = x >= 3 ? rgb[at - 3]! : 0,
-        above = y > 0 ? rgb[at - stride]! : 0,
-        upperLeft = y > 0 && x >= 3 ? rgb[at - stride - 3]! : 0;
-      const predictor =
-        filter === 0
-          ? 0
-          : filter === 1
-            ? left
-            : filter === 2
-              ? above
-              : filter === 3
-                ? Math.floor((left + above) / 2)
-                : paeth(left, above, upperLeft);
-      rgb[at] = filtered[y * (stride + 1) + 1 + x]! + predictor;
-    }
-  }
+  const rgb = decodeRows(inflateSync(Buffer.concat(chunks)), { width, height });
   const pixel = (x: number, y: number) => [
     ...rgb.subarray((y * width + x) * 3, (y * width + x) * 3 + 3),
   ];
