@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import * as THREE from "three";
-import { Batch, writeMatrix } from "../src/render3d/instances.js";
+import { Batch, Scale, writeMatrix } from "../src/render3d/instances.js";
 import { createStrategicMarkerCache } from "../src/render3d/field-markers.js";
 import { uploadLive } from "../src/render3d/effects3d.js";
 import * as rig from "../src/render3d/rig.js";
@@ -87,7 +87,7 @@ test("a flat height texture makes a straight-up normal map", () => {
 
 test("instance matrices match three.js composing scale, yaw and position", () => {
   const out = new Float32Array(32);
-  writeMatrix(out, 1, 3, 0.5, -2, 0.7, 1.5, 2, 0.5);
+  writeMatrix(out, 1, 3, 0.5, -2, 0.7, new Scale().set(1.5, 2, 0.5));
   const expected = new THREE.Matrix4().compose(
     new THREE.Vector3(3, 0.5, -2),
     new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0.7),
@@ -97,7 +97,7 @@ test("instance matrices match three.js composing scale, yaw and position", () =>
     assert.ok(Math.abs(v - expected.elements[i]!) < 1e-6, `element ${i}`),
   );
   // A leg's swing tilts about x before the yaw: three.js's YXZ Euler order.
-  writeMatrix(out, 0, 1, 2, 3, 0.7, 0.1, 0.3, 0.1, 0.4);
+  writeMatrix(out, 0, 1, 2, 3, 0.7, new Scale().set(0.1, 0.3, 0.1), 0.4);
   const swung = new THREE.Matrix4().compose(
     new THREE.Vector3(1, 2, 3),
     new THREE.Quaternion().setFromEuler(new THREE.Euler(0.4, 0.7, 0, "YXZ")),
@@ -111,7 +111,7 @@ test("instance matrices match three.js composing scale, yaw and position", () =>
 test("a batch refills each frame and doubles when a frame outgrows it, keeping what it holds", () => {
   const batch = new Batch(2);
   batch.begin();
-  for (let i = 0; i < 5; i++) batch.push(i, 0, 0, 0, 1, 1, 1, [i, 0, 1]);
+  for (let i = 0; i < 5; i++) batch.push(i, 0, 0, 0, 1, [i, 0, 1]);
   assert.equal(batch.count, 5);
   assert.equal(batch.capacity, 8);
   assert.ok(batch.grown);
@@ -123,7 +123,7 @@ test("a batch refills each frame and doubles when a frame outgrows it, keeping w
   assert.equal(batch.colors[4 * 3], 4);
   const arrays = batch.matrices;
   batch.begin();
-  batch.push(9, 0, 0, 0, 1, 1, 1, [0, 0, 0]);
+  batch.push(9, 0, 0, 0, 1, [0, 0, 0]);
   assert.equal(batch.count, 1);
   assert.ok(!batch.grown);
   assert.equal(batch.matrices, arrays, "no new arrays once grown");

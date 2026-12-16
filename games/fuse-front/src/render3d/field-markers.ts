@@ -121,13 +121,12 @@ function appendLine(
     dz = bz - az;
   const length = Math.hypot(dx, dz);
   if (length > 0.01)
-    batch.push(
+    batch.flat(
       (ax + bx) / 2,
       (ay + by) / 2,
       (az + bz) / 2,
       Math.atan2(dx, dz),
       width,
-      1,
       length,
       color,
     );
@@ -159,7 +158,7 @@ export function appendTargetMarkers(
     z / TILE,
   ];
   const ringAt = ([px, py, pz]: ProjectedPoint, r: number) => {
-    batches.aimRing.push(px, py, pz, 0, r / TILE, 1, r / TILE, colors.target);
+    batches.aimRing.flat(px, py, pz, 0, r / TILE, r / TILE, colors.target);
   };
   const p = heroesBefore.get(hero.seat) ?? hero;
   const hx = p.x + (hero.x - p.x) * t,
@@ -174,18 +173,9 @@ export function appendTargetMarkers(
     const point = at(m.x, m.y),
       [px, py, pz] = point,
       [outer, inner] = m.rings;
-    batches.ring.push(px, py, pz, 0, outer / TILE, 1, outer / TILE, colour);
+    batches.ring.flat(px, py, pz, 0, outer / TILE, outer / TILE, colour);
     if (inner > 0)
-      batches.aimRing.push(
-        px,
-        py,
-        pz,
-        0,
-        inner / TILE,
-        1,
-        inner / TILE,
-        colour,
-      );
+      batches.aimRing.flat(px, py, pz, 0, inner / TILE, inner / TILE, colour);
     appendLine(batches.aimLine, routeFrom ?? heroPoint(), point, 2, colour);
     routeFrom = point;
   }
