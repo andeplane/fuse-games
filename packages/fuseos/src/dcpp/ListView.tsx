@@ -25,6 +25,70 @@ export type ListViewProps<T> = {
   className?: string;
 };
 
+type SortOrder = { key: string; up: boolean };
+function sortedRows<T>(
+  columns: readonly Column<T>[],
+  rows: readonly T[],
+  sort: SortOrder | null,
+) {
+  const sortColumn = columns.find((column) => column.key === sort?.key);
+  return sort && sortColumn?.sort
+    ? [...rows].sort((a, b) => {
+        const left = sortColumn.sort?.(a) ?? "";
+        const right = sortColumn.sort?.(b) ?? "";
+        const order =
+          typeof left === "number" && typeof right === "number"
+            ? left - right
+            : String(left).localeCompare(String(right));
+        return sort.up ? order : -order;
+      })
+    : rows;
+}
+function ListHeader<T>({
+  columns,
+  sort,
+  setSort,
+}: {
+  columns: readonly Column<T>[];
+  sort: SortOrder | null;
+  setSort: (update: (current: SortOrder | null) => SortOrder) => void;
+}) {
+  return (
+    <thead>
+      <tr>
+        {columns.map((column) => (
+          <th
+            key={column.key}
+            scope="col"
+            aria-sort={
+              sort?.key === column.key
+                ? sort.up
+                  ? "ascending"
+                  : "descending"
+                : undefined
+            }
+            className={column.align === "right" ? "dc-right" : undefined}
+            onClick={() => {
+              if (!column.sort) return;
+              setSort((current) =>
+                current?.key === column.key
+                  ? { key: column.key, up: !current.up }
+                  : { key: column.key, up: true },
+              );
+            }}
+          >
+            {column.label}
+            {sort?.key === column.key ? (
+              <span className="dc-sort" aria-hidden>
+                {sort.up ? "▲" : "▼"}
+              </span>
+            ) : null}
+          </th>
+        ))}
+      </tr>
+    </thead>
+  );
+}
 /**
  * A Win32 report-mode ListView: raised header buttons over a white, sunken field of 16px rows, a navy
  * selection, click-to-sort headers with the little arrow. Columns keep their pixel widths and the field
@@ -42,20 +106,8 @@ export function ListView<T>({
   rowClass,
   className,
 }: ListViewProps<T>) {
-  const [sort, setSort] = useState<{ key: string; up: boolean } | null>(null);
-  const sortColumn = columns.find((column) => column.key === sort?.key);
-  const sorted =
-    sort && sortColumn?.sort
-      ? [...rows].sort((a, b) => {
-          const left = sortColumn.sort?.(a) ?? "";
-          const right = sortColumn.sort?.(b) ?? "";
-          const order =
-            typeof left === "number" && typeof right === "number"
-              ? left - right
-              : String(left).localeCompare(String(right));
-          return sort.up ? order : -order;
-        })
-      : rows;
+  const [sort, setSort] = useState<SortOrder | null>(null);
+  const sorted = sortedRows(columns, rows, sort);
   const width = columns.reduce((sum, column) => sum + column.width, 0);
   return (
     <div className={`dc-list ${className ?? ""}`}>
@@ -65,39 +117,7 @@ export function ListView<T>({
             <col key={column.key} style={{ width: column.width }} />
           ))}
         </colgroup>
-        <thead>
-          <tr>
-            {columns.map((column) => (
-              <th
-                key={column.key}
-                scope="col"
-                aria-sort={
-                  sort?.key === column.key
-                    ? sort.up
-                      ? "ascending"
-                      : "descending"
-                    : undefined
-                }
-                className={column.align === "right" ? "dc-right" : undefined}
-                onClick={() => {
-                  if (!column.sort) return;
-                  setSort((current) =>
-                    current?.key === column.key
-                      ? { key: column.key, up: !current.up }
-                      : { key: column.key, up: true },
-                  );
-                }}
-              >
-                {column.label}
-                {sort?.key === column.key ? (
-                  <span className="dc-sort" aria-hidden>
-                    {sort.up ? "▲" : "▼"}
-                  </span>
-                ) : null}
-              </th>
-            ))}
-          </tr>
-        </thead>
+        <ListHeader columns={columns} sort={sort} setSort={setSort} />
         <tbody>
           {sorted.map((row) => {
             const key = rowKey(row);

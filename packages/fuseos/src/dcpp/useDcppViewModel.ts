@@ -124,45 +124,9 @@ function useClient(deps: DcppDeps): DcClient {
   return client;
 }
 
-export function useDcppViewModel(): DcppViewModel {
-  const deps = useContext(DcppDepsContext);
-  const registry = useContext(WinampRegistryContext);
-  const commands = useWindowCommands();
-  const openInNotepad = useOpenInNotepad();
-  const client = useClient(deps);
-  const state = useSyncExternalStore(client.subscribe, client.getState);
-  const manifest = useDiskManifest();
-
-  const repoFiles =
-    manifest.status === "ready" ? manifest.manifest.files : undefined;
-  useEffect(() => {
-    if (repoFiles) client.setRepoFiles(repoFiles);
-  }, [client, repoFiles]);
-
+function useFrames(client: DcClient) {
   const [frames, setFrames] = useState<Frame[]>([{ kind: "publicHubs" }]);
   const [activeKey, setActiveKey] = useState<string | undefined>("publicHubs");
-  const [settingsOpen, setSettingsOpen] = useState(false);
-  const [aboutOpen, setAboutOpen] = useState(false);
-  const [notepadText, setNotepadText] = useState("");
-
-  const deliver = useCallback(
-    ({ item }: DeliveryEvent) => {
-      const { delivery } = item;
-      if (delivery.kind === "repo") openInNotepad(delivery.path);
-      else if (delivery.kind === "track") {
-        const track = deps.tracks.find(
-          (entry) => entry.id === delivery.trackId,
-        );
-        if (!track) return;
-        commands.open({ kind: "winamp" });
-        playTrack(registry, fuseTrackName(track));
-      }
-    },
-    [openInNotepad, deps.tracks, commands, registry],
-  );
-
-  useEffect(() => client.onDelivered(deliver), [client, deliver]);
-
   const openFrame = useCallback((frame: Frame) => {
     const key = frameKey(frame);
     setFrames((current) =>
@@ -220,6 +184,68 @@ export function useDcppViewModel(): DcppViewModel {
     [client, openFrame],
   );
 
+  return {
+    frames,
+    active,
+    activeKey,
+    openFrame,
+    closeFrame,
+    setActiveKey,
+    connect,
+    reconnect,
+    followRedirect,
+    openFileList,
+  };
+}
+export function useDcppViewModel(): DcppViewModel {
+  const deps = useContext(DcppDepsContext);
+  const registry = useContext(WinampRegistryContext);
+  const commands = useWindowCommands();
+  const openInNotepad = useOpenInNotepad();
+  const client = useClient(deps);
+  const state = useSyncExternalStore(client.subscribe, client.getState);
+  const manifest = useDiskManifest();
+
+  const repoFiles =
+    manifest.status === "ready" ? manifest.manifest.files : undefined;
+  useEffect(() => {
+    if (repoFiles) client.setRepoFiles(repoFiles);
+  }, [client, repoFiles]);
+
+  const {
+    frames,
+    active,
+    activeKey,
+    openFrame,
+    closeFrame,
+    setActiveKey,
+    connect,
+    reconnect,
+    followRedirect,
+    openFileList,
+  } = useFrames(client);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [aboutOpen, setAboutOpen] = useState(false);
+  const [notepadText, setNotepadText] = useState("");
+
+  const deliver = useCallback(
+    ({ item }: DeliveryEvent) => {
+      const { delivery } = item;
+      if (delivery.kind === "repo") openInNotepad(delivery.path);
+      else if (delivery.kind === "track") {
+        const track = deps.tracks.find(
+          (entry) => entry.id === delivery.trackId,
+        );
+        if (!track) return;
+        commands.open({ kind: "winamp" });
+        playTrack(registry, fuseTrackName(track));
+      }
+    },
+    [openInNotepad, deps.tracks, commands, registry],
+  );
+
+  useEffect(() => client.onDelivered(deliver), [client, deliver]);
+
   const openFinished = useCallback(
     (id: string) => {
       const item = state.finished.find((entry) => entry.id === id);
@@ -259,6 +285,7 @@ export function useDcppViewModel(): DcppViewModel {
       activeKey,
       openFrame,
       closeFrame,
+      setActiveKey,
       connect,
       reconnect,
       followRedirect,

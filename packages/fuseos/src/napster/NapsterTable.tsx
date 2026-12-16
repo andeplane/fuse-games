@@ -25,26 +25,15 @@ export type NapsterTableProps<T> = {
   empty?: string;
 };
 
-/**
- * The client's list views: a grey header of push-button columns over white rows, the selection in navy. Click
- * selects one row, Ctrl+click toggles, Shift+click extends; a double click (or Enter) opens. Headers sort.
- */
-export function NapsterTable<T>({
-  label,
-  columns,
-  rows,
-  rowKey,
-  selected,
-  onSelect,
-  onOpen,
-  marker,
-  empty,
-}: NapsterTableProps<T>) {
-  const [sort, setSort] = useState<{ key: string; descending: boolean }>();
-  const [anchor, setAnchor] = useState<string>();
+type SortOrder = { key: string; descending: boolean };
+function sortRows<T>(
+  columns: readonly Column<T>[],
+  rows: readonly T[],
+  sort: SortOrder | undefined,
+) {
   const sortColumn = columns.find((column) => column.key === sort?.key);
   const sortValue = sortColumn?.sortValue;
-  const ordered = sortValue
+  return sortValue
     ? [...rows].sort((a, b) => {
         const left = sortValue(a);
         const right = sortValue(b);
@@ -52,8 +41,13 @@ export function NapsterTable<T>({
         return sort?.descending ? -order : order;
       })
     : rows;
-  const keys = ordered.map(rowKey);
-
+}
+function useTableSelection(
+  keys: readonly string[],
+  selected: readonly string[],
+  onSelect: (keys: string[]) => void,
+) {
+  const [anchor, setAnchor] = useState<string>();
   const choose = (
     key: string,
     event: { ctrlKey: boolean; metaKey: boolean; shiftKey: boolean },
@@ -73,7 +67,27 @@ export function NapsterTable<T>({
       );
     else onSelect([key]);
   };
-
+  return choose;
+}
+/**
+ * The client's list views: a grey header of push-button columns over white rows, the selection in navy. Click
+ * selects one row, Ctrl+click toggles, Shift+click extends; a double click (or Enter) opens. Headers sort.
+ */
+export function NapsterTable<T>({
+  label,
+  columns,
+  rows,
+  rowKey,
+  selected,
+  onSelect,
+  onOpen,
+  marker,
+  empty,
+}: NapsterTableProps<T>) {
+  const [sort, setSort] = useState<SortOrder>();
+  const ordered = sortRows(columns, rows, sort);
+  const keys = ordered.map(rowKey);
+  const choose = useTableSelection(keys, selected, onSelect);
   return (
     <div className="napster-list" role="grid" aria-label={label}>
       <div className="napster-list-head" role="row">
