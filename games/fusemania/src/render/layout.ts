@@ -145,6 +145,88 @@ function split(
 export const ownPlace = (fields: number): number =>
   fields % 2 === 1 ? (fields - 1) / 2 : 0;
 
+interface RowGeometry {
+  count: number;
+  own: boolean;
+  local: number;
+  side: number;
+  top: number;
+  bottom: number;
+  right: number;
+}
+
+function placeFields(
+  layout: Layout,
+  row: RowGeometry,
+  whole: { own: number; rival: number },
+) {
+  const { unit } = layout;
+  const { count, own, right } = row;
+  const rivals = own ? count - 1 : 0;
+  const shown = count,
+    mine = own ? ownPlace(shown) : -1;
+  const gap = own
+    ? rivalGap(whole.rival, unit)
+    : Math.round(whole.own * (shown === 1 ? 0.3 : 0.6));
+  const total =
+    (own ? whole.own + rivals * whole.rival : shown * whole.own) * COLUMNS +
+    (shown - 1) * gap;
+  // Every header is as tall as the biggest field's, so the lanes start level.
+  const headerHeight = Math.round(Math.max(30 * unit, whole.own * 0.44));
+  let x = Math.round((right - total) / 2),
+    rival = 0;
+  for (let i = 0; i < shown; i++) {
+    const col = !own || i === mine ? whole.own : whole.rival;
+    // A rider's own slot, then the others in slot order around it.
+    const slot = slotAt(row, i, mine, rival);
+    if (own && i !== mine) rival++;
+    layout.fields.push(
+      fieldAt(
+        row,
+        { slot, x, col, headerHeight },
+        i === 0 && (shown === 1 || i === mine),
+      ),
+    );
+    x += col * COLUMNS + gap;
+  }
+}
+
+function fieldAt(
+  { side, top, bottom }: RowGeometry,
+  {
+    slot,
+    x,
+    col,
+    headerHeight,
+  }: Pick<Field, "slot" | "x" | "col" | "headerHeight">,
+  atLeft: boolean,
+): Field {
+  // Room beside a rider's own field, at the left of the row: the power-up read-out goes there.
+  const gutter = atLeft && x >= col * 2.6;
+  return {
+    slot,
+    x: side + x,
+    col,
+    top,
+    headerHeight,
+    laneTop: top + headerHeight,
+    laneBottom: Math.max(top + headerHeight, bottom),
+    hudX:
+      side + (gutter ? x - Math.round(col * 0.35) : x + Math.round(col * 0.2)),
+    hudAlign: gutter ? -1 : 1,
+  };
+}
+function slotAt(
+  { own, local }: RowGeometry,
+  i: number,
+  mine: number,
+  rival: number,
+) {
+  if (!own) return i;
+  if (i === mine) return local;
+  return rival < local ? rival : rival + 1;
+}
+
 export function layoutFor(
   width: number,
   height: number,
@@ -240,46 +322,7 @@ export function layoutFor(
 
   const area = Math.max(0, bottom - top);
   columns(right, area, whole);
-  const shown = count,
-    mine = own ? ownPlace(shown) : -1;
-  const gap = own
-    ? rivalGap(whole.rival, unit)
-    : Math.round(whole.own * (shown === 1 ? 0.3 : 0.6));
-  const total =
-    (own ? whole.own + rivals * whole.rival : shown * whole.own) * COLUMNS +
-    (shown - 1) * gap;
-  // Every header is as tall as the biggest field's, so the lanes start level.
-  const headerHeight = Math.round(Math.max(30 * unit, whole.own * 0.44));
-  let x = Math.round((right - total) / 2),
-    rival = 0;
-  for (let i = 0; i < shown; i++) {
-    const col = !own || i === mine ? whole.own : whole.rival;
-    // A rider's own slot, then the others in slot order around it.
-    const slot = !own
-      ? i
-      : i === mine
-        ? local
-        : rival < local
-          ? rival
-          : rival + 1;
-    if (own && i !== mine) rival++;
-    // Room beside a rider's own field, at the left of the row: the power-up read-out goes there.
-    const gutter = (shown === 1 || i === mine) && i === 0 && x >= col * 2.6;
-    layout.fields.push({
-      slot,
-      x: side + x,
-      col,
-      top,
-      headerHeight,
-      laneTop: top + headerHeight,
-      laneBottom: Math.max(top + headerHeight, bottom),
-      hudX:
-        side +
-        (gutter ? x - Math.round(col * 0.35) : x + Math.round(col * 0.2)),
-      hudAlign: gutter ? -1 : 1,
-    });
-    x += col * COLUMNS + gap;
-  }
+  placeFields(layout, { count, own, local, right, side, top, bottom }, whole);
   if (layout.panel) layout.panel.x += side;
   return layout;
 }

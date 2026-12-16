@@ -70,6 +70,17 @@ export function strengthAt(effect: Effect, songMs: number): number {
   );
 }
 
+const modifiers = new Map<number, keyof Mods>([
+  [DRUNK, "drunk"],
+  [WAVE, "wave"],
+  [BOOMERANG, "boomerang"],
+  [TORNADO, "tornado"],
+  [HIDDEN, "hidden"],
+  [FLIP, "flip"],
+  [TURBO, "turbo"],
+  [BLACKOUT, "blackout"],
+  [LAG, "lag"],
+]);
 /**
  * The strength of each visual attack on a rider at `songMs`: 0 outside the effect, easing in and out over about
  * `EASE_MS` at its edges. `out` is filled and returned, so a frame need not allocate.
@@ -92,35 +103,8 @@ export function modsAt(
     const effect = effects[i]!;
     const strength = strengthAt(effect, songMs);
     if (strength <= 0) continue;
-    switch (effect[0]) {
-      case DRUNK:
-        if (strength > out.drunk) out.drunk = strength;
-        break;
-      case WAVE:
-        if (strength > out.wave) out.wave = strength;
-        break;
-      case BOOMERANG:
-        if (strength > out.boomerang) out.boomerang = strength;
-        break;
-      case TORNADO:
-        if (strength > out.tornado) out.tornado = strength;
-        break;
-      case HIDDEN:
-        if (strength > out.hidden) out.hidden = strength;
-        break;
-      case FLIP:
-        if (strength > out.flip) out.flip = strength;
-        break;
-      case TURBO:
-        if (strength > out.turbo) out.turbo = strength;
-        break;
-      case BLACKOUT:
-        if (strength > out.blackout) out.blackout = strength;
-        break;
-      case LAG:
-        if (strength > out.lag) out.lag = strength;
-        break;
-    }
+    const key = modifiers.get(effect[0]);
+    if (key !== undefined && strength > out[key]) out[key] = strength;
   }
   return out;
 }
