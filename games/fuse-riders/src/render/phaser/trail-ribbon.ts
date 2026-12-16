@@ -130,10 +130,7 @@ export class TrailRibbonBuilder {
 
   constructor(private readonly radius: number) {}
 
-  update(path: readonly TrailPoint[]): {
-    vertices: RibbonVertex[];
-    changed: boolean;
-  } {
+  private commonPrefix(path: readonly TrailPoint[]) {
     let shared = 0;
     const common = Math.min(path.length, this.source.length);
     while (
@@ -142,8 +139,10 @@ export class TrailRibbonBuilder {
       path[shared]!.y === this.source[shared]!.y
     )
       shared++;
-    if (shared === path.length && shared === this.source.length)
-      return { vertices: this.vertices, changed: false };
+    return shared;
+  }
+
+  private truncate(shared: number) {
     this.source.length = shared;
     this.kept.length = shared;
     // A raw point is kept or dropped by its own distance from the point before it, so a shared raw prefix
@@ -154,6 +153,10 @@ export class TrailRibbonBuilder {
     this.sections.length = Math.max(0, retained - 1);
     this.body.length = Math.max(0, 6 * (retained - 2));
     if (retained < 2) this.cap = [];
+    return retained;
+  }
+
+  private append(path: readonly TrailPoint[], shared: number) {
     for (let i = shared; i < path.length; i++) {
       const point = path[i]!;
       this.source.push(point);
@@ -163,6 +166,17 @@ export class TrailRibbonBuilder {
       this.kept.push((i ? this.kept[i - 1]! : 0) + (keep ? 1 : 0));
       if (keep) this.points.push(point);
     }
+  }
+
+  update(path: readonly TrailPoint[]): {
+    vertices: RibbonVertex[];
+    changed: boolean;
+  } {
+    const shared = this.commonPrefix(path);
+    if (shared === path.length && shared === this.source.length)
+      return { vertices: this.vertices, changed: false };
+    const retained = this.truncate(shared);
+    this.append(path, shared);
     const points = this.points;
     const count = points.length;
     // Fewer than two distinct points draw nothing; the retained prefix above is already empty.

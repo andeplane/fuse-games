@@ -12,6 +12,23 @@ export interface GunImpact extends Point {
   ends: Point[];
 }
 
+function insideTrail(
+  end: Point,
+  trail: ViewSnapshot["players"][number]["trail"][number],
+  tick: number,
+) {
+  if (!trail.detached && trail.expiresAtTick <= tick) return false;
+  const dx = trail.x2 - trail.x1,
+    dy = trail.y2 - trail.y1;
+  const length = dx * dx + dy * dy;
+  if (!length) return false;
+  const t = ((end.x - trail.x1) * dx + (end.y - trail.y1) * dy) / length;
+  return (
+    t > 0.00001 &&
+    t < 0.99999 &&
+    Math.hypot(end.x - trail.x1 - dx * t, end.y - trail.y1 - dy * t) < 0.15
+  );
+}
 /** Cosmetic evidence at an already-resolved endpoint, never a new raycast or damage decision. */
 function contact(
   snapshot: ViewSnapshot,
@@ -55,22 +72,7 @@ function contact(
       .filter(
         (end) =>
           Math.abs(distance(end, bomb) - gunHoleRadius) < 0.15 &&
-          before.trail.some((trail) => {
-            if (!trail.detached && trail.expiresAtTick <= snapshot.tick)
-              return false;
-            const dx = trail.x2 - trail.x1,
-              dy = trail.y2 - trail.y1;
-            const length = dx * dx + dy * dy;
-            if (!length) return false;
-            const t =
-              ((end.x - trail.x1) * dx + (end.y - trail.y1) * dy) / length;
-            return (
-              t > 0.00001 &&
-              t < 0.99999 &&
-              Math.hypot(end.x - trail.x1 - dx * t, end.y - trail.y1 - dy * t) <
-                0.15
-            );
-          }),
+          before.trail.some((trail) => insideTrail(end, trail, snapshot.tick)),
       )
       .slice(0, 4);
     if (ends.length)

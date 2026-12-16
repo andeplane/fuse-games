@@ -614,26 +614,67 @@ export function trackDecoration(track: Track): TrackDecoration {
   return { bed, sleepers, rails };
 }
 
+type GroundContext = Pick<
+  CanvasRenderingContext2D,
+  | "save"
+  | "restore"
+  | "lineWidth"
+  | "strokeStyle"
+  | "fillStyle"
+  | "strokeRect"
+  | "fillRect"
+  | "beginPath"
+  | "ellipse"
+  | "stroke"
+  | "fill"
+  | "moveTo"
+  | "lineTo"
+>;
+function cityGrid(
+  ctx: GroundContext,
+  { width, height }: { width: number; height: number },
+) {
+  ctx.strokeStyle = "rgba(174,142,208,0.09)";
+  for (let y = 0; y < height; y += 144)
+    for (let x = 0; x < width; x += 192) {
+      ctx.strokeRect(x + 9, y + 9, 174, 126);
+      ctx.fillStyle = "rgba(94,215,211,0.12)";
+      ctx.fillRect(x + 16, y + 16, 18, 2);
+      ctx.fillRect(x + 16, y + 20, 2, 10);
+    }
+}
+function desertRipples(
+  ctx: GroundContext,
+  { px, py }: { px: number; py: number },
+) {
+  ctx.strokeStyle = "rgba(245,189,119,0.10)";
+  for (let ripple = 0; ripple < 3; ripple++) {
+    ctx.beginPath();
+    ctx.ellipse(px, py + ripple * 7, 28 + ripple * 7, 9, -0.2, 0.15, 2.7);
+    ctx.stroke();
+  }
+}
+function forestLeaves(
+  ctx: GroundContext,
+  { px, py, seed }: { px: number; py: number; seed: number },
+) {
+  ctx.fillStyle = "rgba(75,160,119,0.07)";
+  ctx.beginPath();
+  ctx.ellipse(px, py, 24, 10, noise(seed, 3) * 3, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "rgba(123,191,143,0.16)";
+  ctx.beginPath();
+  ctx.moveTo(px - 4, py - 4);
+  ctx.lineTo(px, py + 3);
+  ctx.lineTo(px + 3, py - 6);
+  ctx.stroke();
+}
+
 /** Low-contrast, world-anchored ground detail, baked once per map/size/style change.
  * No scenery here is solid; obstacle silhouettes are painted separately above the grid.
  */
 export function paintMapGround(
-  ctx: Pick<
-    CanvasRenderingContext2D,
-    | "save"
-    | "restore"
-    | "lineWidth"
-    | "strokeStyle"
-    | "fillStyle"
-    | "strokeRect"
-    | "fillRect"
-    | "beginPath"
-    | "ellipse"
-    | "stroke"
-    | "fill"
-    | "moveTo"
-    | "lineTo"
-  >,
+  ctx: GroundContext,
   map: ArenaMapId,
   width: number,
   height: number,
@@ -642,14 +683,7 @@ export function paintMapGround(
   ctx.save();
   ctx.lineWidth = 1;
   if (map === "city") {
-    ctx.strokeStyle = "rgba(174,142,208,0.09)";
-    for (let y = 0; y < height; y += 144)
-      for (let x = 0; x < width; x += 192) {
-        ctx.strokeRect(x + 9, y + 9, 174, 126);
-        ctx.fillStyle = "rgba(94,215,211,0.12)";
-        ctx.fillRect(x + 16, y + 16, 18, 2);
-        ctx.fillRect(x + 16, y + 20, 2, 10);
-      }
+    cityGrid(ctx, { width, height });
   } else {
     const spacing = map === "desert" ? 95 : 78;
     for (let y = 0, row = 0; y < height; y += spacing, row++)
@@ -657,33 +691,8 @@ export function paintMapGround(
         const seed = row * 97 + col;
         const px = x + noise(seed, 0) * spacing;
         const py = y + noise(seed, 1) * spacing;
-        if (map === "desert") {
-          ctx.strokeStyle = "rgba(245,189,119,0.10)";
-          for (let ripple = 0; ripple < 3; ripple++) {
-            ctx.beginPath();
-            ctx.ellipse(
-              px,
-              py + ripple * 7,
-              28 + ripple * 7,
-              9,
-              -0.2,
-              0.15,
-              2.7,
-            );
-            ctx.stroke();
-          }
-        } else {
-          ctx.fillStyle = "rgba(75,160,119,0.07)";
-          ctx.beginPath();
-          ctx.ellipse(px, py, 24, 10, noise(seed, 3) * 3, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.strokeStyle = "rgba(123,191,143,0.16)";
-          ctx.beginPath();
-          ctx.moveTo(px - 4, py - 4);
-          ctx.lineTo(px, py + 3);
-          ctx.lineTo(px + 3, py - 6);
-          ctx.stroke();
-        }
+        if (map === "desert") desertRipples(ctx, { px, py });
+        else forestLeaves(ctx, { px, py, seed });
       }
   }
   ctx.restore();
