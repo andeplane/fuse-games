@@ -39,6 +39,42 @@ export function advanced(before: number, after: number): number {
   return delta > 0 && delta < 0x8000 ? delta : 0;
 }
 
+function hitCue(after: WorldView, side: 0 | 1, speed: number): Cue {
+  const ball = after.ball;
+  let slot = -1,
+    best = Infinity;
+  for (const [index, blob] of after.blobs.entries()) {
+    const away = Math.hypot(blob.x - ball.x, blob.y - ball.y);
+    if (blob.side === side && !blob.benched && away < best) {
+      best = away;
+      slot = index;
+    }
+  }
+  return {
+    kind: "hit",
+    side,
+    slot: slot < 0 ? side : slot,
+    x: ball.x,
+    y: ball.y,
+    speed,
+    touches: after.blobs[slot < 0 ? side : slot]?.touches ?? 0,
+  };
+}
+
+function addMovementCues(
+  cues: Cue[],
+  before: WorldView,
+  after: WorldView,
+): void {
+  for (const [slot, now] of after.blobs.entries()) {
+    const was = before.blobs[slot];
+    if (!was || now.benched || was.benched) continue;
+    const side = now.side;
+    if (was.air && !now.air) cues.push({ kind: "land", side, slot, x: now.x });
+    if (!was.air && now.air) cues.push({ kind: "jump", side, slot, x: now.x });
+  }
+}
+
 export function cuesBetween(
   before: WorldView | undefined,
   after: WorldView,
@@ -49,37 +85,13 @@ export function cuesBetween(
   const ball = after.ball,
     speed = Math.hypot(ball.vx, ball.vy);
   if (advanced(before.hitCounter, after.hitCounter) && after.lastTouch !== -1) {
-    const side = after.lastTouch;
-    let slot = -1,
-      best = Infinity;
-    for (const [index, blob] of after.blobs.entries()) {
-      const away = Math.hypot(blob.x - ball.x, blob.y - ball.y);
-      if (blob.side === side && !blob.benched && away < best) {
-        best = away;
-        slot = index;
-      }
-    }
-    cues.push({
-      kind: "hit",
-      side,
-      slot: slot < 0 ? side : slot,
-      x: ball.x,
-      y: ball.y,
-      speed,
-      touches: after.blobs[slot < 0 ? side : slot]?.touches ?? 0,
-    });
+    cues.push(hitCue(after, after.lastTouch, speed));
   }
   if (advanced(before.netCounter, after.netCounter))
     cues.push({ kind: "net", x: ball.x, y: ball.y });
   if (advanced(before.floorCounter, after.floorCounter))
     cues.push({ kind: "floor", x: ball.x, speed });
-  for (const [slot, now] of after.blobs.entries()) {
-    const was = before.blobs[slot];
-    if (!was || now.benched || was.benched) continue;
-    const side = now.side;
-    if (was.air && !now.air) cues.push({ kind: "land", side, slot, x: now.x });
-    if (!was.air && now.air) cues.push({ kind: "jump", side, slot, x: now.x });
-  }
+  addMovementCues(cues, before, after);
   if (after.phase === "serve" && before.phase !== "serve")
     cues.push({ kind: "serve", side: after.server });
   if (includeOutcome) cues.push(...outcomeCuesBetween(before, after));
