@@ -7,29 +7,16 @@ import {
   type PlayerView,
 } from "../engine/index.js";
 import { placeLag } from "./calibration.js";
-import { CLICK_HZ, nearestTick } from "./click-track.js";
+import { createTimingMic, type TickTrack } from "./timing-mic.js";
+export type { TickTrack } from "./timing-mic.js";
 import {
   createTimingPanel,
   type OffsetKey,
-  type ScopeTrace,
   type TimingView,
 } from "./debug-timing.js";
 import type { FrameLead } from "./frame-lead.js";
 import type { LatencyContext, LatencyProbe } from "./latency.js";
-import {
-  createMicAnalyser,
-  createMicSession,
-  micUsable,
-  type MicAnalyser,
-  type MicSession,
-} from "./mic.js";
-import {
-  listMics,
-  openMic,
-  wirelessMic,
-  type MicCapture,
-  type MicDevice,
-} from "./mic-capture.js";
+import { micUsable } from "./mic.js";
 import {
   MAX_AUDIO_MS,
   MAX_OFFSET_MS,
@@ -56,18 +43,6 @@ import {
  * the same panel beside a real song, with the judgments read from the player's picture; there is no click there, so
  * no microphone either. It is loaded only where it is shown, so a player's game carries none of it.
  */
-/** A steady click the page plays with no song around it. */
-export interface TickTrack {
-  bpm: number;
-  /** Counts the click's starts: the ticks of one run are not the next one's. */
-  run: number;
-  /** The heard position now, in ms from tick 0; undefined while nothing sounds. */
-  heardMs(): number | undefined;
-  /** The audio-clock time (seconds) tick `index` leaves the context at. */
-  scheduledAt(index: number): number | undefined;
-  /** The index of the last tick that sounds, when the click has an end. */
-  last?: number;
-}
 export interface TimingLabDeps {
   mode: "screen" | "game";
   doc: Document;
@@ -149,8 +124,47 @@ const judgedTotal = (player: PlayerView) => {
   return sum;
 };
 
-export function createTimingLab(deps: TimingLabDeps): TimingLab {
-  const { doc, win, audio, songClock, probe } = deps;
+function liveJudgments(
+  audio: GameAudio,
+  judge: (
+    at: number,
+    judgment: number,
+    offMs: number,
+    by: "ear" | "eye" | "room",
+    counts: boolean,
+  ) => void,
+) {
+  let run = "",
+    seen = -1;
+  return (next: FrameState) => {
+    const mine = next.mine;
+    if (!mine || mine.bot || !next.running) return;
+    const total = judgedTotal(mine),
+      key = String(next.epoch);
+    const newlyJudged = key === run && total > seen;
+    run = key;
+    seen = total;
+    if (!newlyJudged || !(mine.judged >= MARVELOUS && mine.judged <= BOO))
+      return;
+    const at = mine.judgedAt;
+    const bent = mine.effects.some(
+      (effect) =>
+        (effect[0] === STAR || isAttack(effect[0])) &&
+        effect[1] <= at + 250 &&
+        at - 250 < effect[2],
+    );
+    judge(
+      at,
+      mine.judged,
+      mine.judgedOff,
+      !next.audible ? "room" : audio.prefs.muted ? "eye" : "ear",
+      !bent,
+    );
+  };
+}
+
+function startSession(deps: TimingLabDeps) {
+  const { win, songClock } = deps;
   const session = `${new Date().toISOString().replace(/[:.]/g, "-").toLowerCase()}`;
   const log = createTimingLog(session, deps.now);
   const local = isLocalHost(win.location.hostname);
@@ -170,143 +184,27 @@ export function createTimingLab(deps: TimingLabDeps): TimingLab {
   const presses = createPressLog(),
     ear = createErrorBucket(),
     eye = createErrorBucket();
-  let state: FrameState | undefined,
-    run = "",
-    seen = -1,
-    restarts = 0,
-    starts = songClock.starts,
-    /** The match whose song has started: a second start in the same match is a realignment. */
-    started = -1;
+  const starts = songClock.starts;
+  const mic = createTimingMic(deps, log);
+  return {
+    deps,
+    log,
+    session,
+    local,
+    file,
+    writer,
+    presses,
+    ear,
+    eye,
+    starts,
+    mic,
+  };
+}
+type Session = ReturnType<typeof startSession>;
 
-  // ---- the microphone ----
-  let capture: MicCapture | undefined,
-    analyser: MicAnalyser | undefined,
-    micSession: MicSession | undefined,
-    micState: "off" | "asking" | "on" | "failed" = "off",
-    micNote = "",
-    micDevices: MicDevice[] = [],
-    micDevice = "",
-    micLevel = 0,
-    micBpm: number | undefined,
-    named = -1,
-    tickRun = -1,
-    /** Counts starts and stops, so a microphone that arrives after it was turned off (or asked for again) is closed. */
-    micTurn = 0;
-  const stopMic = () => {
-    micTurn++;
-    capture?.stop();
-    capture = undefined;
-    analyser = undefined;
-    micSession = undefined;
-    micState = "off";
-    micBpm = undefined;
-    named = -1;
-  };
-  const startMic = async (device?: string) => {
-    stopMic();
-    const turn = micTurn;
-    const context = audio.context?.(),
-      media = win.navigator.mediaDevices;
-    if (!(context instanceof AudioContext) || !media?.getUserMedia) {
-      micState = "failed";
-      micNote = audio.forcedMute
-        ? "This page is muted (?mute): the microphone listens on the audio clock, which is off."
-        : "This browser gives a page no microphone.";
-      return;
-    }
-    micState = "asking";
-    micNote = "";
-    try {
-      audio.unlock();
-      const heard = createMicAnalyser({
-        sampleRate: context.sampleRate,
-        clickHz: CLICK_HZ,
-      });
-      let opened = await openMic(
-        context,
-        media,
-        (samples, first) => heard.push(samples, first),
-        device,
-      );
-      if (turn !== micTurn) return opened.stop();
-      micDevices = await listMics(media);
-      if (turn !== micTurn) return opened.stop();
-      // A wireless headset's microphone is late and cannot hear the keyboard: take the computer's own when it was
-      // only the default and another is there.
-      const better = micDevices.find((each) => !wirelessMic(each.label));
-      if (!device && wirelessMic(opened.label) && better) {
-        opened.stop();
-        opened = await openMic(
-          context,
-          media,
-          (samples, first) => heard.push(samples, first),
-          better.id,
-        );
-        if (turn !== micTurn) return opened.stop();
-      }
-      capture = opened;
-      analyser = heard;
-      micDevice =
-        micDevices.find((each) => each.label === opened.label)?.id ??
-        device ??
-        "";
-      micState = "on";
-      micNote = [
-        wirelessMic(opened.label)
-          ? "This is a wireless headset's microphone: it is late and cannot hear the keyboard. Pick the computer's own."
-          : "",
-        opened.processing.length
-          ? `The browser left ${opened.processing.join(", ")} on: timings may be bent.`
-          : "",
-      ]
-        .filter(Boolean)
-        .join("\n");
-      // Not the microphone's name: a headset is often named after its owner.
-      log.add("mic", {
-        on: true,
-        wireless: wirelessMic(opened.label),
-        reportedMs: opened.reportedMs,
-        processing: opened.processing,
-        sampleRate: opened.sampleRate,
-      });
-    } catch (error) {
-      if (turn !== micTurn) return;
-      micState = "failed";
-      micNote =
-        error instanceof DOMException && error.name === "NotAllowedError"
-          ? "The microphone was not allowed. Allow it for this site and try again."
-          : `The microphone could not be opened (${error instanceof Error ? error.name : "error"}).`;
-      log.add("mic", { on: false, error: micNote });
-    }
-  };
-  /** Tells the microphone which ticks are coming, a few seconds ahead, on the schedule the click was started with. */
-  const nameClicks = (track: TickTrack) => {
-    const bpm = track.bpm,
-      heardMs = track.heardMs();
-    if (!analyser || heardMs === undefined) return;
-    if (micBpm !== bpm || !micSession) {
-      micBpm = bpm;
-      micSession = createMicSession(analyser, 60 / bpm, {
-        click: (index, tripMs) => log.add("tick", { index, tripMs }),
-        heard: (press) => log.add("heard", { ...press }),
-      });
-      named = -1;
-    }
-    const beat = 60000 / bpm;
-    const from = Math.max(named + 1, nearestTick(bpm, heardMs - 500).index);
-    const last = track.last ?? Number.POSITIVE_INFINITY;
-    for (
-      let index = from;
-      index <= last && index * beat <= heardMs + 3000;
-      index++
-    ) {
-      const at = track.scheduledAt(index);
-      if (at === undefined) break;
-      micSession.expectClick({ index, at });
-      named = index;
-    }
-  };
-
+function labControls(sessionData: Session) {
+  const { deps, ear, eye, presses, mic, log, session } = sessionData;
+  const { probe, doc, win } = deps;
   // ---- offsets ----
   const offsets = () => {
     const prefs = deps.prefs();
@@ -340,8 +238,7 @@ export function createTimingLab(deps: TimingLabDeps): TimingLab {
     eye.reset();
     if (after.audioMs !== before.audioMs || after.inputMs !== before.inputMs) {
       ear.reset();
-      micSession?.reset();
-      named = -1;
+      mic.reset();
     }
     log.add("offsets", after);
   };
@@ -351,52 +248,6 @@ export function createTimingLab(deps: TimingLabDeps): TimingLab {
       audio: MAX_AUDIO_MS,
     });
     setOffsets({ inputMs: placed.offsetMs, audioMs: placed.audioMs });
-  };
-
-  const view = (): TimingView => {
-    const mapping = songClock.mapping(),
-      context = audio.context?.(),
-      track = deps.ticks?.();
-    return {
-      mode: deps.mode,
-      report: probe.report(),
-      context: deps.latencyContext(),
-      clock: {
-        source: !(state?.audible ?? songClock.audible)
-          ? "room"
-          : (mapping?.source ?? "room"),
-        lagMs: mapping?.lagMs ?? 0,
-        pairedMs: mapping?.pairedMs,
-        sampleRate: context?.sampleRate,
-        restarts,
-        hz: deps.frameLead.hz,
-        leadMs: deps.frameLead.ms,
-      },
-      offsets: offsets(),
-      ear: ear.values(),
-      eye: eye.values(),
-      presses: presses.recent(40),
-      totalPresses: presses.total,
-      bent: presses.bent,
-      leastSlackMs: presses.leastSlackMs,
-      song: state?.title ?? "no song",
-      clickBpm: track?.bpm ?? deps.rate?.(),
-      mic: {
-        state: micState,
-        note: micNote,
-        label: capture?.label ?? "",
-        reportedMs: capture?.reportedMs,
-        level: micLevel,
-        report: micSession?.report(),
-        devices: micDevices,
-        device: micDevice,
-      },
-      log: {
-        lines: log.size,
-        file: writer.state === "writing" ? file : "",
-        refused: local && writer.state === "off",
-      },
-    };
   };
 
   const centre = () => {
@@ -418,20 +269,19 @@ export function createTimingLab(deps: TimingLabDeps): TimingLab {
         eye.reset();
         presses.reset();
         probe.reset();
-        micSession?.reset();
-        named = -1;
+        mic.reset();
       },
       click: (bpm) => deps.setRate?.(bpm),
       openScreen: () => deps.openScreen?.(),
       mic(on, device) {
-        if (on) void startMic(device);
+        if (on) void mic.startMic(device);
         else {
-          stopMic();
+          mic.stopMic();
           log.add("mic", { on: false });
         }
       },
       applyMic() {
-        const report = micSession?.report();
+        const report = mic.session?.report();
         if (report && micUsable(report))
           place(deps.prefs().offsetMs + report.residualMs.median);
       },
@@ -452,6 +302,59 @@ export function createTimingLab(deps: TimingLabDeps): TimingLab {
     { details: deps.details },
   );
 
+  return { panel, offsets, setOffsets };
+}
+
+function snapshot(
+  sessionData: Session,
+  offsets: () => TimingView["offsets"],
+  state: FrameState | undefined,
+  restarts: number,
+): TimingView {
+  const { deps, log, writer, presses, ear, eye, mic, file, local } =
+    sessionData;
+  const { audio, songClock, probe } = deps;
+  const mapping = songClock.mapping(),
+    context = audio.context?.(),
+    track = deps.ticks?.();
+  return {
+    mode: deps.mode,
+    report: probe.report(),
+    context: deps.latencyContext(),
+    clock: {
+      source: !(state?.audible ?? songClock.audible)
+        ? "room"
+        : (mapping?.source ?? "room"),
+      lagMs: mapping?.lagMs ?? 0,
+      pairedMs: mapping?.pairedMs,
+      sampleRate: context?.sampleRate,
+      restarts,
+      hz: deps.frameLead.hz,
+      leadMs: deps.frameLead.ms,
+    },
+    offsets: offsets(),
+    ear: ear.values(),
+    eye: eye.values(),
+    presses: presses.recent(40),
+    totalPresses: presses.total,
+    bent: presses.bent,
+    leastSlackMs: presses.leastSlackMs,
+    song: state?.title ?? "no song",
+    clickBpm: track?.bpm ?? deps.rate?.(),
+    mic: mic.view(),
+    log: {
+      lines: log.size,
+      file: writer.state === "writing" ? file : "",
+      refused: local && writer.state === "off",
+    },
+  };
+}
+
+function sessionHeader(
+  { deps, log, session }: Session,
+  offsets: () => TimingView["offsets"],
+) {
+  const { audio, win } = deps;
   const detail = audio.clock()?.latencies?.();
   log.add("session", {
     id: session,
@@ -465,12 +368,85 @@ export function createTimingLab(deps: TimingLabDeps): TimingLab {
     baseMs: detail?.base === undefined ? undefined : detail.base * 1000,
     outputMs: detail?.output === undefined ? undefined : detail.output * 1000,
   });
+}
 
-  let shown = 0,
-    logged = 0,
-    probed = 0,
-    scoped = 0,
-    pressLogged = 0;
+function frameRecorder({ log, writer, presses, deps }: Session) {
+  const { audio, songClock } = deps;
+  let pressLogged = 0;
+  function logPresses() {
+    // Presses are written once the frame that shows them has been drawn.
+    for (const press of presses.recent(40)) {
+      if (
+        press.id <= pressLogged ||
+        (press.used && press.frameMs === undefined)
+      )
+        continue;
+      pressLogged = press.id;
+      log.add("press", {
+        id: press.id,
+        source: press.source,
+        column: press.column,
+        stamp: press.stamp,
+        handlerMs: press.used ? press.handled - press.stamp : undefined,
+        frameMs: press.frameMs,
+        drawnMs: press.drawnMs,
+        songMs: press.songMs,
+        slackMs: press.slackMs,
+      });
+    }
+  }
+  function logClock(
+    track: TickTrack | undefined,
+    next: FrameState,
+    now: number,
+  ) {
+    const mapping = songClock.mapping(),
+      latencies = audio.clock()?.latencies?.();
+    log.add("clock", {
+      source: mapping?.source,
+      lagMs: mapping?.lagMs,
+      pairedMs: mapping?.pairedMs,
+      stepMs:
+        mapping === undefined
+          ? undefined
+          : (mapping.reading - mapping.smoothed) * 1000,
+      driftMs: songClock.drift,
+      audible: songClock.audible,
+      muted: audio.prefs.muted,
+      outputMs:
+        latencies?.output === undefined ? undefined : latencies.output * 1000,
+      hz: deps.frameLead.hz,
+      songMs: track
+        ? track.heardMs()
+        : next.running
+          ? songClock.songMs(now)
+          : undefined,
+    });
+    void writer.flush();
+  }
+  function logSummary(
+    next: FrameState,
+    snapshot: TimingView,
+    restarts: number,
+  ) {
+    log.add("summary", {
+      song: next.song,
+      report: snapshot.report,
+      ear: meanOf(snapshot.ear),
+      eye: meanOf(snapshot.eye),
+      presses: presses.total,
+      bent: presses.bent,
+      leastSlackMs: presses.leastSlackMs,
+      restarts,
+      mic: snapshot.mic.report
+        ? { ...snapshot.mic.report, recent: undefined }
+        : undefined,
+    });
+  }
+  return { logPresses, logClock, logSummary };
+}
+
+function judgementRecorder({ presses, eye, ear, log, deps }: Session) {
   /** A judgment: put on its press, counted by ear or by eye, and logged. */
   const judge = (
     at: number,
@@ -483,14 +459,49 @@ export function createTimingLab(deps: TimingLabDeps): TimingLab {
     if (counts && by !== "room") (by === "eye" ? eye : ear).add(offMs);
     log.add("judged", { press: press?.id, at, judgment, offMs, by });
   };
+  return { judge, judgeLive: liveJudgments(deps.audio, judge) };
+}
+
+export function createTimingLab(deps: TimingLabDeps): TimingLab {
+  const { songClock } = deps;
+  const session = startSession(deps);
+  const { log, writer, presses, mic } = session;
+  let state: FrameState | undefined,
+    restarts = 0,
+    starts = session.starts,
+    /** The match whose song has started: a second start in the same match is a realignment. */
+    started = -1;
+  const { panel, offsets, setOffsets } = labControls(session);
+  sessionHeader(session, offsets);
+  const view = () => snapshot(session, offsets, state, restarts);
+  const { logPresses, logClock, logSummary } = frameRecorder(session);
+  let shown = 0,
+    logged = 0,
+    probed = 0;
+  const { judge, judgeLive } = judgementRecorder(session);
+  let tickRun = -1;
+  function checkRestarts(track: TickTrack | undefined, next: FrameState) {
+    if (track && track.run !== tickRun) {
+      tickRun = track.run;
+      mic.reset();
+      log.add("start", { run: track.run, bpm: track.bpm });
+    }
+    if (songClock.starts !== starts) {
+      if (started === next.epoch) restarts++;
+      started = next.epoch;
+      starts = songClock.starts;
+      mic.reset();
+      log.add("start", { starts, restarts, song: next.song });
+    }
+  }
   return {
     element: panel.element,
     press(press, tick) {
       const record = presses.add(press);
-      if (tick && micSession && record.used) {
+      if (tick && mic.session && record.used) {
         const at = songClock.clockTime(record.stamp);
         if (at !== undefined)
-          micSession.press({ at, click: tick.index, gameMs: tick.offMs });
+          mic.session.press({ at, click: tick.index, gameMs: tick.offMs });
       }
     },
     judged: (tap) => judge(tap.at, tap.judgment, tap.offMs, tap.by),
@@ -503,147 +514,28 @@ export function createTimingLab(deps: TimingLabDeps): TimingLab {
       state = next;
       presses.frame(now, done);
       const track = deps.ticks?.();
-      if (track && track.run !== tickRun) {
-        tickRun = track.run;
-        micSession?.reset();
-        named = -1;
-        log.add("start", { run: track.run, bpm: track.bpm });
-      }
-      if (songClock.starts !== starts) {
-        if (started === next.epoch) restarts++;
-        started = next.epoch;
-        starts = songClock.starts;
-        micSession?.reset();
-        named = -1;
-        log.add("start", { starts, restarts, song: next.song });
-      }
-      const mine = next.mine;
-      if (mine && !mine.bot && next.running) {
-        const total = judgedTotal(mine),
-          key = `${next.epoch}`;
-        if (key !== run) {
-          run = key;
-          seen = total;
-        } else if (total > seen) {
-          seen = total;
-          if (mine.judged >= MARVELOUS && mine.judged <= BOO) {
-            const at = mine.judgedAt;
-            const bent = mine.effects.some(
-              (effect) =>
-                (effect[0] === STAR || isAttack(effect[0])) &&
-                effect[1] <= at + 250 &&
-                at - 250 < effect[2],
-            );
-            judge(
-              at,
-              mine.judged,
-              mine.judgedOff,
-              !next.audible ? "room" : audio.prefs.muted ? "eye" : "ear",
-              !bent,
-            );
-          }
-        } else seen = total;
-      }
-      // Presses are written once the frame that shows them has been drawn.
-      for (const press of presses.recent(40)) {
-        if (
-          press.id <= pressLogged ||
-          (press.used && press.frameMs === undefined)
-        )
-          continue;
-        pressLogged = press.id;
-        log.add("press", {
-          id: press.id,
-          source: press.source,
-          column: press.column,
-          stamp: press.stamp,
-          handlerMs: press.used ? press.handled - press.stamp : undefined,
-          frameMs: press.frameMs,
-          drawnMs: press.drawnMs,
-          songMs: press.songMs,
-          slackMs: press.slackMs,
-        });
-      }
-      if (analyser && capture) {
-        micLevel = Math.max(analyser.level(), micLevel * 0.9);
-        if (track && next.audible) nameClicks(track);
-        // Also after the click has ended: its last ticks and presses are still on their way in.
-        micSession?.settle();
-      }
+      checkRestarts(track, next);
+      judgeLive(next);
+      logPresses();
+      mic.listen(track, next.audible);
       if (done - logged > 1000) {
         logged = done;
-        const mapping = songClock.mapping(),
-          latencies = audio.clock()?.latencies?.();
-        log.add("clock", {
-          source: mapping?.source,
-          lagMs: mapping?.lagMs,
-          pairedMs: mapping?.pairedMs,
-          stepMs:
-            mapping === undefined
-              ? undefined
-              : (mapping.reading - mapping.smoothed) * 1000,
-          driftMs: songClock.drift,
-          audible: songClock.audible,
-          muted: audio.prefs.muted,
-          outputMs:
-            latencies?.output === undefined
-              ? undefined
-              : latencies.output * 1000,
-          hz: deps.frameLead.hz,
-          songMs: track
-            ? track.heardMs()
-            : next.running
-              ? songClock.songMs(now)
-              : undefined,
-        });
-        void writer.flush();
+        logClock(track, next, now);
       }
       if (done - probed > 5000) {
         probed = done;
-        const snapshot = view();
-        log.add("summary", {
-          song: next.song,
-          report: snapshot.report,
-          ear: meanOf(snapshot.ear),
-          eye: meanOf(snapshot.eye),
-          presses: presses.total,
-          bent: presses.bent,
-          leastSlackMs: presses.leastSlackMs,
-          restarts,
-          mic: snapshot.mic.report
-            ? { ...snapshot.mic.report, recent: undefined }
-            : undefined,
-        });
+        logSummary(next, view(), restarts);
       }
       if (done - shown > 250) {
         shown = done;
         panel.update(view());
       }
-      if (analyser && micSession && done - scoped > 100) {
-        scoped = done;
-        const traces: ScopeTrace[] = [];
-        for (const heard of micSession.report().recent.slice(-8)) {
-          const tick = heard.keyAt - heard.trueMs / 1000,
-            from = tick - 0.12,
-            to = tick + 0.12;
-          if (from < analyser.from) continue;
-          traces.push({
-            fromMs:
-              (Math.ceil(from / analyser.binS) * analyser.binS - tick) * 1000,
-            binMs: analyser.binS * 1000,
-            click: analyser.envelope("click", from, to),
-            key: analyser.envelope("key", from, to),
-            trueMs: heard.trueMs,
-            gameMs: heard.gameMs,
-          });
-        }
-        panel.scope(traces);
-      }
+      mic.scope(panel, done);
     },
     snapshot: view,
     logText: () => log.text(),
     dispose() {
-      stopMic();
+      mic.stopMic();
       void writer.flush();
       panel.element.remove();
     },

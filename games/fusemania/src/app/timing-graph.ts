@@ -71,13 +71,12 @@ export interface GraphOptions {
   font: string;
 }
 
-export function drawTimingGraph(
-  ctx: GraphContext,
+function graphScales(
   width: number,
   height: number,
   log: RunLog,
   options: GraphOptions,
-): void {
+) {
   const { plot, bars, combo } = graphLayout(width, height),
     range = graphRange(log.steps),
     endMs = Math.max(1, options.endMs),
@@ -87,10 +86,45 @@ export function drawTimingGraph(
     xOf = (ms: number) =>
       plot.x + (Math.max(0, Math.min(endMs, ms)) / endMs) * plot.w,
     label = (size: number) => `${size}px ${options.font}`;
+  return {
+    plot,
+    bars,
+    combo,
+    range,
+    stats,
+    mid,
+    yOf,
+    xOf,
+    label,
+    tick: Math.min(10, plot.h * 0.08),
+  };
+}
+type Scales = ReturnType<typeof graphScales>;
+
+export function drawTimingGraph(
+  ctx: GraphContext,
+  width: number,
+  height: number,
+  log: RunLog,
+  options: GraphOptions,
+): void {
+  const scales = graphScales(width, height, log, options);
   ctx.clearRect(0, 0, width, height);
   ctx.globalAlpha = 1;
   ctx.setLineDash([]);
 
+  drawWindows(ctx, scales);
+  drawAxis(ctx, scales);
+  drawSteps(ctx, scales, log);
+  drawHistogram(ctx, scales, log);
+  drawCombo(ctx, scales, log);
+  drawLabels(ctx, scales, log);
+}
+
+function drawWindows(
+  ctx: GraphContext,
+  { plot, bars, combo, range, yOf }: Scales,
+) {
   // The field, and a faint band for each judgment's window.
   ctx.fillStyle = "#081230";
   ctx.fillRect(plot.x, plot.y, plot.w, plot.h);
@@ -111,7 +145,11 @@ export function drawTimingGraph(
     inner = outer;
   }
   ctx.globalAlpha = 1;
-
+}
+function drawAxis(
+  ctx: GraphContext,
+  { plot, bars, label, mid, range, yOf }: Scales,
+) {
   // The axis between the two: the window edges in ms.
   ctx.font = label(8);
   ctx.textBaseline = "middle";
@@ -126,11 +164,17 @@ export function drawTimingGraph(
     ctx.fillText(`−${edge}`, axisX, yOf(-edge));
     ctx.fillText(`+${edge}`, axisX, yOf(edge));
   }
+}
 
+function drawSteps(
+  ctx: GraphContext,
+  { plot, bars, xOf, yOf, mid, stats, tick }: Scales,
+  log: RunLog,
+) {
   // Misses: ticks on the floor, so a section that fell apart shows where it was.
   ctx.fillStyle = JUDGMENT_COLORS[MISS];
   ctx.globalAlpha = 0.55;
-  const tick = Math.min(10, plot.h * 0.08);
+
   for (const at of log.misses)
     ctx.fillRect(xOf(at) - 0.5, plot.y + plot.h - tick, 1, tick);
   ctx.globalAlpha = 1;
@@ -172,7 +216,12 @@ export function drawTimingGraph(
     ctx.stroke();
     ctx.setLineDash([]);
   }
-
+}
+function drawHistogram(
+  ctx: GraphContext,
+  { range, plot, bars }: Scales,
+  log: RunLog,
+) {
   // How many hits at each offset, on the same scale.
   const binMs = range > 100 ? 6 : 3,
     bins = histogram(log.steps, range, binMs),
@@ -189,7 +238,8 @@ export function drawTimingGraph(
       Math.max(1, binH - 0.5),
     );
   });
-
+}
+function drawCombo(ctx: GraphContext, { combo, xOf }: Scales, log: RunLog) {
   // The combo over the song.
   let best = 0;
   for (const [, value] of log.combo) best = Math.max(best, value);
@@ -213,7 +263,12 @@ export function drawTimingGraph(
     ctx.fill();
     ctx.globalAlpha = 1;
   }
-
+}
+function drawLabels(
+  ctx: GraphContext,
+  { label, plot, combo, bars, tick }: Scales,
+  log: RunLog,
+) {
   // What is where.
   ctx.font = label(8);
   ctx.fillStyle = "#8fa0d8";
