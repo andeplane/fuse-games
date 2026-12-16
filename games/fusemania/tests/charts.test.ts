@@ -170,49 +170,65 @@ test("the bundle is every song of the portfolio, once, with audio that exists", 
   }
 });
 
-test("every song has Easy, Medium, Hard and Challenge, each harder than the last", () => {
-  for (const { data, sim } of songs) {
-    assert.deepEqual(
-      sim.charts.map((chart) => chart.difficulty),
-      BOUNDS.map((bound) => bound.name),
-      data.id,
+type BundledSong = (typeof allSongs)[number];
+function checkDifficultyProgression({ data, sim }: BundledSong) {
+  assert.deepEqual(
+    sim.charts.map((chart) => chart.difficulty),
+    BOUNDS.map((bound) => bound.name),
+    data.id,
+  );
+  let notes = 0,
+    meter = 0;
+  sim.charts.forEach((chart, index) => {
+    const bound = BOUNDS[index]!;
+    const where = `${data.id} ${chart.difficulty}`;
+    assert.equal(chart.stepsType, "dance-single", where);
+    assert.ok(
+      isDsp(data)
+        ? chart.meter >= 1 && chart.meter <= 30
+        : chart.meter >= bound.meter[0] && chart.meter <= bound.meter[1],
+      `${where}: meter ${chart.meter}`,
     );
-    let notes = 0,
-      meter = 0;
-    sim.charts.forEach((chart, index) => {
-      const bound = BOUNDS[index]!;
-      const where = `${data.id} ${chart.difficulty}`;
-      assert.equal(chart.stepsType, "dance-single", where);
-      assert.ok(
-        isDsp(data)
-          ? chart.meter >= 1 && chart.meter <= 30
-          : chart.meter >= bound.meter[0] && chart.meter <= bound.meter[1],
-        `${where}: meter ${chart.meter}`,
+    assert.ok(chart.meter >= meter, `${where}: meter falls`);
+    // A ChartNet chart carries the meter pack charts of its density carry (never below the chart before it).
+    if (isChartNet(data) || isDsp(data)) {
+      const timing = createTiming(sim.timing);
+      const times = rowsOf(chart).map((beat) => timing.timeAt(beat));
+      const density =
+        (times.length - 1) / Math.max(times[times.length - 1]! - times[0]!, 1);
+      assert.equal(
+        chart.meter,
+        Math.max(meter, packMeter(density)),
+        `${where}: ${density.toFixed(2)} rows a second`,
       );
-      assert.ok(chart.meter >= meter, `${where}: meter falls`);
-      // A ChartNet chart carries the meter pack charts of its density carry (never below the chart before it).
-      if (isChartNet(data) || isDsp(data)) {
-        const timing = createTiming(sim.timing);
-        const times = rowsOf(chart).map((beat) => timing.timeAt(beat));
-        const density =
-          (times.length - 1) /
-          Math.max(times[times.length - 1]! - times[0]!, 1);
-        assert.equal(
-          chart.meter,
-          Math.max(meter, packMeter(density)),
-          `${where}: ${density.toFixed(2)} rows a second`,
-        );
-      }
-      const count = isDsp(data) ? rowsOf(chart).length : stepsOf(chart).length;
-      assert.ok(
-        isDsp(data) ? count >= notes : count > notes,
-        `${where}: ${count} notes after ${notes}`,
-      );
-      notes = count;
-      meter = chart.meter;
-    });
-  }
+    }
+    const count = isDsp(data) ? rowsOf(chart).length : stepsOf(chart).length;
+    assert.ok(
+      isDsp(data) ? count >= notes : count > notes,
+      `${where}: ${count} notes after ${notes}`,
+    );
+    notes = count;
+    meter = chart.meter;
+  });
+}
+
+test("every song has Easy, Medium, Hard and Challenge, each harder than the last", () => {
+  for (const song of songs) checkDifficultyProgression(song);
 });
+
+function checkPanels(chart: SimChart, rows: number[], where: string) {
+  const easy = chart.difficulty === "Easy";
+  for (const row of rows)
+    assert.ok(
+      chart.notes.filter((n) => n.beat === row).length <= (easy ? 1 : 2),
+      where,
+    );
+  if (easy)
+    assert.ok(
+      chart.notes.every((n) => n.column === 0 || n.column === 3),
+      where,
+    );
+}
 
 test("DSP charts match verified exports, stay inside audio, and enforce the new difficulty/panel contracts", () => {
   const manifest = JSON.parse(
@@ -272,17 +288,7 @@ test("DSP charts match verified exports, stay inside audio, and enforce the new 
         chart.notes.every((n) => n.kind === "tap"),
         where,
       );
-      const easy = chart.difficulty === "Easy";
-      for (const row of rows)
-        assert.ok(
-          chart.notes.filter((n) => n.beat === row).length <= (easy ? 1 : 2),
-          where,
-        );
-      if (easy)
-        assert.ok(
-          chart.notes.every((n) => n.column === 0 || n.column === 3),
-          where,
-        );
+      checkPanels(chart, rows, where);
       if (chart.difficulty !== "Challenge") {
         const policy = policies[chart.difficulty as "Easy" | "Medium" | "Hard"];
         assert.ok(
@@ -304,57 +310,67 @@ test("DSP charts match verified exports, stay inside audio, and enforce the new 
   }
 });
 
+function checkNoteOrder(chart: SimChart, where: string) {
+  const seen = new Set<string>();
+  let before = -Infinity;
+  for (const note of chart.notes) {
+    assert.ok(note.beat >= before, `${where}: out of order at ${note.beat}`);
+    before = note.beat;
+    assert.ok(note.column >= 0 && note.column < 4, where);
+    const key = `${note.beat}/${note.column}`;
+    assert.ok(!seen.has(key), `${where}: two notes at ${key}`);
+    seen.add(key);
+    assert.notEqual(note.kind, "roll", where);
+  }
+}
+function checkFreeze(
+  chart: SimChart,
+  hold: ChartNote,
+  where: string,
+  chartnet: boolean,
+) {
+  assert.ok(hold.endBeat !== undefined, where);
+  // ChartNet's freezes are half a beat or more and end on a sixteenth; the generator's a beat or more, ending
+  // on a beat or an eighth (a triplet grid has no eighths: beats only).
+  assert.ok(
+    hold.endBeat - hold.beat >= (chartnet ? 0.5 : 1) - 1e-6,
+    `${where}: a freeze of ${hold.endBeat - hold.beat} beats at ${hold.beat}`,
+  );
+  assert.ok(
+    Number.isInteger(Math.round(hold.endBeat * 1e6) / (chartnet ? 2.5e5 : 5e5)),
+    `${where}: a freeze ends off the grid at ${hold.endBeat}`,
+  );
+  for (const other of chart.notes)
+    assert.ok(
+      other === hold ||
+        other.column !== hold.column ||
+        other.beat <= hold.beat ||
+        other.beat > hold.endBeat,
+      `${where}: a note inside the freeze at ${hold.beat}`,
+    );
+}
+function checkHands(
+  chart: SimChart,
+  holds: readonly ChartNote[],
+  where: string,
+) {
+  // Arrows down at once: the row's own plus any freeze still held. Never three (a hand).
+  for (const beat of rowsOf(chart)) {
+    const pressed =
+      stepsOf(chart).filter((note) => note.beat === beat).length +
+      holds.filter((hold) => hold.beat < beat && hold.endBeat! >= beat).length;
+    assert.ok(pressed <= 2, `${where}: ${pressed} arrows at beat ${beat}`);
+  }
+}
 test("every chart is well formed: ordered, no doubled arrows, no hands, freezes that end", () => {
   for (const { data, sim } of songs)
     for (const chart of sim.charts) {
       const where = `${data.id} ${chart.difficulty}`;
-      const seen = new Set<string>();
-      let before = -Infinity;
-      for (const note of chart.notes) {
-        assert.ok(
-          note.beat >= before,
-          `${where}: out of order at ${note.beat}`,
-        );
-        before = note.beat;
-        assert.ok(note.column >= 0 && note.column < 4, where);
-        const key = `${note.beat}/${note.column}`;
-        assert.ok(!seen.has(key), `${where}: two notes at ${key}`);
-        seen.add(key);
-        assert.notEqual(note.kind, "roll", where);
-      }
+      checkNoteOrder(chart, where);
       const holds = chart.notes.filter((note) => note.kind === "hold");
-      for (const hold of holds) {
-        assert.ok(hold.endBeat !== undefined, where);
-        // ChartNet's freezes are half a beat or more and end on a sixteenth; the generator's a beat or more, ending
-        // on a beat or an eighth (a triplet grid has no eighths: beats only).
-        const chartnet = isChartNet(data);
-        assert.ok(
-          hold.endBeat - hold.beat >= (chartnet ? 0.5 : 1) - 1e-6,
-          `${where}: a freeze of ${hold.endBeat - hold.beat} beats at ${hold.beat}`,
-        );
-        assert.ok(
-          Number.isInteger(
-            Math.round(hold.endBeat * 1e6) / (chartnet ? 2.5e5 : 5e5),
-          ),
-          `${where}: a freeze ends off the grid at ${hold.endBeat}`,
-        );
-        for (const other of chart.notes)
-          assert.ok(
-            other === hold ||
-              other.column !== hold.column ||
-              other.beat <= hold.beat ||
-              other.beat > hold.endBeat,
-            `${where}: a note inside the freeze at ${hold.beat}`,
-          );
-      }
-      // Arrows down at once: the row's own plus any freeze still held. Never three (a hand).
-      for (const beat of rowsOf(chart)) {
-        const pressed =
-          stepsOf(chart).filter((note) => note.beat === beat).length +
-          holds.filter((hold) => hold.beat < beat && hold.endBeat! >= beat)
-            .length;
-        assert.ok(pressed <= 2, `${where}: ${pressed} arrows at beat ${beat}`);
-      }
+      for (const hold of holds)
+        checkFreeze(chart, hold, where, isChartNet(data));
+      checkHands(chart, holds, where);
       if (chart.difficulty === "Easy" || chart.difficulty === "Medium")
         assert.equal(
           chart.notes.filter((note) => note.kind === "mine").length,
@@ -363,6 +379,22 @@ test("every chart is well formed: ordered, no doubled arrows, no hands, freezes 
         );
     }
 });
+
+function peakInFourBeats(
+  rows: number[],
+  times: number[],
+  timing: ReturnType<typeof createTiming>,
+) {
+  let peak = 0;
+  for (let from = 0, to = 0; from < rows.length; from++) {
+    while (to < rows.length && rows[to]! < rows[from]! + 4) to++;
+    peak = Math.max(
+      peak,
+      (to - from) / (timing.timeAt(rows[from]! + 4) - times[from]!),
+    );
+  }
+  return peak;
+}
 
 test("every generated chart starts after two seconds, ends inside the song and keeps to its difficulty's density", () => {
   for (const { data, sim } of ruleSongs) {
@@ -387,14 +419,7 @@ test("every generated chart starts after two seconds, ends inside the song and k
         );
       const average =
         (rows.length - 1) / (times[times.length - 1]! - times[0]!);
-      let peak = 0;
-      for (let from = 0, to = 0; from < rows.length; from++) {
-        while (to < rows.length && rows[to]! < rows[from]! + 4) to++;
-        peak = Math.max(
-          peak,
-          (to - from) / (timing.timeAt(rows[from]! + 4) - times[from]!),
-        );
-      }
+      const peak = peakInFourBeats(rows, times, timing);
       // A cover's Challenge is as busy as its original's hardest chart, which may be calmer than Fuse's own.
       const cover =
         chart.difficulty === "Challenge" ? COVERS.get(data.id) : undefined;
@@ -418,6 +443,25 @@ test("every generated chart starts after two seconds, ends inside the song and k
   }
 });
 
+function checkJacks(
+  rows: number[][],
+  beats: number[],
+  where: string,
+  jack: number,
+) {
+  // The same arrow twice running, only as slowly as the difficulty allows.
+  for (let i = 1; i < rows.length; i++)
+    if (
+      rows[i]!.length === 1 &&
+      rows[i - 1]!.length === 1 &&
+      rows[i]![0] === rows[i - 1]![0]
+    )
+      assert.ok(
+        beats[i]! - beats[i - 1]! >= jack - 1e-6,
+        `${where}: a jack ${beats[i]! - beats[i - 1]!} beats apart at ${beats[i]}`,
+      );
+}
+
 test("the generated charts keep to their conventions: few jumps on Easy, no fast jacks, even arrows", () => {
   for (const { data, sim } of ruleSongs)
     sim.charts.forEach((chart, index) => {
@@ -433,18 +477,7 @@ test("the generated charts keep to their conventions: few jumps on Easy, no fast
             rows.length / 8,
           `${where}: too many jumps`,
         );
-      // The same arrow twice running, only as slowly as the difficulty allows.
-      const jack = BOUNDS[index]!.jack;
-      for (let i = 1; i < rows.length; i++)
-        if (
-          rows[i]!.length === 1 &&
-          rows[i - 1]!.length === 1 &&
-          rows[i]![0] === rows[i - 1]![0]
-        )
-          assert.ok(
-            beats[i]! - beats[i - 1]! >= jack - 1e-6,
-            `${where}: a jack ${beats[i]! - beats[i - 1]!} beats apart at ${beats[i]}`,
-          );
+      checkJacks(rows, beats, where, BOUNDS[index]!.jack);
       const uses = [0, 1, 2, 3].map(
         (column) => steps.filter((note) => note.column === column).length,
       );
@@ -461,8 +494,7 @@ test("the generated charts keep to their conventions: few jumps on Easy, no fast
     });
 });
 
-test("each difficulty of the generated charts stays near what published charts of that difficulty do", () => {
-  // The bundled charts, measured the way `reference-patterns.json` measures published ones.
+function measureRuleSongs() {
   const measured = new Map<string, Measures[]>();
   for (const { data, sim } of ruleSongs) {
     const analysis = parseAnalysis(
@@ -493,61 +525,63 @@ test("each difficulty of the generated charts stays near what published charts o
       measured.set(chart.difficulty, found);
     }
   }
+  return measured;
+}
+
+function withinRange(difficulty: string) {
+  const within = (
+    what: string,
+    value: number,
+    [low, high]: readonly [number, number],
+  ): void => {
+    assert.ok(
+      value >= low && value <= high,
+      `${difficulty}: ${what} ${value.toFixed(3)}, outside ${low.toFixed(3)} to ${high.toFixed(3)}`,
+    );
+  };
+  return within;
+}
+
+test("each difficulty of the generated charts stays near what published charts of that difficulty do", () => {
+  // The bundled charts, measured the way `reference-patterns.json` measures published ones.
+  const measured = measureRuleSongs();
   for (const difficulty of DIFFICULTIES) {
     const reference = referenceFor(difficulty);
     const charts = measured.get(difficulty);
     if (!charts) continue;
     const ours = pool(charts);
-    const within = (
-      what: string,
-      value: number,
-      low: number,
-      high: number,
-    ): void => {
-      assert.ok(
-        value >= low && value <= high,
-        `${difficulty}: ${what} ${value.toFixed(3)}, outside ${low.toFixed(3)} to ${high.toFixed(3)}`,
-      );
-    };
+    const within = withinRange(difficulty);
     // Notes per second: the pack's median inside the published charts' middle half, no song far outside it.
     const nps = reference.scalars.nps!;
-    within("median notes per second", ours.scalars.nps![1], nps.p25, nps.p75);
+    within("median notes per second", ours.scalars.nps![1], [nps.p25, nps.p75]);
     for (const chart of charts)
-      within(
-        "notes per second",
-        chart.scalars.nps!,
+      within("notes per second", chart.scalars.nps!, [
         0.75 * nps.p25,
         1.25 * nps.p75,
-      );
+      ]);
     // How much of the chart is on the beat and how much on sixteenths.
     for (const [level, slack] of [
       ["4th", 0.08],
       ["16th", 0.06],
     ] as const) {
       const target = reference.tables.quant?.[level] ?? 0;
-      within(
-        `share of ${level}s`,
-        share(ours, "quant", level),
+      within(`share of ${level}s`, share(ours, "quant", level), [
         target - slack,
         target + slack,
-      );
+      ]);
     }
     const jumps = reference.scalars.jump_share!;
-    within(
-      "median share of jumps",
-      ours.scalars.jump_share![1],
+    within("median share of jumps", ours.scalars.jump_share![1], [
       jumps.p25,
       jumps.p75,
-    );
+    ]);
     // The same arrow twice: as often as published charts on quarters, and all but never on sixteenths.
     const jacks = reference.tables.jack_rate?.["4th"] ?? 0;
-    within(
-      "jacks on quarters",
-      jackRate(ours, "4th"),
+    within("jacks on quarters", jackRate(ours, "4th"), [
       jacks - 0.1,
       jacks + 0.1,
-    );
-    within("jacks on sixteenths", jackRate(ours, "16th"), 0, 0.02);
+    ]);
+    within("jacks on sixteenths", jackRate(ours, "16th"), [0, 0.02]);
   }
 });
 
@@ -563,6 +597,25 @@ const CHARTNET_BOUNDS = {
 } as const;
 /** A Challenge is at least this many times as busy as the Hard below it. */
 const CHALLENGE_STEP = 1.2;
+
+function peakInOneSecond(
+  rows: number[],
+  times: number[],
+  where: string,
+  gap: number,
+) {
+  let peak = 0;
+  for (let i = 1; i < times.length; i++) {
+    assert.ok(
+      times[i]! - times[i - 1]! >= gap - 1e-3,
+      `${where}: rows ${(times[i]! - times[i - 1]!).toFixed(3)} s apart at beat ${rows[i]}`,
+    );
+    let from = i;
+    while (from > 0 && times[i]! - times[from - 1]! <= 1) from--;
+    peak = Math.max(peak, i - from + 1);
+  }
+  return peak;
+}
 
 test("ChartNet's charts end inside the song, keep a lead-in and keep to their difficulty's density", () => {
   for (const { data, sim } of songs.filter((song) => isChartNet(song.data))) {
@@ -582,16 +635,7 @@ test("ChartNet's charts end inside the song, keep a lead-in and keep to their di
         times[times.length - 1]! < analysis.duration,
         `${where}: last note after the audio ends`,
       );
-      let peak = 0;
-      for (let i = 1; i < times.length; i++) {
-        assert.ok(
-          times[i]! - times[i - 1]! >= bound.gap - 1e-3,
-          `${where}: rows ${(times[i]! - times[i - 1]!).toFixed(3)} s apart at beat ${rows[i]}`,
-        );
-        let from = i;
-        while (from > 0 && times[i]! - times[from - 1]! <= 1) from--;
-        peak = Math.max(peak, i - from + 1);
-      }
+      const peak = peakInOneSecond(rows, times, where, bound.gap);
       const average =
         (rows.length - 1) / (times[times.length - 1]! - times[0]!);
       // A cover's Hard is as busy as its original's hardest chart, which may be calmer than Fuse's own, and its
