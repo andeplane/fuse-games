@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
+import { verifyInputLog, verifyPlayerOptions } from "./browser-personal.js";
 import type { Page } from "playwright";
 import { launchSelected } from "../../../scripts/lib/browser.js";
 import { startGameCoverage } from "../../../scripts/lib/game-browser-coverage.js";
@@ -326,8 +327,12 @@ try {
     await verifyCharge(page);
   }
   await page.screenshot({ path: "artifacts/hook-havok-coverage-flow.png" });
-  assert.deepEqual(errors, []);
+  stage = "keyboard and mouse bomb input log";
+  await verifyInputLog(page);
   await finishCoverage();
+  stage = "sound, volume and control preferences survive navigation";
+  await verifyPlayerOptions(page, origin);
+  assert.deepEqual(errors, []);
   console.log(
     nativeCoverage
       ? "PASS Hook: native coverage, real pre-play room settings, current bomb guide, menu focus restoration; in-play map/resume and charge/cancel/throw timing quarantined under #250; no page errors"
