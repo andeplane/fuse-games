@@ -14,46 +14,21 @@ import {
   buildMatchRecap,
 } from "../engine/match-recap.js";
 
-/**
- * Presentation only: placements, points, awards and moments come from the recorded match. The report is the shared
- * results report (`fuse-ui`), with the full statistics as its details.
- */
-export function renderMatchRecap(
-  stats: ReadonlyArray<MatchPlayerStats>,
-  moments: ReadonlyArray<Moment>,
-  options: {
-    playerId: string;
-    canWatch(key: string): boolean;
-    watch(key: string): void;
-    /** Replaces "MATCH COMPLETE", e.g. when and where a past match was played. */
-    kicker?: string;
-    /** Open with the full stats showing, for a view that has no toggle of its own. */
-    expanded?: boolean;
-    /** ADD FRIEND beside a rider's name, for the seats whose account is known. */
-    friendButton?: (playerId: string) => HTMLElement | undefined;
-  },
-  document: Document = window.document,
-): HTMLElement {
-  const node = elementsFor(document);
+type Recap = ReturnType<typeof buildMatchRecap>;
+type NodeFactory = ReturnType<typeof elementsFor>;
+interface RecapOptions {
+  playerId: string;
+  canWatch(key: string): boolean;
+  watch(key: string): void;
+  /** Replaces "MATCH COMPLETE", e.g. when and where a past match was played. */
+  kicker?: string;
+  /** Open with the full stats showing, for a view that has no toggle of its own. */
+  expanded?: boolean;
+  /** ADD FRIEND beside a rider's name, for the seats whose account is known. */
+  friendButton?: (playerId: string) => HTMLElement | undefined;
+}
 
-  const recap = buildMatchRecap(stats, moments);
-  const rounds = Math.max(0, ...stats.map((entry) => entry.roundsPlayed));
-  const masthead = {
-    game: "FUSE RIDERS",
-    kicker: options.kicker ?? "MATCH COMPLETE",
-    context: `${rounds} ${rounds === 1 ? "round" : "rounds"} / ${stats.length} ${stats.length === 1 ? "rider" : "riders"}`,
-  };
-  const finish = (report: ResultsReport): HTMLElement => {
-    const root = renderResults(report, document);
-    root.classList.add("match-recap-report");
-    const details = root.querySelector<HTMLElement>(".fui-results-details");
-    if (details) details.id = "match-full-stats";
-    return root;
-  };
-  if (!recap.comparison.length)
-    return finish({ ...masthead, headline: "", empty: RECAP_EMPTY_MESSAGE });
-  const champions = recap.comparison.filter((entry) => entry.placement === 1);
-  const champion = champions[0];
+function tieNote(recap: Recap, shared: boolean) {
   const tiedPoints = recap.comparison.some((entry, index, entries) =>
     entries
       .slice(index + 1)
@@ -61,12 +36,13 @@ export function renderMatchRecap(
         (other) => other.points === entry.points && other.wins !== entry.wins,
       ),
   );
-  const note =
-    champions.length > 1
-      ? "Equal points and round wins · shared victory"
-      : tiedPoints
-        ? "Tied on points · decided by round wins"
-        : undefined;
+  return shared
+    ? "Equal points and round wins · shared victory"
+    : tiedPoints
+      ? "Tied on points · decided by round wins"
+      : undefined;
+}
+function recapCards(recap: Recap) {
   const cards: ResultsHighlight[] = [];
   const moment = recap.highlights[0];
   if (moment)
@@ -85,12 +61,9 @@ export function renderMatchRecap(
       winners: award.winners,
       detail: award.detail,
     });
-  const totals = node("div", "", "recap-totals");
-  for (const total of recap.totals) {
-    const cell = node("div", "", "recap-total");
-    cell.append(node("strong", total.value), node("small", total.label));
-    totals.append(cell);
-  }
+  return cards;
+}
+function highlightReel(node: NodeFactory, recap: Recap, options: RecapOptions) {
   const reel = node("div", "", "recap-highlights");
   reel.append(node("p", HIGHLIGHTS_TITLE, "reel-title"));
   for (const entry of recap.highlights) {
@@ -111,17 +84,13 @@ export function renderMatchRecap(
     }
     reel.append(card);
   }
-  const awards = node("div", "", "recap-awards");
-  for (const award of recap.awards) {
-    const card = node("article", "", "award-card");
-    card.append(
-      node("span", award.icon, "award-icon"),
-      node("small", award.title),
-      node("strong", award.winnerText),
-      node("em", award.detail),
-    );
-    awards.append(card);
-  }
+  return reel;
+}
+function comparisonTable(
+  node: NodeFactory,
+  recap: Recap,
+  options: RecapOptions,
+) {
   const comparison = node("div", "", "recap-comparison");
   comparison.append(node("p", COMPARISON_KEY, "comparison-key"));
   const columns = node("div", "", "comparison-row comparison-header");
@@ -160,6 +129,60 @@ export function renderMatchRecap(
       );
     comparison.append(row);
   }
+  return comparison;
+}
+
+/**
+ * Presentation only: placements, points, awards and moments come from the recorded match. The report is the shared
+ * results report (`fuse-ui`), with the full statistics as its details.
+ */
+export function renderMatchRecap(
+  stats: ReadonlyArray<MatchPlayerStats>,
+  moments: ReadonlyArray<Moment>,
+  options: RecapOptions,
+  document: Document = window.document,
+): HTMLElement {
+  const node = elementsFor(document);
+
+  const recap = buildMatchRecap(stats, moments);
+  const rounds = Math.max(0, ...stats.map((entry) => entry.roundsPlayed));
+  const masthead = {
+    game: "FUSE RIDERS",
+    kicker: options.kicker ?? "MATCH COMPLETE",
+    context: `${rounds} ${rounds === 1 ? "round" : "rounds"} / ${stats.length} ${stats.length === 1 ? "rider" : "riders"}`,
+  };
+  const finish = (report: ResultsReport): HTMLElement => {
+    const root = renderResults(report, document);
+    root.classList.add("match-recap-report");
+    const details = root.querySelector<HTMLElement>(".fui-results-details");
+    if (details) details.id = "match-full-stats";
+    return root;
+  };
+  if (!recap.comparison.length)
+    return finish({ ...masthead, headline: "", empty: RECAP_EMPTY_MESSAGE });
+  const champions = recap.comparison.filter((entry) => entry.placement === 1);
+  const champion = champions[0];
+  const note = tieNote(recap, champions.length > 1);
+  const cards = recapCards(recap);
+  const totals = node("div", "", "recap-totals");
+  for (const total of recap.totals) {
+    const cell = node("div", "", "recap-total");
+    cell.append(node("strong", total.value), node("small", total.label));
+    totals.append(cell);
+  }
+  const reel = highlightReel(node, recap, options);
+  const awards = node("div", "", "recap-awards");
+  for (const award of recap.awards) {
+    const card = node("article", "", "award-card");
+    card.append(
+      node("span", award.icon, "award-icon"),
+      node("small", award.title),
+      node("strong", award.winnerText),
+      node("em", award.detail),
+    );
+    awards.append(card);
+  }
+  const comparison = comparisonTable(node, recap, options);
   return finish({
     ...masthead,
     headline:

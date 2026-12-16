@@ -161,6 +161,15 @@ const ATTEMPTS = 3;
 const pause = (ms: number): Promise<void> =>
   new Promise((resolve) => setTimeout(resolve, ms));
 
+function finalRefusal(status: number) {
+  return (
+    status >= 400 &&
+    status < 500 &&
+    status !== 403 &&
+    status !== 408 &&
+    status !== 429
+  );
+}
 /**
  * Best effort by design: a lost report costs one history entry and must never disturb the recap the rider is
  * looking at. Both credentials travel as headers, so neither can end up in a URL, a referrer or a server log.
@@ -202,14 +211,7 @@ export async function sendMatchReport(
           ...(identity ? { "X-Fuse-Identity": identity } : {}),
         },
       });
-      if (
-        response.status >= 400 &&
-        response.status < 500 &&
-        response.status !== 403 &&
-        response.status !== 408 &&
-        response.status !== 429
-      )
-        return outcome;
+      if (finalRefusal(response.status)) return outcome;
       if (!response.ok) continue;
       const body = (await response.json()) as {
         status?: unknown;
