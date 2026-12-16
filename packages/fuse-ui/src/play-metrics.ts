@@ -129,27 +129,38 @@ export function createPlayMetrics(
   };
 }
 
+const REMEMBERED_ROUNDS = 512;
+function rememberRound(keys: Set<string>, key: string) {
+  keys.add(key);
+  if (keys.size > REMEMBERED_ROUNDS) keys.delete(keys.values().next().value!);
+}
+function createRoundKey() {
+  let lastMatch: string | undefined,
+    lastRound: string | number | undefined,
+    lastKey = "";
+  return (frame: PlayFrame, round: string | number) => {
+    if (frame.matchId !== lastMatch || round !== lastRound) {
+      lastMatch = frame.matchId;
+      lastRound = round;
+      lastKey = JSON.stringify([frame.matchId, round]);
+    }
+    return lastKey;
+  };
+}
 /** Round participation is independent of per-device match observation and first-round start detection. */
 export function createRoundMetrics(
   track: Analytics["track"],
 ): (frame: PlayFrame) => void {
   const starts = new Set<string>(),
     ends = new Set<string>();
-  let lastMatch: string | undefined,
-    lastRound: string | number | undefined,
-    lastKey = "";
+  const keyFor = createRoundKey();
   return (frame) => {
     if (!frame.matchId || !frame.seated) return;
     // Games call this every frame: do nothing between rounds, and build the
     // key and properties only for a frame that can report something.
     if (!frame.roundActive && !frame.roundEnded) return;
     const round = frame.roundKey ?? frame.round ?? 1;
-    if (frame.matchId !== lastMatch || round !== lastRound) {
-      lastMatch = frame.matchId;
-      lastRound = round;
-      lastKey = JSON.stringify([frame.matchId, round]);
-    }
-    const key = lastKey;
+    const key = keyFor(frame, round);
     if (
       (!frame.roundActive || starts.has(key)) &&
       (!frame.roundEnded || ends.has(key))
@@ -165,8 +176,7 @@ export function createRoundMetrics(
     };
     if (frame.roundActive && !starts.has(key)) {
       track("Round Started", properties, { key, match: frame.matchId, round });
-      starts.add(key);
-      if (starts.size > 512) starts.delete(starts.values().next().value!);
+      rememberRound(starts, key);
     }
     if (frame.roundEnded && !ends.has(key)) {
       track("Round Ended", properties, {
@@ -175,8 +185,7 @@ export function createRoundMetrics(
         match: frame.matchId,
         round,
       });
-      ends.add(key);
-      if (ends.size > 512) ends.delete(ends.values().next().value!);
+      rememberRound(ends, key);
     }
   };
 }
