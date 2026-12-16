@@ -48,9 +48,7 @@ export interface SongTransferProgress {
 /** An address that is the page's own and lasts: not a file the player loaded. */
 const lasting = (url: string) => !/^(blob:|data:)/.test(url);
 
-export function createSongStore(deps: SongStoreDeps): SongStore {
-  const name = deps.prefix + deps.version;
-  let opened: Promise<SongCache | undefined> | undefined;
+function watchTransfers() {
   const observers = new Map<
     string,
     Set<(value: SongTransferProgress) => void>
@@ -61,102 +59,131 @@ export function createSongStore(deps: SongStoreDeps): SongStore {
     latest.set(url, value);
     for (const listener of observers.get(url)!) listener(value);
   };
-  const cache = () =>
-    (opened ??= (async () => {
-      const caches = deps.caches;
-      if (!caches) return undefined;
-      try {
-        for (const other of await caches.keys())
-          if (other.startsWith(deps.prefix) && other !== name)
-            await caches.delete(other);
-        return await caches.open(name);
-      } catch {
-        return undefined;
+  const subscribe: SongStore["subscribe"] = (url, progress) => {
+    const listeners = observers.get(url) ?? new Set();
+    listeners.add(progress);
+    observers.set(url, listeners);
+    const value = latest.get(url);
+    if (value) progress(value);
+    let listening = true;
+    return () => {
+      if (!listening) return;
+      listening = false;
+      listeners.delete(progress);
+      if (listeners.size === 0) {
+        observers.delete(url);
+        latest.delete(url);
       }
-    })());
+    };
+  };
+  return { report, subscribe };
+}
+
+async function openCache(deps: SongStoreDeps, name: string) {
+  const caches = deps.caches;
+  if (!caches) return undefined;
+  try {
+    for (const other of await caches.keys())
+      if (other.startsWith(deps.prefix) && other !== name)
+        await caches.delete(other);
+    return await caches.open(name);
+  } catch {
+    return undefined;
+  }
+}
+function contentLength(response: Response): number | undefined {
+  const length = response.headers.get("content-length") ?? "";
+  const encoding = response.headers.get("content-encoding");
+  const size = /^\d+$/.test(length) ? Number(length) : 0;
+  return (!encoding || encoding === "identity") &&
+    Number.isSafeInteger(size) &&
+    size > 0
+    ? size
+    : undefined;
+}
+
+function transfer(expected: number | undefined) {
+  let total = expected;
+  const chunks: Uint8Array[] = [];
+  let received = 0;
   return {
-    subscribe(url, progress) {
-      const listeners = observers.get(url) ?? new Set();
-      listeners.add(progress);
-      observers.set(url, listeners);
-      const value = latest.get(url);
-      if (value) progress(value);
-      let listening = true;
-      return () => {
-        if (!listening) return;
-        listening = false;
-        listeners.delete(progress);
-        if (listeners.size === 0) {
-          observers.delete(url);
-          latest.delete(url);
-        }
-      };
+    append(chunk: Uint8Array) {
+      chunks.push(chunk);
+      received += chunk.byteLength;
+      if (total !== undefined && received > total) total = undefined;
+      return { received, total, complete: false };
     },
-    async fetch(url) {
-      const store = lasting(url) ? await cache() : undefined;
-      if (store) {
-        try {
-          const hit = await store.match(url);
-          if (hit?.ok) {
-            const data = await hit.arrayBuffer();
-            report(url, {
-              received: data.byteLength,
-              total: data.byteLength,
-              complete: true,
-            });
-            return data;
-          }
-        } catch {
-          // A cache that cannot be read is no cache: the file is fetched.
-        }
+    bytes() {
+      const joined = new Uint8Array(received);
+      let at = 0;
+      for (const chunk of chunks) {
+        joined.set(chunk, at);
+        at += chunk.byteLength;
       }
-      const response = await deps.fetch(url);
-      if (!response.ok) throw new Error(`audio ${response.status}`);
-      const copy = store ? response.clone() : undefined;
-      const length = response.headers.get("content-length") ?? "";
-      const encoding = response.headers.get("content-encoding");
-      const size = /^\d+$/.test(length) ? Number(length) : 0;
-      let total =
-        (!encoding || encoding === "identity") &&
-        Number.isSafeInteger(size) &&
-        size > 0
-          ? size
-          : undefined;
-      report(url, { received: 0, total, complete: false });
-      let data: ArrayBuffer;
-      if (response.body) {
-        const reader = response.body.getReader();
-        const chunks: Uint8Array[] = [];
-        let received = 0;
-        try {
-          for (;;) {
-            const next = await reader.read();
-            if (next.done) break;
-            chunks.push(next.value);
-            received += next.value.byteLength;
-            if (total !== undefined && received > total) total = undefined;
-            report(url, { received, total, complete: false });
-          }
-        } finally {
-          reader.releaseLock();
-        }
-        const joined = new Uint8Array(received);
-        let at = 0;
-        for (const chunk of chunks) {
-          joined.set(chunk, at);
-          at += chunk.byteLength;
-        }
-        data = joined.buffer;
-      } else data = await response.arrayBuffer();
-      report(url, {
-        received: data.byteLength,
-        total: data.byteLength,
-        complete: true,
-      });
-      // Kept only once the whole file arrived; a full disk or a refused write loses nothing but the copy.
-      if (store && copy) void store.put(url, copy).catch(() => undefined);
-      return data;
+      return joined.buffer;
     },
+  };
+}
+
+interface SongSource {
+  cache(): Promise<SongCache | undefined>;
+  deps: SongStoreDeps;
+  report: ReturnType<typeof watchTransfers>["report"];
+}
+async function fetchBytes({ cache, deps, report }: SongSource, url: string) {
+  const complete = (data: ArrayBuffer) => {
+    report(url, {
+      received: data.byteLength,
+      total: data.byteLength,
+      complete: true,
+    });
+    return data;
+  };
+  const store = lasting(url) ? await cache() : undefined;
+  if (store) {
+    try {
+      const hit = await store.match(url);
+      if (hit?.ok) {
+        return complete(await hit.arrayBuffer());
+      }
+    } catch {
+      // A cache that cannot be read is no cache: the file is fetched.
+    }
+  }
+  const response = await deps.fetch(url);
+  if (!response.ok) throw new Error(`audio ${response.status}`);
+  const copy = store ? response.clone() : undefined;
+  const total = contentLength(response);
+  report(url, { received: 0, total, complete: false });
+  let data: ArrayBuffer;
+  if (response.body) {
+    const reader = response.body.getReader();
+    const bytes = transfer(total);
+    try {
+      for (;;) {
+        const next = await reader.read();
+        if (next.done) break;
+        report(url, bytes.append(next.value));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    data = bytes.bytes();
+  } else data = await response.arrayBuffer();
+  complete(data);
+  // Kept only once the whole file arrived; a full disk or a refused write loses nothing but the copy.
+  if (store && copy) void store.put(url, copy).catch(() => undefined);
+  return data;
+}
+export function createSongStore(deps: SongStoreDeps): SongStore {
+  const name = deps.prefix + deps.version;
+  let opened: Promise<SongCache | undefined> | undefined;
+  const { report, subscribe } = watchTransfers();
+  const cache = () => (opened ??= openCache(deps, name));
+  const source = { cache, deps, report };
+  return {
+    subscribe,
+    fetch: (url) => fetchBytes(source, url),
     async stored() {
       try {
         const store = await cache();
