@@ -46,6 +46,25 @@ test("Deluxe 68k ProcessSprite then Player1Processor trace, 640×480 coordinate 
   }
 });
 
+test("overlapping players collect each gem once in slot order and earn a threshold life", () => {
+  const world = createWorld(0, [1, 0], 55);
+  for (const player of world.players) {
+    player.x = 144;
+    player.y = 240;
+  }
+  const gem = { column: 4, row: 15, type: 14, y: 240, vy: 0, age: 0 };
+  world.pickups.push({ ...gem }, { ...gem });
+  stepWorld(world, [0, 0], referenceBoard());
+  assert.deepEqual(world.pickups, []);
+  assert.deepEqual(
+    world.players.map(({ slot, score, lives }) => [slot, score, lives]),
+    [
+      [0, 10_000, 4],
+      [1, 0, 3],
+    ],
+  );
+});
+
 test("Surfaceville's first dog spawns only after its ten-tick entrance delay", () => {
   const world = createWorld(0, [0], 42);
   for (let i = 0; i < 10; i++) stepWorld(world, [0]);
