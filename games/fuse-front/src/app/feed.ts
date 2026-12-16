@@ -58,33 +58,55 @@ export class MatchFeed {
     if (!this.dedupe.accept(matchId, stamped)) return {};
     const { event, step } = stamped;
     if (event.type === "shot" && event.from.of === "hero") {
-      // The engine's striker is the first hero whose shot lands on the unit that step, in shot order.
-      const first = this.shotAt.get(event.to.id);
-      if (event.to.of === "unit" && first?.step !== step) {
-        this.shotAt.set(event.to.id, { step, seat: event.from.id });
-        if (this.shotAt.size > SHOTS_KEPT)
-          for (const [id, at] of this.shotAt)
-            if (at.step < step) this.shotAt.delete(id);
-      }
-      if (event.to.of === "hero") {
-        this.hits.push([event.from.id, event.to.id, step]);
-        if (this.hits.length > HITS_KEPT) this.hits.shift();
-      }
+      this.rememberShot(event, step);
       return {};
     }
-    if (event.type === "death") {
-      const first = this.shotAt.get(event.id);
-      const mine = seat >= 0 && first?.step === step && first.seat === seat;
-      this.shotAt.delete(event.id);
-      // The engine pays the first hero whose shot lands on the step a unit dies (`gold.ts`); a spell's kill shows none.
-      const friend =
-        event.owner !== NEUTRAL && teamOf(event.owner) === teamOf(seat);
-      if (!mine || friend) return {};
-      const gold =
-        event.owner === NEUTRAL ? GOLD.guard : GOLD.lastHit[event.kind];
-      return { float: { text: `+${gold}`, x: event.x, y: event.y } };
-    }
+    if (event.type === "death") return this.lastHit(event, step, seat);
     if (event.type !== "heroDeath") return {};
+    return this.heroDeath(event, step, world, seat);
+  }
+
+  private rememberShot(
+    event: Extract<StampedEvent["event"], { type: "shot" }>,
+    step: number,
+  ): void {
+    // The engine's striker is the first hero whose shot lands on the unit that step, in shot order.
+    const first = this.shotAt.get(event.to.id);
+    if (event.to.of === "unit" && first?.step !== step) {
+      this.shotAt.set(event.to.id, { step, seat: event.from.id });
+      if (this.shotAt.size > SHOTS_KEPT)
+        for (const [id, at] of this.shotAt)
+          if (at.step < step) this.shotAt.delete(id);
+    }
+    if (event.to.of === "hero") {
+      this.hits.push([event.from.id, event.to.id, step]);
+      if (this.hits.length > HITS_KEPT) this.hits.shift();
+    }
+  }
+
+  private lastHit(
+    event: Extract<StampedEvent["event"], { type: "death" }>,
+    step: number,
+    seat: number,
+  ): { float?: Float } {
+    const first = this.shotAt.get(event.id);
+    const mine = seat >= 0 && first?.step === step && first.seat === seat;
+    this.shotAt.delete(event.id);
+    // The engine pays the first hero whose shot lands on the step a unit dies (`gold.ts`); a spell's kill shows none.
+    const friend =
+      event.owner !== NEUTRAL && teamOf(event.owner) === teamOf(seat);
+    if (!mine || friend) return {};
+    const gold =
+      event.owner === NEUTRAL ? GOLD.guard : GOLD.lastHit[event.kind];
+    return { float: { text: `+${gold}`, x: event.x, y: event.y } };
+  }
+
+  private heroDeath(
+    event: Extract<StampedEvent["event"], { type: "heroDeath" }>,
+    step: number,
+    world: WorldView | undefined,
+    seat: number,
+  ): { notice?: Notice } {
     const { seat: victim, killer } = event;
     this.of(victim).deaths++;
     if (killer >= 0 && teamOf(killer) !== teamOf(victim))

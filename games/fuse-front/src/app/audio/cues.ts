@@ -49,6 +49,70 @@ function indexOf(world: WorldView) {
 // prettier-ignore
 const GUN: Readonly<Record<string, CueKind>> = { grunt: "rifle", torch: "flamer", lightTank: "cannon", sentry: "sentry" };
 
+function shotCues(
+  event: Extract<CombatEvent, { type: "shot" }>,
+  world: WorldView | undefined,
+  team: number,
+): Cue[] {
+  const index = () => world && indexOf(world);
+  const { from, to } = event;
+  const at = { x: from.x, y: from.y };
+  const gun: CueKind =
+    from.of === "hero"
+      ? "heroShot"
+      : from.of === "building"
+        ? "tower"
+        : (GUN[index()?.units.get(from.id) ?? "grunt"] ?? "rifle");
+  const hit = to.of === "building" ? index()?.buildings.get(to.id) : undefined;
+  const defended =
+    team >= 0 &&
+    hit?.team === team &&
+    (hit.kind === "turret" || hit.kind === "fort");
+  return defended
+    ? [{ kind: gun, at }, { kind: "underAttack" }]
+    : [{ kind: gun, at }];
+}
+
+function flagCues(
+  event: Extract<CombatEvent, { type: "capture" }>,
+  world: WorldView | undefined,
+  team: number,
+): Cue[] {
+  // Lost only while the shown world still has it on this side: an enemy taking a neutral flag is no sting.
+  const owner = world?.sectorOwners[event.sector] ?? -1;
+  if (team < 0) return [];
+  if (teamOf(event.seat) === team) return [{ kind: "flagTaken" }];
+  return owner >= 0 && teamOf(owner) === team ? [{ kind: "flagLost" }] : [];
+}
+
+type Announcement = Extract<
+  CombatEvent,
+  { type: "heroDeath" | "respawn" | "levelUp" | "won" }
+>;
+
+function announcement(event: Announcement, seat: number, team: number): Cue[] {
+  const mine = seat >= 0;
+  switch (event.type) {
+    case "heroDeath":
+      return [
+        event.seat === seat
+          ? { kind: "myDeath" }
+          : { kind: "heroDeath", at: event },
+      ];
+    case "respawn":
+      return event.seat === seat ? [{ kind: "respawn" }] : [];
+    case "levelUp":
+      return event.seat === seat ? [{ kind: "levelUp" }] : [];
+    case "won": {
+      // A draw is nobody's win; a watcher hears the winner's fanfare.
+      const lost = event.winner === DRAW || (mine && event.winner !== team);
+      return event.winner === NO_WINNER
+        ? []
+        : [{ kind: lost ? "defeat" : "victory" }];
+    }
+  }
+}
+
 /** The cues one event plays for `seat` (-1 watches): the sound of it where it happened, and this seat's alerts. */
 export function cuesOf(
   event: CombatEvent,
@@ -60,25 +124,8 @@ export function cuesOf(
   // Built only for the events that need it. A shooter missing from the shown world (dead, or not yet shown) rifles.
   const index = () => world && indexOf(world);
   switch (event.type) {
-    case "shot": {
-      const { from, to } = event;
-      const at = { x: from.x, y: from.y };
-      const gun: CueKind =
-        from.of === "hero"
-          ? "heroShot"
-          : from.of === "building"
-            ? "tower"
-            : (GUN[index()?.units.get(from.id) ?? "grunt"] ?? "rifle");
-      const hit =
-        to.of === "building" ? index()?.buildings.get(to.id) : undefined;
-      const defended =
-        mine &&
-        hit?.team === team &&
-        (hit.kind === "turret" || hit.kind === "fort");
-      return defended
-        ? [{ kind: gun, at }, { kind: "underAttack" }]
-        : [{ kind: gun, at }];
-    }
+    case "shot":
+      return shotCues(event, world, team);
     case "death": {
       const tank = event.kind === "lightTank";
       return [{ kind: tank ? "tankDeath" : "robotDeath", at: event }];
@@ -94,16 +141,7 @@ export function cuesOf(
       if (mine && building?.team === team) cues.push({ kind: "structureLost" });
       return cues;
     }
-    case "heroDeath":
-      return [
-        event.seat === seat
-          ? { kind: "myDeath" }
-          : { kind: "heroDeath", at: event },
-      ];
-    case "respawn":
-      return event.seat === seat ? [{ kind: "respawn" }] : [];
-    case "levelUp":
-      return event.seat === seat ? [{ kind: "levelUp" }] : [];
+
     case "cast": {
       // Where it lands (DASH's `to` is its start, so it whooshes where the hero went).
       const dash = event.effect === "dash";
@@ -114,24 +152,14 @@ export function cuesOf(
         },
       ];
     }
-    case "capture": {
-      // Lost only while the shown world still has it on this side: an enemy taking a neutral flag is no sting.
-      const owner = world?.sectorOwners[event.sector] ?? -1;
-      if (!mine) return [];
-      if (teamOf(event.seat) === team) return [{ kind: "flagTaken" }];
-      return owner >= 0 && teamOf(owner) === team ? [{ kind: "flagLost" }] : [];
-    }
+    case "capture":
+      return flagCues(event, world, team);
     case "item":
       return [{ kind: ITEMS[event.item]?.active ?? "item", at: event }];
     case "mine":
       return [{ kind: "mineBlast", at: event }];
-    case "won": {
-      // A draw is nobody's win; a watcher hears the winner's fanfare.
-      const lost = event.winner === DRAW || (mine && event.winner !== team);
-      return event.winner === NO_WINNER
-        ? []
-        : [{ kind: lost ? "defeat" : "victory" }];
-    }
+    default:
+      return announcement(event, seat, team);
   }
 }
 

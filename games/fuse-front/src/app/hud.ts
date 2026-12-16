@@ -46,6 +46,8 @@ function draw(canvas: HTMLCanvasElement, img: Img): void {
   if (ctx && data) ctx.putImageData((data.data.set(img.d), data), 0, 0);
 }
 
+const pct = (v: number) => `${Math.round(v * 100)}%`;
+
 /** Appends `child` to `box`, first dropping the oldest of its `className` children past `most`. */
 function cap(box: HTMLElement, child: HTMLElement, most: number): void {
   const old = box.querySelectorAll(`.${child.classList[0]}`);
@@ -265,6 +267,40 @@ export class Hud {
     this.text(this.scores[1]!, `${s.blue} BLUE`);
     this.text(this.neutral, `${s.neutral} neutral`);
     this.text(this.timer, s.time);
+    this.updateTeams(world, seat, slots);
+    [s.hp, s.energy, s.xp].forEach((v, i) =>
+      this.css(this.bars[i]!, "width", pct(v)),
+    );
+    const values = [s.hpNow.toLocaleString("en"), String(s.energyNow)];
+    values.push(s.level >= MAX_LEVEL ? "MAX" : `LV ${s.level + 1}`);
+    values.forEach((v, i) => this.text(this.values[i]!, v));
+    this.text(this.heroName, s.kind.toUpperCase());
+    const role = `${HERO_ROLES[s.kind]} · level ${s.level}`;
+    this.text(this.level, s.respawn ? `RESPAWN ${s.respawn}s` : role);
+    this.text(this.purse, `◆ ${s.gold.toLocaleString("en")}`);
+    this.updateSpells(s);
+    // The death screen: the respawn countdown (the engine sells only to a living hero at its fort).
+    this.death.hidden = !s.respawn;
+    this.text(this.deathTime, s.respawn ? `Respawn in ${s.respawn}s` : "");
+    const aim = targetPanel(world, seat);
+    // The panel keeps its place with nothing to shoot, so the HUD does not reflow as targets come and go.
+    this.text(this.targetName, aim?.name ?? "NONE");
+    this.css(this.targetHp, "width", pct(aim?.hp ?? 0));
+    this.text(this.targetTag, aim ? (aim.chosen ? "FOCUS" : "AUTO") : "");
+    this.flag(this.target, "ff-focus", !!aim?.chosen);
+    this.flag(this.target, "ff-t0", aim?.team === 0);
+    this.flag(this.target, "ff-t1", aim?.team === 1);
+    this.showItems(world, seat);
+    if (this.score.open)
+      this.score.update(scoreOf(world, slots, (seat) => this.feed.tally(seat)));
+    this.paintMinimap(world);
+  }
+
+  private updateTeams(
+    world: WorldView,
+    seat: number,
+    slots: readonly SlotView[],
+  ): void {
     const ups = upgradesOf(world, seat);
     this.put(this.upgrades, "ups", ups.map((u) => u.tip).join(), () =>
       this.upgrades.replaceChildren(
@@ -291,17 +327,9 @@ export class Hud {
         }),
       ),
     );
-    const pct = (v: number) => `${Math.round(v * 100)}%`;
-    [s.hp, s.energy, s.xp].forEach((v, i) =>
-      this.css(this.bars[i]!, "width", pct(v)),
-    );
-    const values = [s.hpNow.toLocaleString("en"), String(s.energyNow)];
-    values.push(s.level >= MAX_LEVEL ? "MAX" : `LV ${s.level + 1}`);
-    values.forEach((v, i) => this.text(this.values[i]!, v));
-    this.text(this.heroName, s.kind.toUpperCase());
-    const role = `${HERO_ROLES[s.kind]} · level ${s.level}`;
-    this.text(this.level, s.respawn ? `RESPAWN ${s.respawn}s` : role);
-    this.text(this.purse, `◆ ${s.gold.toLocaleString("en")}`);
+  }
+
+  private updateSpells(s: ReturnType<typeof deriveHud>): void {
     const kit = SPELL_INFO[s.kind];
     s.spells.forEach((spell, i) => {
       const { button, icon, shade, secs, tag, tip } = this.spells[i]!;
@@ -328,21 +356,6 @@ export class Hud {
       // With QUEUE on, a cooling spell can still be queued: it waits its turn behind the route.
       button.disabled = !spell.ready && !(this.queueOn && !spell.locked);
     });
-    // The death screen: the respawn countdown (the engine sells only to a living hero at its fort).
-    this.death.hidden = !s.respawn;
-    this.text(this.deathTime, s.respawn ? `Respawn in ${s.respawn}s` : "");
-    const aim = targetPanel(world, seat);
-    // The panel keeps its place with nothing to shoot, so the HUD does not reflow as targets come and go.
-    this.text(this.targetName, aim?.name ?? "NONE");
-    this.css(this.targetHp, "width", pct(aim?.hp ?? 0));
-    this.text(this.targetTag, aim ? (aim.chosen ? "FOCUS" : "AUTO") : "");
-    this.flag(this.target, "ff-focus", !!aim?.chosen);
-    this.flag(this.target, "ff-t0", aim?.team === 0);
-    this.flag(this.target, "ff-t1", aim?.team === 1);
-    this.showItems(world, seat);
-    if (this.score.open)
-      this.score.update(scoreOf(world, slots, (seat) => this.feed.tally(seat)));
-    this.paintMinimap(world);
   }
 
   /** Shows or hides the scoreboard (held `, or the SCORE button). */

@@ -36,6 +36,7 @@ try {
     return board.getAttribute("data-tile");
   };
   let checked = 0;
+  let onMapCorner;
   for (const [fx, fy] of [
     [0.12, 0.15],
     [0.88, 0.85],
@@ -50,6 +51,7 @@ try {
       continue;
     }
     checked++;
+    onMapCorner ??= [x, y];
     for (const deltaY of [-240, 240]) {
       await page.mouse.wheel(0, deltaY);
       await page.waitForTimeout(400);
@@ -60,11 +62,19 @@ try {
   }
   assert.ok(checked >= 2, "corners over the map");
   // Z zooms about the centre: the tile under a corner changes.
-  const [cx, cy] = [box.x + box.width * 0.1, box.y + box.height * 0.1];
-  const corner = await tileAt(cx, cy);
+  let [cx, cy] = [box.x + box.width * 0.1, box.y + box.height * 0.1];
+  let corner = await tileAt(cx, cy);
+  // The north-west sample can be beyond the map too. Use a corner verified above.
+  if (!corner) {
+    [cx, cy] = onMapCorner;
+    corner = await tileAt(cx, cy);
+  }
+  assert.ok(corner, "keyboard zoom starts over the map");
   await page.keyboard.press("z");
   await page.keyboard.press("z");
-  assert.notEqual(await tileAt(cx, cy), corner, "Z zooms about the centre");
+  const zoomed = await tileAt(cx, cy);
+  assert.ok(zoomed, "keyboard zoom keeps the sample over the map");
+  assert.notEqual(zoomed, corner, "Z zooms about the centre");
   assert.deepEqual(errors, []);
   console.log("zoom smoke: ok");
 } finally {

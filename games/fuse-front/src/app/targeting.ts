@@ -204,6 +204,51 @@ export function spellTargets(
   );
 }
 
+function itemIntent(
+  world: WorldView,
+  seat: number,
+  slot: number,
+  { x, y }: Point,
+): Intent {
+  const hero = heroOf(world, seat);
+  const reach = hero && ITEMS[hero.items[slot] ?? -1]?.range;
+  if (!hero || !reach) return { kind: "cancel" };
+  const aim = { x: (x + 0.5) * TILE, y: (y + 0.5) * TILE };
+  return within(aim, hero, reach + AIM_SLACK)
+    ? { kind: "useItem", slot, x, y }
+    : { kind: "none" };
+}
+
+function spellIntent(
+  world: WorldView,
+  seat: number,
+  slot: number,
+  tile: Point,
+  queued: boolean,
+): Intent {
+  const { x, y } = tile;
+  const q = queued ? { queued: true as const } : {};
+  const hero = heroOf(world, seat);
+  const spell = hero && KITS[hero.kind][slot];
+  if (!hero || !spell) return { kind: "cancel" };
+  if (spell.targeting === "unit") {
+    const body = bodyAt(
+      world,
+      tile,
+      () => true,
+      spellTargets(world, seat, slot, queued),
+    );
+    const target = body && { of: body.of, id: body.id };
+    return target
+      ? { kind: "cast", slot, x, y, target, ...q }
+      : { kind: "none" };
+  }
+  const aim = { x: (x + 0.5) * TILE, y: (y + 0.5) * TILE };
+  return within(aim, origin(world, seat, queued)!, spell.range + AIM_SLACK)
+    ? { kind: "cast", slot, x, y, ...q }
+    : { kind: "none" };
+}
+
 /**
  * What a click with `button` (0 left, 2 right) on `tile` asks for in `mode`; `queued` (Shift, or the HUD's QUEUE)
  * puts a move, attack-move, attack or cast behind the hero's current order, its reach measured from the route's end.
@@ -221,37 +266,9 @@ export function clickIntent(
   if (mode.kind === "aim" && mode.queued) queued = true;
   const q = queued ? { queued: true as const } : {};
   if (mode.kind === "attackMove") return { kind: "attackMove", x, y, ...q };
-  if (mode.kind === "item") {
-    const hero = heroOf(world, seat);
-    const reach = hero && ITEMS[hero.items[mode.slot] ?? -1]?.range;
-    if (!hero || !reach) return { kind: "cancel" };
-    const aim = { x: (x + 0.5) * TILE, y: (y + 0.5) * TILE };
-    return within(aim, hero, reach + AIM_SLACK)
-      ? { kind: "useItem", slot: mode.slot, x, y }
-      : { kind: "none" };
-  }
-  if (mode.kind === "aim") {
-    const hero = heroOf(world, seat);
-    const spell = hero && KITS[hero.kind][mode.slot];
-    if (!hero || !spell) return { kind: "cancel" };
-    const slot = mode.slot;
-    if (spell.targeting === "unit") {
-      const body = bodyAt(
-        world,
-        tile,
-        () => true,
-        spellTargets(world, seat, slot, queued),
-      );
-      const target = body && { of: body.of, id: body.id };
-      return target
-        ? { kind: "cast", slot, x, y, target, ...q }
-        : { kind: "none" };
-    }
-    const aim = { x: (x + 0.5) * TILE, y: (y + 0.5) * TILE };
-    return within(aim, origin(world, seat, queued)!, spell.range + AIM_SLACK)
-      ? { kind: "cast", slot, x, y, ...q }
-      : { kind: "none" };
-  }
+  if (mode.kind === "item") return itemIntent(world, seat, mode.slot, tile);
+  if (mode.kind === "aim")
+    return spellIntent(world, seat, mode.slot, tile, queued);
   const enemy = bodyAt(world, tile, isEnemy(seat));
   if (enemy) return { kind: "attack", of: enemy.of, id: enemy.id, ...q };
   return { kind: "move", x, y, ...q };
