@@ -222,6 +222,28 @@ function landing() {
   app.replaceChildren(header(), card.element);
 }
 
+function initialSettings(solo: boolean): CyberfuseSettings {
+  const settings: CyberfuseSettings = {
+    ...DEFAULT_SETTINGS,
+    campaign: 1,
+    display: !solo && store.getItem(names.shared) === "1",
+  };
+  if (solo) {
+    const campaign = Number(query.get("campaign") ?? 1);
+    const proposed = {
+      ...settings,
+      mode: query.get("mode") === "dogfight" ? "dogfight" : "campaign",
+      campaign,
+      startMission: Number(query.get("mission") ?? 0),
+      ...(decodeGameplayQuery(query)
+        ? { gameplay: decodeGameplayQuery(query) }
+        : {}),
+      loadout: query.get("loadout")?.split(",").map(Number) ?? [],
+    };
+    return cyberfuseGame.seating.parseSettings(proposed) ?? settings;
+  }
+  return settings;
+}
 function room() {
   const session = sessionFor(
     location.search,
@@ -240,25 +262,7 @@ function room() {
   let me = "",
     manager = solo,
     ownSeat: { name: string; slot: number } | undefined;
-  let settings: CyberfuseSettings = {
-    ...DEFAULT_SETTINGS,
-    campaign: 1,
-    display: !solo && store.getItem(names.shared) === "1",
-  };
-  if (solo) {
-    const campaign = Number(query.get("campaign") ?? 1);
-    const proposed = {
-      ...settings,
-      mode: query.get("mode") === "dogfight" ? "dogfight" : "campaign",
-      campaign,
-      startMission: Number(query.get("mission") ?? 0),
-      ...(decodeGameplayQuery(query)
-        ? { gameplay: decodeGameplayQuery(query) }
-        : {}),
-      loadout: query.get("loadout")?.split(",").map(Number) ?? [],
-    };
-    settings = cyberfuseGame.seating.parseSettings(proposed) ?? settings;
-  }
+  let settings = initialSettings(solo);
   const couch = solo && query.get("local") === "2";
   const main = el("main", "", "cyberfuse-room"),
     lobby = el("section", "", "cyberfuse-lobby"),
@@ -521,67 +525,224 @@ function room() {
           : [],
     });
   }
+  type RoomFrame = Parameters<CyberfuseCallbacks["state"]>[0];
+
+  function recordPlay(frame: RoomFrame, current: CyberfuseSettings) {
+    observeConfirmedPlay(
+      reportPlay,
+      frame,
+      () => runtime.confirmedFrame(),
+      (f) => ({
+        matchId: f.matchId,
+        round: f.round,
+        roundActive: f.phase === "running",
+        roundEnded: f.phase === "between" || f.phase === "over",
+        active: f.phase === "running" || f.phase === "between",
+        ended: f.phase === "over",
+        playerCount: f.world?.actors.filter((a) => a.seat !== null).length ?? 0,
+        botCount: f.results.filter((p) => p.bot).length,
+        seated: !display && !!f.world?.actors.some((a) => a.seat === me),
+        mode: solo ? "solo" : current.display ? "shared" : "online",
+      }),
+    );
+  }
+
+  function syncPilot(frame: RoomFrame) {
+    canPlay =
+      phase === "running" &&
+      !display &&
+      !!frame.world?.actors.some(
+        (a) =>
+          (a.seat === me || (couch && a.seat === runtime.localPlayerIds[1])) &&
+          a.hp > 0,
+      );
+  }
+
+  function resetPhase() {
+    if (mapOpen) {
+      mapOpen = false;
+      runtime.setInspectionPaused(topOpen || gameMenuOpen);
+    }
+    controls.clear();
+    hud.reset();
+    sounds.reset();
+    lastWorld = null;
+    lastWorldTick = -1;
+    if (phase !== "over") {
+      results.hide();
+      lastResult = "";
+    }
+  }
+
+  function showRoomScreen() {
+    main.dataset.phase = phase;
+    main.dataset.screen = phase === "running" ? "game" : phase;
+    lobby.hidden = phase !== "lobby";
+    arena.hidden = phase !== "running";
+    playScreen.update(phase === "running" && !display);
+    between.hidden = phase !== "between";
+    namesForm.form.hidden = phase !== "lobby" || !!ownSeat || display;
+    menu.update({
+      canLobby: manager && !display && phase !== "lobby",
+      spectator: !ownSeat || display,
+      display,
+      touch: matchMedia("(pointer: coarse)").matches,
+    });
+  }
+
+  function showRoster(frame: RoomFrame) {
+    roster.update(
+      frame.players.map((s) => ({
+        id: s.id,
+        slot: s.slot,
+        name: s.name,
+        avatar: s.avatarId,
+        status: s.bot ? "AI" : s.connected ? "READY" : "AWAY",
+        host: s.id === frame.managerId,
+        color: colors[s.slot % colors.length]!,
+      })),
+    );
+    for (const [id, row] of roster.entries()) {
+      if (
+        manager &&
+        !display &&
+        frame.players.find((p) => p.id === id)?.bot &&
+        !row.querySelector(".cf-remove")
+      ) {
+        const remove = button("×", "cf-remove");
+        remove.setAttribute("aria-label", "Remove bot");
+        remove.onclick = () =>
+          runtime.command({ type: "bot", action: "remove", id });
+        row.append(remove);
+      }
+    }
+  }
+
+  function showBriefing(frame: RoomFrame, current: CyberfuseSettings) {
+    start.hidden = !manager || display;
+    start.disabled = !frame.players.length;
+    addBot.hidden =
+      !manager ||
+      display ||
+      frame.players.length >= cyberfuseGame.seating.capacity;
+    note.textContent = manager ? "" : "Waiting for the host to start";
+    shared.update(current.display, manager && !display && !solo);
+    difficulty.update(current, manager && !display);
+    if (secondKit)
+      secondKit.update(current, {
+        host: false,
+        slot: 1,
+        cooperative: true,
+        kitOnly: true,
+        personalKit: frame.loadouts[runtime.localPlayerIds[1]!] ?? [],
+      });
+    briefing.update(current, {
+      host: manager && !display,
+      slot: ownSeat?.slot ?? -1,
+      cooperative: frame.players.length > 1,
+      personalKit: frame.loadouts[me] ?? [],
+    });
+  }
+
+  function joinRememberedSeat() {
+    if (!display && !ownSeat && me && remembered && !joining) {
+      joining = true;
+      runtime.command({
+        type: "join",
+        name: remembered,
+        slot: requestedRoomSlot(namesForm.form),
+      });
+    }
+  }
+
+  function showMission(
+    world: NonNullable<RoomFrame["world"]>,
+    previous: string,
+  ) {
+    runtime.flush();
+    controls.element.hidden = !canPlay;
+    if (
+      lastWorldTick !== world.tick ||
+      lastWorld !== world ||
+      previous !== phase
+    ) {
+      scene.draw(world, display || couch ? undefined : me);
+      hud.update(world, me);
+      sounds.observe(world, me);
+      lastWorld = world;
+      lastWorldTick = world.tick;
+    }
+    if (previous !== phase && !display) canvas.focus({ preventScroll: true });
+  }
+
+  function showIntermission(frame: RoomFrame, current: CyberfuseSettings) {
+    endTitle.textContent =
+      current.mode === "dogfight" ? "Bout complete" : "Mission complete";
+    next.textContent = current.mode === "dogfight" ? "Next round" : "Deploy";
+    const cooperative =
+      (frame.world?.actors.filter((a) => a.seat !== null).length ?? 1) > 1;
+    if (secondBetween)
+      secondBetween.update(current, {
+        missionIndex: frame.round,
+        host: false,
+        slot: 1,
+        cooperative: true,
+        kitOnly: true,
+        personalKit: frame.loadouts[runtime.localPlayerIds[1]!] ?? [],
+      });
+    betweenBrief.update(current, {
+      missionIndex: frame.round,
+      host: manager && !display,
+      between: true,
+      slot: ownSeat?.slot ?? -1,
+      cooperative,
+      personalKit: frame.loadouts[me] ?? [],
+    });
+    return cooperative;
+  }
+
+  function syncAccessCode(
+    frame: RoomFrame,
+    current: CyberfuseSettings,
+    cooperative: boolean,
+  ) {
+    accessCode.hidden = current.mode === "dogfight";
+    if (!accessCode.hidden) {
+      const code = missionPassword(
+        current.campaign ?? 0,
+        frame.round,
+        0,
+        cooperative,
+      );
+      accessCode.textContent = "Mission password · " + code;
+      if (
+        ownSeat &&
+        runtime.confirmedFrame()?.phase === "between" &&
+        runtime.confirmedFrame()?.round === frame.round &&
+        accessCode.dataset.saved !== code
+      ) {
+        rememberMissionPassword(
+          store,
+          current.campaign ?? 0,
+          frame.round,
+          0,
+          cooperative,
+        );
+        accessCode.dataset.saved = code;
+      }
+    }
+  }
+
   const callbacks: CyberfuseCallbacks = {
     state(frame, current) {
       settings = current;
-      observeConfirmedPlay(
-        reportPlay,
-        frame,
-        () => runtime.confirmedFrame(),
-        (f) => ({
-          matchId: f.matchId,
-          round: f.round,
-          roundActive: f.phase === "running",
-          roundEnded: f.phase === "between" || f.phase === "over",
-          active: f.phase === "running" || f.phase === "between",
-          ended: f.phase === "over",
-          playerCount:
-            f.world?.actors.filter((a) => a.seat !== null).length ?? 0,
-          botCount: f.results.filter((p) => p.bot).length,
-          seated: !display && !!f.world?.actors.some((a) => a.seat === me),
-          mode: solo ? "solo" : current.display ? "shared" : "online",
-        }),
-      );
+      recordPlay(frame, current);
       const previous = phase;
       phase = frame.phase;
       ownSeat = frame.players.find((s) => s.id === me);
-      canPlay =
-        phase === "running" &&
-        !display &&
-        !!frame.world?.actors.some(
-          (a) =>
-            (a.seat === me ||
-              (couch && a.seat === runtime.localPlayerIds[1])) &&
-            a.hp > 0,
-        );
-      if (previous !== phase) {
-        if (mapOpen) {
-          mapOpen = false;
-          runtime.setInspectionPaused(topOpen || gameMenuOpen);
-        }
-        controls.clear();
-        hud.reset();
-        sounds.reset();
-        lastWorld = null;
-        lastWorldTick = -1;
-        if (phase !== "over") {
-          results.hide();
-          lastResult = "";
-        }
-      }
-      main.dataset.phase = phase;
-      main.dataset.screen = phase === "running" ? "game" : phase;
-      lobby.hidden = phase !== "lobby";
-      arena.hidden = phase !== "running";
-      playScreen.update(phase === "running" && !display);
-      between.hidden = phase !== "between";
-      namesForm.form.hidden = phase !== "lobby" || !!ownSeat || display;
-      menu.update({
-        canLobby: manager && !display && phase !== "lobby",
-        spectator: !ownSeat || display,
-        display,
-        touch: matchMedia("(pointer: coarse)").matches,
-      });
+      syncPilot(frame);
+      if (previous !== phase) resetPhase();
+      showRoomScreen();
       if (phase === "lobby") {
         const signature = JSON.stringify([
           frame.players,
@@ -593,128 +754,15 @@ function room() {
         ]);
         if (lastLobby !== signature || previous !== phase) {
           lastLobby = signature;
-          roster.update(
-            frame.players.map((s) => ({
-              id: s.id,
-              slot: s.slot,
-              name: s.name,
-              avatar: s.avatarId,
-              status: s.bot ? "AI" : s.connected ? "READY" : "AWAY",
-              host: s.id === frame.managerId,
-              color: colors[s.slot % colors.length]!,
-            })),
-          );
-          for (const [id, row] of roster.entries()) {
-            if (
-              manager &&
-              !display &&
-              frame.players.find((p) => p.id === id)?.bot &&
-              !row.querySelector(".cf-remove")
-            ) {
-              const remove = button("×", "cf-remove");
-              remove.setAttribute("aria-label", "Remove bot");
-              remove.onclick = () =>
-                runtime.command({ type: "bot", action: "remove", id });
-              row.append(remove);
-            }
-          }
-          start.hidden = !manager || display;
-          start.disabled = !frame.players.length;
-          addBot.hidden =
-            !manager ||
-            display ||
-            frame.players.length >= cyberfuseGame.seating.capacity;
-          note.textContent = manager ? "" : "Waiting for the host to start";
-          shared.update(current.display, manager && !display && !solo);
-          difficulty.update(current, manager && !display);
-          if (secondKit)
-            secondKit.update(current, {
-              host: false,
-              slot: 1,
-              cooperative: true,
-              kitOnly: true,
-              personalKit: frame.loadouts[runtime.localPlayerIds[1]!] ?? [],
-            });
-          briefing.update(current, {
-            host: manager && !display,
-            slot: ownSeat?.slot ?? -1,
-            cooperative: frame.players.length > 1,
-            personalKit: frame.loadouts[me] ?? [],
-          });
+          showRoster(frame);
+          showBriefing(frame, current);
         }
-        if (!display && !ownSeat && me && remembered && !joining) {
-          joining = true;
-          runtime.command({
-            type: "join",
-            name: remembered,
-            slot: requestedRoomSlot(namesForm.form),
-          });
-        }
+        joinRememberedSeat();
       } else if (phase === "running" && frame.world) {
-        runtime.flush();
-        controls.element.hidden = !canPlay;
-        if (
-          lastWorldTick !== frame.world.tick ||
-          lastWorld !== frame.world ||
-          previous !== phase
-        ) {
-          scene.draw(frame.world, display || couch ? undefined : me);
-          hud.update(frame.world, me);
-          sounds.observe(frame.world, me);
-          lastWorld = frame.world;
-          lastWorldTick = frame.world.tick;
-        }
-        if (previous !== phase && !display)
-          canvas.focus({ preventScroll: true });
+        showMission(frame.world, previous);
       } else if (phase === "between") {
-        endTitle.textContent =
-          current.mode === "dogfight" ? "Bout complete" : "Mission complete";
-        next.textContent =
-          current.mode === "dogfight" ? "Next round" : "Deploy";
-        const cooperative =
-          (frame.world?.actors.filter((a) => a.seat !== null).length ?? 1) > 1;
-        if (secondBetween)
-          secondBetween.update(current, {
-            missionIndex: frame.round,
-            host: false,
-            slot: 1,
-            cooperative: true,
-            kitOnly: true,
-            personalKit: frame.loadouts[runtime.localPlayerIds[1]!] ?? [],
-          });
-        betweenBrief.update(current, {
-          missionIndex: frame.round,
-          host: manager && !display,
-          between: true,
-          slot: ownSeat?.slot ?? -1,
-          cooperative,
-          personalKit: frame.loadouts[me] ?? [],
-        });
-        accessCode.hidden = current.mode === "dogfight";
-        if (!accessCode.hidden) {
-          const code = missionPassword(
-            current.campaign ?? 0,
-            frame.round,
-            0,
-            cooperative,
-          );
-          accessCode.textContent = "Mission password · " + code;
-          if (
-            ownSeat &&
-            runtime.confirmedFrame()?.phase === "between" &&
-            runtime.confirmedFrame()?.round === frame.round &&
-            accessCode.dataset.saved !== code
-          ) {
-            rememberMissionPassword(
-              store,
-              current.campaign ?? 0,
-              frame.round,
-              0,
-              cooperative,
-            );
-            accessCode.dataset.saved = code;
-          }
-        }
+        const cooperative = showIntermission(frame, current);
+        syncAccessCode(frame, current, cooperative);
         next.hidden = !manager || display;
       } else if (phase === "over") renderResult(frame);
       const state = runtime.roomState();

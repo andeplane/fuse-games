@@ -207,7 +207,7 @@ function landing(): void {
   app.replaceChildren(header([back]), card.element);
 }
 
-function room(solo: boolean): void {
+function roomSession(solo: boolean) {
   const resume = solo && query.has("continue") ? readSave() : undefined;
   const localPair =
     solo &&
@@ -225,6 +225,12 @@ function room(solo: boolean): void {
   const code = session.kind === "room" ? session.code : "SOLO",
     role = session.kind === "room" ? session.role : "host",
     display = role === "display";
+  return { resume, localPair, session, code, role, display };
+}
+function room(solo: boolean): void {
+  const startSession = roomSession(solo);
+  if (!startSession) return;
+  const { resume, localPair, session, code, role, display } = startSession;
   document.body.classList.toggle("fuseheads-display", display);
   const viewer = {
     me: "",
@@ -407,39 +413,235 @@ function room(solo: boolean): void {
   let lastSave = "";
   let resumedMatchId: string | undefined;
   let inputScope = "";
+  type RoomFrame = Parameters<FuseheadsCallbacks["state"]>[0];
+
+  function recordPlay(
+    frame: RoomFrame,
+    settings: Parameters<FuseheadsCallbacks["state"]>[1],
+  ) {
+    if (resume && resumedMatchId === undefined && frame.phase === "running") {
+      resumedMatchId = frame.matchId;
+    }
+    observeConfirmedPlay(
+      reportPlay,
+      frame,
+      () => runtime.confirmedFrame(),
+      (frame) => ({
+        matchId: frame.matchId,
+        roundActive: frame.phase === "running",
+        roundEnded: frame.phase === "between" || frame.phase === "over",
+        active: frame.phase === "running",
+        ended: frame.phase === "over",
+        round:
+          resume && frame.matchId === resumedMatchId
+            ? frame.round - resume.nextLevel + 1
+            : frame.round,
+        roundKey: frame.round,
+        playerCount: frame.players.filter(
+          (seat) => seat.participating && seat.connected,
+        ).length,
+        botCount: frame.players.filter((seat) => seat.bot).length,
+        seated: frame.players.some(
+          (seat) =>
+            seat.id === viewer.me &&
+            seat.connected &&
+            (frame.phase === "lobby" || seat.participating),
+        ),
+        mode: solo ? "solo" : settings.display ? "shared" : "online",
+      }),
+    );
+  }
+
+  function syncControl(
+    frame: RoomFrame,
+    seat: RoomFrame["players"][number] | undefined,
+    seated: boolean,
+  ) {
+    const scope = frame.matchId + ":" + frame.round;
+    canControl =
+      seated &&
+      Boolean(seat?.participating && seat.connected) &&
+      frame.phase === "running";
+    if (inputScope !== scope || !canControl) inputs.clear();
+    inputScope = scope;
+  }
+
+  function updateMenu({
+    controller,
+    seated,
+    lobbyOpen,
+  }: {
+    controller: boolean;
+    seated: boolean;
+    lobbyOpen: boolean;
+  }) {
+    menu.update({
+      canLobby: viewer.host && !display && !lobbyOpen,
+      display,
+      touch: controller || window.matchMedia("(pointer: coarse)").matches,
+      spectator: !seated,
+    });
+  }
+
+  function showRoomScreen(
+    frame: RoomFrame,
+    {
+      controller,
+      lobbyOpen,
+      askName,
+    }: { controller: boolean; lobbyOpen: boolean; askName: boolean },
+  ) {
+    main.dataset.phase = frame.phase;
+    main.dataset.round = String(frame.round);
+    main.dataset.controller = String(controller);
+    table.hidden = lobbyOpen || frame.phase === "over";
+    playScreen.update(!over && !table.hidden && !display && !controller);
+    lobby.hidden = !lobbyOpen;
+    nameEntry.form.hidden = !askName;
+  }
+
+  function showLobby(
+    frame: RoomFrame,
+    settings: Parameters<FuseheadsCallbacks["state"]>[1],
+  ) {
+    roster.update(
+      frame.players.map((p) => ({
+        id: p.id,
+        slot: p.slot,
+        name: p.name,
+        avatar: p.avatarId,
+        host: p.id === frame.managerId,
+        status: p.connected ? "Ready" : "Away",
+        color: COLORS[p.slot]!,
+      })),
+    );
+    start.hidden = !viewer.host || display;
+    start.disabled = !frame.players.some((p) => p.connected);
+    lobbyNote.textContent = viewer.host ? "" : "Waiting for the host";
+    pack.select.disabled = !viewer.host || display;
+    pack.select.value = settings.pack;
+    sharedTv.update(viewer.shared, viewer.host && !display && !solo);
+  }
+
+  function saveProgress(frame: RoomFrame) {
+    if (solo && frame.phase === "between") {
+      const saved = runtime.savePoint();
+      if (saved) {
+        const encoded = JSON.stringify(saved);
+        if (encoded !== lastSave) {
+          store.setItem(saveKey, encoded);
+          lastSave = encoded;
+        }
+      }
+    }
+  }
+
+  function showLevel(
+    frame: RoomFrame,
+    seat: RoomFrame["players"][number] | undefined,
+    controller: boolean,
+  ) {
+    if (frame.world && !document.hidden)
+      sound.observe(frame.matchId, frame.world);
+    if (frame.world && !table.hidden) {
+      const level = getLevel(frame.round, frame.world.pack);
+      const label = level.name + " · " + level.stage;
+      if (!controller) arena.draw(frame.world, playScreen.mode() !== "off");
+      canvas.hidden = controller;
+      const actor = frame.world.players.find((p) => p.slot === seat?.slot);
+      roundLine.textContent =
+        frame.phase === "between"
+          ? label + " cleared!"
+          : controller && actor
+            ? seat?.name +
+              " · " +
+              actor.score +
+              " pts · " +
+              actor.lives +
+              " lives"
+            : label;
+      pad.element.hidden = !canControl;
+    }
+  }
+
+  function showResults(frame: RoomFrame) {
+    if (frame.phase === "over") {
+      const report = resultReport(frame, viewer.me);
+      const key = JSON.stringify(report);
+      if (key !== shownResult) {
+        stopFinale?.();
+        const finale =
+          frame.world?.pack === "original" && frame.outcome === "cleared"
+            ? el("div")
+            : undefined;
+        if (finale)
+          report.sections = [{ title: "Grand finale", content: [finale] }];
+        results.show(report);
+        shownResult = key;
+        if (finale)
+          void import("../art/finale.js").then(({ createFinale }) => {
+            if (finale.isConnected) stopFinale = createFinale(finale);
+          });
+      }
+      results.update({
+        actions:
+          viewer.host && !display
+            ? [
+                { id: "lobby", label: "Lobby" },
+                { id: "rematch", label: "Play again", primary: true },
+              ]
+            : [],
+      });
+    } else if (results.open) {
+      stopFinale?.();
+      stopFinale = undefined;
+      results.hide();
+      shownResult = "";
+    }
+  }
+
+  function joinRememberedSeat(askName: boolean, seated: boolean) {
+    if (askName && remembered && !joinSent) {
+      joinSent = true;
+      runtime.command({
+        type: "join",
+        slot: requestedRoomSlot(nameEntry.form),
+        name: remembered,
+      });
+    }
+    if (seated) joinSent = false;
+  }
+
+  function reportResults(state: ReturnType<typeof runtime.roomState>) {
+    if (
+      role !== "display" &&
+      !localPair &&
+      state &&
+      (session.kind === "room" || social.isSignedIn())
+    )
+      for (const report of dueReports(
+        state,
+        viewer.me,
+        runtime.confirmedTick(),
+        sent,
+      )) {
+        sent.add(report.key);
+        void sendReport(
+          endpoints.apiUrl(
+            `/api/games/${GAME}/${session.kind === "room" ? `rooms/${code}` : "me"}/${report.path}`,
+          ),
+          report,
+          {
+            fetch: social.reportFetch,
+            ...(session.kind === "room" ? { roomToken: session.token } : {}),
+          },
+        );
+      }
+  }
+
   const callbacks: FuseheadsCallbacks = {
     state(frame, settings) {
-      if (resume && resumedMatchId === undefined && frame.phase === "running") {
-        resumedMatchId = frame.matchId;
-      }
-      observeConfirmedPlay(
-        reportPlay,
-        frame,
-        () => runtime.confirmedFrame(),
-        (frame) => ({
-          matchId: frame.matchId,
-          roundActive: frame.phase === "running",
-          roundEnded: frame.phase === "between" || frame.phase === "over",
-          active: frame.phase === "running",
-          ended: frame.phase === "over",
-          round:
-            resume && frame.matchId === resumedMatchId
-              ? frame.round - resume.nextLevel + 1
-              : frame.round,
-          roundKey: frame.round,
-          playerCount: frame.players.filter(
-            (seat) => seat.participating && seat.connected,
-          ).length,
-          botCount: frame.players.filter((seat) => seat.bot).length,
-          seated: frame.players.some(
-            (seat) =>
-              seat.id === viewer.me &&
-              seat.connected &&
-              (frame.phase === "lobby" || seat.participating),
-          ),
-          mode: solo ? "solo" : settings.display ? "shared" : "online",
-        }),
-      );
+      recordPlay(frame, settings);
       viewer.shared = settings.display;
       roomSettings = settings;
       const lobbyOpen = frame.phase === "lobby";
@@ -448,143 +650,16 @@ function room(solo: boolean): void {
       const askName = lobbyOpen && !display && !seated;
       ownSeat = lobbyOpen ? seat : undefined;
       const state = runtime.roomState();
-      const scope = frame.matchId + ":" + frame.round;
-      canControl =
-        seated &&
-        Boolean(seat?.participating && seat.connected) &&
-        frame.phase === "running";
-      if (inputScope !== scope || !canControl) inputs.clear();
-      inputScope = scope;
+      syncControl(frame, seat, seated);
       const controller = viewer.shared && seated;
-      menu.update({
-        canLobby: viewer.host && !display && !lobbyOpen,
-        display,
-        touch: controller || window.matchMedia("(pointer: coarse)").matches,
-        spectator: !seated,
-      });
-      main.dataset.phase = frame.phase;
-      main.dataset.round = String(frame.round);
-      main.dataset.controller = String(controller);
-      table.hidden = lobbyOpen || frame.phase === "over";
-      playScreen.update(!over && !table.hidden && !display && !controller);
-      lobby.hidden = !lobbyOpen;
-      nameEntry.form.hidden = !askName;
-      if (lobbyOpen) {
-        roster.update(
-          frame.players.map((p) => ({
-            id: p.id,
-            slot: p.slot,
-            name: p.name,
-            avatar: p.avatarId,
-            host: p.id === frame.managerId,
-            status: p.connected ? "Ready" : "Away",
-            color: COLORS[p.slot]!,
-          })),
-        );
-        start.hidden = !viewer.host || display;
-        start.disabled = !frame.players.some((p) => p.connected);
-        lobbyNote.textContent = viewer.host ? "" : "Waiting for the host";
-        pack.select.disabled = !viewer.host || display;
-        pack.select.value = settings.pack;
-        sharedTv.update(viewer.shared, viewer.host && !display && !solo);
-      }
-      if (solo && frame.phase === "between") {
-        const saved = runtime.savePoint();
-        if (saved) {
-          const encoded = JSON.stringify(saved);
-          if (encoded !== lastSave) {
-            store.setItem(saveKey, encoded);
-            lastSave = encoded;
-          }
-        }
-      }
-      if (frame.world && !document.hidden)
-        sound.observe(frame.matchId, frame.world);
-      if (frame.world && !table.hidden) {
-        const level = getLevel(frame.round, frame.world.pack);
-        const label = level.name + " · " + level.stage;
-        if (!controller) arena.draw(frame.world, playScreen.mode() !== "off");
-        canvas.hidden = controller;
-        const actor = frame.world.players.find((p) => p.slot === seat?.slot);
-        roundLine.textContent =
-          frame.phase === "between"
-            ? label + " cleared!"
-            : controller && actor
-              ? seat?.name +
-                " · " +
-                actor.score +
-                " pts · " +
-                actor.lives +
-                " lives"
-              : label;
-        pad.element.hidden = !canControl;
-      }
-      if (frame.phase === "over") {
-        const report = resultReport(frame, viewer.me);
-        const key = JSON.stringify(report);
-        if (key !== shownResult) {
-          stopFinale?.();
-          const finale =
-            frame.world?.pack === "original" && frame.outcome === "cleared"
-              ? el("div")
-              : undefined;
-          if (finale)
-            report.sections = [{ title: "Grand finale", content: [finale] }];
-          results.show(report);
-          shownResult = key;
-          if (finale)
-            void import("../art/finale.js").then(({ createFinale }) => {
-              if (finale.isConnected) stopFinale = createFinale(finale);
-            });
-        }
-        results.update({
-          actions:
-            viewer.host && !display
-              ? [
-                  { id: "lobby", label: "Lobby" },
-                  { id: "rematch", label: "Play again", primary: true },
-                ]
-              : [],
-        });
-      } else if (results.open) {
-        stopFinale?.();
-        stopFinale = undefined;
-        results.hide();
-        shownResult = "";
-      }
-      if (askName && remembered && !joinSent) {
-        joinSent = true;
-        runtime.command({
-          type: "join",
-          slot: requestedRoomSlot(nameEntry.form),
-          name: remembered,
-        });
-      }
-      if (seated) joinSent = false;
-      if (
-        role !== "display" &&
-        !localPair &&
-        state &&
-        (session.kind === "room" || social.isSignedIn())
-      )
-        for (const report of dueReports(
-          state,
-          viewer.me,
-          runtime.confirmedTick(),
-          sent,
-        )) {
-          sent.add(report.key);
-          void sendReport(
-            endpoints.apiUrl(
-              `/api/games/${GAME}/${session.kind === "room" ? `rooms/${code}` : "me"}/${report.path}`,
-            ),
-            report,
-            {
-              fetch: social.reportFetch,
-              ...(session.kind === "room" ? { roomToken: session.token } : {}),
-            },
-          );
-        }
+      updateMenu({ controller, seated, lobbyOpen });
+      showRoomScreen(frame, { controller, lobbyOpen, askName });
+      if (lobbyOpen) showLobby(frame, settings);
+      saveProgress(frame);
+      showLevel(frame, seat, controller);
+      showResults(frame);
+      joinRememberedSeat(askName, seated);
+      reportResults(state);
     },
     event() {
       // A rollback can correct the frame after the first presentation.

@@ -570,24 +570,7 @@ function room(solo: boolean): void {
   let liveShown = false;
   /** The room ended: nothing draws or goes back into phone play mode after that. */
   let closed = false;
-  function draw() {
-    if (closed) return;
-    if (!frame) return;
-    const view = frame;
-    const own: Run | undefined = display ? undefined : runtime.ownRun(view);
-    if (solo && view.phase === "over") {
-      const mine = view.players.find((player) => player.id === viewer.me);
-      bestBefore = best.settle(view.matchId, mine?.swarms ?? 0);
-    }
-    const model = presentFrogs(
-      view,
-      viewer,
-      own,
-      runtime.gameMs(),
-      solo ? bestBefore : undefined,
-    );
-    lastModel = model;
-    listen(model, view.matchId);
+  function showStage(model: FrogsModel) {
     main.dataset.screen = model.screen;
     main.dataset.layout = model.layout;
     stage.dataset.layout = model.layout;
@@ -604,6 +587,10 @@ function room(solo: boolean): void {
     const rect = stage.getBoundingClientRect();
     const side = phone && rect.width > rect.height;
     stage.dataset.hud = side ? "side" : "top";
+    return { playing, side };
+  }
+
+  function syncCountdown(model: FrogsModel, view: FuseFrogsView) {
     const paused = pauseClock.paused && pausable();
     pauseVeil.hidden = !paused;
     stage.classList.toggle("paused", paused);
@@ -616,6 +603,10 @@ function room(solo: boolean): void {
       touch: viewer.shared || coarse(),
       spectator: display || !model.seated,
     });
+    return paused;
+  }
+
+  function drawBoard(model: FrogsModel, side: boolean, paused: boolean) {
     // This device's board and clock.
     const ownModel = model.own;
     board.element.hidden = display || !ownModel;
@@ -639,6 +630,10 @@ function room(solo: boolean): void {
         interactive: model.canTap && !paused,
       });
     }
+  }
+
+  function showRunState(model: FrogsModel, playing: boolean) {
+    const ownModel = model.own;
     hud.element.hidden = !ownModel;
     veil.hidden = !ownModel?.done || !!model.result;
     veil.textContent = ownModel?.done
@@ -648,6 +643,9 @@ function room(solo: boolean): void {
       veil.hidden = false;
       veil.textContent = "WATCHING: you join the next run";
     }
+  }
+
+  function showOthers(model: FrogsModel) {
     // Everybody else, as chips; the controller phone shows its own board alone.
     const showChips = model.layout === "room" || model.layout === "watch";
     chips.hidden = !showChips || model.others.length === 0;
@@ -667,6 +665,9 @@ function room(solo: boolean): void {
         chip.update(other);
       }
     }
+  }
+
+  function showTvBoards(model: FrogsModel) {
     // The Shared TV: every board, small.
     tv.hidden = !display;
     if (display) {
@@ -688,6 +689,32 @@ function room(solo: boolean): void {
         card.update(entry);
       }
     }
+  }
+
+  function draw() {
+    if (closed) return;
+    if (!frame) return;
+    const view = frame;
+    const own: Run | undefined = display ? undefined : runtime.ownRun(view);
+    if (solo && view.phase === "over") {
+      const mine = view.players.find((player) => player.id === viewer.me);
+      bestBefore = best.settle(view.matchId, mine?.swarms ?? 0);
+    }
+    const model = presentFrogs(
+      view,
+      viewer,
+      own,
+      runtime.gameMs(),
+      solo ? bestBefore : undefined,
+    );
+    lastModel = model;
+    listen(model, view.matchId);
+    const { playing, side } = showStage(model);
+    const paused = syncCountdown(model, view);
+    drawBoard(model, side, paused);
+    showRunState(model, playing);
+    showOthers(model);
+    showTvBoards(model);
     // The result.
     liveResults.render(model.result, {
       friends: social.friends,

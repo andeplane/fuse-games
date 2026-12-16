@@ -422,7 +422,7 @@ function room(code: string, token: string | undefined, display: boolean): void {
     playerId: () => runtime.self,
     now: () => performance.now(),
   });
-  function show(view: Frame<View>): void {
+  function recordPlay(view: Frame<View>) {
     observeConfirmedPlay(
       reportPlay,
       view,
@@ -432,7 +432,9 @@ function room(code: string, token: string | undefined, display: boolean): void {
     const confirmed = runtime.confirmedFrame();
     if (!display && confirmed)
       resultsHistory.observe(confirmed.history, confirmed.logTick);
-    const inLobby = view.stage === "lobby";
+  }
+
+  function showRoomScreen(view: Frame<View>, inLobby: boolean) {
     gameMenu.update({
       canLobby: (runtime.creator || runtime.solo) && !display && !inLobby,
       touch: matchMedia("(pointer: coarse)").matches,
@@ -450,6 +452,9 @@ function room(code: string, token: string | undefined, display: boolean): void {
     playScreen.update(!inLobby && view.stage !== "over" && !display);
     if (!inLobby && wasLobby) hud.unfold(false);
     wasLobby = inLobby;
+  }
+
+  function playMusic(view: Frame<View>, inLobby: boolean) {
     // The music: the lobby's theme, the match's moods, then its outro (a watcher hears the winner's, a draw a defeat).
     const seat = runtime.slot();
     const won =
@@ -461,27 +466,24 @@ function room(code: string, token: string | undefined, display: boolean): void {
           ? { kind: "over", won }
           : { kind: "match", step: view.world?.step ?? 0 },
     );
-    if (view.stage !== "over") liveResults.clear();
-    if (inLobby) {
-      const slots = slotsOf(view, runtime.self);
-      if (!slots.some((s) => s.slot === picking))
-        picking = slots.find((s) => s.self)?.slot ?? 0;
-      const key = roomKey(
-        view,
-        slots,
-        picking,
-        runtime.creator,
-        view.managerId,
-      );
-      if (key !== lobbyKey) {
-        lobbyKey = key;
-        renderLobby(view);
-      }
-      return;
-    }
-    const world = view.world!;
-    const slot = runtime.slot();
+  }
+
+  function syncLobby(view: Frame<View>) {
     const slots = slotsOf(view, runtime.self);
+    if (!slots.some((s) => s.slot === picking))
+      picking = slots.find((s) => s.self)?.slot ?? 0;
+    const key = roomKey(view, slots, picking, runtime.creator, view.managerId);
+    if (key !== lobbyKey) {
+      lobbyKey = key;
+      renderLobby(view);
+    }
+  }
+
+  function syncHero(
+    world: WorldView,
+    slot: number,
+    slots: readonly SlotView[],
+  ) {
     hud.update(world, slot, slots);
     // Where this device's hero stands, for browser smokes to read that an order moved it.
     const mine = world.heroes.find((h) => h.seat === slot);
@@ -489,6 +491,9 @@ function room(code: string, token: string | undefined, display: boolean): void {
     // Aiming ends with the hero (dead, watching, or between matches).
     if (modeFor(world, slot, mode) !== mode) arm(IDLE);
     if (mode.kind !== "idle" || cursor) refresh();
+  }
+
+  function updateHint(view: Frame<View>, slot: number) {
     const countdown = Math.max(
       0,
       Math.ceil((view.startAt - view.logTick) / 20),
@@ -499,6 +504,23 @@ function room(code: string, token: string | undefined, display: boolean): void {
         ? `${TEAMS[slot % 2]} · right-click: move, or attack an enemy · A then click: attack-move · Shift + click queues · Q W E R: cast or aim, then click · 1–6 items · B shop · hold \` score · Esc cancels · Space or F follows · Z/X zoom · Home fort · Tab fight · right-click the minimap to move`
         : "Watching";
     if (hint.textContent !== text) hint.textContent = text;
+  }
+
+  function show(view: Frame<View>): void {
+    recordPlay(view);
+    const inLobby = view.stage === "lobby";
+    showRoomScreen(view, inLobby);
+    playMusic(view, inLobby);
+    if (view.stage !== "over") liveResults.clear();
+    if (inLobby) {
+      syncLobby(view);
+      return;
+    }
+    const world = view.world!;
+    const slot = runtime.slot();
+    const slots = slotsOf(view, runtime.self);
+    syncHero(world, slot, slots);
+    updateHint(view, slot);
     if (view.stage !== "over") return;
     if (decided.matchId !== view.matchId)
       decided = { matchId: view.matchId, time: hud.state.time };
@@ -522,7 +544,7 @@ function room(code: string, token: string | undefined, display: boolean): void {
       bar: resultBar,
     });
   }
-  function renderLobby(view: Frame<View>, openSettings = false): void {
+  function captureLobbyFocus(openSettings: boolean) {
     const settingsWereOpen =
       openSettings || (currentLobby?.settings.open ?? false);
     const focused = document.activeElement;
@@ -532,7 +554,10 @@ function room(code: string, token: string | undefined, display: boolean): void {
         : undefined;
     const focusedLabel = focused?.getAttribute("aria-label");
     const focusedText = focused?.textContent;
-    const host = runtime.creator || runtime.solo;
+    return { settingsWereOpen, focusedAction, focusedLabel, focusedText };
+  }
+
+  function createBattleOptions(view: Frame<View>, host: boolean) {
     const sizes = el("div", "", "ff-sizes");
     for (const size of SIZES) {
       const choice = el("button", `${size}V${size}`, "fui-button");
@@ -565,15 +590,16 @@ function room(code: string, token: string | undefined, display: boolean): void {
         });
       maps.append(choice);
     }
-    // Settings: team panels of seat chips; the host clicks a chip to pick that seat's hero on the cards under them.
-    const teams = el("div", "", "ff-teams");
-    const slots = slotsOf(view, runtime.self);
-    // The host looks at another seat's hero: the room is redrawn for it now, and not again by the next frame.
-    const pick = (slot: number, openSettings = false) => {
-      picking = slot;
-      lobbyKey = roomKey(view, slots, picking, runtime.creator, view.managerId);
-      renderLobby(view, openSettings);
-    };
+    return { sizes, maps };
+  }
+
+  function populateTeams(
+    view: Frame<View>,
+    host: boolean,
+    slots: readonly SlotView[],
+    teams: HTMLElement,
+    pick: (slot: number) => void,
+  ) {
     for (const team of [0, 1]) {
       const column = el("div", "", `ff-team ff-t${team}`);
       const seats = el("div", "", "ff-seats");
@@ -607,6 +633,127 @@ function room(code: string, token: string | undefined, display: boolean): void {
       }
       teams.append(column);
     }
+  }
+
+  function createJoinControls(
+    view: Frame<View>,
+    host: boolean,
+    slots: readonly SlotView[],
+  ) {
+    const join = el("form");
+    const playerName = el("input");
+    playerName.value = social.playerName(store.getItem(keys.name)) ?? "";
+    playerName.setAttribute("aria-label", "Your name");
+    const joinButton = el("button", "Join");
+    joinButton.type = "submit";
+    join.append(playerName, joinButton);
+    join.hidden = display || slots.some((s) => s.self);
+    join.onsubmit = (event) => {
+      event.preventDefault();
+      store.setItem(keys.name, playerName.value);
+      runtime.command({
+        type: "join",
+        name: playerName.value,
+        slot: requestedRoomSlot(join),
+      });
+    };
+    const addAI = el("button", "Add AI");
+    addAI.hidden = !host || view.seats.length >= 2 * view.settings.size;
+    addAI.onclick = () =>
+      runtime.command({
+        type: "bot",
+        action: "add",
+        slot: requestedRoomSlot(addAI),
+      });
+    return { join, addAI };
+  }
+
+  function restoreLobbyFocus(
+    layout: ReturnType<typeof createRoomLayout>,
+    focus: ReturnType<typeof captureLobbyFocus>,
+  ) {
+    const { settingsWereOpen, focusedAction, focusedLabel, focusedText } =
+      focus;
+    if (settingsWereOpen) {
+      layout.settings.showModal();
+      const candidates = [
+        ...layout.settings.querySelectorAll<HTMLElement>(
+          "button, select, input",
+        ),
+      ];
+      const replacement = candidates.find((node) =>
+        focusedLabel
+          ? node.getAttribute("aria-label") === focusedLabel
+          : node.textContent === focusedText,
+      );
+      replacement?.focus();
+    } else if (focusedAction) {
+      // The room is rebuilt on every change: a row's button keeps the keyboard's place (an AI's LEVEL cycles).
+      [...lobby.querySelectorAll<HTMLElement>("[data-room-action]")]
+        .find((node) => node.dataset.roomAction === focusedAction)
+        ?.focus();
+    }
+  }
+
+  function addRosterActions(
+    view: Frame<View>,
+    {
+      roster,
+      seated,
+      slots,
+      pick,
+    }: {
+      roster: ReturnType<typeof createRoster>;
+      seated: View["seats"];
+      slots: readonly SlotView[];
+      pick: (slot: number, openSettings: boolean) => void;
+    },
+  ) {
+    for (const [id, row] of roster.entries()) {
+      const seat = seated.find((s) => s.id === id);
+      const slot = slots.find((s) => s.slot === seat?.slot);
+      if (!slot) continue;
+      const tools = el("span", "", "ff-row-tools");
+      if (slot.bot) {
+        const level = el("button", "LEVEL", "ff-row-action");
+        level.setAttribute(
+          "aria-label",
+          `Change ${slot.name}'s level (${slot.difficulty})`,
+        );
+        level.dataset.roomAction = `level:${slot.slot}`;
+        level.onclick = () =>
+          runtime.command({
+            type: "settings",
+            settings: cycleDifficulty(view.settings, slot.slot),
+          });
+        tools.append(level);
+      }
+      const hero = el("button", "HERO", "ff-row-action");
+      hero.setAttribute("aria-label", `Pick ${slot.name}'s hero`);
+      hero.dataset.roomAction = `hero:${slot.slot}`;
+      hero.onclick = () => {
+        heroOpener = hero.dataset.roomAction;
+        pick(slot.slot, true);
+      };
+      tools.append(hero);
+      row.append(tools);
+    }
+  }
+
+  function renderLobby(view: Frame<View>, openSettings = false): void {
+    const focus = captureLobbyFocus(openSettings);
+    const host = runtime.creator || runtime.solo;
+    const { sizes, maps } = createBattleOptions(view, host);
+    // Settings: team panels of seat chips; the host clicks a chip to pick that seat's hero on the cards under them.
+    const teams = el("div", "", "ff-teams");
+    const slots = slotsOf(view, runtime.self);
+    // The host looks at another seat's hero: the room is redrawn for it now, and not again by the next frame.
+    const pick = (slot: number, openSettings = false) => {
+      picking = slot;
+      lobbyKey = roomKey(view, slots, picking, runtime.creator, view.managerId);
+      renderLobby(view, openSettings);
+    };
+    populateTeams(view, host, slots, teams, pick);
     // The room's players: the shared roster, each seat with its hero's face, its hero as the status and HOST on
     // whoever holds START. The host's HERO opens Settings on that seat's cards; an AI's level cycles in place.
     const faces = new Map<string, SlotView>();
@@ -648,31 +795,7 @@ function room(code: string, token: string | undefined, display: boolean): void {
       footer: [note],
     });
     lobby.replaceChildren(shell.element);
-    const join = el("form");
-    const playerName = el("input");
-    playerName.value = social.playerName(store.getItem(keys.name)) ?? "";
-    playerName.setAttribute("aria-label", "Your name");
-    const joinButton = el("button", "Join");
-    joinButton.type = "submit";
-    join.append(playerName, joinButton);
-    join.hidden = display || slots.some((s) => s.self);
-    join.onsubmit = (event) => {
-      event.preventDefault();
-      store.setItem(keys.name, playerName.value);
-      runtime.command({
-        type: "join",
-        name: playerName.value,
-        slot: requestedRoomSlot(join),
-      });
-    };
-    const addAI = el("button", "Add AI");
-    addAI.hidden = !host || view.seats.length >= 2 * view.settings.size;
-    addAI.onclick = () =>
-      runtime.command({
-        type: "bot",
-        action: "add",
-        slot: requestedRoomSlot(addAI),
-      });
+    const { join, addAI } = createJoinControls(view, host, slots);
     const ownSeat = view.seats.find(
       (seat) => seat.id === runtime.self && !seat.watcher,
     );
@@ -734,36 +857,7 @@ function room(code: string, token: string | undefined, display: boolean): void {
         ];
       }),
     );
-    if (host)
-      for (const [id, row] of roster.entries()) {
-        const seat = seated.find((s) => s.id === id);
-        const slot = slots.find((s) => s.slot === seat?.slot);
-        if (!slot) continue;
-        const tools = el("span", "", "ff-row-tools");
-        if (slot.bot) {
-          const level = el("button", "LEVEL", "ff-row-action");
-          level.setAttribute(
-            "aria-label",
-            `Change ${slot.name}'s level (${slot.difficulty})`,
-          );
-          level.dataset.roomAction = `level:${slot.slot}`;
-          level.onclick = () =>
-            runtime.command({
-              type: "settings",
-              settings: cycleDifficulty(view.settings, slot.slot),
-            });
-          tools.append(level);
-        }
-        const hero = el("button", "HERO", "ff-row-action");
-        hero.setAttribute("aria-label", `Pick ${slot.name}'s hero`);
-        hero.dataset.roomAction = `hero:${slot.slot}`;
-        hero.onclick = () => {
-          heroOpener = hero.dataset.roomAction;
-          pick(slot.slot, true);
-        };
-        tools.append(hero);
-        row.append(tools);
-      }
+    if (host) addRosterActions(view, { roster, seated, slots, pick });
     currentLobby = layout;
     // Settings closed: its cards are this device's seat again, and a row's HERO that opened it has the focus back.
     layout.settings.addEventListener("close", () => {
@@ -779,25 +873,7 @@ function room(code: string, token: string | undefined, display: boolean): void {
       else if (redrawn)
         lobby.querySelector<HTMLElement>(".fui-room-configure")?.focus();
     });
-    if (settingsWereOpen) {
-      layout.settings.showModal();
-      const candidates = [
-        ...layout.settings.querySelectorAll<HTMLElement>(
-          "button, select, input",
-        ),
-      ];
-      const replacement = candidates.find((node) =>
-        focusedLabel
-          ? node.getAttribute("aria-label") === focusedLabel
-          : node.textContent === focusedText,
-      );
-      replacement?.focus();
-    } else if (focusedAction) {
-      // The room is rebuilt on every change: a row's button keeps the keyboard's place (an AI's LEVEL cycles).
-      [...lobby.querySelectorAll<HTMLElement>("[data-room-action]")]
-        .find((node) => node.dataset.roomAction === focusedAction)
-        ?.focus();
-    }
+    restoreLobbyFocus(layout, focus);
   }
   /** The picking seat's hero cards, its hero lit; the host picks by clicking one (each hero once a team). */
   function heroPicker(
@@ -874,27 +950,7 @@ function room(code: string, token: string | undefined, display: boolean): void {
         world,
       );
   };
-  const frame = (now: number) => {
-    raf = requestAnimationFrame(frame);
-    const timing = runtime.frameTiming();
-    const newer = timing?.newer;
-    if (!timing || !newer?.world || newer.stage === "lobby") {
-      shown = undefined;
-      return;
-    }
-    const world = newer.world;
-    if (!shown) fit(world);
-    if (world !== shown) radar.watch(world);
-    shown = world;
-    const older =
-      timing.older?.world && timing.older.matchId === newer.matchId
-        ? timing.older
-        : undefined;
-    const span = older ? newer.tick - older.tick : 0;
-    const t =
-      older && span > 0
-        ? Math.min(1, Math.max(0, (timing.tick - older.tick) / span))
-        : 1;
+  function panAtEdge(now: number, world: WorldView) {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     if (hover && !drag) {
@@ -908,7 +964,14 @@ function room(code: string, token: string | undefined, display: boolean): void {
         refresh();
       }
     }
-    const before = older?.world ?? undefined;
+  }
+
+  function predictMotion(
+    timing: NonNullable<ReturnType<typeof runtime.frameTiming>>,
+    newer: Frame<View>,
+    world: WorldView,
+    now: number,
+  ) {
     const room = runtime.roomState(),
       lead =
         drawAhead && room?.world && room.world.step === world.step
@@ -931,6 +994,15 @@ function room(code: string, token: string | undefined, display: boolean): void {
         room.world.step,
         ordersOf(room.world),
       );
+    return ahead;
+  }
+
+  function recordLeadProbe(
+    ahead: ReturnType<typeof predictMotion>,
+    world: WorldView,
+    before: WorldView | undefined,
+    t: number,
+  ) {
     if (probe) {
       const seat = runtime.slot(),
         mine = (view: WorldView | undefined) =>
@@ -944,6 +1016,33 @@ function room(code: string, token: string | undefined, display: boolean): void {
         y: to && from && from.y + (to.y - from.y) * part,
       });
     }
+  }
+
+  function frame(now: number) {
+    raf = requestAnimationFrame(frame);
+    const timing = runtime.frameTiming();
+    const newer = timing?.newer;
+    if (!timing || !newer?.world || newer.stage === "lobby") {
+      shown = undefined;
+      return;
+    }
+    const world = newer.world;
+    if (!shown) fit(world);
+    if (world !== shown) radar.watch(world);
+    shown = world;
+    const older =
+      timing.older?.world && timing.older.matchId === newer.matchId
+        ? timing.older
+        : undefined;
+    const span = older ? newer.tick - older.tick : 0;
+    const t =
+      older && span > 0
+        ? Math.min(1, Math.max(0, (timing.tick - older.tick) / span))
+        : 1;
+    panAtEdge(now, world);
+    const before = older?.world ?? undefined;
+    const ahead = predictMotion(timing, newer, world, now);
+    recordLeadProbe(ahead, world, before, t);
     if (ahead)
       field.draw(
         newer.matchId,
@@ -958,7 +1057,7 @@ function room(code: string, token: string | undefined, display: boolean): void {
     hud.cameraBox(box);
     audio.camera = box;
     audio.frame(newer.matchId, world);
-  };
+  }
   raf = requestAnimationFrame(frame);
   const resized = () => shown && fit(shown);
   window.addEventListener("resize", resized);
@@ -1009,7 +1108,7 @@ function room(code: string, token: string | undefined, display: boolean): void {
       moved: false,
     };
   });
-  canvas.addEventListener("pointermove", (event) => {
+  function moveCursor(event: PointerEvent) {
     hover =
       event.pointerType === "mouse"
         ? { x: event.offsetX, y: event.offsetY }
@@ -1023,6 +1122,9 @@ function room(code: string, token: string | undefined, display: boolean): void {
       canvas.dataset.tile = cursor ? `${cursor.x},${cursor.y}` : "";
       refresh();
     }
+  }
+
+  function handlePinch(event: PointerEvent) {
     if (touches.has(event.pointerId)) {
       const [a0, b0] = [...touches.values()];
       touches.set(event.pointerId, { x: event.clientX, y: event.clientY });
@@ -1033,9 +1135,15 @@ function room(code: string, token: string | undefined, display: boolean): void {
         // A third finger moving changes nothing between the first two.
         if (pinch && pinch.factor !== 1)
           zoomAt(pinch.factor, pinch.x - box.left, pinch.y - box.top);
-        return;
+        return true;
       }
     }
+    return false;
+  }
+
+  canvas.addEventListener("pointermove", (event) => {
+    moveCursor(event);
+    if (handlePinch(event)) return;
     if (!drag || drag.id !== event.pointerId || !shown) return;
     const dx = event.clientX - drag.x,
       dy = event.clientY - drag.y;
@@ -1093,19 +1201,7 @@ function room(code: string, token: string | undefined, display: boolean): void {
   });
   canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   const hideScore = () => hud.showScore(false);
-  const keyDown = (event: KeyboardEvent) => {
-    // Results, dialogs and the playtest reporter keep the keyboard.
-    if (
-      !shown ||
-      event.repeat ||
-      event.ctrlKey ||
-      event.metaKey ||
-      event.altKey ||
-      playtestInputBlocked(document) ||
-      document.querySelector("dialog[open]") ||
-      results.open
-    )
-      return;
+  function boardKey(event: KeyboardEvent) {
     const action = keyAction(event.key);
     if (!action) return;
     const target = event.target instanceof Element ? event.target : null;
@@ -1124,6 +1220,24 @@ function room(code: string, token: string | undefined, display: boolean): void {
       mode.kind === "idle"
     )
       return;
+    return action;
+  }
+
+  const keyDown = (event: KeyboardEvent) => {
+    // Results, dialogs and the playtest reporter keep the keyboard.
+    if (
+      !shown ||
+      event.repeat ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      playtestInputBlocked(document) ||
+      document.querySelector("dialog[open]") ||
+      results.open
+    )
+      return;
+    const action = boardKey(event);
+    if (!action) return;
     // Also keeps Space from re-pressing a focused HUD button.
     event.preventDefault();
     switch (action.kind) {

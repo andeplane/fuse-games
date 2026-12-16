@@ -270,6 +270,160 @@ function room(solo: boolean) {
   main.append(battleSection, results.element);
   battleSection.hidden = true;
   app.replaceChildren(header([live.element, menu.element]), main);
+  type RoomFrame = Parameters<FuseParticlesCallbacks["state"]>[0];
+
+  function recordPlay(frame: RoomFrame) {
+    observeConfirmedPlay(
+      reportPlay,
+      frame,
+      () => runtime.confirmedFrame(),
+      (confirmed) => ({
+        matchId: confirmed.matchId,
+        round: confirmed.round,
+        roundActive: confirmed.phase === "running",
+        roundEnded: confirmed.phase === "over",
+        active: confirmed.phase === "running",
+        ended: confirmed.phase === "over",
+        seated: confirmed.players.some((seat) => seat.id === me) && !display,
+        playerCount: confirmed.fighters.length || confirmed.players.length,
+        botCount: (confirmed.fighters.length
+          ? confirmed.fighters
+          : confirmed.players
+        ).filter((seat) => seat.bot).length,
+        mode: solo ? "solo" : settings.display ? "shared" : "online",
+      }),
+    );
+  }
+
+  function showRoomScreen(frame: RoomFrame, inLobby: boolean) {
+    main.dataset.phase = frame.phase;
+    setPhoneGamePlaying(
+      document,
+      frame.phase === "running" && Boolean(frame.battle) && !display,
+    );
+    battleSection.hidden = inLobby || frame.phase === "over";
+    live.element.hidden = inLobby;
+  }
+
+  function updateMenu(
+    frame: RoomFrame,
+    isHost: boolean,
+    resultConfirmed: boolean,
+    fighter: number,
+  ) {
+    menu.update({
+      canLobby:
+        isHost && !display && (frame.phase === "running" || resultConfirmed),
+      display,
+      touch: settings.display || matchMedia("(pointer: coarse)").matches,
+      spectator: display || fighter < 0,
+    });
+  }
+
+  function showBattle(frame: RoomFrame, fighter: number) {
+    if (frame.phase === "running" && frame.battle) {
+      arena.render(
+        frame.battle,
+        frame.fighters.map((seat) => seat.name),
+        display ? -1 : fighter,
+      );
+      commands.update(frame.battle, display ? -1 : fighter, frame.matchId);
+    }
+  }
+
+  function showResults(
+    frame: RoomFrame,
+    state: ReturnType<typeof runtime.roomState>,
+    resultConfirmed: boolean,
+    isHost: boolean,
+  ) {
+    if (frame.phase === "over" && frame.battle) {
+      const battle = frame.battle;
+      const nextKey = `${frame.matchId}:${state?.decidedTick}:${battle.winner}:${battle.cores.map((core) => [core.hp, core.kills])}`;
+      if (nextKey !== resultKey) {
+        resultKey = nextKey;
+        const winner = frame.fighters[battle.winner ?? -1];
+        results.show({
+          game: "FUSEPARTICLES",
+          context: `${frame.fighters.length} players · ${Math.floor(battle.tick / 20)}s`,
+          headline: winner ? `${winner.name} wins` : "Draw",
+          accent: TEAM_COLORS[battle.winner ?? -1],
+          standings: {
+            columns: ["Core HP", "Kills", "Gold"],
+            rows: frame.fighters
+              .map((seat, index) => ({
+                id: seat.id,
+                name: seat.name,
+                placement:
+                  1 +
+                  battle.cores.filter(
+                    (core) => core.hp > battle.cores[index]!.hp,
+                  ).length,
+                color: TEAM_COLORS[index]!,
+                you: seat.id === me,
+                ...(seat.bot ? { tag: "AI" } : {}),
+                values: [
+                  battle.cores[index]!.hp,
+                  battle.cores[index]!.kills,
+                  battle.cores[index]!.gold,
+                ].map((value) => String(Math.floor(value))),
+              }))
+              .sort((a, b) => a.placement - b.placement),
+          },
+          sections: [
+            {
+              title: "Match statistics",
+              content: [
+                createBattleCharts(
+                  battle,
+                  frame.fighters.map((seat) => seat.name),
+                ),
+              ],
+            },
+          ],
+        });
+      }
+      results.update({
+        status: resultConfirmed ? undefined : "Confirming match results…",
+        actions:
+          isHost && !display
+            ? [
+                { id: "lobby", label: "Room", disabled: !resultConfirmed },
+                {
+                  id: "rematch",
+                  label: "Play again",
+                  primary: true,
+                  disabled: !resultConfirmed,
+                },
+              ]
+            : [],
+      });
+    } else if (results.open) {
+      results.hide();
+      resultKey = "";
+    }
+  }
+
+  function reportResults(
+    state: ReturnType<typeof runtime.roomState>,
+    confirmedTick: number,
+  ) {
+    if (!display && state && (session.kind === "room" || social.isSignedIn()))
+      for (const report of dueReports(state, me, confirmedTick, sent)) {
+        sent.add(report.key);
+        void sendReport(
+          endpoints.apiUrl(
+            `/api/games/${GAME}/${session.kind === "room" ? `rooms/${code}` : "me"}/${report.path}`,
+          ),
+          report,
+          {
+            fetch: social.reportFetch,
+            ...(session.kind === "room" ? { roomToken: session.token } : {}),
+          },
+        );
+      }
+  }
+
   const callbacks: FuseParticlesCallbacks = {
     ready(id, manager) {
       me = id;
@@ -298,127 +452,12 @@ function room(solo: boolean) {
         state?.stage === "over" && state.decidedTick <= confirmedTick;
       const fighter = frame.fighters.findIndex((seat) => seat.id === me);
       lobbyUi.update(frame, roomSettings, me, isHost);
-      observeConfirmedPlay(
-        reportPlay,
-        frame,
-        () => runtime.confirmedFrame(),
-        (confirmed) => ({
-          matchId: confirmed.matchId,
-          round: confirmed.round,
-          roundActive: confirmed.phase === "running",
-          roundEnded: confirmed.phase === "over",
-          active: confirmed.phase === "running",
-          ended: confirmed.phase === "over",
-          seated: confirmed.players.some((seat) => seat.id === me) && !display,
-          playerCount: confirmed.fighters.length || confirmed.players.length,
-          botCount: (confirmed.fighters.length
-            ? confirmed.fighters
-            : confirmed.players
-          ).filter((seat) => seat.bot).length,
-          mode: solo ? "solo" : settings.display ? "shared" : "online",
-        }),
-      );
-      main.dataset.phase = frame.phase;
-      setPhoneGamePlaying(
-        document,
-        frame.phase === "running" && Boolean(frame.battle) && !display,
-      );
-      battleSection.hidden = inLobby || frame.phase === "over";
-      live.element.hidden = inLobby;
-      menu.update({
-        canLobby:
-          isHost && !display && (frame.phase === "running" || resultConfirmed),
-        display,
-        touch: settings.display || matchMedia("(pointer: coarse)").matches,
-        spectator: display || fighter < 0,
-      });
-      if (frame.phase === "running" && frame.battle) {
-        arena.render(
-          frame.battle,
-          frame.fighters.map((seat) => seat.name),
-          display ? -1 : fighter,
-        );
-        commands.update(frame.battle, display ? -1 : fighter, frame.matchId);
-      }
-      if (frame.phase === "over" && frame.battle) {
-        const battle = frame.battle;
-        const nextKey = `${frame.matchId}:${state?.decidedTick}:${battle.winner}:${battle.cores.map((core) => [core.hp, core.kills])}`;
-        if (nextKey !== resultKey) {
-          resultKey = nextKey;
-          const winner = frame.fighters[battle.winner ?? -1];
-          results.show({
-            game: "FUSEPARTICLES",
-            context: `${frame.fighters.length} players · ${Math.floor(battle.tick / 20)}s`,
-            headline: winner ? `${winner.name} wins` : "Draw",
-            accent: TEAM_COLORS[battle.winner ?? -1],
-            standings: {
-              columns: ["Core HP", "Kills", "Gold"],
-              rows: frame.fighters
-                .map((seat, index) => ({
-                  id: seat.id,
-                  name: seat.name,
-                  placement:
-                    1 +
-                    battle.cores.filter(
-                      (core) => core.hp > battle.cores[index]!.hp,
-                    ).length,
-                  color: TEAM_COLORS[index]!,
-                  you: seat.id === me,
-                  ...(seat.bot ? { tag: "AI" } : {}),
-                  values: [
-                    battle.cores[index]!.hp,
-                    battle.cores[index]!.kills,
-                    battle.cores[index]!.gold,
-                  ].map((value) => String(Math.floor(value))),
-                }))
-                .sort((a, b) => a.placement - b.placement),
-            },
-            sections: [
-              {
-                title: "Match statistics",
-                content: [
-                  createBattleCharts(
-                    battle,
-                    frame.fighters.map((seat) => seat.name),
-                  ),
-                ],
-              },
-            ],
-          });
-        }
-        results.update({
-          status: resultConfirmed ? undefined : "Confirming match results…",
-          actions:
-            isHost && !display
-              ? [
-                  { id: "lobby", label: "Room", disabled: !resultConfirmed },
-                  {
-                    id: "rematch",
-                    label: "Play again",
-                    primary: true,
-                    disabled: !resultConfirmed,
-                  },
-                ]
-              : [],
-        });
-      } else if (results.open) {
-        results.hide();
-        resultKey = "";
-      }
-      if (!display && state && (session.kind === "room" || social.isSignedIn()))
-        for (const report of dueReports(state, me, confirmedTick, sent)) {
-          sent.add(report.key);
-          void sendReport(
-            endpoints.apiUrl(
-              `/api/games/${GAME}/${session.kind === "room" ? `rooms/${code}` : "me"}/${report.path}`,
-            ),
-            report,
-            {
-              fetch: social.reportFetch,
-              ...(session.kind === "room" ? { roomToken: session.token } : {}),
-            },
-          );
-        }
+      recordPlay(frame);
+      showRoomScreen(frame, inLobby);
+      updateMenu(frame, isHost, resultConfirmed, fighter);
+      showBattle(frame, fighter);
+      showResults(frame, state, resultConfirmed, isHost);
+      reportResults(state, confirmedTick);
     },
   };
   const runtime = new FuseParticlesRuntime(

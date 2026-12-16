@@ -361,29 +361,244 @@ function room(solo: boolean): void {
     social.playerName(store.getItem(names.name)) ?? "",
   );
   let joinSent = false;
+  type RoomFrame = Parameters<DocksideCallbacks["state"]>[0];
+
+  function recordPlay(
+    frame: RoomFrame,
+    settings: Parameters<DocksideCallbacks["state"]>[1],
+  ) {
+    observeConfirmedPlay(
+      reportPlay,
+      frame,
+      () => runtime.confirmedFrame(),
+      (frame) => ({
+        matchId: frame.matchId,
+        roundActive: frame.stage === "running",
+        roundEnded: frame.stage === "over",
+        active: frame.stage === "running",
+        ended: frame.stage === "over",
+        round: 1,
+        playerCount: frame.seats.filter((s) => !s.watcher).length,
+        botCount: frame.seats
+          .filter((s) => !s.watcher)
+          .filter((seat) => seat.bot).length,
+        seated: frame.seats
+          .filter((s) => !s.watcher)
+          .some((seat) => seat.id === viewer.me),
+        mode: solo ? "solo" : settings.display ? "shared" : "online",
+      }),
+    );
+  }
+
+  function syncControls(frame: RoomFrame, liveMatch: boolean, slot: number) {
+    if (
+      playing &&
+      (!(liveMatch && slot >= 0) || controlsMatch !== frame.matchId)
+    )
+      controls.resetMatch();
+    playing = liveMatch && slot >= 0;
+    playScreen.update(playing && !viewer.shared);
+    controlsMatch = frame.matchId;
+  }
+
+  function showMenus(
+    frame: RoomFrame,
+    {
+      slot,
+      touch,
+      pendingResult,
+    }: { slot: number; touch: boolean; pendingResult: boolean },
+  ) {
+    const inLobby = frame.stage === "lobby",
+      liveMatch = frame.stage === "running",
+      w = frame.world;
+    menu.update({
+      canLobby: viewer.host && !display && !inLobby && !pendingResult,
+      display,
+      touch,
+      spectator: slot < 0,
+    });
+    roundControls.update({
+      round: frame.matchId,
+      visible: liveMatch && !!w && w.tick < 65,
+      display,
+      touch,
+      spectator: slot < 0,
+    });
+  }
+
+  function joinRememberedSeat(
+    askName: boolean,
+    mine: RoomFrame["seats"][number] | undefined,
+  ) {
+    nameEntry.form.hidden = !askName;
+    if (askName && remembered && !joinSent) {
+      joinSent = true;
+      runtime.command({
+        type: "join",
+        slot: requestedRoomSlot(nameEntry.form),
+        name: remembered,
+      });
+    }
+    if (mine) joinSent = false;
+  }
+
+  function showLobby(
+    frame: RoomFrame,
+    seats: RoomFrame["seats"],
+    inLobby: boolean,
+  ) {
+    roster.update(
+      seats.map((s) => ({
+        id: s.id,
+        slot: s.slot,
+        name: s.name,
+        status: s.bot ? "AI" : s.connected ? "READY" : "AWAY",
+        avatar: s.avatarId,
+        removableBot: s.bot && viewer.host,
+        host: s.id === frame.managerId,
+        color: COLORS[s.slot]!,
+      })),
+    );
+    start.hidden = !viewer.host || display;
+    start.disabled = seats.length !== 2;
+    addBot.hidden = !viewer.host || display || seats.length >= 2;
+    lobbyNote.textContent =
+      seats.length < 2 ? "Invite a second pilot or add a practice pilot." : "";
+    sharedTv.update(viewer.shared, viewer.host && !display && !solo && inLobby);
+  }
+
+  function drawArena(w: NonNullable<RoomFrame["world"]>, slot: number) {
+    controls.poll();
+    const rig = w.rigs[slot],
+      controller = viewer.shared && playing;
+    stage.hidden = controller;
+    controllerMap.hidden = !controller;
+    const padHost = controller ? table : stage;
+    if (controls.pad.parentElement !== padHost) {
+      controls.release();
+      padHost.append(controls.pad);
+    }
+    controls.pad.classList.toggle("controller-only", controller);
+    const center = rig ? controls.map.frame(rig, w.tick) : undefined;
+    const expandedMap = playing && controls.map.open;
+    if (controller) controllerRadar.draw(w, slot, expandedMap, center);
+    else {
+      arena ??= createArena(stage);
+      arena.draw(w, display ? -1 : slot, farCamera, expandedMap, center);
+    }
+    return { rig, expandedMap };
+  }
+
+  function showRigStatus(
+    w: NonNullable<RoomFrame["world"]>,
+    slot: number,
+    rig: ReturnType<typeof drawArena>["rig"],
+  ) {
+    identity.textContent = rig
+      ? slot === 0
+        ? "WEST · YOU"
+        : "EAST · YOU"
+      : "CANAL LOCK";
+    identity.style.color = COLORS[slot] ?? "";
+    statusLine.textContent = rig
+      ? rig.respawn
+        ? `Repair ${Math.ceil(rig.respawn / 20)}s`
+        : `${rig.travel ? "Travel" : "Walker"} · ${rig.hp}/5 HP`
+      : "Gate race";
+    objective.textContent = rig
+      ? `${rig.credits} ${rig.credits === 1 ? "credit" : "credits"} · ${w.drones.filter((d) => d.team === slot).length}/2 convoys`
+      : "First convoy through the enemy gate wins";
+  }
+
+  function showPilotHint(
+    rig: ReturnType<typeof drawArena>["rig"],
+    {
+      slot,
+      expandedMap,
+      touch,
+    }: { slot: number; expandedMap: boolean; touch: boolean },
+  ) {
+    const lane = rig ? laneAtFactory(rig, slot) : -1;
+    hint.textContent = expandedMap
+      ? "Directions pan · Action centers on your rig · Map returns to play"
+      : rig
+        ? lane >= 0
+          ? `${lane === 0 ? "North" : "South"} pad · ${rig.credits >= COST ? "Launch ready" : "Drone costs 6 credits"}`
+          : touch
+            ? "Touch a turret to capture it."
+            : "W/S drive · A/D turn · Q/E jink · J/K/L fire · R lock · F action"
+        : "";
+  }
+
+  function showResults(
+    frame: RoomFrame,
+    w: RoomFrame["world"],
+    pendingResult: boolean,
+  ) {
+    const result =
+      frame.stage === "over" && w
+        ? {
+            winners: frame.winners,
+            w,
+            host: viewer.host && !display,
+            waiting: viewer.host ? "" : "Waiting for the host",
+            rows: frame.roster,
+          }
+        : undefined;
+    liveResults.render(result, {
+      friends: social.friends,
+      report: (
+        { winners, rows: entrants, w: world },
+        friend,
+      ): ResultsReport => ({
+        game: "DOCKSIDE",
+        context: "Canal Lock",
+        headline:
+          winners.length === 2
+            ? "Both convoys scored"
+            : `${entrants.find((p) => p.id === winners[0])?.name ?? "Pilot"} wins`,
+        standings: {
+          columns: ["LAUNCHED", "INTERCEPTED", "CAPTURES"],
+          rows: entrants
+            .map((p) => ({
+              id: p.id,
+              name: p.name,
+              placement: winners.includes(p.id) ? 1 : 2,
+              color: COLORS[p.slot]!,
+              you: p.id === viewer.me,
+              tag: p.bot ? "AI" : undefined,
+              friend: p.bot || p.id === viewer.me ? undefined : friend?.(p.id),
+              values: [
+                world.rigs[p.slot]!.launched,
+                world.rigs[p.slot]!.intercepted,
+                world.rigs[p.slot]!.captures,
+              ].map(String),
+            }))
+            .sort((a, b) => a.placement - b.placement),
+        },
+        highlights: { cards: [] },
+      }),
+      bar: (): ResultsBar => ({
+        actions:
+          viewer.host && !display && !pendingResult
+            ? [
+                { id: "lobby", label: "Back to lobby" },
+                { id: "rematch", label: "REMATCH", primary: true },
+              ]
+            : [],
+        status: pendingResult
+          ? "Confirming delivery…"
+          : viewer.host
+            ? ""
+            : "Waiting for the host",
+      }),
+    });
+  }
+
   const callbacks: DocksideCallbacks = {
     state(frame, settings) {
-      observeConfirmedPlay(
-        reportPlay,
-        frame,
-        () => runtime.confirmedFrame(),
-        (frame) => ({
-          matchId: frame.matchId,
-          roundActive: frame.stage === "running",
-          roundEnded: frame.stage === "over",
-          active: frame.stage === "running",
-          ended: frame.stage === "over",
-          round: 1,
-          playerCount: frame.seats.filter((s) => !s.watcher).length,
-          botCount: frame.seats
-            .filter((s) => !s.watcher)
-            .filter((seat) => seat.bot).length,
-          seated: frame.seats
-            .filter((s) => !s.watcher)
-            .some((seat) => seat.id === viewer.me),
-          mode: solo ? "solo" : settings.display ? "shared" : "online",
-        }),
-      );
+      recordPlay(frame, settings);
       viewer.host = !display && runtime.managing;
       const confirmed = runtime.confirmedFrame();
       reportReceipts(confirmed);
@@ -402,168 +617,21 @@ function room(solo: boolean): void {
           ? -1
           : frame.roster.findIndex((p) => p.id === viewer.me),
         w = frame.world;
-      if (
-        playing &&
-        (!(liveMatch && slot >= 0) || controlsMatch !== frame.matchId)
-      )
-        controls.resetMatch();
-      playing = liveMatch && slot >= 0;
-      playScreen.update(playing && !viewer.shared);
-      controlsMatch = frame.matchId;
-      menu.update({
-        canLobby: viewer.host && !display && !inLobby && !pendingResult,
-        display,
-        touch,
-        spectator: slot < 0,
-      });
-      roundControls.update({
-        round: frame.matchId,
-        visible: liveMatch && !!w && w.tick < 65,
-        display,
-        touch,
-        spectator: slot < 0,
-      });
+      syncControls(frame, liveMatch, slot);
+      showMenus(frame, { slot, touch, pendingResult });
       main.dataset.phase = frame.stage;
       lobby.hidden = !inLobby;
       table.hidden = !liveMatch;
-      nameEntry.form.hidden = !askName;
-      if (askName && remembered && !joinSent) {
-        joinSent = true;
-        runtime.command({
-          type: "join",
-          slot: requestedRoomSlot(nameEntry.form),
-          name: remembered,
-        });
-      }
-      if (mine) joinSent = false;
-      roster.update(
-        seats.map((s) => ({
-          id: s.id,
-          slot: s.slot,
-          name: s.name,
-          status: s.bot ? "AI" : s.connected ? "READY" : "AWAY",
-          avatar: s.avatarId,
-          removableBot: s.bot && viewer.host,
-          host: s.id === frame.managerId,
-          color: COLORS[s.slot]!,
-        })),
-      );
-      start.hidden = !viewer.host || display;
-      start.disabled = seats.length !== 2;
-      addBot.hidden = !viewer.host || display || seats.length >= 2;
-      lobbyNote.textContent =
-        seats.length < 2
-          ? "Invite a second pilot or add a practice pilot."
-          : "";
-      sharedTv.update(
-        viewer.shared,
-        viewer.host && !display && !solo && inLobby,
-      );
+      joinRememberedSeat(askName, mine);
+      showLobby(frame, seats, inLobby);
       if (w && liveMatch) {
-        controls.poll();
-        const rig = w.rigs[slot],
-          controller = viewer.shared && playing;
-        stage.hidden = controller;
-        controllerMap.hidden = !controller;
-        const padHost = controller ? table : stage;
-        if (controls.pad.parentElement !== padHost) {
-          controls.release();
-          padHost.append(controls.pad);
-        }
-        controls.pad.classList.toggle("controller-only", controller);
-        const center = rig ? controls.map.frame(rig, w.tick) : undefined;
-        const expandedMap = playing && controls.map.open;
-        if (controller) controllerRadar.draw(w, slot, expandedMap, center);
-        else {
-          arena ??= createArena(stage);
-          arena.draw(w, display ? -1 : slot, farCamera, expandedMap, center);
-        }
-        identity.textContent = rig
-          ? slot === 0
-            ? "WEST · YOU"
-            : "EAST · YOU"
-          : "CANAL LOCK";
-        identity.style.color = COLORS[slot] ?? "";
-        statusLine.textContent = rig
-          ? rig.respawn
-            ? `Repair ${Math.ceil(rig.respawn / 20)}s`
-            : `${rig.travel ? "Travel" : "Walker"} · ${rig.hp}/5 HP`
-          : "Gate race";
-        objective.textContent = rig
-          ? `${rig.credits} ${rig.credits === 1 ? "credit" : "credits"} · ${w.drones.filter((d) => d.team === slot).length}/2 convoys`
-          : "First convoy through the enemy gate wins";
-        const lane = rig ? laneAtFactory(rig, slot) : -1;
-        hint.textContent = expandedMap
-          ? "Directions pan · Action centers on your rig · Map returns to play"
-          : rig
-            ? lane >= 0
-              ? `${lane === 0 ? "North" : "South"} pad · ${rig.credits >= COST ? "Launch ready" : "Drone costs 6 credits"}`
-              : touch
-                ? "Touch a turret to capture it."
-                : "W/S drive · A/D turn · Q/E jink · J/K/L fire · R lock · F action"
-            : "";
+        const { rig, expandedMap } = drawArena(w, slot);
+        showRigStatus(w, slot, rig);
+        showPilotHint(rig, { slot, expandedMap, touch });
         controls.pad.hidden = !playing || !touch;
         runtime.flush();
       }
-      const result =
-        frame.stage === "over" && w
-          ? {
-              winners: frame.winners,
-              w,
-              host: viewer.host && !display,
-              waiting: viewer.host ? "" : "Waiting for the host",
-              rows: frame.roster,
-            }
-          : undefined;
-      liveResults.render(result, {
-        friends: social.friends,
-        report: (
-          { winners, rows: entrants, w: world },
-          friend,
-        ): ResultsReport => ({
-          game: "DOCKSIDE",
-          context: "Canal Lock",
-          headline:
-            winners.length === 2
-              ? "Both convoys scored"
-              : `${entrants.find((p) => p.id === winners[0])?.name ?? "Pilot"} wins`,
-          standings: {
-            columns: ["LAUNCHED", "INTERCEPTED", "CAPTURES"],
-            rows: entrants
-              .map((p) => ({
-                id: p.id,
-                name: p.name,
-                placement: winners.includes(p.id) ? 1 : 2,
-                color: COLORS[p.slot]!,
-                you: p.id === viewer.me,
-                tag: p.bot ? "AI" : undefined,
-                friend:
-                  p.bot || p.id === viewer.me ? undefined : friend?.(p.id),
-                values: [
-                  world.rigs[p.slot]!.launched,
-                  world.rigs[p.slot]!.intercepted,
-                  world.rigs[p.slot]!.captures,
-                ].map(String),
-              }))
-              .sort((a, b) => a.placement - b.placement),
-          },
-          highlights: { cards: [] },
-        }),
-        bar: (): ResultsBar => ({
-          actions:
-            viewer.host && !display && !pendingResult
-              ? [
-                  { id: "lobby", label: "Back to lobby" },
-                  { id: "rematch", label: "REMATCH", primary: true },
-                ]
-              : [],
-          status: pendingResult
-            ? "Confirming delivery…"
-            : viewer.host
-              ? ""
-              : "Waiting for the host",
-        }),
-      });
+      showResults(frame, w, pendingResult);
     },
     event() {},
     status(text) {
