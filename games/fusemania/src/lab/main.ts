@@ -6,6 +6,11 @@
  * Served at `<base>fusemania/chart-lab.html`; `?song=<id>` picks the song.
  */
 import "./lab.css";
+import { SpectrumView } from "./spectrum-view.js";
+import { Notebook } from "./notebook.js";
+import { el, button, download } from "./lab-dom.js";
+import { RhythmPanel } from "./rhythm-panel.js";
+import { createMixer } from "./mixer.js";
 import { SONGS_DATA } from "../engine/songs-data.js";
 import {
   parseSimfile,
@@ -20,44 +25,11 @@ import {
   snapBeat,
   toggleTap,
   type LabChart,
-  type PlacedNote,
   type Quant,
 } from "./charts.js";
-import {
-  describeNote,
-  mergeNotes,
-  NOTE_TAGS,
-  parseNotes,
-  writeNotes,
-  type LabNote,
-  type NoteTag,
-  type NotesFile,
-} from "./notes.js";
-import {
-  bandFlux,
-  detailBinAt,
-  detailHz,
-  FRAMES_PER_SECOND,
-  LAB_RATE,
-  MEL_BANDS,
-  melBandAt,
-  melBandHz,
-  quantile,
-  type Spectra,
-} from "./spectrum.js";
-import type { RhythmResult } from "./rhythm.js";
-import { scoreRhythm } from "./rhythm-score.js";
-import { LEVELS, mapReferences, type Level } from "./rhythm-policy.js";
-import {
-  adjustedRhythm,
-  policyDescription,
-  songPolicies,
-} from "./policy-preview.js";
-import { analyseSpectrum, analyseRhythm, monoSamples } from "./analysis.js";
 import { parseResume, resumeHash, revealTop, typingIn } from "./playback.js";
 import { labShortcut } from "./shortcuts.js";
 import { hiddenAtStart, parseShown } from "./shown.js";
-import { NOTES_UPLOAD_PATH, writeNotesUpload } from "./notes-upload.js";
 import {
   addTap,
   gridStep,
@@ -71,7 +43,6 @@ import {
   type TapsFile,
 } from "./taps.js";
 import {
-  partsMix,
   coversAll,
   dragSpan,
   grabAt,
@@ -90,11 +61,8 @@ import {
   type Layout,
   type Selection,
 } from "./plot-layout.js";
-import { drawPlot } from "./plot.js";
-import { spectrumTiles } from "./plot-spectrum.js";
 
 const BASE = import.meta.env.BASE_URL;
-const NOTES_KEY = "fusemania-lab:notes";
 const SHOWN_KEY = "fusemania-lab:shown";
 const EDITS_KEY = (song: string) => `fusemania-lab:edits:${song}`;
 const MARKER_KEY = (song: string) => `fusemania-lab:marker:${song}`;
@@ -122,23 +90,6 @@ const save = (key: string, value: string | null): void => {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // DOM
-
-const el = <K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Partial<HTMLElementTagNameMap[K]> & { className?: string } = {},
-  ...children: (Node | string)[]
-): HTMLElementTagNameMap[K] => {
-  const node = document.createElement(tag);
-  Object.assign(node, props);
-  node.append(...children);
-  return node;
-};
-const button = (
-  label: string,
-  onClick: () => void,
-  title = "",
-): HTMLButtonElement =>
-  el("button", { type: "button", textContent: label, title, onclick: onClick });
 
 const app = document.getElementById("app")!;
 const songSelect = el("select", { title: "Song" });
@@ -263,157 +214,36 @@ const overview = el("canvas", { className: "lab-overview" });
 const stage = el("div", { className: "lab-stage" }, canvas, overview);
 
 const selectionBox = el("section", { className: "lab-card" });
-const rhythmMode = el("select", { title: "Rhythm detection mode" });
-rhythmMode.append(
-  el("option", { value: "melody", textContent: "Harmonic note attacks" }),
-  el("option", { value: "attacks", textContent: "Band note attacks" }),
-);
-rhythmMode.value = "melody";
-const rhythmVoice = el("select", { title: "Rhythm layer / analysis band" });
-rhythmVoice.append(
-  el("option", { value: "auto", textContent: "Auto · lead phrases / bass" }),
-  el("option", { value: "lead", textContent: "Lead · 200–3000 Hz" }),
-  el("option", { value: "bass", textContent: "Bass · 40–250 Hz" }),
-  el("option", { value: "selected", textContent: "Selected / listening band" }),
-);
-rhythmMode.disabled = true;
-const rhythmSensitivity = el("input", {
-  type: "range",
-  min: "0",
-  max: "1",
-  step: "0.05",
-  value: "0.6",
-  title: "Higher sensitivity includes quieter attacks",
-});
-const sensitivityValue = el("output", { textContent: "60%" });
-const rhythmGap = el("select", {
-  title:
-    "Closest candidate spacing follows the song's local tempo, in quarter-note beats",
-});
-for (const subdivision of [8, 12, 16, 24, 32, 48])
-  rhythmGap.append(
-    el("option", {
-      value: String(4 / subdivision),
-      textContent: `${subdivision}${subdivision === 32 ? "nds" : "ths"}`,
-    }),
-  );
-rhythmGap.value = String(1 / 8);
-const detectButton = button(
-  "Detect rhythm",
-  () => void runRhythm(),
-  "Analyse the selected phrase using the chosen musical layer and tempo-relative spacing",
-);
-const listenButton = button(
-  "Listen",
-  () => listenToRhythm(),
-  "Play the analysed span with a click on each detected event",
-);
-const eventsButton = button(
-  "Download events",
-  () => {
-    if (rhythm)
-      download(
-        `${songId}-detected-rhythm.json`,
-        JSON.stringify(
-          {
-            version: 1,
-            song: songId,
-            experimental: true,
-            policy: policySelect.value
-              ? { level: policySelect.value, ...policiesForSong() }
-              : undefined,
-            frameSeconds: 1 / FRAMES_PER_SECOND,
-            ...rhythm,
-            pitch: Array.from(rhythm.pitch),
-            novelty: Array.from(rhythm.novelty),
-          },
-          null,
-          2,
-        ),
-        "application/json",
-      );
+const detector = new RhythmPanel({
+  get songId() {
+    return songId;
   },
-  "Download unsnapped event times, pitch trace and novelty features (experimental, not training labels)",
-);
-const rhythmStatus = el("p", {
-  className: "lab-dim",
-  textContent: "Loading audio analysis…",
-});
-rhythmStatus.setAttribute("role", "status");
-const referenceSelect = el("select", {
-  title: "Reference chart for timing comparison",
-});
-const policySelect = el("select", { title: "Difficulty policy" });
-policySelect.append(
-  el("option", { value: "", textContent: "Raw detector" }),
-  ...LEVELS.map((level) => el("option", { value: level, textContent: level })),
-);
-const policyText = el("p", {
-  className: "lab-dim",
-  textContent: "Choose a difficulty to audition its Decisions policy.",
-});
-const comparisonText = el("p", {
-  className: "lab-dim",
-  textContent: "Detect rhythm to compare it with a chart.",
-});
-const referenceListen = button(
-  "Listen to reference",
-  () => {
-    if (!rhythm || !referenceSelect.value) return;
-    audition(referenceSelect.value, rhythm.options.start, rhythm.options.end);
+  get muted() {
+    return muted;
   },
-  "Play the same span with clicks from the reference chart",
-);
-referenceListen.disabled = true;
-const rhythmBox = el(
-  "section",
-  { className: "lab-card lab-rhythm" },
-  el("h2", { textContent: "Rhythm experiment" }),
-  el("p", {
-    className: "lab-dim",
-    textContent:
-      "Auto follows articulated lead phrases and uses bass elsewhere. Choose Lead, Bass, or your selected band to compare. Closest spacing follows the local tempo.",
-  }),
-  el("label", { className: "lab-rhythm-control" }, "Follow ", rhythmMode),
-  el(
-    "label",
-    { className: "lab-rhythm-control" },
-    "Sensitivity ",
-    rhythmSensitivity,
-    sensitivityValue,
-  ),
-  el("label", { className: "lab-rhythm-control" }, "Layer ", rhythmVoice),
-  el("label", { className: "lab-rhythm-control" }, "Finest rhythm ", rhythmGap),
-  el("label", { className: "lab-rhythm-control" }, "Difficulty ", policySelect),
-  policyText,
-  el(
-    "div",
-    { className: "lab-row" },
-    detectButton,
-    listenButton,
-    button(
-      "Clear",
-      () => clearRhythm(),
-      "Remove only the experimental detections",
-    ),
-  ),
-  rhythmStatus,
-  eventsButton,
-  el(
-    "label",
-    { className: "lab-rhythm-control" },
-    "Reference ",
-    referenceSelect,
-  ),
-  comparisonText,
-  referenceListen,
-  el("p", {
-    className: "lab-dim",
-    textContent:
-      "White trace: estimated pitch. Orange dots: note attacks. Pitch changes are exported as features, separately from steps. Charts and your taps are unchanged.",
-  }),
-);
-detectButton.disabled = listenButton.disabled = eventsButton.disabled = true;
+  get sim() {
+    return sim;
+  },
+  get spectra() {
+    return spectrum.spectra;
+  },
+  get duration() {
+    return duration;
+  },
+  get band() {
+    return band;
+  },
+  get selection() {
+    return selection;
+  },
+  get charts() {
+    return charts;
+  },
+  tickSelect,
+  audition,
+  cancelTicks,
+  draw,
+});
 const notesBox = el("section", { className: "lab-card" });
 const helpBox = el(
   "section",
@@ -439,7 +269,7 @@ const helpBox = el(
 const side = el(
   "aside",
   { className: "lab-side" },
-  rhythmBox,
+  detector.element,
   selectionBox,
   notesBox,
   helpBox,
@@ -506,26 +336,58 @@ let charts: LabChart[] = [];
 const extraSims: { name: string; sim: Simfile }[] = [];
 const hidden = new Set<string>();
 let duration = 1;
-let spectra: Spectra | undefined;
-let rhythm: RhythmResult | undefined;
-let rhythmRun: AbortController | undefined;
+const spectrum = new SpectrumView(
+  () => viewSelect.value === "model",
+  () => Number(floorInput.value),
+);
 let auditionEnd: number | undefined;
-let rawRhythm: RhythmResult | undefined;
 let auditionClicks: { start: number; end: number } | undefined;
-let tiles: { canvas: HTMLCanvasElement; from: number; frames: number }[] = [];
-let flux: Float32Array | undefined;
-let fluxScale = 1;
-let onsetScale = 1;
 let topTime = -0.5;
 let pxPerSec = 180;
 let playhead = 0;
 let selection: Selection | undefined;
-let notes: NotesFile = readStoredNotes();
-let linkedFile: FileSystemFileHandle | undefined;
+const notebook = new Notebook({
+  get songId() {
+    return songId;
+  },
+  notesInput,
+  notesBox,
+  selectionBox,
+  canvas,
+  load,
+  save,
+  draw,
+  deleteSelectedTaps,
+  playFrom(time) {
+    seek(time);
+    if (!source) play();
+  },
+  clearSelection() {
+    selection = undefined;
+    spectrum.flux = undefined;
+    renderSelection();
+    draw();
+  },
+  jump(note) {
+    follow = false;
+    topTime = note.start - viewSeconds() * 0.25;
+    clampView();
+    selection = {
+      start: note.start,
+      end: note.end,
+      ...(note.lowHz !== undefined && note.highHz !== undefined
+        ? { lowHz: note.lowHz, highHz: note.highHz }
+        : {}),
+      ...(note.chart ? { chart: note.chart } : {}),
+    };
+    updateFlux();
+    seek(note.start);
+  },
+});
 let songLoad: AbortController | undefined;
 
 let audioContext: AudioContext | undefined;
-let audioOutput: GainNode | undefined;
+let mixer: ReturnType<typeof createMixer> | undefined;
 const muted = new URLSearchParams(location.search).has("mute");
 let playBuffer: AudioBuffer | undefined;
 let source: AudioBufferSourceNode | undefined;
@@ -533,7 +395,6 @@ let startCtx = 0;
 let startSong = 0;
 let rate = 1;
 let scheduledUntil = 0;
-let tickBuffer: AudioBuffer | undefined;
 /** Ticks scheduled on the audio clock and not yet heard; a stop or a seek silences them. */
 const pendingTicks = new Set<AudioBufferSourceNode>();
 const scheduledTickLog: { time: number; choice: string; when: number }[] = [];
@@ -567,34 +428,11 @@ if (import.meta.env.DEV)
   }, 1000);
 /** The listening band: it splits the song in three parts (below, band, above), each heard or muted. Undefined: no split. */
 let band: { lowHz: number; highHz: number } | undefined;
-/**
- * The playback graph: every song source goes in at `mixIn` and reaches the output untouched (`dryGain`) or as three
- * parts: below the band (`belowFilters`, 2 low-pass at its lower edge), the band (`bandFilters`, 2 high-pass and
- * 2 low-pass) and above it (`aboveFilters`, 2 high-pass at its upper edge).
- */
-let mixIn: GainNode | undefined;
-let dryGain: GainNode | undefined;
-let belowGain: GainNode | undefined;
-let bandGain: GainNode | undefined;
-let aboveGain: GainNode | undefined;
-let belowFilters: BiquadFilterNode[] = [];
-let bandFilters: BiquadFilterNode[] = [];
-let aboveFilters: BiquadFilterNode[] = [];
 /** Which parts are heard; a click on a part of the frequency bar switches it. */
 const heardParts = { below: true, band: true, above: true };
 const hear = () => heardParts;
 /** The current animation loop; a stop or a new start retires the one before it. */
 let frameLoop = 0;
-
-function readStoredNotes(): NotesFile {
-  const text = load(NOTES_KEY);
-  if (!text) return { version: 1, notes: [] };
-  try {
-    return parseNotes(text);
-  } catch {
-    return { version: 1, notes: [] };
-  }
-}
 
 const say = (text: string) => {
   status.textContent = text;
@@ -602,8 +440,6 @@ const say = (text: string) => {
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Loading a song
-
-const RHYTHM_READY = "Ready. Select a phrase or detect over the whole song.";
 
 function loadSaved<T>(
   key: string,
@@ -623,25 +459,19 @@ function savedTime(key: string): number | undefined {
   return Number.isFinite(seconds) && seconds >= 0 ? seconds : undefined;
 }
 
-function prepareSong(data: (typeof SONGS_DATA)[number]) {
-  stop();
-  songId = data.id;
-  songSelect.value = data.id;
-  const url = new URL(location.href);
-  url.searchParams.set("song", data.id);
-  history.replaceState(null, "", url);
+function resetView() {
   extraSims.length = 0;
-  referenceSelect.value = "";
+  detector.resetReference();
   hidden.clear();
   selection = undefined;
-  flux = undefined;
-  spectra = undefined;
-  clearRhythm();
-  detectButton.disabled = true;
-  rhythmStatus.textContent = "Loading audio analysis…";
-  tiles = [];
+  spectrum.flux = undefined;
+  spectrum.spectra = undefined;
+  detector.loading();
+  spectrum.tiles = [];
   playhead = 0;
   topTime = -0.5;
+}
+function restoreSongEdits(data: (typeof SONGS_DATA)[number]) {
   taps = loadSaved(TAPS_KEY(data.id), (stored) => parseTaps(stored).taps) ?? [];
   tapUndo = [];
   tapHistory = [];
@@ -655,13 +485,24 @@ function prepareSong(data: (typeof SONGS_DATA)[number]) {
     (stored) => parseSimfile(stored).charts,
   );
   if (edited) sim = { ...sim, charts: edited };
+}
+function prepareSong(data: (typeof SONGS_DATA)[number]) {
+  stop();
+  songId = data.id;
+  songSelect.value = data.id;
+  const url = new URL(location.href);
+  url.searchParams.set("song", data.id);
+  history.replaceState(null, "", url);
+
+  resetView();
+  restoreSongEdits(data);
   rebuildCharts();
   // One chart to start with (the ones ticked last time, else Hard); the chips above the charts pick the rest.
   for (const key of hiddenAtStart(charts, parseShown(load(SHOWN_KEY))))
     hidden.add(key);
   hidden.delete(TAPPED);
   renderChips();
-  renderNotes();
+  notebook.render();
   renderSelection();
   say("loading audio…");
 }
@@ -678,28 +519,18 @@ function preparePlayback(decoded: AudioBuffer) {
   }
 }
 
-async function analyseAudio(audioUrl: string, signal: AbortSignal, id: string) {
-  const bytes = await (await fetch(audioUrl, { signal })).arrayBuffer();
-  signal.throwIfAborted();
-  const context = ensureContext();
-  const decoded = await context.decodeAudioData(bytes.slice(0));
-  signal.throwIfAborted();
-  preparePlayback(decoded);
-  const offline = new OfflineAudioContext(1, 1, LAB_RATE);
-  const low = await offline.decodeAudioData(bytes);
-  signal.throwIfAborted();
-  const mono = monoSamples(low);
-  say("analysing audio…");
-  draw();
-  const result = await analyseSpectrum(mono, signal, say);
-  signal.throwIfAborted();
-  spectra = result;
-  detectButton.disabled = false;
-  rhythmStatus.textContent = RHYTHM_READY;
-  onsetScale = Math.max(1e-6, quantile(result.onset, 0.995));
-  buildTiles();
-  updateFlux();
-  say(`${id}: ${duration.toFixed(1)} s, ${result.frames} frames`);
+function analyseAudio(url: string, signal: AbortSignal, id: string) {
+  return spectrum.analyse(url, signal, {
+    ensureContext,
+    preparePlayback,
+    draw,
+    say,
+    ready: () => detector.ready(),
+    complete(frames) {
+      updateFlux();
+      say(`${id}: ${duration.toFixed(1)} s, ${frames} frames`);
+    },
+  });
 }
 async function loadSong(id: string): Promise<void> {
   const data = SONGS_DATA.find((song) => song.id === id) ?? SONGS_DATA[0]!;
@@ -717,17 +548,15 @@ async function loadSong(id: string): Promise<void> {
     say(
       `could not load the audio: ${error instanceof Error ? error.message : String(error)}`,
     );
-    rhythmStatus.textContent =
-      "Audio analysis unavailable. Select the song again to retry.";
+    detector.failed();
   }
   draw();
 }
 
-function rebuildCharts(): void {
-  if (!sim) return;
+function fileCharts(sim: Simfile) {
   const placed: LabChart[] = sim.charts
     .filter((chart) => chart.stepsType === "dance-single")
-    .map((chart, index) => placeChart(sim!, chart, `song:${index}`, "song"));
+    .map((chart, index) => placeChart(sim, chart, `song:${index}`, "song"));
   for (const [fileIndex, extra] of extraSims.entries())
     extra.sim.charts
       .filter((chart) => chart.stepsType === "dance-single")
@@ -741,6 +570,10 @@ function rebuildCharts(): void {
           ),
         ),
       );
+
+  return placed;
+}
+function recordedChart(sim: Simfile) {
   // The tapped rhythm, as a column of its own: where each tap fell, unsnapped. Always there, empty until a tap lands,
   // so there is somewhere to drag a selection and to see the first tap arrive.
   const tapped = placeChart(
@@ -760,8 +593,10 @@ function rebuildCharts(): void {
     TAPPED,
     "recorded",
   );
-  placed.push({ ...tapped, label: "Custom" });
-  charts = placed;
+
+  return { ...tapped, label: "Custom" };
+}
+function fillTickMenu() {
   const current = tickSelect.value;
   tickSelect.replaceChildren(
     el("option", { value: "", textContent: "off" }),
@@ -769,7 +604,7 @@ function rebuildCharts(): void {
     el("option", {
       value: DETECTED,
       textContent: "Detected",
-      disabled: !rhythm?.events.length,
+      disabled: !detector.result?.events.length,
     }),
     ...charts.map((chart) =>
       el("option", { value: chart.key, textContent: chart.label }),
@@ -780,256 +615,61 @@ function rebuildCharts(): void {
   )
     ? current
     : "";
-  const previousReference = referenceSelect.value;
-  const references = charts;
-  const mapped = mapReferences(references.filter((c) => c.source === "song"));
-  referenceSelect.replaceChildren(
-    el("option", { value: "", textContent: "No reference at this level" }),
-    ...references.map((c) =>
-      el("option", {
-        value: c.key,
-        textContent:
-          c.key === TAPPED
-            ? "Your recorded taps"
-            : `${mapped.find((r) => r.chart.key === c.key)?.level ?? c.label} · source ${c.label} ${c.chart.meter}`,
-      }),
-    ),
-  );
-  referenceSelect.value = references.some((c) => c.key === previousReference)
-    ? previousReference
-    : ([...references.filter((c) => c.key !== TAPPED)]
-        .sort((a, b) => {
-          // Match the game library and benchmark: authored Edit follows Challenge.
-          const order = [
-            "beginner",
-            "easy",
-            "medium",
-            "hard",
-            "challenge",
-            "edit",
-          ];
-          const rank = (chart: LabChart) => {
-            const i = order.indexOf(chart.chart.difficulty.toLowerCase());
-            return i < 0 ? order.length : i;
-          };
-          return rank(a) - rank(b) || a.chart.meter - b.chart.meter;
-        })
-        .at(-1)?.key ?? "");
-  renderComparison();
-  applyDifficultyPolicy();
+}
+function rebuildCharts() {
+  if (!sim) return;
+  charts = [...fileCharts(sim), recordedChart(sim)];
+  fillTickMenu();
+  detector.updateReferences();
   renderChips();
 }
 
-function rhythmComparison() {
-  const reference = charts.find((c) => c.key === referenceSelect.value);
-  if (!reference || !rhythm) return undefined;
-  const { start, end } = rhythm.options;
-  const score = scoreRhythm(
-    reference.notes
-      .filter((n) => n.kind !== "mine" && n.time >= start && n.time <= end)
-      .map((n) => n.time),
-    rhythm.events.map((e) => e.time),
-    0.04,
+function setVisible(chart: LabChart, visible: boolean) {
+  if (visible) hidden.delete(chart.key);
+  else hidden.add(chart.key);
+  save(
+    SHOWN_KEY,
+    JSON.stringify(
+      charts
+        .filter((c) => c.key.startsWith("song:") && !hidden.has(c.key))
+        .map((c) => c.label),
+    ),
   );
-  return { chart: reference.label, ...score };
+  draw();
 }
+function chartToggle(chart: LabChart) {
+  const stats = chartStats(chart.notes);
+  const sixteenths = (stats.quants[4] ?? 0) * 100;
+  const chip = el("label", {
+    className: "lab-chip",
+    title: `${stats.steps} steps, ${stats.perSecond.toFixed(2)} a second, ${sixteenths.toFixed(0)}% on 16ths (${chart.chart.credit || "no credit"})`,
+  });
+  const box = el("input", {
+    type: "checkbox",
+    checked: !hidden.has(chart.key),
+  });
 
-function renderComparison(): void {
-  const comparison = rhythmComparison();
-  referenceListen.disabled = !comparison?.reference || Boolean(rhythmRun);
-  comparisonText.textContent = comparison
-    ? comparison.reference === 0
-      ? `No reference steps in this span. Record taps or choose a chart to compare ${comparison.detected} detected events.`
-      : `${comparison.matched}/${comparison.reference} reference rows matched · ${comparison.reference - comparison.matched} missed · ${comparison.detected - comparison.matched} extra clicks (±40 ms). F1 ${comparison.f1.toFixed(2)}. This measures chart agreement.`
-    : rhythm
-      ? "Choose an authored chart or your recorded taps above to compare."
-      : "Detect rhythm to compare it with a chart.";
-}
-
-function renderChips(): void {
-  chips.replaceChildren(
-    ...charts.map((chart) => {
-      const stats = chartStats(chart.notes);
-      const sixteenths = (stats.quants[4] ?? 0) * 100;
-      const chip = el("label", {
-        className: "lab-chip",
-        title: `${stats.steps} steps, ${stats.perSecond.toFixed(2)} a second, ${sixteenths.toFixed(0)}% on 16ths (${chart.chart.credit || "no credit"})`,
-      });
-      const box = el("input", {
-        type: "checkbox",
-        checked: !hidden.has(chart.key),
-      });
-      box.onchange = () => {
-        if (box.checked) hidden.delete(chart.key);
-        else hidden.add(chart.key);
-        save(
-          SHOWN_KEY,
-          JSON.stringify(
-            charts
-              .filter((c) => c.key.startsWith("song:") && !hidden.has(c.key))
-              .map((c) => c.label),
-          ),
-        );
-        draw();
-      };
-      chip.append(
-        box,
-        ` ${chart.label} `,
-        el("small", {
-          textContent: `${stats.perSecond.toFixed(1)}/s · ${sixteenths.toFixed(0)}% 16ths`,
-        }),
-      );
-      return chip;
+  box.onchange = () => setVisible(chart, box.checked);
+  chip.append(
+    box,
+    ` ${chart.label} `,
+    el("small", {
+      textContent: `${stats.perSecond.toFixed(1)}/s · ${sixteenths.toFixed(0)}% 16ths`,
     }),
   );
+  return chip;
+}
+function renderChips() {
+  chips.replaceChildren(...charts.map(chartToggle));
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Spectrogram pictures
 
-function rhythmBand() {
-  switch (rhythmVoice.value) {
-    case "lead":
-      return { lowHz: 200, highHz: 3000 };
-    case "bass":
-      return { lowHz: 40, highHz: 250 };
-    default:
-      return selection?.lowHz !== undefined && selection.highHz !== undefined
-        ? selection
-        : band;
-  }
-}
-
-/** Run only on request. A later selection does not silently replace the result being auditioned. */
-async function runRhythm(): Promise<void> {
-  if (!spectra || !sim) return;
-  rhythmRun?.abort();
-  rhythmRun = new AbortController();
-  const { signal } = rhythmRun;
-  policySelect.disabled = true;
-  detectButton.disabled = true;
-  listenButton.disabled = eventsButton.disabled = true;
-  referenceListen.disabled = true;
-  rhythmStatus.textContent = "Detecting rhythm…";
-  const finish = () => {
-    rhythmRun = undefined;
-    policySelect.disabled = false;
-    detectButton.disabled = !spectra;
-    listenButton.disabled = !rhythm?.events.length;
-    eventsButton.disabled = !rhythm;
-    renderComparison();
-  };
-  let reply: Awaited<ReturnType<typeof analyseRhythm>>;
-  try {
-    const frequencies = rhythmBand();
-    const options = {
-      ...(rhythmVoice.value === "auto" ? { layer: "auto" as const } : {}),
-      start: Math.max(0, selection?.start ?? 0),
-      end: Math.min(duration, selection?.end ?? duration),
-      lowHz: frequencies?.lowHz ?? 200,
-      highHz: frequencies?.highHz ?? 3000,
-      mode:
-        rhythmMode.value === "attacks"
-          ? ("attacks" as const)
-          : ("melody" as const),
-      sensitivity: Number(rhythmSensitivity.value),
-      minGapBeats: Number(rhythmGap.value),
-      timing: sim.timing,
-    };
-    reply = await analyseRhythm(spectra, options, signal);
-    signal.throwIfAborted();
-  } catch (error) {
-    if (signal.aborted) return;
-    finish();
-    rhythmStatus.textContent =
-      error instanceof Error
-        ? error.message
-        : "Detection failed. Try another span.";
-    return;
-  }
-  finish();
-  if (reply.kind === "error") {
-    rhythmStatus.textContent = reply.message;
-    return;
-  }
-  const result = reply.result;
-  cancelTicks();
-  rawRhythm = result;
-  rhythm = result;
-  applyDifficultyPolicy();
-  const count = rhythm.events.length;
-  listenButton.disabled = !count;
-  eventsButton.disabled = false;
-  const option = tickSelect.querySelector<HTMLOptionElement>(
-    `option[value="${DETECTED}"]`,
-  );
-  if (option) option.disabled = !count;
-  const o = result.options;
-  rhythmStatus.textContent = `${count} events · ${o.start.toFixed(2)}–${o.end.toFixed(2)} s · ${Math.round(o.lowHz)}–${Math.round(o.highHz)} Hz. ${count ? "Listen, or choose Detected in the tick menu." : "Try a wider band or higher sensitivity."}${muted ? " This ?mute preview is silent; remove ?mute to hear it." : ""}`;
-  renderComparison();
-  draw();
-}
-
-function clearRhythm(): void {
-  policySelect.disabled = false;
-  rawRhythm = undefined;
-  rhythmRun?.abort();
-  rhythmRun = undefined;
-  detectButton.disabled = !spectra;
-  cancelTicks();
-  rhythm = undefined;
-  listenButton.disabled = eventsButton.disabled = true;
-  const option = tickSelect.querySelector<HTMLOptionElement>(
-    `option[value="${DETECTED}"]`,
-  );
-  if (option) option.disabled = true;
-  if (tickSelect.value === DETECTED) tickSelect.value = "";
-  rhythmStatus.textContent = RHYTHM_READY;
-  renderComparison();
-  draw();
-}
-
-function listenToRhythm(): void {
-  if (!rhythm?.events.length) return;
-  audition(DETECTED, rhythm.options.start, rhythm.options.end);
-}
-
-function applyDifficultyPolicy(): void {
-  const level = policySelect.value as Level;
-  const policy = policiesForSong()?.ladder[level];
-  const timing = charts[0]?.timing;
-  for (const option of policySelect.options)
-    option.disabled = Boolean(option.value) && !policiesForSong();
-  if (!policy && level) policySelect.value = "";
-  policyText.textContent = policyDescription(
-    level,
-    policy,
-    Boolean(policiesForSong()),
-  );
-  if (!rawRhythm || !timing || rhythmRun) return;
-  cancelTicks();
-  const { start, end } = rawRhythm.options;
-  rhythm = adjustedRhythm(rawRhythm, timing, level, policy);
-  if (policy && referenceSelect.value !== TAPPED)
-    referenceSelect.value =
-      mapReferences(charts.filter((c) => c.source === "song")).find(
-        (r) => r.level === level,
-      )?.chart.key ?? "";
-  listenButton.disabled = !rhythm.events.length;
-  const detected = tickSelect.querySelector<HTMLOptionElement>(
-    `option[value="${DETECTED}"]`,
-  );
-  if (detected) detected.disabled = !rhythm.events.length;
-  rhythmStatus.textContent = `${rhythm.events.length} ${policy ? level + " policy" : "raw"} events · ${start.toFixed(2)}–${end.toFixed(2)} s.${muted ? " Muted preview." : ""}`;
-  renderComparison();
-  draw();
-}
-
-function policiesForSong() {
-  return songPolicies(songId);
-}
-
-function audition(choice: string, start: number, end: number): void {
+function audition(
+  choice: string,
+  { start, end }: { start: number; end: number },
+): void {
   stop();
   tickSelect.value = choice;
   playhead = Math.max(0, start - 0.1);
@@ -1038,27 +678,11 @@ function audition(choice: string, start: number, end: number): void {
   play();
 }
 
-const isModel = () => viewSelect.value === "model";
-
-function buildTiles(): void {
-  if (spectra)
-    tiles = spectrumTiles(spectra, isModel(), Number(floorInput.value));
-}
-
-function updateFlux(): void {
-  if (selection?.lowHz !== undefined && selection.highHz !== undefined)
-    rhythmVoice.value = "selected";
-  rhythmMode.disabled = rhythmVoice.value === "auto";
-  if (
-    !spectra ||
-    selection?.lowHz === undefined ||
-    selection.highHz === undefined
-  ) {
-    flux = undefined;
-    return;
-  }
-  flux = bandFlux(spectra, selection.lowHz, selection.highHz);
-  fluxScale = Math.max(1e-6, quantile(flux, 0.995));
+function updateFlux() {
+  detector.updateBand(
+    selection?.lowHz !== undefined && selection.highHz !== undefined,
+  );
+  spectrum.updateFlux(selection);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -1077,33 +701,21 @@ const yOf = (time: number) => HEADER + (time - topTime) * pxPerSec;
 const timeOf = (y: number) => topTime + (y - HEADER) / pxPerSec;
 const viewSeconds = () => (layout.height - HEADER) / pxPerSec;
 
-function xOfHz(hz: number): number {
-  const { specX, specW } = layout;
-  if (isModel()) return specX + ((melBandAt(hz) + 0.5) / MEL_BANDS) * specW;
-  const bins = spectra?.detailBins ?? 1;
-  return specX + ((detailBinAt(hz) + 0.5) / bins) * specW;
-}
-function hzOfX(x: number): number {
-  const { specX, specW } = layout;
-  const share = (x - specX) / specW;
-  if (isModel()) return melBandHz(share * MEL_BANDS - 0.5);
-  const bins = spectra?.detailBins ?? 1;
-  return detailHz(share * bins - 0.5);
-}
+const xOfHz = (hz: number) => spectrum.xOfHz(layout, hz);
+const hzOfX = (x: number) => spectrum.hzOfX(layout, x);
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Drawing
 
 function draw(): void {
   layout = computeLayout(canvas, charts, hidden);
-  drawPlot({
+  spectrum.draw({
     canvas,
     layout,
     overview,
     charts,
     timing: sim ? charts[0]?.timing : undefined,
     showGrid: gridInput.checked,
-    model: isModel(),
     t0: timeOf(HEADER),
     t1: timeOf(layout.height),
     topTime,
@@ -1112,13 +724,8 @@ function draw(): void {
     playhead,
     clickTrack: tickSelect.value,
     songId,
-    rhythm,
-    spectra,
-    onsetScale,
-    tiles,
-    flux,
-    fluxScale,
-    notes: notes.notes,
+    rhythm: detector.result,
+    notes: notebook.list,
     selection,
     pickedTap,
     showTaps: !hidden.has(TAPPED),
@@ -1137,71 +744,14 @@ function draw(): void {
 // Playback
 
 function ensureContext(): AudioContext {
-  if (!audioContext) {
-    audioContext = new AudioContext();
-    const length = Math.round(audioContext.sampleRate * 0.03);
-    tickBuffer = audioContext.createBuffer(1, length, audioContext.sampleRate);
-    const data = tickBuffer.getChannelData(0);
-    for (let i = 0; i < length; i++)
-      data[i] =
-        Math.sin((2 * Math.PI * 2200 * i) / audioContext.sampleRate) *
-        Math.exp(-i / (length / 5)) *
-        0.6;
-    // The song, as it is (dry) and split in three by 4th-order filters; `applyBand` sets the mix.
-    const context = audioContext;
-    audioOutput = context.createGain();
-    audioOutput.gain.value = muted ? 0 : 1;
-    audioOutput.connect(context.destination);
-    mixIn = context.createGain();
-    dryGain = context.createGain();
-    belowGain = context.createGain();
-    bandGain = context.createGain();
-    aboveGain = context.createGain();
-    // For these filter types Web Audio takes Q in decibels; two stages make a Butterworth response.
-    const stages = (types: BiquadFilterType[]) =>
-      types.map((type, index) => {
-        const filter = context.createBiquadFilter();
-        filter.type = type;
-        filter.Q.value = 20 * Math.log10(index % 2 === 0 ? 0.541 : 1.307);
-        return filter;
-      });
-    belowFilters = stages(["lowpass", "lowpass"]);
-    bandFilters = stages(["highpass", "highpass", "lowpass", "lowpass"]);
-    aboveFilters = stages(["highpass", "highpass"]);
-    mixIn.connect(dryGain).connect(audioOutput);
-    for (const [filters, gain] of [
-      [belowFilters, belowGain],
-      [bandFilters, bandGain],
-      [aboveFilters, aboveGain],
-    ] as const) {
-      let node: AudioNode = mixIn;
-      for (const filter of filters) node = node.connect(filter);
-      node.connect(gain).connect(audioOutput);
-    }
-    applyBand();
-  }
+  if (audioContext) return audioContext;
+  audioContext = new AudioContext();
+  mixer = createMixer(audioContext, { muted });
+  applyBand();
   return audioContext;
 }
-
-/** Points the filters at the band and sets the mix; a short ramp, so dragging the box does not click. */
-function applyBand(): void {
-  if (!audioContext || !dryGain || !belowGain || !bandGain || !aboveGain)
-    return;
-  const now = audioContext.currentTime;
-  const mix = partsMix(Boolean(band), hear());
-  dryGain.gain.setTargetAtTime(mix.dry, now, 0.015);
-  belowGain.gain.setTargetAtTime(mix.below, now, 0.015);
-  bandGain.gain.setTargetAtTime(mix.band, now, 0.015);
-  aboveGain.gain.setTargetAtTime(mix.above, now, 0.015);
-  if (!band) return;
-  const top = audioContext.sampleRate * 0.45;
-  const edge = (hz: number) => Math.max(10, Math.min(top, hz));
-  const aim = (filter: BiquadFilterNode, hz: number) =>
-    filter.frequency.setTargetAtTime(edge(hz), now, 0.015);
-  for (const filter of belowFilters) aim(filter, band.lowHz);
-  for (const [index, filter] of bandFilters.entries())
-    aim(filter, index < 2 ? band.lowHz : band.highHz);
-  for (const filter of aboveFilters) aim(filter, band.highHz);
+function applyBand() {
+  mixer?.applyBand(band, hear());
 }
 
 /** Seconds into the song the listener hears now. */
@@ -1221,6 +771,15 @@ function togglePlay(): void {
 }
 
 /** Starts playback from the playhead. Synchronous, so a second call while one is starting finds `source` set. */
+const PLAYBACK_LEAD_SECONDS = 0.05;
+function scheduleSource(source: AudioBufferSourceNode, context: AudioContext) {
+  startSong = Math.max(0, Math.min(playhead, duration - PLAYBACK_LEAD_SECONDS));
+  startCtx = context.currentTime + PLAYBACK_LEAD_SECONDS;
+  scheduledUntil = startSong;
+  if (auditionEnd !== undefined)
+    source.start(startCtx, startSong, Math.max(0.01, auditionEnd - startSong));
+  else source.start(startCtx, startSong);
+}
 function play(): void {
   if (!playBuffer || source) return;
   const context = ensureContext();
@@ -1229,13 +788,8 @@ function play(): void {
   source = context.createBufferSource();
   source.buffer = playBuffer;
   source.playbackRate.value = rate;
-  source.connect(mixIn ?? context.destination);
-  startSong = Math.max(0, Math.min(playhead, duration - 0.05));
-  startCtx = context.currentTime + 0.05;
-  scheduledUntil = startSong;
-  if (auditionEnd !== undefined)
-    source.start(startCtx, startSong, Math.max(0.01, auditionEnd - startSong));
-  else source.start(startCtx, startSong);
+  source.connect(mixer?.mixIn ?? context.destination);
+  scheduleSource(source, context);
   const mine = source;
   source.onended = () => {
     if (source === mine) stop();
@@ -1316,44 +870,53 @@ function clickTimes(choice: string, horizon: number): number[] {
       )
         times.push(timing.timeAt(beat));
   } else if (choice === DETECTED) {
-    for (const event of rhythm?.events ?? [])
+    for (const event of detector.result?.events ?? [])
       if (event.time >= scheduledUntil && event.time < horizon)
         times.push(event.time);
   } else return chartClickTimes(choice, horizon);
   return times;
 }
 
+function withinAudition(time: number) {
+  if (!auditionClicks) return true;
+  return !(time < auditionClicks.start || time > auditionClicks.end);
+}
+const TICK_LOG_SIZE = 128;
+const LOOK_AHEAD_SECONDS = 0.3;
+function queueTick(
+  audioContext: AudioContext,
+  mixer: ReturnType<typeof createMixer>,
+  time: number,
+  choice: string,
+) {
+  // Music has a short lead/tail; both click sources use exactly the scored phrase.
+  if (!withinAudition(time)) return;
+  const when = startCtx + (time - startSong) / rate;
+  if (when < audioContext.currentTime) return;
+  const tick = audioContext.createBufferSource();
+  tick.buffer = mixer.tickBuffer;
+  tick.connect(mixer.audioOutput);
+  tick.onended = () => pendingTicks.delete(tick);
+  pendingTicks.add(tick);
+  tick.start(when);
+  scheduledTickLog.push({ time, choice, when });
+  if (scheduledTickLog.length > TICK_LOG_SIZE) scheduledTickLog.shift();
+}
 function scheduleTicks(): void {
-  if (!audioContext || !source || !tickBuffer) return;
+  if (!audioContext || !source || !mixer) return;
   const choice = tickSelect.value;
   // Look ahead on the audio clock, not the heard time: output latency must not eat the lookahead.
   const horizon = Math.min(
     auditionEnd ?? duration,
-    startSong + (audioContext.currentTime + 0.3 - startCtx) * rate,
+    startSong +
+      (audioContext.currentTime + LOOK_AHEAD_SECONDS - startCtx) * rate,
   );
   if (horizon <= scheduledUntil || !choice) {
     scheduledUntil = Math.max(scheduledUntil, horizon);
     return;
   }
   const times = clickTimes(choice, horizon);
-  for (const time of times) {
-    // Music has a short lead/tail; both click sources use exactly the scored phrase.
-    if (
-      auditionClicks &&
-      (time < auditionClicks.start || time > auditionClicks.end)
-    )
-      continue;
-    const when = startCtx + (time - startSong) / rate;
-    if (when < audioContext.currentTime) continue;
-    const tick = audioContext.createBufferSource();
-    tick.buffer = tickBuffer;
-    tick.connect(audioOutput ?? audioContext.destination);
-    tick.onended = () => pendingTicks.delete(tick);
-    pendingTicks.add(tick);
-    tick.start(when);
-    scheduledTickLog.push({ time, choice, when });
-    if (scheduledTickLog.length > 128) scheduledTickLog.shift();
-  }
+  for (const time of times) queueTick(audioContext, mixer, time, choice);
   scheduledUntil = horizon;
 }
 
@@ -1402,24 +965,14 @@ function saveTaps(): void {
   save(TAPS_KEY(songId), taps.length ? writeTaps(file) : null);
   // To the folder on this machine once the tapping pauses, not on every tap.
   clearTimeout(tapsTimer);
-  tapsTimer = setTimeout(() => void writeToDevServer(undefined, file), 600);
+  tapsTimer = setTimeout(
+    () => void notebook.writeToDevServer(undefined, file),
+    600,
+  );
 }
 
 /** Takes back the tap pressed last (then the one before it, and so on). */
-function undoTap(): void {
-  // The last change made on this page, whatever it was: a tap, a move or a delete.
-  const before = tapUndo.pop();
-  if (before) {
-    taps = [...before];
-    tapHistory = tapHistory.filter((tap) => taps.includes(tap));
-    pickedTap = undefined;
-    tapDrag = undefined;
-    rebuildCharts();
-    saveTaps();
-    draw();
-    say(`undone: ${taps.length} tap${taps.length === 1 ? "" : "s"} again`);
-    return;
-  }
+function removeNearestTap() {
   // Nothing pressed since the page opened: the tap nearest the playhead, within a second, goes instead.
   const here = heardTime();
   const tap =
@@ -1436,6 +989,23 @@ function undoTap(): void {
   saveTaps();
   draw();
   say(`removed the tap at ${tap.time.toFixed(2)} s`);
+}
+function undoTap(): void {
+  // The last change made on this page, whatever it was: a tap, a move or a delete.
+  const before = tapUndo.pop();
+  if (before) {
+    taps = [...before];
+    tapHistory = tapHistory.filter((tap) => taps.includes(tap));
+    pickedTap = undefined;
+    tapDrag = undefined;
+    rebuildCharts();
+    saveTaps();
+    draw();
+    say(`undone: ${taps.length} tap${taps.length === 1 ? "" : "s"} again`);
+    return;
+  }
+
+  removeNearestTap();
 }
 
 /** Puts a Custom tap at another moment, keeps it selected and stores the taps. */
@@ -1471,19 +1041,19 @@ function nudgePickedTap(direction: 1 | -1, fine: boolean): void {
 }
 
 /** Deletes the Custom chart's taps inside the selection, when the selection was dragged over that chart. */
+function deleteTap(tap: Tap) {
+  pickedTap = undefined;
+  rememberTaps();
+  taps = removeTap(taps, tap);
+  tapHistory = tapHistory.filter((other) => other !== tap);
+  rebuildCharts();
+  saveTaps();
+  draw();
+  say(`deleted the tap at ${tap.time.toFixed(2)} s`);
+  return true;
+}
 function deleteSelectedTaps(): boolean {
-  if (pickedTap) {
-    const tap = pickedTap;
-    pickedTap = undefined;
-    rememberTaps();
-    taps = removeTap(taps, tap);
-    tapHistory = tapHistory.filter((other) => other !== tap);
-    rebuildCharts();
-    saveTaps();
-    draw();
-    say(`deleted the tap at ${tap.time.toFixed(2)} s`);
-    return true;
-  }
+  if (pickedTap) return deleteTap(pickedTap);
   if (!selection || selection.chart !== "Custom") return false;
   const left = removeSpan(taps, selection.start, selection.end);
   const gone = taps.length - left.length;
@@ -1491,7 +1061,7 @@ function deleteSelectedTaps(): boolean {
   taps = left;
   tapHistory = tapHistory.filter((tap) => left.includes(tap));
   selection = undefined;
-  flux = undefined;
+  spectrum.flux = undefined;
   rebuildCharts();
   saveTaps();
   renderSelection();
@@ -1595,7 +1165,10 @@ function pressPointer(event: PointerEvent) {
   const zone = zoneAt(x);
   const column = layout.columns.find((c) => x >= c.x && x < c.x + LANE * 4);
   if (zone === "chart" && editInput.checked && column) {
-    editTap(column.chart, Math.floor((x - column.x) / LANE), timeOf(y));
+    editTap(column.chart, {
+      column: Math.floor((x - column.x) / LANE),
+      time: timeOf(y),
+    });
     return;
   }
   // A press on one of the Custom chart's arrows takes hold of it: a drag moves it in time, a click selects it.
@@ -1799,7 +1372,10 @@ overview.addEventListener("pointermove", (event) => {
 // ---------------------------------------------------------------------------------------------------------------------
 // Editing
 
-function editTap(chart: LabChart, column: number, time: number): void {
+function editTap(
+  chart: LabChart,
+  { column, time }: { column: number; time: number },
+): void {
   if (!sim || chart.source !== "song") {
     say(
       "only the song's own charts can be edited; export a loaded file's charts by loading them as the song",
@@ -1834,15 +1410,13 @@ function resetEdits(): void {
   void loadSong(songId);
 }
 
-function download(name: string, text: string, type: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type }));
-  const link = el("a", { href: url, download: name });
-  link.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
 function exportSsc(): void {
-  if (sim) download(`${songId}.ssc`, writeSsc(sim), "text/plain");
+  if (sim)
+    download({
+      name: `${songId}.ssc`,
+      text: writeSsc(sim),
+      type: "text/plain",
+    });
 }
 
 sscInput.addEventListener("change", () => void addSscFiles());
@@ -1864,374 +1438,8 @@ async function addSscFiles(): Promise<void> {
 // ---------------------------------------------------------------------------------------------------------------------
 // Selection panel and notes
 
-function inSpan(chart: LabChart, span: Selection): PlacedNote[] {
-  return chart.notes.filter(
-    (note) =>
-      note.kind !== "mine" && note.time >= span.start && note.time <= span.end,
-  );
-}
-
-function selectionStats(span: Selection) {
-  return charts
-    .filter((chart) => !hidden.has(chart.key))
-    .map((chart) => {
-      const list = inSpan(chart, span);
-      const times = new Set(list.map((n) => n.beat));
-      const stats = chartStats(list);
-      const parts = Object.entries(stats.quants)
-        .sort(
-          (a, b) =>
-            Number(a[0] === "0" ? 99 : a[0]) - Number(b[0] === "0" ? 99 : b[0]),
-        )
-        .map(
-          ([q, share]) =>
-            `${quantName(Number(q) as Quant)} ${Math.round(share * 100)}%`,
-        )
-        .join(", ");
-      return el("li", {
-        textContent: `${chart.label}: ${times.size} steps${parts ? ` (${parts})` : ""}`,
-      });
-    });
-}
-
-function selectionTags(picked: Set<NoteTag>) {
-  return el(
-    "div",
-    { className: "lab-tags" },
-    ...NOTE_TAGS.map((tag) => {
-      const chip = button(tag, () => {
-        if (picked.has(tag)) picked.delete(tag);
-        else picked.add(tag);
-        chip.classList.toggle("on", picked.has(tag));
-      });
-      return chip;
-    }),
-  );
-}
-
-function saveSelection(
-  span: Selection,
-  timing: LabChart["timing"] | undefined,
-  picked: Set<NoteTag>,
-  text: HTMLTextAreaElement,
-) {
-  const note: LabNote = {
-    id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
-    created: new Date().toISOString(),
-    song: songId,
-    start: round(span.start, 3),
-    end: round(span.end, 3),
-    startBeat: round(timing?.beatAt(span.start) ?? 0, 3),
-    endBeat: round(timing?.beatAt(span.end) ?? 0, 3),
-    tags: [...picked],
-    text: text.value.trim(),
-  };
-  if (span.lowHz !== undefined && span.highHz !== undefined) {
-    note.lowHz = span.lowHz;
-    note.highHz = span.highHz;
-  }
-  if (span.chart) note.chart = span.chart;
-  // A picture of the lab as it is now, the selection still marked, to go with the note.
-  let png: string | undefined;
-  try {
-    png = canvas.toDataURL("image/png");
-  } catch {
-    png = undefined;
-  }
-  setNotes(
-    mergeNotes(notes, { version: 1, notes: [note] }),
-    png ? { id: note.id, png } : undefined,
-  );
-  selection = undefined;
-  flux = undefined;
-  renderSelection();
-  draw();
-}
-
-function bindNoteKeys(text: HTMLTextAreaElement, saveNote: () => void) {
-  text.addEventListener("keydown", (event) => {
-    // Enter saves; shift + enter is a new line.
-    if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
-      event.preventDefault();
-      saveNote();
-    }
-    // Escape leaves the text box (what was typed stays), so space and the arrows drive playback again.
-    if (event.key === "Escape") text.blur();
-    // With nothing typed, delete removes the Custom taps in the selection instead of editing text.
-    if (
-      (event.key === "Backspace" || event.key === "Delete") &&
-      !text.value &&
-      deleteSelectedTaps()
-    )
-      event.preventDefault();
-    event.stopPropagation();
-  });
-}
-
-function renderSelection(): void {
-  if (!selection) {
-    selectionBox.replaceChildren(
-      el("h2", { textContent: "Selection" }),
-      el("p", {
-        className: "lab-dim",
-        textContent: "Drag on the spectrogram or a chart to select.",
-      }),
-    );
-    return;
-  }
-  const span = selection;
-  const timing = charts[0]?.timing;
-  const beats = timing
-    ? `beats ${timing.beatAt(span.start).toFixed(2)}–${timing.beatAt(span.end).toFixed(2)}`
-    : "";
-  const rows = selectionStats(span);
-  const text = el("textarea", {
-    rows: 4,
-    placeholder: "What do you hear? What should the chart do here?",
-  });
-  const picked = new Set<NoteTag>();
-  const tags = selectionTags(picked);
-  const saveNote = () => saveSelection(span, timing, picked, text);
-  bindNoteKeys(text, saveNote);
-  selectionBox.replaceChildren(
-    el("h2", { textContent: "Selection" }),
-    el(
-      "p",
-      {},
-      `${span.start.toFixed(2)}–${span.end.toFixed(2)} s (${(span.end - span.start).toFixed(2)} s) ${beats}`,
-      span.lowHz !== undefined ? el("br") : "",
-      span.lowHz !== undefined
-        ? `band ${span.lowHz}–${span.highHz} Hz (pink curve)`
-        : "",
-      span.chart ? el("br") : "",
-      span.chart ? `chart ${span.chart}` : "",
-    ),
-    el("ul", { className: "lab-stats" }, ...rows),
-    tags,
-    text,
-    el(
-      "div",
-      { className: "lab-row" },
-      button("Save note", saveNote, "Enter (shift + Enter for a new line)"),
-      button("Play span", () => {
-        seek(span.start);
-        if (!source) play();
-      }),
-      button("Clear", () => {
-        selection = undefined;
-        flux = undefined;
-        renderSelection();
-        draw();
-      }),
-    ),
-  );
-  text.focus();
-}
-
-const round = (value: number, digits: number) => Number(value.toFixed(digits));
-
-function setNotes(next: NotesFile, shot?: { id: string; png: string }): void {
-  notes = next;
-  save(NOTES_KEY, writeNotes(notes));
-  void writeLinked();
-  void writeToDevServer(shot);
-  renderNotes();
-}
-
-/**
- * In local development the notes also go to the dev server, which writes them (and a new note's picture) to a
- * folder on this machine. The deployed page has no such server and skips this.
- */
-async function writeToDevServer(
-  shot?: { id: string; png: string },
-  tapped?: TapsFile,
-): Promise<void> {
-  if (!import.meta.env.DEV) return;
-  try {
-    const response = await fetch(`${BASE}${NOTES_UPLOAD_PATH}`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: writeNotesUpload({
-        notes,
-        ...(shot ? { shot } : {}),
-        ...(tapped ? { taps: tapped } : {}),
-      }),
-    });
-    const reply = (await response.json()) as { dir?: string; error?: string };
-    diskState.textContent = response.ok
-      ? `Also saved on this Mac: ${reply.dir ?? ""}`
-      : `Could not save to this Mac: ${reply.error ?? response.status}`;
-  } catch (error) {
-    diskState.textContent = `Could not save to this Mac: ${error instanceof Error ? error.message : String(error)}`;
-  }
-}
-const diskState = el("p", { className: "lab-dim" });
-
-async function writeLinked(): Promise<void> {
-  if (!linkedFile) return;
-  try {
-    const writable = await linkedFile.createWritable();
-    await writable.write(writeNotes(notes));
-    await writable.close();
-    fileState.textContent = `saving to ${linkedFile.name}`;
-  } catch (error) {
-    fileState.textContent = `could not write ${linkedFile.name}: ${error instanceof Error ? error.message : String(error)}`;
-  }
-}
-
-const fileState = el("p", {
-  className: "lab-dim",
-  textContent:
-    "Notes are kept in this browser. Link a file to keep them on disk.",
-});
-
-interface FilePickers {
-  showSaveFilePicker?: (options: unknown) => Promise<FileSystemFileHandle>;
-  showOpenFilePicker?: (options: unknown) => Promise<FileSystemFileHandle[]>;
-}
-const pickers = window as unknown as FilePickers;
-const JSON_TYPES = [
-  { description: "Chart lab notes", accept: { "application/json": [".json"] } },
-];
-
-async function linkNewFile(): Promise<void> {
-  if (!pickers.showSaveFilePicker) return;
-  try {
-    linkedFile = await pickers.showSaveFilePicker({
-      suggestedName: "chart-lab-notes.json",
-      types: JSON_TYPES,
-    });
-    await writeLinked();
-  } catch {
-    /* cancelled */
-  }
-}
-
-async function openLinkedFile(): Promise<void> {
-  if (!pickers.showOpenFilePicker) return;
-  try {
-    const [handle] = await pickers.showOpenFilePicker({ types: JSON_TYPES });
-    if (!handle) return;
-    const text = await (await handle.getFile()).text();
-    const incoming = text.trim()
-      ? parseNotes(text)
-      : { version: 1 as const, notes: [] };
-    linkedFile = handle;
-    setNotes(mergeNotes(notes, incoming));
-  } catch (error) {
-    if (error instanceof Error && error.name !== "AbortError")
-      fileState.textContent = error.message;
-  }
-}
-
-notesInput.addEventListener("change", () => void importNotes());
-async function importNotes(): Promise<void> {
-  const file = notesInput.files?.[0];
-  notesInput.value = "";
-  if (!file) return;
-  try {
-    setNotes(mergeNotes(notes, parseNotes(await file.text())));
-  } catch (error) {
-    fileState.textContent = `${file.name}: ${error instanceof Error ? error.message : String(error)}`;
-  }
-}
-
-function renderNotes(): void {
-  const mine = notes.notes.filter((note) => note.song === songId);
-  const list = el(
-    "ol",
-    { className: "lab-notes" },
-    ...mine.map((note) => {
-      const item = el(
-        "li",
-        {},
-        el("span", {
-          textContent: describeNote(note).replace(`${songId} `, ""),
-        }),
-      );
-      item.title = "Click to jump there";
-      item.onclick = () => {
-        follow = false;
-        topTime = note.start - viewSeconds() * 0.25;
-        clampView();
-        selection = {
-          start: note.start,
-          end: note.end,
-          ...(note.lowHz !== undefined && note.highHz !== undefined
-            ? { lowHz: note.lowHz, highHz: note.highHz }
-            : {}),
-          ...(note.chart ? { chart: note.chart } : {}),
-        };
-        updateFlux();
-        seek(note.start);
-      };
-      const remove = button(
-        "✕",
-        () =>
-          setNotes({
-            version: 1,
-            notes: notes.notes.filter((n) => n.id !== note.id),
-          }),
-        "Delete this note",
-      );
-      remove.onclick = (event) => {
-        event.stopPropagation();
-        setNotes({
-          version: 1,
-          notes: notes.notes.filter((n) => n.id !== note.id),
-        });
-      };
-      item.append(remove);
-      return item;
-    }),
-  );
-  const copy = button(
-    "Copy as text",
-    () => {
-      const text = mine.map(describeNote).join("\n");
-      void navigator.clipboard.writeText(text).then(
-        () => (fileState.textContent = `copied ${mine.length} notes`),
-        () => download(`${songId}-notes.txt`, text, "text/plain"),
-      );
-    },
-    "Copy this song's notes to paste into a chat",
-  );
-  const tools = el(
-    "div",
-    { className: "lab-row" },
-    copy,
-    button(
-      "Download",
-      () =>
-        download("chart-lab-notes.json", writeNotes(notes), "application/json"),
-      "All songs' notes as JSON",
-    ),
-    button("Import…", () => notesInput.click(), "Merge notes from a JSON file"),
-  );
-  const linking = el("div", { className: "lab-row" });
-  if (pickers.showSaveFilePicker && pickers.showOpenFilePicker)
-    linking.append(
-      button(
-        "Save to new file…",
-        () => void linkNewFile(),
-        "Keep the notes in a file that updates on every change",
-      ),
-      button(
-        "Open notes file…",
-        () => void openLinkedFile(),
-        "Merge and keep saving to an existing notes file",
-      ),
-    );
-  notesBox.replaceChildren(
-    el("h2", {
-      textContent: `Notes (${mine.length} on this song, ${notes.notes.length} in all)`,
-    }),
-    list,
-    tools,
-    linking,
-    fileState,
-    diskState,
-  );
+function renderSelection() {
+  notebook.showSelection(selection, charts, hidden);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -2239,11 +1447,11 @@ function renderNotes(): void {
 
 songSelect.onchange = () => void loadSong(songSelect.value);
 viewSelect.onchange = () => {
-  buildTiles();
+  spectrum.buildTiles();
   draw();
 };
 floorInput.oninput = () => {
-  buildTiles();
+  spectrum.buildTiles();
   draw();
 };
 gridInput.onchange = () => draw();
@@ -2270,20 +1478,6 @@ tickSelect.onchange = () => {
   cancelTicks();
   draw();
 };
-referenceSelect.onchange = () => renderComparison();
-policySelect.onchange = () => applyDifficultyPolicy();
-rhythmSensitivity.oninput = () => {
-  sensitivityValue.textContent = `${Math.round(Number(rhythmSensitivity.value) * 100)}%`;
-};
-for (const control of [rhythmMode, rhythmVoice, rhythmSensitivity, rhythmGap])
-  control.onchange = () => {
-    rhythmMode.disabled = rhythmVoice.value === "auto";
-    if (rhythmMode.disabled) rhythmMode.value = "melody";
-    clearRhythm();
-    rhythmStatus.textContent =
-      "Settings changed. Press Detect rhythm to analyse again.";
-  };
-
 function setRecording(enabled: boolean): void {
   recordInput.checked = enabled;
   recordInput.onchange?.(new Event("change"));
@@ -2335,39 +1529,25 @@ function handleEditShortcut(
       return;
     case "clear-selection":
       selection = undefined;
-      flux = undefined;
+      spectrum.flux = undefined;
       renderSelection();
       draw();
   }
 }
-function handleShortcut(event: KeyboardEvent) {
-  const target = event.target instanceof HTMLElement ? event.target : null;
-  if (typingIn(target)) return;
-  const shortcut = labShortcut(event, {
-    canNudge: Boolean(pickedTap && !source),
-    recording: recordInput.checked,
-    marker,
-  });
-  if (!shortcut) return;
+type Shortcut = NonNullable<ReturnType<typeof labShortcut>>;
+function playbackKey(
+  event: KeyboardEvent,
+  target: HTMLElement | null,
+  seconds?: number,
+) {
+  // Playback takes precedence over the focused button, menu, or slider.
+  if (target !== document.body) target?.blur();
+  event.preventDefault();
+  if (seconds !== undefined) seekBy(seconds);
+  else if (!event.repeat) togglePlay();
+}
+function timelineKey(event: KeyboardEvent, shortcut: Shortcut) {
   switch (shortcut.type) {
-    case "play":
-    case "seek":
-      // Playback takes precedence over the focused button, menu, or slider.
-      if (target !== document.body) target?.blur();
-      event.preventDefault();
-      if (shortcut.type === "seek") seekBy(shortcut.seconds);
-      else if (!event.repeat) togglePlay();
-      return;
-    case "mark":
-      marker = Math.max(0, heardTime());
-      save(MARKER_KEY(songId), marker.toFixed(3));
-      draw();
-      return;
-    case "return-to-marker":
-      event.preventDefault();
-      if (target !== document.body) target?.blur();
-      seekBy(shortcut.time - heardTime());
-      return;
     case "zoom":
       zoom(shortcut.factor);
       return;
@@ -2382,6 +1562,38 @@ function handleShortcut(event: KeyboardEvent) {
       handleEditShortcut(event, shortcut);
   }
 }
+function handleShortcut(event: KeyboardEvent) {
+  const target = event.target instanceof HTMLElement ? event.target : null;
+  if (typingIn(target)) return;
+  const shortcut = labShortcut(event, {
+    canNudge: Boolean(pickedTap && !source),
+    recording: recordInput.checked,
+    marker,
+  });
+  if (!shortcut) return;
+  switch (shortcut.type) {
+    case "play":
+    case "seek":
+      return playbackKey(
+        event,
+        target,
+        shortcut.type === "seek" ? shortcut.seconds : undefined,
+      );
+    case "mark":
+      marker = Math.max(0, heardTime());
+      save(MARKER_KEY(songId), marker.toFixed(3));
+      draw();
+      return;
+    case "return-to-marker":
+      event.preventDefault();
+      if (target !== document.body) target?.blur();
+      seekBy(shortcut.time - heardTime());
+      return;
+
+    default:
+      return timelineKey(event, shortcut);
+  }
+}
 window.addEventListener("keydown", handleShortcut);
 
 new ResizeObserver(() => draw()).observe(stage);
@@ -2391,13 +1603,13 @@ new ResizeObserver(() => draw()).observe(stage);
   state: () => ({
     song: songId,
     duration,
-    frames: spectra?.frames ?? 0,
+    frames: spectrum.spectra?.frames ?? 0,
     charts: charts.map((c) => ({
       key: c.key,
       label: c.label,
       notes: c.notes.length,
     })),
-    notes: notes.notes.length,
+    notes: notebook.list.length,
     playhead,
     topTime,
     pxPerSec,
@@ -2406,13 +1618,13 @@ new ResizeObserver(() => draw()).observe(stage);
     auditionEnd,
     tick: tickSelect.value,
     muted,
-    outputGain: audioOutput?.gain.value,
+    outputGain: mixer?.audioOutput.gain.value,
     pendingTicks: pendingTicks.size,
     scheduledTicks: [...scheduledTickLog],
-    rhythm: rhythm
-      ? { options: rhythm.options, events: rhythm.events }
+    rhythm: detector.result
+      ? { options: detector.result.options, events: detector.result.events }
       : undefined,
-    comparison: rhythmComparison(),
+    comparison: detector.comparison(),
   }),
   select: (span: Selection) => {
     selection = span;
@@ -2428,25 +1640,7 @@ new ResizeObserver(() => draw()).observe(stage);
   },
 };
 
-// In local development the folder on this machine and this browser share their notes: whatever was written before,
-// in any browser, shows up here, and notes only this browser has reach the folder.
-void (async () => {
-  if (!import.meta.env.DEV) return;
-  try {
-    const response = await fetch(`${BASE}${NOTES_UPLOAD_PATH}`);
-    if (response.ok) {
-      const merged = mergeNotes(parseNotes(await response.text()), notes);
-      if (merged.notes.length !== notes.notes.length) {
-        setNotes(merged);
-        draw();
-        return;
-      }
-    }
-  } catch {
-    /* no folder yet, or an unreadable file: this browser's notes stand */
-  }
-  if (notes.notes.length) void writeToDevServer();
-})();
+void notebook.sync();
 
 void loadSong(
   new URLSearchParams(location.search).get("song") ?? "final-chase",
