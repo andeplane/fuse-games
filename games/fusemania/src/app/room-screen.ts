@@ -896,7 +896,8 @@ export function enterRoom(
   }
 
   function screenTrack(
-    world: NonNullable<ReturnType<typeof runtime.roomState>>["world"] | undefined,
+    world:
+      NonNullable<ReturnType<typeof runtime.roomState>>["world"] | undefined,
     roomMs: number | undefined,
   ): ClockedSong | undefined {
     // A phone that is a controller makes no music: the shared screen does.
