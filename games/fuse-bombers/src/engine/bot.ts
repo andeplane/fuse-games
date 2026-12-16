@@ -357,32 +357,40 @@ function coast(c: CastleView, ticks: number): Vec2 {
 /** A shot: ticks from now to press, the seconds it leads castles by, and how much the bot hopes of it. */
 type Shot = { k: number; lead: number; hope: number };
 
-/**
- * Looks for a shot the launcher comes round to in this look's window (`reaction` to `reaction + thinkEvery` ticks on,
- * once loaded): the low and high arcs to each opponent in range, leading it, and to each crate near. The likeliest
- * are checked with `predictTrajectory` from where the gunship coasts to; the first worth a volley sets `pressTick`.
- */
-function aim(b: Turn): void {
-  const { view, m, me, p } = b;
+type Launcher = { fx: number; fy: number; lo: number; v: number; g: number };
+type Target = { position: Vec2; vx: number; vy: number; hope: number };
+function leadArc(
+  { fx, fy, lo, v, g }: Launcher,
+  { position: o, vx, vy }: Target,
+  high: number,
+) {
+  // Lead by the flight, twice: the flight depends on the arc, the arc on the lead.
+  let [lead, angle] = [lo * DT + hypot(o.x - fx, o.y - fy) / v, 0];
+  for (let i = 0; i < 2; i++) {
+    const [X, Y] = [o.x + vx * lead - fx, fy - o.y - vy * lead];
+    const disc = v * v * v * v - g * (g * X * X + 2 * Y * v * v);
+    if (disc < 0) return;
+    angle = atan2(v * v + high * Math.sqrt(disc), g * X);
+    const c = Math.abs(cos(angle));
+    lead = lo * DT + (c > 0.15 ? Math.abs(X) / c : hypot(X, Y)) / v;
+  }
+
+  return { angle, lead };
+}
+
+function candidateShots({ view, m, me, p }: Turn, lo: number): Shot[] {
   const t = view.tuning;
-  if (me.volleyLeft > 0 || me.reloadTicks > p.reaction + p.thinkEvery) return;
-  const lo = Math.max(p.reaction, me.reloadTicks);
   const at = coast(me, lo);
   const [fx, fy] = [at.x, at.y - t.launcherOffset];
   const [v, g] = [t.launchSpeed, t.gravity];
+  const launcher = { fx, fy, lo, v, g };
   const shots: Shot[] = [];
-  const consider = (o: Vec2, vx: number, vy: number, hope: number) => {
-    arcs: for (const high of [-1, 1]) {
-      // Lead by the flight, twice: the flight depends on the arc, the arc on the lead.
-      let [lead, angle] = [lo * DT + hypot(o.x - fx, o.y - fy) / v, 0];
-      for (let i = 0; i < 2; i++) {
-        const [X, Y] = [o.x + vx * lead - fx, fy - o.y - vy * lead];
-        const disc = v * v * v * v - g * (g * X * X + 2 * Y * v * v);
-        if (disc < 0) continue arcs;
-        angle = atan2(v * v + high * Math.sqrt(disc), g * X);
-        const c = Math.abs(cos(angle));
-        lead = lo * DT + (c > 0.15 ? Math.abs(X) / c : hypot(X, Y)) / v;
-      }
+  const consider = (target: Target) => {
+    const { hope } = target;
+    for (const high of [-1, 1]) {
+      const arc = leadArc(launcher, target, high);
+      if (!arc) continue;
+      const { angle, lead } = arc;
       const turns = (angle - me.angle) / TAU;
       const k = Math.round(((turns - Math.floor(turns)) * t.aimPeriod) / DT);
       const shot = { k, lead, hope: high > 0 ? hope / 2 : hope };
@@ -391,10 +399,33 @@ function aim(b: Turn): void {
   };
   for (const o of view.castles)
     if (o.alive && o.id !== m.id && hypot(o.x - fx, o.y - fy) < 1300)
-      consider(o, o.vx * p.lead, o.vy * p.lead, o.id === m.target ? 1.5 : 1);
+      consider({
+        position: o,
+        vx: o.vx * p.lead,
+        vy: o.vy * p.lead,
+        hope: o.id === m.target ? 1.5 : 1,
+      });
   for (const c of view.crates)
     if (hypot(c.x - fx, c.y - fy) < 900)
-      consider(c, 0, 0, p.crateLove * CARD_VALUE[c.card]);
+      consider({
+        position: c,
+        vx: 0,
+        vy: 0,
+        hope: p.crateLove * CARD_VALUE[c.card],
+      });
+
+  return shots;
+}
+
+/**
+ * Looks for a shot the launcher comes round to in this look's window (`reaction` to `reaction + thinkEvery` ticks on,
+ * once loaded): the low and high arcs to each opponent in range, leading it, and to each crate near. The likeliest
+ * are checked with `predictTrajectory` from where the gunship coasts to; the first worth a volley sets `pressTick`.
+ */
+function aim(b: Turn): void {
+  const { view, m, me, p } = b;
+  if (me.volleyLeft > 0 || me.reloadTicks > p.reaction + p.thinkEvery) return;
+  const shots = candidateShots(b, Math.max(p.reaction, me.reloadTicks));
   shots.sort((x, y) => y.hope - x.hope || x.k - y.k);
   for (const shot of shots.slice(0, p.checks)) {
     if (judge(b, shot) < p.minValue) continue;

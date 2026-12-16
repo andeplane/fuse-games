@@ -279,12 +279,8 @@ function readSeats(raw: unknown, n: number): BotSeat[] | undefined {
   return seats;
 }
 
-/**
- * The round `encodeRound` wrote, or undefined: every field is checked for its type and range, every count against its
- * cap before an item is read, every reference (owners, ids, bot seats) against what exists, and the parts against each
- * other. Never a partial round, and never a throw.
- */
-export function decodeRound(raw: unknown): RoundState | undefined {
+/** Validate the envelope and bounded collection sizes before decoding individual entities. */
+function readRoundFields(raw: unknown) {
   const f = Fields.of(raw, 19);
   if (!f || f.raw() !== ROUND_FORMAT) return;
   const seed = f.num(-Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER),
@@ -311,6 +307,98 @@ export function decodeRound(raw: unknown): RoundState | undefined {
     (phase !== "over" && tick >= maxTicks)
   )
     return;
+
+  return {
+    seed,
+    n,
+    seats,
+    t,
+    maxTicks,
+    tick,
+    phase,
+    rawResult,
+    terrain,
+    rawCastles,
+    rawRockets,
+    rawGates,
+    rawCrates,
+    rawGhosts,
+    lastHeld,
+    rawMemory,
+    nextCrateTick,
+    nextBombTick,
+    nextId,
+    rng,
+  };
+}
+
+/**
+ * The round `encodeRound` wrote, or undefined: every field is checked for its type and range, every count against its
+ * cap before an item is read, every reference (owners, ids, bot seats) against what exists, and the parts against each
+ * other. Never a partial round, and never a throw.
+ */
+export function decodeRound(raw: unknown): RoundState | undefined {
+  const fields = readRoundFields(raw);
+  if (!fields) return;
+  const {
+    seed,
+    n,
+    seats,
+    t,
+    maxTicks,
+    tick,
+    phase,
+    terrain,
+    lastHeld,
+    nextCrateTick,
+    nextBombTick,
+    nextId,
+    rng,
+  } = fields;
+  const entities = readEntities(fields);
+  if (!entities) return;
+  const { castles, rockets, gates, crates, ghosts, bots, result } = entities;
+  const fuseTicks = secondsToTicks(t.fuseTime);
+  if (
+    !validEntities({
+      castles,
+      rockets,
+      gates,
+      crates,
+      ghosts,
+      bots,
+      tuning: t,
+    }) ||
+    (phase === "playing" && rockets.some((r) => r.bomb)) ||
+    (phase === "over") !== (result !== null) ||
+    (phase === "playing" && tick > fuseTicks) ||
+    (phase === "sudden-death" && tick <= fuseTicks) ||
+    (result && !decided(result, tick, castles, maxTicks))
+  )
+    return;
+  const config: RoundConfig = { seed, playerCount: n };
+  if (seats) config.bots = seats;
+  // prettier-ignore
+  return { config, tuning: t, tick, phase, result, fuseTicks, maxTicks, terrain, castles, rockets, gates, crates, ghosts,
+    lastHeld: lastHeld.map((bits) => (bits as number) + 0), bots, events: [], nextCrateTick, nextBombTick, nextId, rng };
+}
+
+function readEntities(fields: NonNullable<ReturnType<typeof readRoundFields>>) {
+  const {
+    n,
+    t,
+    tick,
+    nextId,
+    seats,
+    maxTicks,
+    rawCastles,
+    rawRockets,
+    rawGates,
+    rawCrates,
+    rawGhosts,
+    rawMemory,
+    rawResult,
+  } = fields;
   const maxHp = t.castleHp[n] ?? 200;
   const castles = every(
     rawCastles.map((c, id) => readCastle(c, id, n, t, maxHp)),
@@ -325,6 +413,22 @@ export function decodeRound(raw: unknown): RoundState | undefined {
   const result = readResult(rawResult, n, maxTicks);
   if (!castles || !rockets || !gates || !crates || !ghosts || !bots) return;
   if (result === undefined) return;
+
+  return { castles, rockets, gates, crates, ghosts, bots, result };
+}
+
+function validEntities({
+  castles,
+  rockets,
+  gates,
+  crates,
+  ghosts,
+  bots,
+  tuning: t,
+}: Pick<
+  RoundState,
+  "castles" | "rockets" | "gates" | "crates" | "ghosts" | "bots" | "tuning"
+>): boolean {
   // Ids are handed out once, rockets, gates and crates alike.
   const ids = [...rockets, ...gates, ...crates].map((x) => x.id);
   // A ghost flies for each fallen castle, one each; ghost bombs come from ghosts only, and only they pass the rocket
@@ -332,8 +436,7 @@ export function decodeRound(raw: unknown): RoundState | undefined {
   const fallen = castles.filter((c) => !c.alive).length;
   const flying = new Set(ghosts.map((g) => g.owner));
   const bombs = rockets.filter((r) => r.ghost);
-  const fuseTicks = secondsToTicks(t.fuseTime);
-  if (
+  return !(
     new Set(ids).size !== ids.length ||
     flying.size !== ghosts.length ||
     ghosts.length !== (t.ghosts ? fallen : 0) ||
@@ -341,19 +444,8 @@ export function decodeRound(raw: unknown): RoundState | undefined {
     bots.some((m) => m.ghost && castles[m.id]!.alive) ||
     bombs.some((r) => !flying.has(r.owner)) ||
     bombs.length > ghosts.length * ghostBombs(t) ||
-    rockets.length - bombs.length > t.maxRockets ||
-    (phase === "playing" && rockets.some((r) => r.bomb)) ||
-    (phase === "over") !== (result !== null) ||
-    (phase === "playing" && tick > fuseTicks) ||
-    (phase === "sudden-death" && tick <= fuseTicks) ||
-    (result && !decided(result, tick, castles, maxTicks))
-  )
-    return;
-  const config: RoundConfig = { seed, playerCount: n };
-  if (seats) config.bots = seats;
-  // prettier-ignore
-  return { config, tuning: t, tick, phase, result, fuseTicks, maxTicks, terrain, castles, rockets, gates, crates, ghosts,
-    lastHeld: lastHeld.map((bits) => (bits as number) + 0), bots, events: [], nextCrateTick, nextBombTick, nextId, rng };
+    rockets.length - bombs.length > t.maxRockets
+  );
 }
 
 /** `[winner or null, reason, tick]` of the step that decided the round, or null when it is undecided. */

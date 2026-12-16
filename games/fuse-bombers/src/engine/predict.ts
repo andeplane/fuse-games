@@ -8,11 +8,10 @@ import {
   gatePositionAt,
   ghostPositionAt,
   insideGate,
-  integrate,
-  isOffscreen,
   launcherPivot,
   launchState,
 } from "./geometry.js";
+import { advanceRocket } from "./rocket-contact.js";
 import { segmentHit, solidAt } from "./grid.js";
 import { SUBSTEPS, type Card } from "./tuning.js";
 import type { RoundView, Vec2 } from "./types.js";
@@ -53,6 +52,63 @@ export interface PredictOptions {
   stopAtGate?: boolean;
 }
 
+type Pickups = Pick<Trajectory, "gates" | "crates"> & {
+  passed: Set<number>;
+  taken: Set<number>;
+};
+
+/** Record crossings in encounter order. A gate-only prediction stops before collecting crates. */
+function recordGates(
+  state: RoundView,
+  r: Vec2,
+  { gates, passed }: Pickups,
+  k: number,
+  options: PredictOptions,
+): boolean {
+  const tick = state.tick + k;
+  for (const g of state.gates) {
+    if (passed.has(g.id) || tick >= g.expireTick) continue;
+    // Only work out where the gate is when the rocket is inside the box it sweeps (most of the time it is not).
+    const reachX = (g.maxX - g.minX + g.width) / 2 + 1;
+    if (Math.abs(r.x - (g.minX + g.maxX) / 2) > reachX) continue;
+    if (Math.abs(r.y - g.baseY) > g.height / 2 + g.bobAmp + 1) continue;
+    const p = gatePositionAt(g, tick);
+    if (!insideGate(p.x, p.y, g, r.x, r.y)) continue;
+    passed.add(g.id);
+    gates.push({
+      gateId: g.id,
+      multiplier: g.multiplier,
+      tick: k,
+      x: r.x,
+      y: r.y,
+    });
+    if (options.stopAtGate === true) return true;
+  }
+
+  return false;
+}
+function recordCrates(
+  state: RoundView,
+  r: Vec2,
+  { crates, taken }: Pickups,
+  k: number,
+) {
+  const tick = state.tick + k;
+  const crateR = state.tuning.crateRadius + state.tuning.rocketRadius;
+  for (const crate of state.crates) {
+    if (taken.has(crate.id)) continue;
+    const dx = r.x - crate.x;
+    if (Math.abs(dx) >= crateR) continue;
+    if (Math.abs(r.y - crate.baseY) >= crateR + CRATE_BOB + 1) continue;
+    const dy =
+      r.y - crateYAt(crate.baseY, crate.bobPhase, crate.spawnTick, tick);
+    if (dx * dx + dy * dy < crateR * crateR) {
+      taken.add(crate.id);
+      crates.push({ crateId: crate.id, card: crate.card, tick: k });
+    }
+  }
+}
+
 /**
  * Predicts the path of a rocket fired by `castleId` at `angle` (default: its current launcher
  * angle) if its button were pressed on the next `step`.
@@ -69,13 +125,13 @@ export function predictTrajectory(
   const maxTicks = options.maxTicks ?? 360;
   const r = launchState(castle, t, angle ?? castle.angle);
   const points: Vec2[] = [{ x: r.x, y: r.y }];
-  const gates: Trajectory["gates"] = [];
-  const crates: Trajectory["crates"] = [];
-  const passed = new Set<number>();
-  const taken = new Set<number>();
-  const shieldR = t.shieldRadius + t.rocketRadius;
-  const castleR = t.castleRadius + t.rocketRadius;
-  const crateR = t.crateRadius + t.rocketRadius;
+  const pickups: Pickups = {
+    gates: [],
+    crates: [],
+    passed: new Set(),
+    taken: new Set(),
+  };
+  const { gates, crates } = pickups;
   const terrain = state.terrain;
   const done = (
     kind: ImpactKind,
@@ -100,56 +156,11 @@ export function predictTrajectory(
   }
 
   for (let k = 0; k < maxTicks; k++) {
-    const tick = state.tick + k;
     for (let s = 0; s < SUBSTEPS; s++) {
-      const [px, py] = [r.x, r.y];
-      integrate(r, t.gravity);
-      if (isOffscreen(r.x, r.y, terrain.width, terrain.height))
-        return done("offscreen", k);
-      for (const c of state.castles) {
-        if (!c.alive || c.id === castleId) continue;
-        const dx = r.x - c.x;
-        const dy = r.y - c.y;
-        const d2 = dx * dx + dy * dy;
-        if (c.shieldHp > 0 && d2 < shieldR * shieldR)
-          return done("shield", k, c.id);
-        if (d2 < castleR * castleR) return done("castle", k, c.id);
-      }
-      const rock = segmentHit(terrain, px, py, r.x, r.y);
-      if (rock) {
-        [r.x, r.y] = [rock.x, rock.y];
-        return done("terrain", k);
-      }
-      for (const g of state.gates) {
-        if (passed.has(g.id) || tick >= g.expireTick) continue;
-        // Only work out where the gate is when the rocket is inside the box it sweeps (most of the time it is not).
-        const reachX = (g.maxX - g.minX + g.width) / 2 + 1;
-        if (Math.abs(r.x - (g.minX + g.maxX) / 2) > reachX) continue;
-        if (Math.abs(r.y - g.baseY) > g.height / 2 + g.bobAmp + 1) continue;
-        const p = gatePositionAt(g, tick);
-        if (!insideGate(p.x, p.y, g, r.x, r.y)) continue;
-        passed.add(g.id);
-        gates.push({
-          gateId: g.id,
-          multiplier: g.multiplier,
-          tick: k,
-          x: r.x,
-          y: r.y,
-        });
-        if (options.stopAtGate === true) return done("gate", k);
-      }
-      for (const crate of state.crates) {
-        if (taken.has(crate.id)) continue;
-        const dx = r.x - crate.x;
-        if (Math.abs(dx) >= crateR) continue;
-        if (Math.abs(r.y - crate.baseY) >= crateR + CRATE_BOB + 1) continue;
-        const dy =
-          r.y - crateYAt(crate.baseY, crate.bobPhase, crate.spawnTick, tick);
-        if (dx * dx + dy * dy < crateR * crateR) {
-          taken.add(crate.id);
-          crates.push({ crateId: crate.id, card: crate.card, tick: k });
-        }
-      }
+      const contact = advanceRocket(state, r, castleId);
+      if (contact) return done(contact.kind, k, contact.castle?.id ?? null);
+      if (recordGates(state, r, pickups, k, options)) return done("gate", k);
+      recordCrates(state, r, pickups, k);
     }
     points.push({ x: r.x, y: r.y });
   }
@@ -182,8 +193,6 @@ export function predictGhostBomb(
   if (solidAt(state.terrain, p.x, p.y)) return null;
   const r = { x: p.x, y: p.y, vx: p.vx, vy: p.vy + t.ghostBombSpeed };
   const points: Vec2[] = [{ x: r.x, y: r.y }];
-  const shieldR = t.shieldRadius + t.rocketRadius;
-  const castleR = t.castleRadius + t.rocketRadius;
   const done = (kind: ImpactKind, k: number, castleId: number | null) => {
     points.push({ x: r.x, y: r.y });
     const impact = { kind, x: r.x, y: r.y, tick: k, castleId };
@@ -191,24 +200,8 @@ export function predictGhostBomb(
   };
   for (let k = 1; k <= maxTicks; k++) {
     for (let s = 0; s < SUBSTEPS; s++) {
-      const [px, py] = [r.x, r.y];
-      integrate(r, t.gravity);
-      if (isOffscreen(r.x, r.y, state.terrain.width, state.terrain.height))
-        return done("offscreen", k, null);
-      for (const c of state.castles) {
-        if (!c.alive || c.id === owner) continue;
-        const dx = r.x - c.x;
-        const dy = r.y - c.y;
-        const d2 = dx * dx + dy * dy;
-        if (c.shieldHp > 0 && d2 < shieldR * shieldR)
-          return done("shield", k, c.id);
-        if (d2 < castleR * castleR) return done("castle", k, c.id);
-      }
-      const rock = segmentHit(state.terrain, px, py, r.x, r.y);
-      if (rock) {
-        [r.x, r.y] = [rock.x, rock.y];
-        return done("terrain", k, null);
-      }
+      const contact = advanceRocket(state, r, owner);
+      if (contact) return done(contact.kind, k, contact.castle?.id ?? null);
     }
     points.push({ x: r.x, y: r.y });
   }
