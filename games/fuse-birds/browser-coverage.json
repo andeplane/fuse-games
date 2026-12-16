@@ -2,6 +2,7 @@
   "scripts": [
     "coverage-practice.ts",
     "coverage-online.ts",
-    "coverage-render.ts"
+    "coverage-render.ts",
+    "coverage-controls.ts"
   ]
 }
