@@ -123,7 +123,7 @@ const joined = (names: string[]) =>
     ? (names[0] ?? "")
     : `${names.slice(0, -1).join(", ")} & ${names.at(-1)}`;
 
-export function present(view: View, viewer: Viewer): Model {
+function roster(view: View, viewer: Viewer) {
   const seats = view.seats.filter((seat) => !seat.watcher);
   const mine = view.seats.find((seat) => seat.id === viewer.me);
   const seated = !!mine && !mine.watcher;
@@ -131,11 +131,6 @@ export function present(view: View, viewer: Viewer): Model {
   const train = world?.trains.find((t) => t.id === viewer.me);
   const inMatch = view.stage !== "lobby";
   const shared = view.settings.display || view.play.display;
-  const screen: Model["screen"] = !inMatch
-    ? "lobby"
-    : shared && !viewer.display && seated
-      ? "controller"
-      : "play";
   const name = (id: string) =>
     view.seats.find((seat) => seat.id === id)?.name ??
     view.results.flatMap((r) => r.placings).find((p) => p.id === id)?.name ??
@@ -147,7 +142,23 @@ export function present(view: View, viewer: Viewer): Model {
     view.results.flatMap((r) => r.placings).find((p) => p.id === id)?.slot ??
     0;
 
-  const cards: Card[] = seats.map((seat) => {
+  return {
+    view,
+    viewer,
+    seats,
+    mine,
+    seated,
+    world,
+    train,
+    inMatch,
+    shared,
+    name,
+    slotOf,
+  };
+}
+type Drivers = ReturnType<typeof roster>;
+function scoreCards({ seats, world, view, inMatch, viewer }: Drivers): Card[] {
+  return seats.map((seat) => {
     const t = world?.trains.find((each) => each.id === seat.id);
     return {
       id: seat.id,
@@ -165,73 +176,81 @@ export function present(view: View, viewer: Viewer): Model {
       away: seat.away || (!seat.connected && !seat.bot),
     };
   });
-
-  let banner: Model["banner"] = null;
-  if (world && view.stage === "running") {
-    if (world.phase === "countdown") {
-      const seconds = Math.ceil(world.remaining / STEPS_PER_SECOND);
-      banner = {
-        title: seconds > 0 ? String(seconds) : "GO!",
-        detail: "COLLECT · STEAL · DELIVER",
-        tone: "count",
-      };
-    } else if (world.phase === "play" && world.played < 50)
-      banner = { title: "GO!", detail: "", tone: "go" };
-    else if (world.final && world.timeLeft > FINAL_STEPS - FINAL_BANNER_STEPS)
-      banner = {
-        title: `${FINAL_STEPS / STEPS_PER_SECOND} SECONDS LEFT!`,
-        detail: "",
-        tone: "final",
-      };
-    else if (world.phase === "outro") {
-      const top = Math.max(0, ...world.trains.map((t) => t.score));
-      const leaders = world.trains.filter((t) => top > 0 && t.score === top);
-      banner = !leaders.length
-        ? {
-            title: "NO DELIVERIES",
-            detail: "Nobody wins the round",
-            tone: "draw",
-          }
-        : leaders.length === 1
-          ? {
-              title: `${tag(leaders[0]!.slot)} WINS THE ROUND!`,
-              detail: `${name(leaders[0]!.id)} delivered ${wagons(top)}`,
-              tone: `seat-${leaders[0]!.slot}`,
-            }
-          : {
-              title: "SHARED ROUND!",
-              detail: `${joined(leaders.map((t) => name(t.id)))} on ${wagons(top)}`,
-              tone: "draw",
-            };
-    }
-  }
-
-  let board: Model["board"] = null;
-  if (view.stage === "between") {
-    const last = view.results.at(-1);
-    board = {
-      title: !last?.winners.length
-        ? `ROUND ${last?.round ?? view.round}: NO DELIVERIES`
-        : last.winners.length === 1
-          ? `ROUND ${last.round}: ${name(last.winners[0]!).toUpperCase()} +1 WIN`
-          : `ROUND ${last.round}: SHARED WIN`,
-      rows: (last?.placings ?? []).map((p) => ({
-        place: p.place,
-        name: p.name,
-        slot: p.slot,
-        score: p.score,
-        detail: [
-          `${view.wins[p.id] ?? 0}/${view.winsNeeded} wins`,
-          p.stolen ? `cut ${p.stolen} loose` : "",
-          p.stranded ? `${p.stranded} never delivered` : "",
-        ]
-          .filter(Boolean)
-          .join(" · "),
-      })),
-      next: `Round ${view.round + 1} in ${Math.ceil(view.resumeIn / 20)}…`,
+}
+function showBanner({ view, world, name }: Drivers): Model["banner"] {
+  if (!world || view.stage !== "running") return null;
+  if (world.phase === "countdown") {
+    const seconds = Math.ceil(world.remaining / STEPS_PER_SECOND);
+    return {
+      title: seconds > 0 ? String(seconds) : "GO!",
+      detail: "COLLECT · STEAL · DELIVER",
+      tone: "count",
     };
   }
+  if (world.phase === "play" && world.played < 50)
+    return { title: "GO!", detail: "", tone: "go" };
+  if (world.final && world.timeLeft > FINAL_STEPS - FINAL_BANNER_STEPS)
+    return {
+      title: `${FINAL_STEPS / STEPS_PER_SECOND} SECONDS LEFT!`,
+      detail: "",
+      tone: "final",
+    };
 
+  if (world.phase !== "outro") return null;
+  const top = Math.max(0, ...world.trains.map((t) => t.score));
+  const leaders = world.trains.filter((t) => top > 0 && t.score === top);
+  return !leaders.length
+    ? {
+        title: "NO DELIVERIES",
+        detail: "Nobody wins the round",
+        tone: "draw",
+      }
+    : leaders.length === 1
+      ? {
+          title: `${tag(leaders[0]!.slot)} WINS THE ROUND!`,
+          detail: `${name(leaders[0]!.id)} delivered ${wagons(top)}`,
+          tone: `seat-${leaders[0]!.slot}`,
+        }
+      : {
+          title: "SHARED ROUND!",
+          detail: `${joined(leaders.map((t) => name(t.id)))} on ${wagons(top)}`,
+          tone: "draw",
+        };
+}
+
+function betweenRounds({ view, name }: Drivers): Model["board"] {
+  if (view.stage !== "between") return null;
+  const last = view.results.at(-1);
+  return {
+    title: !last?.winners.length
+      ? `ROUND ${last?.round ?? view.round}: NO DELIVERIES`
+      : last.winners.length === 1
+        ? `ROUND ${last.round}: ${name(last.winners[0]!).toUpperCase()} +1 WIN`
+        : `ROUND ${last.round}: SHARED WIN`,
+    rows: (last?.placings ?? []).map((p) => ({
+      place: p.place,
+      name: p.name,
+      slot: p.slot,
+      score: p.score,
+      detail: [
+        `${view.wins[p.id] ?? 0}/${view.winsNeeded} wins`,
+        p.stolen ? `cut ${p.stolen} loose` : "",
+        p.stranded ? `${p.stranded} never delivered` : "",
+      ]
+        .filter(Boolean)
+        .join(" · "),
+    })),
+    next: `Round ${view.round + 1} in ${Math.ceil(view.resumeIn / 20)}…`,
+  };
+}
+function spectatorNote({
+  view,
+  viewer,
+  train,
+  world,
+  mine,
+  seated,
+}: Drivers): string {
   let note = "";
   if (world && view.stage === "running" && !viewer.display) {
     if (!train && seated) note = "You join the next round";
@@ -239,67 +258,75 @@ export function present(view: View, viewer: Viewer): Model {
       note = mine ? "Watching" : "Pick a name to drive from the next round";
   }
 
-  let result: Model["result"] = null;
-  if (view.stage === "over") {
-    const ids = [
-      ...new Set([
-        ...Object.keys(view.wins),
-        ...Object.keys(view.totals),
-        ...seats.map((s) => s.id),
-      ]),
-    ];
-    const rows = ids
-      .map((id) => ({
-        id,
-        wins: view.wins[id] ?? 0,
-        total: view.totals[id] ?? 0,
-      }))
-      .sort(
-        (a, b) =>
-          b.wins - a.wins || b.total - a.total || slotOf(a.id) - slotOf(b.id),
-      )
-      .slice(0, CAPACITY + 3);
-    const placeOf = (row: (typeof rows)[number]) =>
-      1 +
-      rows.filter(
-        (other) =>
-          other.wins > row.wins ||
-          (other.wins === row.wins && other.total > row.total),
-      ).length;
-    result = {
-      title:
-        view.winners.length === 1
-          ? `${name(view.winners[0]!).toUpperCase()} RUNS THE DEPOT!`
-          : view.winners.length > 1
-            ? `SHARED VICTORY: ${joined(view.winners.map(name)).toUpperCase()}`
-            : "THE DEPOT WINS",
-      rounds: view.results.length,
-      rows: rows.map((row) => {
-        const driven = view.results
-          .flatMap((round) => round.placings)
-          .filter((placing) => placing.id === row.id);
-        return {
-          id: row.id,
-          slot: slotOf(row.id),
-          name: name(row.id),
-          you: row.id === viewer.me,
-          bot:
-            view.seats.find((seat) => seat.id === row.id)?.bot ??
-            driven[0]?.bot ??
-            false,
-          place: placeOf(row),
-          wins: row.wins,
-          delivered: row.total,
-          stolen: driven.reduce((sum, placing) => sum + placing.stolen, 0),
-          stranded: driven.reduce((sum, placing) => sum + placing.stranded, 0),
-        };
-      }),
-      winnerSlot: view.winners.length === 1 ? slotOf(view.winners[0]!) : -1,
-      host: viewer.host,
-      waiting: viewer.host ? "" : "Waiting for the host to start a rematch",
-    };
-  }
-
+  return note;
+}
+function finalResult({
+  view,
+  viewer,
+  seats,
+  name,
+  slotOf,
+}: Drivers): Model["result"] {
+  if (view.stage !== "over") return null;
+  const ids = [
+    ...new Set([
+      ...Object.keys(view.wins),
+      ...Object.keys(view.totals),
+      ...seats.map((s) => s.id),
+    ]),
+  ];
+  const rows = ids
+    .map((id) => ({
+      id,
+      wins: view.wins[id] ?? 0,
+      total: view.totals[id] ?? 0,
+    }))
+    .sort(
+      (a, b) =>
+        b.wins - a.wins || b.total - a.total || slotOf(a.id) - slotOf(b.id),
+    )
+    .slice(0, CAPACITY + 3);
+  const placeOf = (row: (typeof rows)[number]) =>
+    1 +
+    rows.filter(
+      (other) =>
+        other.wins > row.wins ||
+        (other.wins === row.wins && other.total > row.total),
+    ).length;
+  return {
+    title:
+      view.winners.length === 1
+        ? `${name(view.winners[0]!).toUpperCase()} RUNS THE DEPOT!`
+        : view.winners.length > 1
+          ? `SHARED VICTORY: ${joined(view.winners.map(name)).toUpperCase()}`
+          : "THE DEPOT WINS",
+    rounds: view.results.length,
+    rows: rows.map((row) => {
+      const driven = view.results
+        .flatMap((round) => round.placings)
+        .filter((placing) => placing.id === row.id);
+      return {
+        id: row.id,
+        slot: slotOf(row.id),
+        name: name(row.id),
+        you: row.id === viewer.me,
+        bot:
+          view.seats.find((seat) => seat.id === row.id)?.bot ??
+          driven[0]?.bot ??
+          false,
+        place: placeOf(row),
+        wins: row.wins,
+        delivered: row.total,
+        stolen: driven.reduce((sum, placing) => sum + placing.stolen, 0),
+        stranded: driven.reduce((sum, placing) => sum + placing.stranded, 0),
+      };
+    }),
+    winnerSlot: view.winners.length === 1 ? slotOf(view.winners[0]!) : -1,
+    host: viewer.host,
+    waiting: viewer.host ? "" : "Waiting for the host to start a rematch",
+  };
+}
+function lobby({ view, viewer, seats }: Drivers): Model["lobby"] {
   const lobbyNote = !seats.length
     ? "Pick a name to take a seat"
     : viewer.host
@@ -307,6 +334,32 @@ export function present(view: View, viewer: Viewer): Model {
         ? "Shared screen: open the TV screen, then everyone joins on their phone"
         : ""
       : "Waiting for the host to start";
+  return {
+    members: seats.map((seat) => ({
+      id: seat.id,
+      name: seat.name,
+      slot: seat.slot,
+      bot: seat.bot,
+      connected: seat.connected || seat.bot,
+      you: seat.id === viewer.me,
+    })),
+    watchers: view.seats.length - seats.length,
+    canAddBot: viewer.host && seats.length < CAPACITY,
+    removable: viewer.host ? seats.filter((s) => s.bot).map((s) => s.id) : [],
+    showStart: viewer.host,
+    canStart: seats.length > 0,
+    editable: viewer.host,
+    note: lobbyNote,
+  };
+}
+export function present(view: View, viewer: Viewer): Model {
+  const drivers = roster(view, viewer);
+  const { world, train, mine, seated, inMatch, shared } = drivers;
+  const screen: Model["screen"] = !inMatch
+    ? "lobby"
+    : shared && !viewer.display && seated
+      ? "controller"
+      : "play";
   const clock =
     !world || world.phase === "countdown"
       ? (world?.length ?? view.play.seconds * STEPS_PER_SECOND)
@@ -317,34 +370,19 @@ export function present(view: View, viewer: Viewer): Model {
     seated,
     driving: !!train && world?.phase === "play",
     controlsVisible: view.stage === "running" && world?.phase === "countdown",
-    lobby: {
-      members: seats.map((seat) => ({
-        id: seat.id,
-        name: seat.name,
-        slot: seat.slot,
-        bot: seat.bot,
-        connected: seat.connected || seat.bot,
-        you: seat.id === viewer.me,
-      })),
-      watchers: view.seats.length - seats.length,
-      canAddBot: viewer.host && seats.length < CAPACITY,
-      removable: viewer.host ? seats.filter((s) => s.bot).map((s) => s.id) : [],
-      showStart: viewer.host,
-      canStart: seats.length > 0,
-      editable: viewer.host,
-      note: lobbyNote,
-    },
-    cards,
+
+    lobby: lobby(drivers),
+    cards: scoreCards(drivers),
     time: clockText(clock),
     urgent: world?.final ?? false,
     callout: world?.final ? "ONE LAST DELIVERY!" : "",
     round: inMatch
       ? `ROUND ${Math.max(1, view.round)} · FIRST TO ${view.winsNeeded} ${view.winsNeeded === 1 ? "WIN" : "WINS"}`
       : "",
-    banner,
-    board,
-    note,
-    result,
+    banner: showBanner(drivers),
+    board: betweenRounds(drivers),
+    note: spectatorNote(drivers),
+    result: finalResult(drivers),
     labels: new Map(
       (world?.trains ?? []).map((t) => [
         t.id,

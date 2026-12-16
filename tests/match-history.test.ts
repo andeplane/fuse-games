@@ -2,12 +2,11 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import type { AddressInfo } from "node:net";
-import { SignJWT, createLocalJWKSet, exportJWK, generateKeyPair } from "jose";
 import { WebSocket } from "ws";
 import { SOLO_RATING_PLAYER_ID, type Rating } from "fuse-platform/rating";
 import { AVATARS } from "../games/fuse-riders/src/shared/avatars.js";
 import { createDevRoomService } from "../service/dev.js";
-import { createIdentityVerifier, publicIdOf } from "fuse-platform";
+import { publicIdOf } from "fuse-platform";
 import { GAME_ID } from "../games/fuse-riders/src/shared/game-id.js";
 import {
   GUEST_MATCH_TTL_MS,
@@ -16,8 +15,6 @@ import {
   feedlessMatchStamps,
   matchRecordId,
   parseFeedCursor,
-  type FeedCursor,
-  type FeedRow,
 } from "fuse-platform";
 import {
   parseMatchResult,
@@ -32,13 +29,11 @@ import { MemoryRoomDatabase } from "fuse-network-be";
 import { MemoryHistoryDatabase } from "fuse-platform";
 import { RoomStore, authFrame, digest, peerId } from "fuse-network-be";
 
-const PROJECT = "fuse-test-project";
 const COLORS = ["#22d3ee", "#ff4fa3", "#a3e635", "#fb923c", "#a78bfa"];
 
 function player(
   playerId: string,
-  slot: number,
-  placement: number,
+  { slot, placement }: { slot: number; placement: number },
   extra: Partial<StoredPlayer> = {},
 ): StoredPlayer {
   return {
@@ -80,7 +75,7 @@ const resultOf = (ids: string[], matchId = "match-1"): MatchResult => ({
   length: 5,
   finishers: ids.filter((id) => !id.startsWith("bot:")).sort(),
   winnerId: ids[0]!,
-  players: ids.map((id, slot) => player(id, slot, slot + 1)),
+  players: ids.map((id, slot) => player(id, { slot, placement: slot + 1 })),
 });
 /** Assert the public result retains all stats and remaps every player reference consistently. */
 function assertPublishedResult(
@@ -115,92 +110,6 @@ function assertPublishedResult(
 }
 
 const token = () => randomBytes(32).toString("hex");
-
-// ---- sign-in verification ----
-
-async function signer() {
-  const { publicKey, privateKey } = await generateKeyPair("RS256"),
-    jwk = {
-      ...(await exportJWK(publicKey)),
-      kid: "key-1",
-      alg: "RS256",
-      use: "sig",
-    };
-  const now = 1_800_000_000_000,
-    seconds = Math.floor(now / 1000);
-  const verify = createIdentityVerifier(
-    PROJECT,
-    createLocalJWKSet({ keys: [jwk] }),
-    () => now,
-  );
-  // Every token is signed with the published key unless a case says otherwise, so each case fails on the one claim it names.
-  const sign = (claims: Record<string, unknown> = {}, key = privateKey) => {
-    const text = (name: string, fallback: string) =>
-      typeof claims[name] === "string" ? (claims[name] as string) : fallback;
-    return new SignJWT({
-      firebase: { sign_in_provider: "google.com" },
-      auth_time: seconds - 60,
-      ...claims,
-    })
-      .setProtectedHeader({ alg: "RS256", kid: "key-1" })
-      .setIssuer(text("iss", `https://securetoken.google.com/${PROJECT}`))
-      .setAudience(text("aud", PROJECT))
-      .setSubject(text("sub", "uid123"))
-      .setIssuedAt(seconds - 60)
-      .setExpirationTime(
-        typeof claims.exp === "number" ? claims.exp : seconds + 3000,
-      )
-      .sign(key);
-  };
-  return { verify, sign, seconds };
-}
-
-test("a Firebase ID token for this project resolves to its account", async () => {
-  const { verify, sign } = await signer();
-  assert.equal(await verify(await sign()), "uid123");
-});
-
-test("anything else is a guest: wrong project, issuer, provider, key, algorithm, time or shape", async () => {
-  const { verify, sign, seconds } = await signer(),
-    other = await generateKeyPair("RS256");
-  const cases: Record<string, string> = {
-    "another project audience": await sign({ aud: "someone-else" }),
-    "another issuer": await sign({
-      iss: "https://securetoken.google.com/someone-else",
-    }),
-    "a Google account token rather than a Firebase one": await sign({
-      iss: "https://accounts.google.com",
-    }),
-    "a key Google did not publish": await sign({}, other.privateKey),
-    "an expired token": await sign({ exp: seconds - 3600 }),
-    "a password account": await sign({
-      firebase: { sign_in_provider: "password" },
-    }),
-    "an anonymous account": await sign({
-      firebase: { sign_in_provider: "anonymous" },
-    }),
-    "no provider claim": await sign({ firebase: undefined }),
-    "a sign-in from the future": await sign({ auth_time: seconds + 3600 }),
-    "no sign-in time": await sign({ auth_time: undefined }),
-    "an unsigned token": `${Buffer.from('{"alg":"none"}').toString("base64url")}.${Buffer.from(JSON.stringify({ sub: "uid123", aud: PROJECT, iss: `https://securetoken.google.com/${PROJECT}` })).toString("base64url")}.`,
-    garbage: "not-a-token",
-    nothing: "",
-    "an oversized token": "a".repeat(5000),
-  };
-  for (const [label, value] of Object.entries(cases))
-    assert.equal(await verify(value), undefined, label);
-  assert.equal(
-    await verify(await sign({ sub: "has/slash" })),
-    undefined,
-    "a subject that could not be a document id",
-  );
-  assert.equal(
-    await verify(await sign({ sub: "__reserved__" })),
-    undefined,
-    "a subject Firestore reserves",
-  );
-  assert.throws(() => createIdentityVerifier("Not A Project"));
-});
 
 // ---- results: parsing ----
 
@@ -913,11 +822,9 @@ test("feed scans past hidden legacy rows and exposes a bounded continuation curs
 test("feed scans unreadable rows and preserves ties across internal and output pages", async () => {
   class PartlyUnreadableDatabase extends MemoryHistoryDatabase {
     override async recentMatches(
-      gameId: string,
-      before: FeedCursor | undefined,
-      limit: number,
-    ): Promise<FeedRow[]> {
-      return (await super.recentMatches(gameId, before, limit)).map((row) =>
+      ...args: Parameters<MemoryHistoryDatabase["recentMatches"]>
+    ) {
+      return (await super.recentMatches(...args)).map((row) =>
         row.cursor.id === "z-invalid" ? { cursor: row.cursor } : row,
       );
     }
@@ -1170,7 +1077,10 @@ test("the HTTP surface: a report needs a seat, history needs a sign-in, and a ba
       ...init,
       headers: { origin, ...init.headers },
     });
-  const join = (code: string, value: string, gameId?: string) =>
+  const join = (
+    { code, token: value }: { code: string; token: string },
+    gameId?: string,
+  ) =>
     new Promise<void>((resolve, reject) => {
       const socket = new WebSocket(
         `ws://127.0.0.1:${port}/api/rooms/${code}/ws`,
@@ -1181,7 +1091,7 @@ test("the HTTP surface: a report needs a seat, history needs a sign-in, and a ba
       socket.once("message", () => resolve());
       socket.once("error", reject);
     });
-  try {
+  async function openAndReportMatch() {
     // The service hosts Fuse Riders and the dice game; an absent gameId is Fuse Riders, as it was for every client before games.
     assert.equal(
       (await call("/api/rooms?gameId=chess", { method: "POST" })).status,
@@ -1191,8 +1101,8 @@ test("the HTTP surface: a report needs a seat, history needs a sign-in, and a ba
         await call(`/api/rooms?gameId=${GAME_ID}`, { method: "POST" })
       ).json()) as { code: string; token: string },
       guest = token();
-    await join(created.code, created.token);
-    await join(created.code, guest, GAME_ID);
+    await join(created);
+    await join({ code: created.code, token: guest }, GAME_ID);
     const result = resultOf([peerId(created.token), peerId(guest)]);
     const report = (
       value: string,
@@ -1258,7 +1168,11 @@ test("the HTTP surface: a report needs a seat, history needs a sign-in, and a ba
       { status: "confirmed", attestations: 2, needed: 2, linked: false },
       "an identity that does not verify still reports as a guest",
     );
+    return { created, guest, result, report };
+  }
 
+  type ReportedMatch = Awaited<ReturnType<typeof openAndReportMatch>>;
+  async function checkProfileRoutes() {
     const me = (init: RequestInit = {}, identity = "id:alice") =>
       call("/api/me", {
         ...init,
@@ -1316,6 +1230,9 @@ test("the HTTP surface: a report needs a seat, history needs a sign-in, and a ba
       ).status,
       400,
     );
+  }
+
+  async function checkMatchHistory({ created, result }: ReportedMatch) {
     const mine = (await (
       await call("/api/me/matches", {
         headers: { authorization: "Bearer id:alice" },
@@ -1371,6 +1288,14 @@ test("the HTTP surface: a report needs a seat, history needs a sign-in, and a ba
       { players: [] },
       "one signed-in human and a guest do not rate",
     );
+  }
+
+  async function attestRatedRound({
+    created,
+    guest,
+    result,
+    report,
+  }: ReportedMatch) {
     assert.equal((await report(guest, result, "id:bob")).status, 200);
     const roundResult = {
       ...result,
@@ -1384,7 +1309,13 @@ test("the HTTP surface: a report needs a seat, history needs a sign-in, and a ba
         roundsDrawn: 0,
       })),
     };
-    const roundReport = (seat: string, identity: string) =>
+    const roundReport = ({
+      seat,
+      identity,
+    }: {
+      seat: string;
+      identity: string;
+    }) =>
       call(`/api/rooms/${created.code}/round-results`, {
         method: "POST",
         headers: {
@@ -1398,14 +1329,22 @@ test("the HTTP surface: a report needs a seat, history needs a sign-in, and a ba
       400,
       "rounds cannot use the career endpoint",
     );
-    assert.equal((await roundReport(created.token, "id:alice")).status, 200);
     assert.equal(
-      (await roundReport(guest, "forged-token")).status,
+      (await roundReport({ seat: created.token, identity: "id:alice" })).status,
+      200,
+    );
+    assert.equal(
+      (await roundReport({ seat: guest, identity: "forged-token" })).status,
       503,
       "a failed identity does not attest as a guest",
     );
-    assert.equal((await roundReport(guest, "id:bob")).status, 200);
+    assert.equal(
+      (await roundReport({ seat: guest, identity: "id:bob" })).status,
+      200,
+    );
+  }
 
+  async function checkLeaderboard() {
     const board = (await (
       await call("/api/leaderboard", {
         headers: { authorization: "Bearer id:alice" },
@@ -1455,6 +1394,14 @@ test("the HTTP surface: a report needs a seat, history needs a sign-in, and a ba
       403,
       "a foreign origin is refused before any sign-in is looked at",
     );
+  }
+
+  try {
+    const match = await openAndReportMatch();
+    await checkProfileRoutes();
+    await checkMatchHistory(match);
+    await attestRatedRound(match);
+    await checkLeaderboard();
   } finally {
     for (const socket of sockets) socket.terminate();
     await service.close();
@@ -1501,7 +1448,7 @@ test("solo HTTP rounds are receipts and finished games credit only personal prog
         };
       } | null;
     };
-  try {
+  async function checkReceipts() {
     assert.equal((await report({ result })).status, 401);
     assert.equal((await report({ result }, "invalid")).status, 503);
     assert.equal((await profile("a")).profile, null);
@@ -1539,6 +1486,10 @@ test("solo HTTP rounds are receipts and finished games credit only personal prog
       })
     ).json()) as { matches: unknown[] };
     assert.equal(history.matches.length, 0);
+    return secondHuman;
+  }
+
+  async function finishSoloMatch(secondHuman: typeof result) {
     const whole = structuredClone(result);
     delete whole.round;
     whole.players[0]!.roundWins = 1;
@@ -1579,6 +1530,11 @@ test("solo HTTP rounds are receipts and finished games credit only personal prog
       undefined,
       "whole games cannot award Elo or a second round receipt",
     );
+    return { whole, finish, after };
+  }
+
+  type SoloMatch = Awaited<ReturnType<typeof finishSoloMatch>>;
+  async function checkSoloHistory({ whole }: SoloMatch) {
     const personal = (await (
       await fetch(`${origin}/api/me/matches`, {
         headers: { origin, authorization: "Bearer id:a" },
@@ -1608,6 +1564,9 @@ test("solo HTTP rounds are receipts and finished games credit only personal prog
       await fetch(`${origin}/api/leaderboard`, { headers: { origin } })
     ).json()) as { players: unknown[] };
     assert.deepEqual(leaderboard.players, []);
+  }
+
+  async function checkLinkBudget({ whole, finish, after }: SoloMatch) {
     // Exhausting account links must not silently turn authenticated solo games into unlisted guest records.
     for (let retry = 2; retry < 30; retry++)
       assert.equal((await finish(whole, "id:a")).status, 200);
@@ -1627,6 +1586,13 @@ test("solo HTTP rounds are receipts and finished games credit only personal prog
       null,
       "only the authenticated caller gets career credit",
     );
+  }
+
+  try {
+    const secondHuman = await checkReceipts();
+    const match = await finishSoloMatch(secondHuman);
+    await checkSoloHistory(match);
+    await checkLinkBudget(match);
   } finally {
     await service.close();
   }

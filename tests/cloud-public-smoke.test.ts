@@ -1,8 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+} from "node:http";
 import { randomBytes, randomUUID } from "node:crypto";
-import { WebSocketServer } from "ws";
+import { WebSocketServer, type WebSocket } from "ws";
 import { runPublicSmoke } from "../scripts/cloud-public-smoke.js";
 import {
   LocalRoomBus,
@@ -12,6 +16,89 @@ import {
   authToken,
   validToken,
 } from "fuse-network-be";
+function acceptRoomSocket(ws: WebSocket, url: URL, gateway: RoomGateway) {
+  let id: string | undefined,
+    authenticated = false;
+  const pending: string[] = [];
+  ws.on("message", (raw, binary) => {
+    if (id) {
+      void gateway.receive(id, raw.toString());
+      return;
+    }
+    if (authenticated) {
+      pending.push(raw.toString());
+      return;
+    }
+    // The first frame is the credential; the request URL carries none.
+    const token = authToken(raw.toString(), binary);
+    if (!token) {
+      ws.close(4401, "Authentication required");
+      return;
+    }
+    authenticated = true;
+    void gateway
+      .connect(url.pathname.split("/")[3]!, token, ws)
+      .then((value) => {
+        id = value;
+        for (const frame of pending) void gateway.receive(id, frame);
+      });
+  });
+  ws.on("close", () => {
+    if (id) void gateway.disconnect(id);
+  });
+}
+
+function attachRoomSockets(
+  server: ReturnType<typeof createServer>,
+  gateway: RoomGateway,
+) {
+  const sockets = new WebSocketServer({ noServer: true });
+  server.on("upgrade", (req, socket, head) => {
+    const url = new URL(req.url!, "http://fixture");
+    sockets.handleUpgrade(req, socket, head, (ws) => {
+      acceptRoomSocket(ws, url, gateway);
+    });
+  });
+  return sockets;
+}
+
+async function roomRequest(
+  store: RoomStore,
+  url: URL,
+  req: IncomingMessage,
+  res: ServerResponse,
+) {
+  if (url.pathname === "/api/rooms") {
+    const token = randomBytes(32).toString("hex"),
+      code = await store.createAvailable(token);
+    res.writeHead(201);
+    res.end(JSON.stringify({ code, token }));
+    return;
+  }
+  if (url.pathname.endsWith("/end")) {
+    try {
+      await store.end(
+        url.pathname.split("/")[3]!,
+        req.headers.authorization?.replace(/^Bearer /, "") ?? "",
+      );
+      res.end('{"ok":true}');
+    } catch (error) {
+      res.writeHead((error as { status: number }).status ?? 503);
+      res.end();
+    }
+    return;
+  }
+  if (url.pathname.endsWith("/ice")) {
+    if (!validToken(req.headers.authorization?.replace(/^Bearer /, "") ?? "")) {
+      res.writeHead(401);
+      res.end();
+    } else res.end('{"relayConfigured":false}');
+    return;
+  }
+  res.writeHead(404);
+  res.end();
+}
+
 async function fixture(brokenCors = false) {
   const database = new MemoryRoomDatabase(),
     store = new RoomStore(database, { now: Date.now, id: randomUUID });
@@ -42,69 +129,9 @@ async function fixture(brokenCors = false) {
       res.end('{"ok":true}');
       return;
     }
-    if (url.pathname === "/api/rooms") {
-      const token = randomBytes(32).toString("hex"),
-        code = await store.createAvailable(token);
-      res.writeHead(201);
-      res.end(JSON.stringify({ code, token }));
-      return;
-    }
-    if (url.pathname.endsWith("/end")) {
-      try {
-        await store.end(
-          url.pathname.split("/")[3]!,
-          req.headers.authorization?.replace(/^Bearer /, "") ?? "",
-        );
-        res.end('{"ok":true}');
-      } catch (error) {
-        res.writeHead((error as { status: number }).status ?? 503);
-        res.end();
-      }
-      return;
-    }
-    if (url.pathname.endsWith("/ice")) {
-      if (
-        !validToken(req.headers.authorization?.replace(/^Bearer /, "") ?? "")
-      ) {
-        res.writeHead(401);
-        res.end();
-      } else res.end('{"relayConfigured":false}');
-      return;
-    }
-    res.writeHead(404);
-    res.end();
+    await roomRequest(store, url, req, res);
   });
-  const sockets = new WebSocketServer({ noServer: true });
-  server.on("upgrade", (req, socket, head) => {
-    const url = new URL(req.url!, "http://fixture");
-    sockets.handleUpgrade(req, socket, head, (ws) => {
-      let id: string | undefined,
-        authenticated = false;
-      const pending: string[] = [];
-      ws.on("message", (raw, binary) => {
-        if (id) void gateway.receive(id, raw.toString());
-        else if (authenticated) pending.push(raw.toString());
-        else {
-          // The first frame is the credential; the request URL carries none.
-          const token = authToken(raw.toString(), binary);
-          if (!token) {
-            ws.close(4401, "Authentication required");
-            return;
-          }
-          authenticated = true;
-          void gateway
-            .connect(url.pathname.split("/")[3]!, token, ws)
-            .then((value) => {
-              id = value;
-              for (const frame of pending) void gateway.receive(id, frame);
-            });
-        }
-      });
-      ws.on("close", () => {
-        if (id) void gateway.disconnect(id);
-      });
-    });
-  });
+  const sockets = attachRoomSockets(server, gateway);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const address = server.address();
   assert.ok(address && typeof address === "object");

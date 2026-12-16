@@ -150,7 +150,7 @@ async function room(shared: boolean) {
   return { host, guest, tv };
 }
 
-try {
+async function checkSoloLayouts() {
   const desktopPilot = await device(desktop, false);
   await singlePlayer(desktopPilot);
   assert.equal(await desktopPilot.locator(pad).isVisible(), false);
@@ -179,14 +179,16 @@ try {
     await transform(pilot, true);
     await closePage(pilot);
   }
-
+}
+async function checkPeerLayouts() {
   const { host, guest } = await room(false);
   await Promise.all([
     arenaLayout(host, "WEST · YOU"),
     arenaLayout(guest, "EAST · YOU"),
   ]);
   await Promise.all([closePage(host), closePage(guest)]);
-
+}
+async function checkTvAndControllers() {
   const shared = await room(true);
   for (const [index, controller] of [shared.host, shared.guest].entries()) {
     await controller.locator(".dockside-controller-map canvas").waitFor();
@@ -230,6 +232,12 @@ try {
     .getByText("CANAL LOCK", { exact: true })
     .waitFor();
   assert.equal(await shared.tv.locator(pad).isVisible(), false);
+}
+
+try {
+  await checkSoloLayouts();
+  await checkPeerLayouts();
+  await checkTvAndControllers();
   assert.deepEqual(pageErrors, []);
   await Promise.all([...coverage.values()].map((finish) => finish()));
   console.log(

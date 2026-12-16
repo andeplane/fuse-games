@@ -6,6 +6,69 @@ import {
   type BirdsRoom,
 } from "../../games/fuse-birds/src/online/game.js";
 
+function reportControl(label: string, channel: string, raw: unknown) {
+  if (
+    raw &&
+    typeof raw === "object" &&
+    "type" in raw &&
+    ["snapshotRequest", "noWorld"].includes(String(raw.type))
+  )
+    console.log("Snapshot control", label, channel, raw.type);
+  if (
+    raw &&
+    typeof raw === "object" &&
+    "type" in raw &&
+    raw.type === "snapshot" &&
+    "chunk" in raw &&
+    "total" in raw &&
+    (raw.chunk === 0 || Number(raw.chunk) === Number(raw.total) - 1)
+  )
+    console.log("Snapshot boundary", label, channel, raw.chunk, raw.total);
+}
+
+function isSnapshot(
+  raw: unknown,
+): raw is { type: "snapshot"; room: number; rules: string } {
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    !("type" in raw) ||
+    raw.type !== "snapshot" ||
+    !("room" in raw) ||
+    typeof raw.room !== "number" ||
+    !("rules" in raw) ||
+    typeof raw.rules !== "string"
+  )
+    return false;
+  return true;
+}
+
+function recordPasses(
+  label: string,
+  channel: string,
+  bytes: number[],
+  observedPasses: Set<string>,
+) {
+  const decoded = decodePacket(birdsGame, Uint8Array.from(bytes));
+  if (!decoded || !("packet" in decoded)) return;
+  const packet = decoded.packet;
+  for (const entry of packet.entries) {
+    if (entry[2] !== 0 || entry[4].type !== "pass") continue;
+    const key = `${channel}:${packet.from}:${packet.generation}:${entry[0]}`;
+    if (observedPasses.has(key) || observedPasses.size >= 200) continue;
+    observedPasses.add(key);
+    console.log("PASS packet probe", label, channel, {
+      from: packet.from,
+      generation: packet.generation,
+      seq: entry[0],
+      tick: entry[1],
+      through: packet.through,
+      clockTick: packet.clockTick,
+      action: entry[4],
+    });
+  }
+}
+
 /** Diagnostic-only observation of this smoke's isolated WebRTC pages; it never changes a packet. */
 export async function wireProbe(
   page: Page,
@@ -19,57 +82,16 @@ export async function wireProbe(
   await page.exposeBinding(
     "birdsPassPacketProbe",
     async (_source, channel: string, bytes: number[]) => {
-      const decoded = decodePacket(birdsGame, Uint8Array.from(bytes));
-      if (!decoded || !("packet" in decoded)) return;
-      const packet = decoded.packet;
-      for (const entry of packet.entries) {
-        if (entry[2] !== 0 || entry[4].type !== "pass") continue;
-        const key = `${channel}:${packet.from}:${packet.generation}:${entry[0]}`;
-        if (observedPasses.has(key) || observedPasses.size >= 200) continue;
-        observedPasses.add(key);
-        console.log("PASS packet probe", label, channel, {
-          from: packet.from,
-          generation: packet.generation,
-          seq: entry[0],
-          tick: entry[1],
-          through: packet.through,
-          clockTick: packet.clockTick,
-          action: entry[4],
-        });
-      }
+      recordPasses(label, channel, bytes, observedPasses);
     },
   );
   await page.exposeBinding(
     "birdsWireProbe",
     async (_source, channel: string, raw: unknown) => {
-      if (
-        raw &&
-        typeof raw === "object" &&
-        "type" in raw &&
-        ["snapshotRequest", "noWorld"].includes(String(raw.type))
-      )
-        console.log("Snapshot control", label, channel, raw.type);
-      if (
-        raw &&
-        typeof raw === "object" &&
-        "type" in raw &&
-        raw.type === "snapshot" &&
-        "chunk" in raw &&
-        "total" in raw &&
-        (raw.chunk === 0 || Number(raw.chunk) === Number(raw.total) - 1)
-      )
-        console.log("Snapshot boundary", label, channel, raw.chunk, raw.total);
-      if (
-        !raw ||
-        typeof raw !== "object" ||
-        !("type" in raw) ||
-        raw.type !== "snapshot" ||
-        !("room" in raw) ||
-        typeof raw.room !== "number" ||
-        !("rules" in raw) ||
-        typeof raw.rules !== "string"
-      )
-        return;
+      reportControl(label, channel, raw);
+
+      if (!isSnapshot(raw)) return;
+
       const key = `${channel}:${raw.room}:${raw.rules}`;
       let assembler = assemblers.get(key);
       if (!assembler) {

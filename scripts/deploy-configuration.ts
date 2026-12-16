@@ -12,6 +12,7 @@ import {
   keyOperationUrl,
   planConfiguration,
   type Cloud,
+  type Desired,
 } from "./configuration/model.js";
 
 const { values } = parseArgs({
@@ -41,16 +42,7 @@ const CONFIG_SOURCES = [
   "firestore.rules",
 ];
 
-async function main() {
-  const sources = await Promise.all(
-    CONFIG_SOURCES.map((p) => readFile(p, "utf8")),
-  );
-  const desired = desiredConfiguration(
-    JSON.parse(sources[0]!),
-    JSON.parse(sources[1]!),
-    JSON.parse(sources[2]!),
-    sources[3]!,
-  );
+function checkFrontend(desired: Desired) {
   if (
     FIREBASE_WEB_CONFIG.authDomain !== desired.config.authDomain ||
     FIREBASE_WEB_CONFIG.appId !== desired.config.webAppId ||
@@ -59,31 +51,88 @@ async function main() {
     throw new Error(
       "Frontend Firebase settings differ from deployment configuration",
     );
-  if (mode === "check") {
-    console.log(
-      "Firebase deployment configuration is valid (no cloud access).",
+}
+
+function checkRevision() {
+  if (
+    !revision ||
+    !/^[a-f0-9]{40}$/.test(revision) ||
+    run("git", ["rev-parse", "HEAD"]) !== revision ||
+    run("git", ["status", "--porcelain", "--untracked-files=no"])
+  )
+    throw new Error(
+      "Apply requires --revision at the clean, committed checkout being deployed",
     );
-    return;
-  }
-  if (mode === "apply") {
-    if (
-      !revision ||
-      !/^[a-f0-9]{40}$/.test(revision) ||
-      run("git", ["rev-parse", "HEAD"]) !== revision ||
-      run("git", ["status", "--porcelain", "--untracked-files=no"])
-    )
-      throw new Error(
-        "Apply requires --revision at the clean, committed checkout being deployed",
-      );
-    if (account)
-      throw new Error(
-        "Apply uses workload identity or ADC, not a personal gcloud account",
-      );
-  }
-  const auth = new GoogleAuth({
-    scopes: ["https://www.googleapis.com/auth/cloud-platform"],
+  if (account)
+    throw new Error(
+      "Apply uses workload identity or ADC, not a personal gcloud account",
+    );
+}
+
+async function checkRedirect(clientId: string, authDomain: string) {
+  const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
+  url.search = new URLSearchParams({
+    response_type: "code",
+    scope: "openid",
+    client_id: clientId,
+    redirect_uri: `https://${authDomain}/__/auth/handler`,
+  }).toString();
+  const response = await fetch(url, {
+    redirect: "manual",
+    signal: AbortSignal.timeout(30_000),
   });
-  const client = account ? undefined : await auth.getClient();
+  const destination = response.headers.get("location");
+  if (
+    response.status !== 302 ||
+    !destination ||
+    !/^https:\/\/accounts\.google\.com\/.+signin/.test(destination) ||
+    destination.includes("/oauth/error")
+  )
+    throw new Error(
+      `OAuth redirect is not accepted. A team member must register https://${authDomain}/__/auth/handler on the existing Google OAuth client before deployment`,
+    );
+}
+
+async function deployFirestore(desired: Desired) {
+  console.log(
+    "Deploying rules, indexes and field policies to fuse-riders only…",
+  );
+  await new Promise<void>((done, fail) => {
+    const process = spawn(
+      resolve("tools/firebase/node_modules/.bin/firebase"),
+      [
+        "deploy",
+        "--project",
+        desired.config.projectId,
+        "--only",
+        `firestore:${desired.config.databaseId}`,
+        "--non-interactive",
+      ],
+      { stdio: "inherit", env: { ...globalThis.process.env, CI: "true" } },
+    );
+    process.on("error", () =>
+      fail(
+        new Error(
+          "Install the pinned Firebase CLI with npm ci --prefix tools/firebase",
+        ),
+      ),
+    );
+    process.on("exit", (code) =>
+      code === 0
+        ? done()
+        : fail(
+            new Error(
+              "Firestore deploy failed; inspect the CLI's configuration/IAM diagnostic. Unlisted index deletion is not forced",
+            ),
+          ),
+    );
+  });
+}
+
+function createRequest(
+  desired: Desired,
+  client: Awaited<ReturnType<GoogleAuth["getClient"]>> | undefined,
+) {
   let localToken: string | undefined;
   const request = async (
     method: "GET" | "PATCH",
@@ -135,6 +184,13 @@ async function main() {
       );
     }
   };
+  return request;
+}
+
+function createCloud(
+  desired: Desired,
+  request: ReturnType<typeof createRequest>,
+) {
   const cloud: Cloud = {
     get: (url) => request("GET", url),
     async patch(url, body) {
@@ -154,66 +210,52 @@ async function main() {
         throw new Error("API key update did not finish before deadline");
       }
     },
-    async checkRedirect(clientId, authDomain) {
-      const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-      url.search = new URLSearchParams({
-        response_type: "code",
-        scope: "openid",
-        client_id: clientId,
-        redirect_uri: `https://${authDomain}/__/auth/handler`,
-      }).toString();
-      const response = await fetch(url, {
-        redirect: "manual",
-        signal: AbortSignal.timeout(30_000),
-      });
-      const destination = response.headers.get("location");
-      if (
-        response.status !== 302 ||
-        !destination ||
-        !/^https:\/\/accounts\.google\.com\/.+signin/.test(destination) ||
-        destination.includes("/oauth/error")
-      )
-        throw new Error(
-          `OAuth redirect is not accepted. A team member must register https://${authDomain}/__/auth/handler on the existing Google OAuth client before deployment`,
-        );
-    },
-    async deployFirestore() {
-      console.log(
-        "Deploying rules, indexes and field policies to fuse-riders only…",
-      );
-      await new Promise<void>((done, fail) => {
-        const process = spawn(
-          resolve("tools/firebase/node_modules/.bin/firebase"),
-          [
-            "deploy",
-            "--project",
-            desired.config.projectId,
-            "--only",
-            `firestore:${desired.config.databaseId}`,
-            "--non-interactive",
-          ],
-          { stdio: "inherit", env: { ...globalThis.process.env, CI: "true" } },
-        );
-        process.on("error", () =>
-          fail(
-            new Error(
-              "Install the pinned Firebase CLI with npm ci --prefix tools/firebase",
-            ),
-          ),
-        );
-        process.on("exit", (code) =>
-          code === 0
-            ? done()
-            : fail(
-                new Error(
-                  "Firestore deploy failed; inspect the CLI's configuration/IAM diagnostic. Unlisted index deletion is not forced",
-                ),
-              ),
-        );
-      });
-    },
+    checkRedirect,
+    deployFirestore: () => deployFirestore(desired),
     wait: () => new Promise((done) => setTimeout(done, 5_000)),
   };
+  return cloud;
+}
+
+function checkMainSources(sources: string[]) {
+  const newerOnMain = CONFIG_SOURCES.filter(
+    (path, i) =>
+      run("gh", [
+        "api",
+        "-H",
+        "Accept: application/vnd.github.raw",
+        `repos/andeplane/fuse-games/contents/${path}?ref=main`,
+      ]) !== sources[i]!.trim(),
+  );
+  if (newerOnMain.length)
+    throw new Error(
+      `main has different configuration (${newerOnMain.join(", ")}); let the newer revision deploy it`,
+    );
+}
+
+async function main() {
+  const sources = await Promise.all(
+    CONFIG_SOURCES.map((p) => readFile(p, "utf8")),
+  );
+  const desired = desiredConfiguration(
+    JSON.parse(sources[0]!),
+    JSON.parse(sources[1]!),
+    JSON.parse(sources[2]!),
+    sources[3]!,
+  );
+  checkFrontend(desired);
+  if (mode === "check") {
+    console.log(
+      "Firebase deployment configuration is valid (no cloud access).",
+    );
+    return;
+  }
+  if (mode === "apply") checkRevision();
+  const auth = new GoogleAuth({
+    scopes: ["https://www.googleapis.com/auth/cloud-platform"],
+  });
+  const client = account ? undefined : await auth.getClient();
+  const cloud = createCloud(desired, createRequest(desired, client));
   const plan = await planConfiguration(desired, cloud);
   const configDigest = digest(sources.join("\n"));
   const evidence = {
@@ -231,19 +273,7 @@ async function main() {
   // configuration itself, not the commit: main moves faster than CI, so demanding main's head refused every
   // configuration change on a busy day even though main still held exactly this configuration.
   if (plan.firestore.length || plan.auth || plan.google || plan.key) {
-    const newerOnMain = CONFIG_SOURCES.filter(
-      (path, i) =>
-        run("gh", [
-          "api",
-          "-H",
-          "Accept: application/vnd.github.raw",
-          `repos/andeplane/fuse-games/contents/${path}?ref=main`,
-        ]) !== sources[i]!.trim(),
-    );
-    if (newerOnMain.length)
-      throw new Error(
-        `main has different configuration (${newerOnMain.join(", ")}); let the newer revision deploy it`,
-      );
+    checkMainSources(sources);
   }
   await applyConfiguration(desired, cloud, plan);
   await mkdir("artifacts", { recursive: true });
@@ -259,6 +289,7 @@ async function main() {
     "Configuration verified: required indexes and TTLs are ready; gateway deployment may proceed.",
   );
 }
+
 main().catch((error) => {
   console.error(
     error instanceof Error ? error.message : "Configuration deployment failed",

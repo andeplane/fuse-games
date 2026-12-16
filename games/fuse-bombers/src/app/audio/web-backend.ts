@@ -222,20 +222,9 @@ export class WebAudioBackend implements AudioBackend {
         });
         if (s >= 1) this.tone(HEAVY_LAUNCH);
         break;
-      case "split": {
-        // ×2, ×3, ×5, ×10 ring a root, third, fifth and octave.
-        const p = cue.pitch;
-        const semitones = p >= 10 ? 12 : p >= 5 ? 7 : p >= 3 ? 4 : 0;
-        const freq = 660 * 2 ** (semitones / 12);
-        this.tone({ wave: "triangle", from: freq, duration: 0.4, level: 0.16 });
-        this.tone({
-          wave: "sine",
-          from: freq * 2,
-          duration: 0.25,
-          level: 0.07,
-        });
+      case "split":
+        this.playSplit(cue.pitch);
         break;
-      }
       case "explosion":
         this.boom(s);
         break;
@@ -248,6 +237,27 @@ export class WebAudioBackend implements AudioBackend {
           level: 0.08 + 0.08 * s,
         });
         break;
+      default:
+        this.playAccent(cue);
+    }
+  }
+
+  private playSplit(p: number) {
+    // ×2, ×3, ×5, ×10 ring a root, third, fifth and octave.
+
+    const semitones = p >= 10 ? 12 : p >= 5 ? 7 : p >= 3 ? 4 : 0;
+    const freq = 660 * 2 ** (semitones / 12);
+    this.tone({ wave: "triangle", from: freq, duration: 0.4, level: 0.16 });
+    this.tone({
+      wave: "sine",
+      from: freq * 2,
+      duration: 0.25,
+      level: 0.07,
+    });
+  }
+  private playAccent(cue: Cue): void {
+    const s = cue.size;
+    switch (cue.kind) {
       case "shield":
       case "shield-pop":
       case "ghost":
@@ -280,7 +290,6 @@ export class WebAudioBackend implements AudioBackend {
         break;
     }
   }
-
   private build(context: AudioContext): void {
     const compressor = context.createDynamicsCompressor();
     compressor.threshold.value = -18;
@@ -334,7 +343,7 @@ export class WebAudioBackend implements AudioBackend {
     osc.type = wave;
     osc.frequency.setValueAtTime(from, t);
     if (to) osc.frequency.exponentialRampToValueAtTime(to, t + duration);
-    this.voice(osc, t, duration, level);
+    this.voice(osc, { start: t, duration, level });
   }
 
   /** White noise through a filter with a sweeping cutoff. */
@@ -356,15 +365,17 @@ export class WebAudioBackend implements AudioBackend {
     biquad.frequency.setValueAtTime(from, t);
     biquad.frequency.exponentialRampToValueAtTime(to, t + duration);
     source.connect(biquad);
-    this.voice(source, t, duration, level, biquad);
+    this.voice(source, { start: t, duration, level }, biquad);
   }
 
   /** Envelopes `source` (through `via`, if any) into the master bus and frees the nodes once it ends. */
   private voice(
     source: AudioScheduledSourceNode,
-    t: number,
-    dur: number,
-    level: number,
+    {
+      start: t,
+      duration: dur,
+      level,
+    }: { start: number; duration: number; level: number },
     via: AudioNode = source,
   ): void {
     const context = this.context!;

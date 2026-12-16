@@ -383,6 +383,31 @@ const decodeBase = createCheckpointBaseDecoder({
   decodeRoster,
 });
 
+function validMatchState(
+  world: World,
+  base: Pick<Room, "matchId" | "simulationTick" | "roster">,
+  decided: Decided | null,
+) {
+  const { roster, simulationTick } = base;
+  if (
+    world.tick < 1 ||
+    world.tick > simulationTick ||
+    world.seed !== seedOf(base.matchId)
+  )
+    return false;
+  if (decided) {
+    const won = world.winners;
+    if (
+      decided.clock > simulationTick ||
+      decided.winners.length !== won.length ||
+      decided.winners.some((id, index) => id !== roster[won[index]!]!.id)
+    )
+      return false;
+  }
+
+  return true;
+}
+
 /**
  * The room a checkpoint describes, or nothing: every field is checked on its own and against the others, and the
  * room is built only once all of them hold, so a refused checkpoint leaves no half-read state behind.
@@ -397,7 +422,7 @@ export function decode(
   );
   const base = decodeBase(fields, rawSimulationTick, tick);
   if (!base) return;
-  const { roster, held, stage, simulationTick } = base;
+  const { roster, held, stage } = base;
   const decided = decodeDecided(rawDecided, roster);
   const world = rawWorld === null ? null : decodeWorld(rawWorld);
   if (decided === undefined || world === undefined) return;
@@ -408,23 +433,7 @@ export function decode(
     )
   )
     return;
-  if (world) {
-    if (
-      world.tick < 1 ||
-      world.tick > simulationTick ||
-      world.seed !== seedOf(base.matchId)
-    )
-      return;
-    if (decided) {
-      const won = world.winners;
-      if (
-        decided.clock > simulationTick ||
-        decided.winners.length !== won.length ||
-        decided.winners.some((id, index) => id !== roster[won[index]!]!.id)
-      )
-        return;
-    }
-  }
+  if (world && !validMatchState(world, base, decided)) return;
   return {
     tick,
     ...base,

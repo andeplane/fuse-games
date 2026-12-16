@@ -22,6 +22,8 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium, type Page } from "playwright";
 import { format, resolveConfig } from "prettier";
+import { fit, type Fit } from "./lib/elasto-fit.js";
+import { LAYOUT, renderContact } from "./lib/elasto-contact.js";
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 const OUT = join(ROOT, "public/games/elasto-fuse/art/v1");
@@ -29,18 +31,6 @@ const CACHE_REF = "cache:";
 
 const STYLE =
   "Modern neon arcade style matching the Fuse Riders game family: clean vector-like shapes, smooth gradients, glossy highlights, high contrast, deep navy and indigo night palette lit by cyan (#16e7ff), hot pink (#ff2e9d) and warm gold (#ffe46b) neon. No text, no letters, no numbers, no logos, no watermark, no UI.";
-
-/** The rest layout the renderer assumes, in world units (x right, y up, origin at the bike frame's centre). */
-const LAYOUT = {
-  pxPerUnit: 240,
-  rearHub: [-0.85, -0.6],
-  frontHub: [0.85, -0.6],
-  wheelRadius: 0.4,
-  head: [0, 0.44],
-  headRadius: 0.24,
-  /** The frame's body must stay inside this box (x0, y0, x1, y1). */
-  frameBody: [-0.75, -0.45, 0.75, 0.35],
-} as const;
 
 /** The player colour is a hue shift of the cyan accent at load, so bike and rider sprites carry no other accent. */
 const CYAN_ONLY =
@@ -223,14 +213,6 @@ const SOURCES: Source[] = [
       `Dynamic, joyful, polished, cinematic glow. ${STYLE}`,
   },
 ];
-
-type Fit =
-  /** Trims the transparent margin and scales the rest to fit inside the box (x0, y0, x1, y1), centred in it. */
-  | { kind: "box"; box: [number, number, number, number] }
-  /** Scaled to cover the whole image. */
-  | { kind: "cover" }
-  /** Scaled to cover, then cross-faded with a half-size shifted copy of itself so that it tiles along these axes. */
-  | { kind: "tile"; axes: "x" | "xy" };
 
 /** One file the renderer loads, fitted from one source image. */
 interface Asset {
@@ -454,12 +436,11 @@ interface Options {
   picks: Map<string, number>;
 }
 
-function parse(argv: string[]): Options {
-  const value = (flag: string): string | undefined => {
-    const i = argv.indexOf(flag);
-    return i >= 0 ? argv[i + 1] : undefined;
-  };
-  const only = value("--only");
+function flagValue(argv: string[], flag: string) {
+  const i = argv.indexOf(flag);
+  return i >= 0 ? argv[i + 1] : undefined;
+}
+function candidatePicks(argv: string[]) {
   const picks = new Map<string, number>();
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === "--pick") {
@@ -473,6 +454,12 @@ function parse(argv: string[]): Options {
       picks.set(id, Number(n));
     }
   }
+  return picks;
+}
+function parse(argv: string[]): Options {
+  const value = (flag: string) => flagValue(argv, flag);
+  const only = value("--only");
+  const picks = candidatePicks(argv);
   const n = Number(value("--n") ?? 1);
   if (!Number.isInteger(n) || n < 1)
     throw new Error("--n takes a whole number of candidates, 1 or more");
@@ -563,141 +550,6 @@ function edit(
   });
 }
 
-/** Fits an image in a headless page's canvas: crops, trims transparent margins and scales to the asset's exact size. */
-async function fit(page: Page, asset: Asset, image: Buffer): Promise<Buffer> {
-  const out = await page.evaluate(
-    async ({ url, width, height, fit, opaque }) => {
-      const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-        const image = new Image();
-        image.onload = () => resolve(image);
-        image.onerror = reject;
-        image.src = url;
-      });
-      const canvas = document.createElement("canvas");
-      canvas.width = width;
-      canvas.height = height;
-      const ctx = canvas.getContext("2d")!;
-      ctx.imageSmoothingQuality = "high";
-      const fitSprite = (box: readonly [number, number, number, number]) => {
-        const source = document.createElement("canvas");
-        source.width = img.width;
-        source.height = img.height;
-        const sx = source.getContext("2d")!;
-        sx.drawImage(img, 0, 0);
-        const pixels = sx.getImageData(0, 0, img.width, img.height);
-        const { data } = pixels;
-        // Faint stray pixels around the subject would widen the trim box and show as a halo in the game.
-        let x0 = img.width;
-        let y0 = img.height;
-        let x1 = -1;
-        let y1 = -1;
-        for (let pixel = 0; pixel < img.width * img.height; pixel++) {
-          const alpha = pixel * 4 + 3;
-          if ((data[alpha] ?? 0) <= 24) {
-            data[alpha] = 0;
-            continue;
-          }
-          const x = pixel % img.width;
-          const y = Math.floor(pixel / img.width);
-          x0 = Math.min(x0, x);
-          x1 = Math.max(x1, x);
-          y0 = Math.min(y0, y);
-          y1 = Math.max(y1, y);
-        }
-        sx.putImageData(pixels, 0, 0);
-        const bw = x1 - x0 + 1;
-        const bh = y1 - y0 + 1;
-        const [left, top, right, bottom] = box;
-        const s = Math.min((right - left) / bw, (bottom - top) / bh);
-        const w = bw * s;
-        const h = bh * s;
-        ctx.drawImage(
-          source,
-          x0,
-          y0,
-          bw,
-          bh,
-          (left + right - w) / 2,
-          (top + bottom - h) / 2,
-          w,
-          h,
-        );
-      };
-      const coverCanvas = () => {
-        const s = Math.max(width / img.width, height / img.height);
-        const sw = width / s;
-        const sh = height / s;
-        ctx.drawImage(
-          img,
-          (img.width - sw) / 2,
-          (img.height - sh) / 2,
-          sw,
-          sh,
-          0,
-          0,
-          width,
-          height,
-        );
-      };
-      // Cross-fade with a half-tile shift. The interior keeps the original, and the wrapped edge takes the copy.
-      const blend = (axis: "x" | "y") => {
-        const horizontal = axis === "x";
-        const pixels = ctx.getImageData(0, 0, width, height);
-        const from = pixels.data.slice();
-        const to = pixels.data;
-        const size = horizontal ? width : height;
-        const half = size / 2;
-        // The fade and wrapped offset depend only on the coordinate along the blending axis.
-        const weights = new Float64Array(size);
-        const shifts = new Float64Array(size);
-        const stride = horizontal ? 1 : width;
-        for (let p = 0; p < size; p++) {
-          const t = Math.min(
-            1,
-            Math.max(0, (1 - Math.abs(p - half) / half - 0.08) / 0.3),
-          );
-          weights[p] = t * t * (3 - 2 * t);
-          shifts[p] = (((p + half) % size) - p) * stride * 4;
-        }
-        for (let i = 0; i < to.length; i += 4) {
-          const pixel = i / 4;
-          const p = horizontal ? pixel % width : Math.floor(pixel / width);
-          const weight = weights[p]!;
-          const j = i + shifts[p]!;
-          for (let c = 0; c < 3; c += 1)
-            to[i + c] =
-              (from[i + c] ?? 0) * weight + (from[j + c] ?? 0) * (1 - weight);
-        }
-        ctx.putImageData(pixels, 0, 0);
-      };
-
-      if (fit.kind === "box") fitSprite(fit.box);
-      else {
-        coverCanvas();
-        if (fit.kind === "tile") {
-          blend("x");
-          if (fit.axes === "xy") blend("y");
-        }
-      }
-      // Opaque art ships as WebP (about a tenth of the PNG's size, which matters on phones); sprites keep PNG alpha.
-      return (
-        (opaque
-          ? canvas.toDataURL("image/webp", 0.9)
-          : canvas.toDataURL("image/png")
-        ).split(",")[1] ?? ""
-      );
-    },
-    {
-      url: `data:image/png;base64,${image.toString("base64")}`,
-      width: asset.width,
-      height: asset.height,
-      fit: asset.fit,
-      opaque: !asset.transparent,
-    },
-  );
-  return Buffer.from(out, "base64");
-}
-
 /**
  * Draws the fitted files for review: the parts assembled into a bike at the rest layout, and every file on a
  * checkerboard with its joints marked. Returns the contact sheet and the plain assembled bike (the hero's reference).
@@ -712,202 +564,16 @@ async function sheet(
       urls[asset.file] =
         `data:${mime(asset.file)};base64,${readFileSync(path).toString("base64")}`;
   }
-  const out = await page.evaluate(
-    async ({ urls, layout, assets }) => {
-      const images: Record<string, HTMLImageElement> = {};
-      await Promise.all(
-        Object.entries(urls).map(
-          ([file, src]) =>
-            new Promise<void>((resolve, reject) => {
-              const image = new Image();
-              image.onload = () => {
-                images[file] = image;
-                resolve();
-              };
-              image.onerror = reject;
-              image.src = src;
-            }),
-        ),
-      );
-      type Point = readonly [number, number];
-      /** The bike and rider at rest, at `scale` pixels per world unit with the frame's centre at (ox, oy). */
-      const bike = (
-        ctx: CanvasRenderingContext2D,
-        ox: number,
-        oy: number,
-        scale: number,
-        guides: boolean,
-      ) => {
-        const k = scale / layout.pxPerUnit;
-        const at = ([x, y]: Point): [number, number] => [
-          ox + x * scale,
-          oy - y * scale,
-        ];
-        const centredAt = (file: string, world: Point, size: number) => {
-          const image = images[file];
-          if (!image) return;
-          const [x, y] = at(world);
-          ctx.drawImage(image, x - size / 2, y - size / 2, size, size);
-        };
-        /** Hangs a piece between two world points by its two joints, scaled evenly to span them. */
-        const between = (file: string, a: Point, b: Point) => {
-          const image = images[file];
-          const joints = Object.values(
-            assets.find((asset) => asset.file === file)?.joints ?? {},
-          );
-          const [ja, jb] = joints;
-          if (!image || !ja || !jb) return;
-          const [ax, ay] = at(a);
-          const [bx, by] = at(b);
-          const s = Math.hypot(bx - ax, by - ay) / (jb[0] - ja[0]);
-          ctx.save();
-          ctx.translate(ax, ay);
-          ctx.rotate(Math.atan2(by - ay, bx - ax));
-          ctx.scale(s, s);
-          ctx.drawImage(image, -ja[0], -ja[1]);
-          ctx.restore();
-        };
-        const line = (a: Point, b: Point) => {
-          const [ax, ay] = at(a);
-          const [bx, by] = at(b);
-          ctx.strokeStyle = "#16e7ff";
-          ctx.lineWidth = 10 * k;
-          ctx.lineCap = "round";
-          ctx.beginPath();
-          ctx.moveTo(ax, ay);
-          ctx.lineTo(bx, by);
-          ctx.stroke();
-        };
-        // An illustrative riding pose; the game poses the rider itself.
-        const hip: Point = [-0.36, 0.17];
-        const shoulder: Point = [-0.1, 0.34];
-        const knee: Point = [0.12, 0.04];
-        const foot: Point = [0, -0.3];
-        const elbow: Point = [0.2, 0.14];
-        const hand: Point = [0.45, 0.28];
-        const wheel = layout.wheelRadius * 2 * scale;
-        line([-0.3, -0.3], layout.rearHub);
-        line([0.55, 0.18], layout.frontHub);
-        centredAt("wheel.png", layout.rearHub, wheel);
-        centredAt("wheel.png", layout.frontHub, wheel);
-        const frame = images["frame.png"];
-        if (frame)
-          ctx.drawImage(
-            frame,
-            ox - (frame.width * k) / 2,
-            oy - (frame.height * k) / 2,
-            frame.width * k,
-            frame.height * k,
-          );
-        between("thigh.png", hip, knee);
-        between("shin.png", knee, foot);
-        between("torso.png", hip, shoulder);
-        centredAt("head.png", layout.head, layout.headRadius * 2 * scale);
-        between("upper-arm.png", shoulder, elbow);
-        between("forearm.png", elbow, hand);
-        if (!guides) return;
-        ctx.strokeStyle = "rgba(255,228,107,0.9)";
-        ctx.lineWidth = 1;
-        const circle = (c: Point, r: number) => {
-          const [x, y] = at(c);
-          ctx.beginPath();
-          ctx.arc(x, y, r * scale, 0, Math.PI * 2);
-          ctx.stroke();
-        };
-        circle(layout.rearHub, layout.wheelRadius);
-        circle(layout.frontHub, layout.wheelRadius);
-        circle(layout.head, layout.headRadius);
-        // Where the brief wants the seat top, handlebar grip and footpeg.
-        for (const mark of [
-          [-0.25, 0.12],
-          [0.45, 0.28],
-          [0, -0.3],
-        ] as const)
-          circle(mark, 0.025);
-        const [bx0, by0, bx1, by1] = layout.frameBody;
-        const [x0, y0] = at([bx0, by1]);
-        const [x1, y1] = at([bx1, by0]);
-        ctx.strokeRect(x0, y0, x1 - x0, y1 - y0);
-      };
-      const navy = "#0b1030";
-      const assembled = document.createElement("canvas");
-      assembled.width = 768;
-      assembled.height = 512;
-      const actx = assembled.getContext("2d")!;
-      actx.fillStyle = navy;
-      actx.fillRect(0, 0, assembled.width, assembled.height);
-      bike(actx, 384, 232, layout.pxPerUnit, false);
-
-      const contact = document.createElement("canvas");
-      contact.width = 2200;
-      contact.height = 2300;
-      const ctx = contact.getContext("2d")!;
-      ctx.fillStyle = navy;
-      ctx.fillRect(0, 0, contact.width, contact.height);
-      bike(ctx, 550, 420, 400, true);
-      bike(ctx, 1650, 420, 400, false);
-      ctx.drawImage(assembled, 0, 0, 768, 512, 20, 860, 384, 256);
-      // Every file at its own size on a checkerboard, joints marked.
-      let x = 20;
-      let y = 1140;
-      let row = 0;
-      for (const asset of assets) {
-        const image = images[asset.file];
-        if (!image) continue;
-        const w = Math.min(asset.width, 512);
-        const h = (asset.height * w) / asset.width;
-        if (x + w > contact.width - 20) {
-          x = 20;
-          y += row + 20;
-          row = 0;
-        }
-        for (let cy = 0; cy < h; cy += 16)
-          for (let cx = 0; cx < w; cx += 16) {
-            ctx.fillStyle = (cx + cy) % 32 === 0 ? "#5a5f78" : "#2a2e48";
-            ctx.fillRect(
-              x + cx,
-              y + cy,
-              Math.min(16, w - cx),
-              Math.min(16, h - cy),
-            );
-          }
-        ctx.drawImage(image, x, y, w, h);
-        ctx.strokeStyle = "rgba(255,228,107,0.9)";
-        ctx.lineWidth = 1;
-        ctx.strokeRect(x - 0.5, y - 0.5, w + 1, h + 1);
-        for (const [jx, jy] of Object.values(asset.joints ?? {})) {
-          ctx.beginPath();
-          ctx.arc(
-            x + (jx * w) / asset.width,
-            y + (jy * w) / asset.width,
-            4,
-            0,
-            Math.PI * 2,
-          );
-          ctx.stroke();
-        }
-        x += w + 20;
-        row = Math.max(row, h);
-      }
-      const png = (canvas: HTMLCanvasElement): string =>
-        canvas.toDataURL("image/png").split(",")[1] ?? "";
-      return { contact: png(contact), assembled: png(assembled) };
-    },
-    {
-      urls,
-      layout: LAYOUT,
-      assets: ASSETS.map(({ file, width, height, joints }) => ({
-        file,
-        width,
-        height,
-        joints,
-      })),
-    },
-  );
-  return {
-    contact: Buffer.from(out.contact, "base64"),
-    assembled: Buffer.from(out.assembled, "base64"),
-  };
+  return renderContact(page, {
+    urls,
+    layout: LAYOUT,
+    assets: ASSETS.map(({ file, width, height, joints }) => ({
+      file,
+      width,
+      height,
+      joints,
+    })),
+  });
 }
 
 /** Writes a text file formatted the way the repository's Prettier check expects. */
@@ -1042,6 +708,12 @@ async function generateStageSources(
   );
 }
 
+function candidatePath(options: Options, asset: Asset, i: number) {
+  return join(
+    options.raw,
+    `${stem(asset.file)}-fit-${i}${asset.file.slice(asset.file.lastIndexOf("."))}`,
+  );
+}
 async function fitCachedAsset(
   page: Page,
   asset: Asset,
@@ -1056,14 +728,7 @@ async function fitCachedAsset(
     );
     if (!existsSync(path)) continue;
     const fitted = await fit(page, asset, readFileSync(path));
-    if (count > 1)
-      writeFileSync(
-        join(
-          options.raw,
-          `${stem(asset.file)}-fit-${i}${asset.file.slice(asset.file.lastIndexOf("."))}`,
-        ),
-        fitted,
-      );
+    if (count > 1) writeFileSync(candidatePath(options, asset, i), fitted);
     if (i === 0) writeFileSync(join(OUT, asset.file), fitted);
     done += 1;
   }
@@ -1074,16 +739,9 @@ async function fitCachedAsset(
   );
 }
 
-async function main(): Promise<void> {
-  const options = parse(process.argv.slice(2));
-  mkdirSync(OUT, { recursive: true });
-  mkdirSync(options.raw, { recursive: true });
-  await writeManifest();
-  await writeDoc();
-  if (options.manifestOnly) return;
-
+function selectedAssets(options: Options) {
   // A pick refits only the picked sources, so that it never puts candidate 0 back over an earlier pick.
-  const wanted = options.sheetOnly
+  return options.sheetOnly
     ? []
     : ASSETS.filter((asset) =>
         options.picks.size > 0
@@ -1092,6 +750,49 @@ async function main(): Promise<void> {
             options.only.has(stem(asset.file)) ||
             options.only.has(asset.source),
       );
+}
+async function processStages(
+  page: Page,
+  options: Options,
+  wanted: Asset[],
+  writeSheet: () => Promise<void>,
+) {
+  const wantedSources = new Set(wanted.map(({ source }) => source));
+  for (const stage of ART_STAGES) {
+    const sources = SOURCES.filter(
+      (source) => stageOf(source) === stage && wantedSources.has(source.id),
+    );
+    if (sources.length === 0) continue;
+    if (stage === "hero") {
+      const missing = ASSETS.filter(
+        (asset) => asset.transparent && !existsSync(join(OUT, asset.file)),
+      ).map((asset) => asset.file);
+      if (missing.length > 0 && !options.reprocess)
+        throw new Error(
+          `the hero's reference needs the fitted sprites first; missing ${missing.join(", ")}`,
+        );
+      await writeSheet();
+    }
+    if (!options.reprocess) await generateStageSources(sources, options);
+    const sourceIds = new Set(sources.map(({ id }) => id));
+    for (const asset of wanted)
+      if (sourceIds.has(asset.source))
+        await fitCachedAsset(page, asset, options);
+  }
+  await writeSheet();
+}
+async function prepare(options: Options) {
+  mkdirSync(OUT, { recursive: true });
+  mkdirSync(options.raw, { recursive: true });
+  await writeManifest();
+  await writeDoc();
+}
+async function main(): Promise<void> {
+  const options = parse(process.argv.slice(2));
+  await prepare(options);
+  if (options.manifestOnly) return;
+
+  const wanted = selectedAssets(options);
   const browser = await chromium.launch();
   try {
     const page = await browser.newPage();
@@ -1102,29 +803,7 @@ async function main(): Promise<void> {
       writeFileSync(join(options.raw, "contact-sheet.png"), contact);
       writeFileSync(join(options.raw, "assembled.png"), assembled);
     };
-    const wantedSources = new Set(wanted.map(({ source }) => source));
-    for (const stage of ART_STAGES) {
-      const sources = SOURCES.filter(
-        (source) => stageOf(source) === stage && wantedSources.has(source.id),
-      );
-      if (sources.length === 0) continue;
-      if (stage === "hero") {
-        const missing = ASSETS.filter(
-          (asset) => asset.transparent && !existsSync(join(OUT, asset.file)),
-        ).map((asset) => asset.file);
-        if (missing.length > 0 && !options.reprocess)
-          throw new Error(
-            `the hero's reference needs the fitted sprites first; missing ${missing.join(", ")}`,
-          );
-        await writeSheet();
-      }
-      if (!options.reprocess) await generateStageSources(sources, options);
-      const sourceIds = new Set(sources.map(({ id }) => id));
-      for (const asset of wanted)
-        if (sourceIds.has(asset.source))
-          await fitCachedAsset(page, asset, options);
-    }
-    await writeSheet();
+    await processStages(page, options, wanted, writeSheet);
   } finally {
     await browser.close();
   }

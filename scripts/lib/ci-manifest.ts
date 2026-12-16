@@ -95,6 +95,75 @@ function fail(message: string): never {
   throw new Error(`scripts/ci-manifest.json: ${message}`);
 }
 
+function checkSteps(manifest: CiManifest, claim: (id: string) => void) {
+  for (const step of [...manifest.verify, ...manifest.release]) {
+    claim(step.id);
+    if (typeof step.command !== "string" || !PLAIN_COMMAND.test(step.command))
+      fail(`${step.id}: command must be plain words`);
+  }
+  // A verify step names the ci.yml job that runs it; a release step is the whole of its own job.
+  for (const step of manifest.verify)
+    if (typeof step.job !== "string" || !NAME.test(step.job))
+      fail(`${step.id}: job must name a ci.yml job`);
+  for (const step of manifest.release)
+    if (step.job !== undefined) fail(`${step.id}: a release step has no job`);
+}
+
+function checkSmoke(smoke: Smoke) {
+  const bad = (what: string) => fail(`${smoke.id}: ${what}`);
+  if (typeof smoke.group !== "string" || !NAME.test(smoke.group))
+    bad("bad group");
+  if (typeof smoke.name !== "string" || !PLAIN_NAME.test(smoke.name))
+    bad("name must be plain text");
+  if (typeof smoke.command !== "string" || !PLAIN_COMMAND.test(smoke.command))
+    bad("command must be plain words");
+  checkBrowsersAndEnv(smoke, bad);
+  checkLimits(smoke, bad);
+}
+
+function checkLimits(smoke: Smoke, bad: (what: string) => never) {
+  if (
+    !Number.isInteger(smoke.timeoutMinutes) ||
+    smoke.timeoutMinutes < 1 ||
+    smoke.timeoutMinutes > 40
+  )
+    bad("timeoutMinutes must be 1-40");
+  if (smoke.retries !== 0 && smoke.retries !== 1) bad("retries must be 0 or 1");
+  if (smoke.batch !== undefined && !NAME.test(smoke.batch)) bad("bad batch");
+}
+
+function checkNames(manifest: CiManifest, ids: Set<string>) {
+  // A batch is a matrix id beside the unbatched smokes' ids, so it must not be any step's id.
+  for (const smoke of manifest.smokes)
+    if (smoke.batch !== undefined && ids.has(smoke.batch))
+      fail(`${smoke.id}: batch ${smoke.batch} is another step's id`);
+  // A group that is also another smoke's id would make ONLY= ambiguous.
+  for (const smoke of manifest.smokes)
+    if (smoke.group !== smoke.id && ids.has(smoke.group))
+      fail(`${smoke.id}: group ${smoke.group} is another step's id`);
+}
+
+function checkBrowsersAndEnv(smoke: Smoke, bad: (what: string) => never) {
+  if (
+    !Array.isArray(smoke.browsers) ||
+    smoke.browsers.length === 0 ||
+    smoke.browsers.some((browser) => !BROWSERS.includes(browser))
+  )
+    bad("browsers must name chrome, chromium or webkit");
+  if (
+    !smoke.env ||
+    typeof smoke.env !== "object" ||
+    Object.values(smoke.env).some((item) => typeof item !== "string")
+  )
+    bad("env values must be strings");
+  if (
+    smoke.serviceUrlEnv !== undefined &&
+    smoke.serviceUrlEnv !== "HOME_URL" &&
+    smoke.serviceUrlEnv !== "ONLINE_URL"
+  )
+    bad("serviceUrlEnv must be HOME_URL or ONLINE_URL");
+}
+
 /** TypeScript types are not runtime validation: reject a manifest the runner or the workflow would misread. */
 export function parseManifest(value: unknown): CiManifest {
   const manifest = value as CiManifest;
@@ -112,62 +181,12 @@ export function parseManifest(value: unknown): CiManifest {
       fail(`duplicate or reserved id ${id}`);
     ids.add(id);
   };
-  for (const step of [...manifest.verify, ...manifest.release]) {
-    claim(step.id);
-    if (typeof step.command !== "string" || !PLAIN_COMMAND.test(step.command))
-      fail(`${step.id}: command must be plain words`);
-  }
-  // A verify step names the ci.yml job that runs it; a release step is the whole of its own job.
-  for (const step of manifest.verify)
-    if (typeof step.job !== "string" || !NAME.test(step.job))
-      fail(`${step.id}: job must name a ci.yml job`);
-  for (const step of manifest.release)
-    if (step.job !== undefined) fail(`${step.id}: a release step has no job`);
+  checkSteps(manifest, claim);
   for (const smoke of manifest.smokes) {
     claim(smoke.id);
-    const bad = (what: string) => fail(`${smoke.id}: ${what}`);
-    if (typeof smoke.group !== "string" || !NAME.test(smoke.group))
-      bad("bad group");
-    if (typeof smoke.name !== "string" || !PLAIN_NAME.test(smoke.name))
-      bad("name must be plain text");
-    if (typeof smoke.command !== "string" || !PLAIN_COMMAND.test(smoke.command))
-      bad("command must be plain words");
-    if (
-      !Array.isArray(smoke.browsers) ||
-      smoke.browsers.length === 0 ||
-      smoke.browsers.some((browser) => !BROWSERS.includes(browser))
-    )
-      bad("browsers must name chrome, chromium or webkit");
-    if (
-      !smoke.env ||
-      typeof smoke.env !== "object" ||
-      Object.values(smoke.env).some((item) => typeof item !== "string")
-    )
-      bad("env values must be strings");
-    if (
-      smoke.serviceUrlEnv !== undefined &&
-      smoke.serviceUrlEnv !== "HOME_URL" &&
-      smoke.serviceUrlEnv !== "ONLINE_URL"
-    )
-      bad("serviceUrlEnv must be HOME_URL or ONLINE_URL");
-    if (
-      !Number.isInteger(smoke.timeoutMinutes) ||
-      smoke.timeoutMinutes < 1 ||
-      smoke.timeoutMinutes > 40
-    )
-      bad("timeoutMinutes must be 1-40");
-    if (smoke.retries !== 0 && smoke.retries !== 1)
-      bad("retries must be 0 or 1");
-    if (smoke.batch !== undefined && !NAME.test(smoke.batch)) bad("bad batch");
+    checkSmoke(smoke);
   }
-  // A batch is a matrix id beside the unbatched smokes' ids, so it must not be any step's id.
-  for (const smoke of manifest.smokes)
-    if (smoke.batch !== undefined && ids.has(smoke.batch))
-      fail(`${smoke.id}: batch ${smoke.batch} is another step's id`);
-  // A group that is also another smoke's id would make ONLY= ambiguous.
-  for (const smoke of manifest.smokes)
-    if (smoke.group !== smoke.id && ids.has(smoke.group))
-      fail(`${smoke.id}: group ${smoke.group} is another step's id`);
+  checkNames(manifest, ids);
   return manifest;
 }
 

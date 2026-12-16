@@ -25,7 +25,26 @@ const arrived = (team: 0 | 1): Drone => ({
   z: 0,
   hp: 5,
 });
-describe("Canal Lock", () => {
+describe("Canal Lock map and controls", () => {
+  it("records held inputs during the final repair tick and waits for a fresh mode switch", () => {
+    const w = world();
+    const rig = w.rigs[0]!;
+    const dock = rig.x;
+    rig.hp = 0;
+    rig.respawn = 1;
+    const held = KEY.up | KEY.shift;
+    stepWorld(w, [held, 0]);
+    assert.equal(rig.hp, 5);
+    assert.equal(rig.x, dock);
+    assert.equal(rig.travel, false);
+    assert.equal(rig.previous, held);
+    stepWorld(w, [held, 0]);
+    assert.ok(rig.x > dock);
+    assert.equal(rig.travel, false);
+    stepWorld(w, [[0, KEY.shift], 0]);
+    assert.equal(rig.travel, true);
+  });
+
   it("uses separate bridge and central catwalk clearances", () => {
     assert.equal(walkable(0, 0, false), true);
     assert.equal(walkable(0, 0, true), false);
@@ -63,6 +82,8 @@ describe("Canal Lock", () => {
     );
     assert.equal(r.credits, 30 - 2 * COST);
   });
+});
+describe("Canal Lock posts and scoring", () => {
   it("captures on touch, earns territory income and never resolves simultaneous neutral contact by seat iteration", () => {
     const w = world(),
       post = TURRETS[0];
@@ -107,6 +128,8 @@ describe("Canal Lock", () => {
     stepWorld(w, [0, KEY.fire]);
     assert.deepEqual(w.winners, [0, 1]);
   });
+});
+describe("Canal Lock movement and targeting", () => {
   it("rotates without translating, reverses and jinks relative to the hull, and brakes in travel form", () => {
     const w = world(),
       r = w.rigs[0]!,
@@ -168,6 +191,8 @@ describe("Canal Lock", () => {
       assert.equal(decodeWorld(w), undefined);
     }
   });
+});
+describe("Canal Lock routes and continuation", () => {
   it("routes real paid drones through each bridge and only delivery wins", () => {
     for (const lane of [0, 1]) {
       const w = world(),

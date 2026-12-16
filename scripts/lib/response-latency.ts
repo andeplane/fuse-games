@@ -18,21 +18,7 @@ export interface ControlSample {
     heldMotion?: { left: boolean; right: boolean };
   }>;
 }
-/** Match the requested control transition in its match/round and before its next steering edge.
- * Missing/slow responses are explicit timeouts, never dropped from a percentile silently. */
-export function responseLatencies(
-  inputs: readonly SteeringInput[],
-  own: readonly ControlSample[],
-  observed: readonly ControlSample[],
-  id: string,
-  deadlineMs = 2000,
-): { press: number[]; release: number[]; timedOut: number; eligible: number } {
-  const result = {
-    press: [] as number[],
-    release: [] as number[],
-    timedOut: 0,
-    eligible: 0,
-  };
+function motionTransitions(observed: readonly ControlSample[], id: string) {
   const transitions: ControlSample[] = [];
   let previous:
     { sample: ControlSample; left: boolean; right: boolean } | undefined;
@@ -52,6 +38,25 @@ export function responseLatencies(
       transitions.push(sample);
     previous = { sample, ...controls };
   }
+  return transitions;
+}
+
+/** Match the requested control transition in its match/round and before its next steering edge.
+ * Missing/slow responses are explicit timeouts, never dropped from a percentile silently. */
+export function responseLatencies(
+  inputs: readonly SteeringInput[],
+  own: readonly ControlSample[],
+  observed: readonly ControlSample[],
+  id: string,
+  deadlineMs = 2000,
+): { press: number[]; release: number[]; timedOut: number; eligible: number } {
+  const result = {
+    press: [] as number[],
+    release: [] as number[],
+    timedOut: 0,
+    eligible: 0,
+  };
+  const transitions = motionTransitions(observed, id);
   const edges = inputs.filter((input) => input.sent && input.steeringChanged);
   for (const [index, input] of edges.entries()) {
     const before = own

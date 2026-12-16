@@ -33,6 +33,90 @@ export function gameSourcePath(
   return `/games/${id}/src/${match[2]}`;
 }
 
+function inlineMap(source: string, pathname: string) {
+  const encoded = source.match(
+    /sourceMappingURL=data:application\/json;base64,([^\s]+)/,
+  )?.[1];
+  if (!encoded) throw new Error(`Missing Vite source map: ${pathname}`);
+  const map = JSON.parse(
+    Buffer.from(encoded, "base64").toString(),
+  ) as SourceMap;
+  if (
+    map.version !== 3 ||
+    map.sourceRoot ||
+    map.sources.length !== map.sourcesContent.length
+  )
+    throw new Error(`Unsupported browser source map: ${pathname}`);
+  return map;
+}
+
+async function resolveSources(
+  map: SourceMap,
+  pathname: string,
+  options: GameCoverageOptions,
+) {
+  const generated = resolve(root, `.${pathname}`);
+  const gameRoot = resolve(root, pathname.split("/").slice(1, 4).join("/"));
+  map.sources = await Promise.all(
+    map.sources.map(async (source, index) => {
+      const canonical = gameSourcePath(source, options.gameId);
+      const path = canonical
+        ? resolve(root, `.${canonical}`)
+        : resolve(dirname(generated), source);
+      if (!path.startsWith(`${gameRoot}${sep}`))
+        throw new Error(`Source outside game: ${path}`);
+      if ((await readFile(path, "utf8")) !== map.sourcesContent[index])
+        throw new Error(`Browser source differs from current file: ${path}`);
+      return path;
+    }),
+  );
+}
+
+async function finishCoverage(
+  page: Page,
+  options: GameCoverageOptions,
+  directory: string,
+) {
+  const entries = await page.coverage.stopJSCoverage();
+  const result = [];
+  const cache: Record<string, { data: SourceMap; lineLengths: number[] }> = {};
+  for (const entry of entries) {
+    const pathname = gameSourcePath(
+      decodeURIComponent(new URL(entry.url || "about:blank").pathname),
+      options.gameId,
+    );
+    if (
+      !pathname ||
+      (options.gameId && !pathname.startsWith(`/games/${options.gameId}/src/`))
+    )
+      continue;
+    if (!entry.source) throw new Error(`Missing browser source: ${pathname}`);
+    const map = inlineMap(entry.source, pathname);
+    await resolveSources(map, pathname, options);
+    // Node/tsx and Vite offsets differ; only identical browser text shares a URL.
+    const digest = createHash("sha256").update(entry.source).digest("hex");
+    const url = pathToFileURL(resolve(directory, `browser-${digest}.js`)).href;
+    result.push({
+      scriptId: String(result.length),
+      url,
+      functions: entry.functions,
+    });
+    cache[url] = {
+      data: map,
+      lineLengths: entry.source.split("\n").map((line) => line.length),
+    };
+  }
+  if (!result.length)
+    throw new Error(
+      "No mapped game browser coverage collected; use the Vite source harness",
+    );
+  await mkdir(directory, { recursive: true });
+  await writeFile(
+    resolve(directory, `coverage-browser-${randomUUID()}.json`),
+    JSON.stringify({ result, "source-map-cache": cache }),
+  );
+}
+
 /** Native Chromium ranges, remapped only after checking the exact source Vite executed. */
 export async function startGameCoverage(
   page: Page,
@@ -41,76 +125,5 @@ export async function startGameCoverage(
   const directory = options.directory ?? process.env.FUSE_GAME_COVERAGE_DIR;
   if (!directory) return async () => {};
   await page.coverage.startJSCoverage({ resetOnNavigation: false });
-  return async () => {
-    const entries = await page.coverage.stopJSCoverage();
-    const result = [];
-    const cache: Record<string, { data: SourceMap; lineLengths: number[] }> =
-      {};
-    for (const entry of entries) {
-      const pathname = gameSourcePath(
-        decodeURIComponent(new URL(entry.url || "about:blank").pathname),
-        options.gameId,
-      );
-      if (
-        !pathname ||
-        (options.gameId &&
-          !pathname.startsWith(`/games/${options.gameId}/src/`))
-      )
-        continue;
-      if (!entry.source) throw new Error(`Missing browser source: ${pathname}`);
-      const encoded = entry.source.match(
-        /sourceMappingURL=data:application\/json;base64,([^\s]+)/,
-      )?.[1];
-      if (!encoded) throw new Error(`Missing Vite source map: ${pathname}`);
-      const map = JSON.parse(
-        Buffer.from(encoded, "base64").toString(),
-      ) as SourceMap;
-      if (
-        map.version !== 3 ||
-        map.sourceRoot ||
-        map.sources.length !== map.sourcesContent.length
-      )
-        throw new Error(`Unsupported browser source map: ${pathname}`);
-      const generated = resolve(root, `.${pathname}`);
-      const gameRoot = resolve(root, pathname.split("/").slice(1, 4).join("/"));
-      map.sources = await Promise.all(
-        map.sources.map(async (source, index) => {
-          const canonical = gameSourcePath(source, options.gameId);
-          const path = canonical
-            ? resolve(root, `.${canonical}`)
-            : resolve(dirname(generated), source);
-          if (!path.startsWith(`${gameRoot}${sep}`))
-            throw new Error(`Source outside game: ${path}`);
-          if ((await readFile(path, "utf8")) !== map.sourcesContent[index])
-            throw new Error(
-              `Browser source differs from current file: ${path}`,
-            );
-          return path;
-        }),
-      );
-      // Node/tsx and Vite offsets differ; only identical browser text shares a URL.
-      const digest = createHash("sha256").update(entry.source).digest("hex");
-      const url = pathToFileURL(
-        resolve(directory, `browser-${digest}.js`),
-      ).href;
-      result.push({
-        scriptId: String(result.length),
-        url,
-        functions: entry.functions,
-      });
-      cache[url] = {
-        data: map,
-        lineLengths: entry.source.split("\n").map((line) => line.length),
-      };
-    }
-    if (!result.length)
-      throw new Error(
-        "No mapped game browser coverage collected; use the Vite source harness",
-      );
-    await mkdir(directory, { recursive: true });
-    await writeFile(
-      resolve(directory, `coverage-browser-${randomUUID()}.json`),
-      JSON.stringify({ result, "source-map-cache": cache }),
-    );
-  };
+  return () => finishCoverage(page, options, directory);
 }

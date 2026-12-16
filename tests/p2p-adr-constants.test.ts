@@ -8,30 +8,7 @@ import {
   TICK_HZ,
 } from "../games/fuse-riders/src/engine/game.js";
 import { MAX_STEPS_PER_TICK } from "../games/fuse-riders/src/engine/tick-driver.js";
-import {
-  TickClock,
-  SNAP_TICKS,
-  TICK_MS,
-  BUFFERED_ENTRIES,
-  FUTURE_TICKS,
-  PACKET_ENTRIES,
-  RETAINED_ENTRIES,
-  ROLLBACK_TICKS,
-  SEQ_AHEAD,
-  SNAPSHOT_INTERVAL,
-  SNAPSHOTS_RETAINED,
-  STALL_TICKS,
-  MAX_PACKET_BYTES,
-  MAX_PACKET_ENTRIES,
-  MAX_SNAPSHOT_BYTES,
-  DISCONNECT_MS,
-  HASH_INTERVAL,
-  HASH_LAG,
-  SNAPSHOT_BUFFER_LIMIT,
-  SNAPSHOT_RETRY_MS,
-  STALLED_GAP_MS,
-  WINDOW_GRACE_MS,
-} from "fuse-netcode";
+import * as netcode from "fuse-netcode";
 import { DEFAULT_MAX_FAST_BYTES } from "fuse-network-fe";
 import { ROOM_RECONNECT_GRACE_MS } from "fuse-network-protocol";
 import { ROOM_TTL_MS } from "fuse-network-be";
@@ -129,40 +106,52 @@ test("every numeric constant the netcode core exports has a row in ADR 047", asy
 
 test("the couplings ADR 047 marks as checked hold", () => {
   // C1: speculation never outruns the rollback window.
-  assert.equal(STALL_TICKS, ROLLBACK_TICKS);
+  assert.equal(netcode.STALL_TICKS, netcode.ROLLBACK_TICKS);
   // C2: the oldest repairable entry is at W - ROLLBACK_TICKS + 1 and needs a snapshot at or before W - ROLLBACK_TICKS;
   // the oldest retained one is at most W - SNAPSHOT_INTERVAL * (SNAPSHOTS_RETAINED - 1).
-  assert.ok(SNAPSHOT_INTERVAL * (SNAPSHOTS_RETAINED - 1) >= ROLLBACK_TICKS);
+  assert.ok(
+    netcode.SNAPSHOT_INTERVAL * (netcode.SNAPSHOTS_RETAINED - 1) >=
+      netcode.ROLLBACK_TICKS,
+  );
   // C3: hashes exist only at retained snapshot ticks, and the hashed tick is still in the ring when it is sent.
-  assert.equal(HASH_INTERVAL % SNAPSHOT_INTERVAL, 0);
-  assert.equal(HASH_LAG % SNAPSHOT_INTERVAL, 0);
-  assert.ok(HASH_LAG <= SNAPSHOT_INTERVAL * (SNAPSHOTS_RETAINED - 1));
+  assert.equal(netcode.HASH_INTERVAL % netcode.SNAPSHOT_INTERVAL, 0);
+  assert.equal(netcode.HASH_LAG % netcode.SNAPSHOT_INTERVAL, 0);
+  assert.ok(
+    netcode.HASH_LAG <=
+      netcode.SNAPSHOT_INTERVAL * (netcode.SNAPSHOTS_RETAINED - 1),
+  );
   // C4: one cap under three names.
-  assert.equal(MAX_PACKET_ENTRIES, PACKET_ENTRIES);
-  assert.equal(DEFAULT_MAX_FAST_BYTES, MAX_PACKET_BYTES);
+  assert.equal(netcode.MAX_PACKET_ENTRIES, netcode.PACKET_ENTRIES);
+  assert.equal(DEFAULT_MAX_FAST_BYTES, netcode.MAX_PACKET_BYTES);
   // C5: the clock's tick length is the simulation's, and it has one rate: game speed is steps per log tick, so a tick
   // bound is the same wall time in every phase and nobody stalls on a silent rider before it can be logged absent.
-  assert.equal(TICK_MS * TICK_HZ, 1000);
+  assert.equal(netcode.TICK_MS * TICK_HZ, 1000);
   assert.ok(BOTS_ONLY_STEPS_PER_TICK > 1);
   // The bots-only count climbs with time but never past the cap the snapshot guard and the catch-up budget assume.
   assert.ok(BOTS_ONLY_MAX_STEPS_PER_TICK >= BOTS_ONLY_STEPS_PER_TICK);
   assert.equal(MAX_STEPS_PER_TICK, BOTS_ONLY_MAX_STEPS_PER_TICK);
   assert.equal(botsOnlySteps(0), BOTS_ONLY_STEPS_PER_TICK);
   assert.equal(botsOnlySteps(Number.MAX_SAFE_INTEGER), MAX_STEPS_PER_TICK);
-  assert.equal("rate" in TickClock.prototype, false);
-  assert.ok(DISCONNECT_MS < STALL_TICKS * TICK_MS);
+  assert.equal("rate" in netcode.TickClock.prototype, false);
+  assert.ok(netcode.DISCONNECT_MS < netcode.STALL_TICKS * netcode.TICK_MS);
   // C6: an honest out-of-reach stream gets a stalled-gap wait and a snapshot retry in before its owner stops counting as heard.
-  assert.ok(WINDOW_GRACE_MS >= STALLED_GAP_MS + SNAPSHOT_RETRY_MS);
+  assert.ok(
+    netcode.WINDOW_GRACE_MS >=
+      netcode.STALLED_GAP_MS + netcode.SNAPSHOT_RETRY_MS,
+  );
   // C6: a link just up holds off an absence for one DISCONNECT_MS, which nobody stalls on at 1×.
-  assert.ok(DISCONNECT_MS < STALL_TICKS * TICK_MS);
+  assert.ok(netcode.DISCONNECT_MS < netcode.STALL_TICKS * netcode.TICK_MS);
   // C7: a follower still slewing toward the authority is never refused as too far ahead.
-  assert.ok(FUTURE_TICKS > SNAP_TICKS);
+  assert.ok(netcode.FUTURE_TICKS > netcode.SNAP_TICKS);
   // C9: a full snapshot's base64 text fits the buffer it is served through.
-  assert.ok(SNAPSHOT_BUFFER_LIMIT > Math.ceil((MAX_SNAPSHOT_BYTES * 4) / 3));
+  assert.ok(
+    netcode.SNAPSHOT_BUFFER_LIMIT >
+      Math.ceil((netcode.MAX_SNAPSHOT_BYTES * 4) / 3),
+  );
   // C12: the service's room lifetime is the protocol's reconnect grace.
   assert.equal(ROOM_TTL_MS, ROOM_RECONNECT_GRACE_MS);
   // C13: out of reach starts beyond what a NACK can repair and beyond what the buffer may hold.
-  assert.equal(SEQ_AHEAD, BUFFERED_ENTRIES * 16);
-  assert.ok(SEQ_AHEAD > RETAINED_ENTRIES);
-  assert.ok(SEQ_AHEAD >= BUFFERED_ENTRIES);
+  assert.equal(netcode.SEQ_AHEAD, netcode.BUFFERED_ENTRIES * 16);
+  assert.ok(netcode.SEQ_AHEAD > netcode.RETAINED_ENTRIES);
+  assert.ok(netcode.SEQ_AHEAD >= netcode.BUFFERED_ENTRIES);
 });
