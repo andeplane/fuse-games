@@ -63,12 +63,10 @@ const text = (value: unknown, max: number): value is string =>
   value.length > 0 &&
   value.length <= max &&
   !/[\u0000-\u001f\u007f]/.test(value);
-/** Strict read boundary also strips storage-only scope/index fields. */
-export function parseActivity(
-  raw: unknown,
-  now = Date.now(),
-): GameActivity | undefined {
-  if (
+type RawActivity = Record<string, unknown>;
+type ActivityIds = Pick<GameActivity, "id" | "groupId" | "gameId">;
+function activityIdentity(raw: unknown): raw is RawActivity & ActivityIds {
+  return !(
     !plain(raw) ||
     raw.version !== 1 ||
     !opaque(raw.id) ||
@@ -78,13 +76,29 @@ export function parseActivity(
     !["solo", "multiplayer", "unknown"].includes(String(raw.mode)) ||
     !["peer-agreed", "account-reported", "server-replayed"].includes(
       String(raw.proof),
-    ) ||
+    )
+  );
+}
+type ActivityTiming = Pick<GameActivity, "endedAt" | "rounds">;
+function activityTime(raw: RawActivity): raw is RawActivity & ActivityTiming {
+  return !(
     !integer(raw.endedAt) ||
     !integer(raw.rounds) ||
     raw.rounds < 1 ||
     raw.rounds > 1_000_000 ||
     (raw.round !== undefined && (!integer(raw.round) || raw.round < 1)) ||
-    (raw.kind === "round") !== (raw.round !== undefined) ||
+    (raw.kind === "round") !== (raw.round !== undefined)
+  );
+}
+type ActivitySummary = Pick<GameActivity, "title"> & {
+  players: unknown[];
+  context: RawActivity;
+};
+function activitySummary(
+  raw: RawActivity,
+  now: number,
+): raw is RawActivity & ActivitySummary {
+  return !(
     !text(raw.title, 512) ||
     !Array.isArray(raw.players) ||
     !raw.players.length ||
@@ -93,44 +107,85 @@ export function parseActivity(
     Object.keys(raw.context).length > 24 ||
     (raw.expiresAt !== undefined &&
       (!integer(raw.expiresAt) || raw.expiresAt <= now))
+  );
+}
+function validStats(
+  player: RawActivity,
+): player is RawActivity & { stats: Record<string, number> } {
+  return (
+    plain(player.stats) &&
+    Object.keys(player.stats).length <= 64 &&
+    Object.entries(player.stats).every(
+      ([key, value]) =>
+        /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(key) &&
+        typeof value === "number" &&
+        Number.isFinite(value),
+    )
+  );
+}
+function validScore(
+  player: RawActivity,
+): player is RawActivity & { place: number; score: number; wins: number } {
+  return !(
+    !integer(player.place) ||
+    player.place < 1 ||
+    player.place > 128 ||
+    typeof player.score !== "number" ||
+    !Number.isFinite(player.score) ||
+    !integer(player.wins)
+  );
+}
+function readActivityPlayer(player: unknown): ActivityPlayer | undefined {
+  if (
+    !plain(player) ||
+    !opaque(player.id) ||
+    (player.publicId !== undefined && !validPublicId(player.publicId)) ||
+    !text(player.name, 100) ||
+    typeof player.bot !== "boolean" ||
+    !validScore(player) ||
+    !validStats(player)
+  )
+    return;
+  if (player.label !== undefined && !text(player.label, 160)) return;
+  return {
+    id: player.id,
+    ...(player.publicId === undefined ? {} : { publicId: player.publicId }),
+    name: player.name,
+    ...(player.label === undefined ? {} : { label: player.label }),
+    bot: player.bot,
+    place: player.place,
+    score: player.score,
+    wins: player.wins,
+    stats: { ...player.stats },
+  };
+}
+function activityContext(context: RawActivity) {
+  return Object.entries(context).every(
+    ([key, value]) =>
+      /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(key) &&
+      (typeof value === "boolean" ||
+        (typeof value === "number" && Number.isFinite(value)) ||
+        (typeof value === "string" &&
+          value.length <= 512 &&
+          !/[\u0000-\u001f\u007f]/.test(value))),
+  );
+}
+/** Strict read boundary also strips storage-only scope/index fields. */
+export function parseActivity(
+  raw: unknown,
+  now = Date.now(),
+): GameActivity | undefined {
+  if (
+    !activityIdentity(raw) ||
+    !activityTime(raw) ||
+    !activitySummary(raw, now)
   )
     return;
   const players: ActivityPlayer[] = [];
-  for (const player of raw.players) {
-    if (
-      !plain(player) ||
-      !opaque(player.id) ||
-      (player.publicId !== undefined && !validPublicId(player.publicId)) ||
-      !text(player.name, 100) ||
-      typeof player.bot !== "boolean" ||
-      !integer(player.place) ||
-      player.place < 1 ||
-      player.place > 128 ||
-      typeof player.score !== "number" ||
-      !Number.isFinite(player.score) ||
-      !integer(player.wins) ||
-      !plain(player.stats) ||
-      Object.keys(player.stats).length > 64 ||
-      !Object.entries(player.stats).every(
-        ([key, value]) =>
-          /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(key) &&
-          typeof value === "number" &&
-          Number.isFinite(value),
-      )
-    )
-      return;
-    if (player.label !== undefined && !text(player.label, 160)) return;
-    players.push({
-      id: player.id,
-      ...(player.publicId === undefined ? {} : { publicId: player.publicId }),
-      name: player.name,
-      ...(player.label === undefined ? {} : { label: player.label }),
-      bot: player.bot,
-      place: player.place,
-      score: player.score,
-      wins: player.wins,
-      stats: { ...player.stats } as Record<string, number>,
-    });
+  for (const entry of raw.players) {
+    const player = readActivityPlayer(entry);
+    if (!player) return;
+    players.push(player);
   }
   if (
     new Set(players.map((player) => player.id)).size !== players.length ||
@@ -138,18 +193,7 @@ export function parseActivity(
       !players.some((player) => player.id === raw.winner))
   )
     return;
-  if (
-    !Object.entries(raw.context).every(
-      ([key, value]) =>
-        /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(key) &&
-        (typeof value === "boolean" ||
-          (typeof value === "number" && Number.isFinite(value)) ||
-          (typeof value === "string" &&
-            value.length <= 512 &&
-            !/[\u0000-\u001f\u007f]/.test(value))),
-    )
-  )
-    return;
+  if (!activityContext(raw.context)) return;
   return {
     version: 1,
     id: raw.id,

@@ -383,6 +383,18 @@ async function inviteRoomFriend(
   json(await store.invite(room, bearer(req), uid, await readJson(req)));
 }
 
+function allowSearch(
+  method: string | undefined,
+  address: string,
+  budget: AddressBudget,
+): boolean {
+  if (method !== "GET") return false;
+  // Protect identity verification and the database independently of room invites.
+  if (!budget.take(address))
+    throw new RoomError(429, "Too many searches; try later");
+  return true;
+}
+
 /** Friends and presence are account routes. Room invites use a seat token and a separate identity header. */
 export function createFriendsHttp(
   store: FriendsStore,
@@ -417,12 +429,11 @@ export function createFriendsHttp(
         await inviteRoomFriend(req, invite[1]!, store, identity, json);
         return true;
       }
-      if (url.pathname === "/api/friends/search") {
-        if (method !== "GET") return false;
-        // Protect identity verification and the database independently of room invites.
-        if (!nameLookups.take(address))
-          throw new RoomError(429, "Too many searches; try later");
-      }
+      if (
+        url.pathname === "/api/friends/search" &&
+        !allowSearch(method, address, nameLookups)
+      )
+        return false;
       const uid = await identity(bearer(req));
       if (!uid) {
         json({ error: "Sign in first" }, 401);
