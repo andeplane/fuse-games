@@ -90,6 +90,69 @@ function permute(state: RoomState): void {
     state.game.settings.weights = backwardsKeys(state.game.settings.weights);
 }
 
+function overlappingItems({ game }: RoomState) {
+  if (game.phase !== "playing") return { obstacles: 0, pickups: 0 };
+  return {
+    obstacles: Number(game.obstacles.length > 1),
+    pickups: Number(game.pickups.length > 1),
+  };
+}
+function tiedRound(state: RoomState, events: ReturnType<typeof applyTick>) {
+  return (
+    events.some((event) => event.type === "roundEnded") &&
+    new Set(state.game.roundPlacements.map(({ place }) => place)).size <
+      state.game.roundPlacements.length
+  );
+}
+function checkCanonicalLists(state: RoomState) {
+  for (const list of [
+    state.game.obstacles,
+    state.game.pickups,
+    state.game.tracers,
+  ])
+    assert.deepEqual(
+      list.map((item) => item.id),
+      list.map((item) => item.id).sort((a, b) => a - b),
+      "the engine keeps obstacles, pickups and tracers in id order",
+    );
+}
+function checkEquipment(
+  state: RoomState,
+  { tick, checked }: { tick: number; checked: boolean },
+) {
+  let multiEffectRiderTicks = 0;
+  for (const player of state.game.players.values()) {
+    if (player.effects.length > 1) multiEffectRiderTicks++;
+    if (!checked) continue;
+    // A rider's effects and weapons are sequences the engine keeps canonical itself (`applyEffect` inserts into a
+    // sorted list): table order, then deadline; weapons in priority order.
+    const effects = player.effects.map(
+      (effect) =>
+        [EFFECT_KINDS.indexOf(effect.kind), effect.untilTick] as const,
+    );
+    assert.deepEqual(
+      effects,
+      [...effects].sort((a, b) => a[0] - b[0] || a[1] - b[1]),
+      `tick ${tick}: ${player.id}'s effects are in table and deadline order`,
+    );
+    assert.deepEqual(
+      player.armed,
+      WEAPON_KINDS.filter((kind) => player.armed.includes(kind)),
+      `tick ${tick}: ${player.id}'s weapons are in priority order, once each`,
+    );
+  }
+  return multiEffectRiderTicks;
+}
+function assertOrderHash(state: RoomState, tick: number, expected: string) {
+  state.game.obstacles.sort((a, b) => a.id - b.id);
+  state.game.pickups.sort((a, b) => a.id - b.id);
+  state.game.tracers.sort((a, b) => a.id - b.id);
+  assert.equal(
+    hashRoomState(state),
+    expected,
+    `insertion order changed tick ${tick}`,
+  );
+}
 test("the whole mechanic replay survives reversed map and settings insertion order at every tick", (t) => {
   const recording: Recording = JSON.parse(
     readFileSync(
@@ -120,59 +183,17 @@ test("the whole mechanic replay survives reversed map and settings insertion ord
     // stride the next check proves the fold survived the whole run of ticks since, not just one. The counters
     // feed the coverage claims below, so they count on every tick whatever the stride is.
     const checked = tick % REPLAY_STRIDE === 0 || tick === recording.ticks;
-    if (checked)
-      for (const list of [
-        state.game.obstacles,
-        state.game.pickups,
-        state.game.tracers,
-      ])
-        assert.deepEqual(
-          list.map((item) => item.id),
-          list.map((item) => item.id).sort((a, b) => a - b),
-          "the engine keeps obstacles, pickups and tracers in id order",
-        );
-    for (const player of state.game.players.values()) {
-      if (player.effects.length > 1) multiEffectRiderTicks++;
-      if (!checked) continue;
-      // A rider's effects and weapons are sequences the engine keeps canonical itself (`applyEffect` inserts into a
-      // sorted list): table order, then deadline; weapons in priority order.
-      const effects = player.effects.map(
-        (effect) =>
-          [EFFECT_KINDS.indexOf(effect.kind), effect.untilTick] as const,
-      );
-      assert.deepEqual(
-        effects,
-        [...effects].sort((a, b) => a[0] - b[0] || a[1] - b[1]),
-        `tick ${tick}: ${player.id}'s effects are in table and deadline order`,
-      );
-      assert.deepEqual(
-        player.armed,
-        WEAPON_KINDS.filter((kind) => player.armed.includes(kind)),
-        `tick ${tick}: ${player.id}'s weapons are in priority order, once each`,
-      );
-    }
-    if (state.game.phase === "playing") {
-      if (state.game.obstacles.length > 1) obstacleTicks++;
-      if (state.game.pickups.length > 1) pickupTicks++;
-    }
+    if (checked) checkCanonicalLists(state);
+    multiEffectRiderTicks += checkEquipment(state, { tick, checked });
+    const overlap = overlappingItems(state);
+    obstacleTicks += overlap.obstacles;
+    pickupTicks += overlap.pickups;
     if (checked) permute(state);
     const events = applyTick(state, recording.creator, streams(tick), bots);
-    if (
-      events.some((event) => event.type === "roundEnded") &&
-      new Set(state.game.roundPlacements.map(({ place }) => place)).size <
-        state.game.roundPlacements.length
-    )
-      tiedRounds++;
+    if (tiedRound(state, events)) tiedRounds++;
     if (state.game.bombs.size > 1) bombTicks++;
     if (!checked) continue;
-    state.game.obstacles.sort((a, b) => a.id - b.id);
-    state.game.pickups.sort((a, b) => a.id - b.id);
-    state.game.tracers.sort((a, b) => a.id - b.id);
-    assert.equal(
-      hashRoomState(state),
-      golden.hashes[tick - 1],
-      `insertion order changed tick ${tick}`,
-    );
+    assertOrderHash(state, tick, golden.hashes[tick - 1]!);
   }
   assert.ok(bombTicks > 0, "the workload exercises concurrent bombs");
   assert.ok(obstacleTicks > 0, "the workload plays among several obstacles");
