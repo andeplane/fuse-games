@@ -1,5 +1,10 @@
 import type { IncomingMessage } from "node:http";
-import { createRemoteJWKSet, jwtVerify, type JWTVerifyGetKey } from "jose";
+import {
+  createRemoteJWKSet,
+  jwtVerify,
+  type JWTPayload,
+  type JWTVerifyGetKey,
+} from "jose";
 import { RoomError } from "fuse-network-be";
 
 export interface DeveloperPrincipal {
@@ -20,6 +25,52 @@ export const DEVELOPER_EMAILS: ReadonlySet<string> = new Set([
   "richard.rormark@gmail.com",
   "sindre@scrimba.com",
 ]);
+
+function verifiedProvider(firebase: unknown) {
+  return (
+    !!firebase &&
+    typeof firebase === "object" &&
+    "sign_in_provider" in firebase &&
+    firebase.sign_in_provider === "google.com"
+  );
+}
+
+function validAuthenticationTime(
+  payload: JWTPayload,
+  now: () => number,
+): payload is JWTPayload & { auth_time: number } {
+  return !(
+    typeof payload.auth_time !== "number" ||
+    !Number.isFinite(payload.auth_time) ||
+    payload.auth_time * 1000 > now() + 5000 ||
+    typeof payload.exp !== "number"
+  );
+}
+
+function developerIdentity(
+  payload: JWTPayload,
+  emails: ReadonlySet<string>,
+  now: () => number,
+): DeveloperPrincipal | undefined {
+  const firebase = payload.firebase;
+  if (
+    !payload.sub ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(payload.sub) ||
+    /^__.*__$/.test(payload.sub) ||
+    !verifiedProvider(firebase) ||
+    payload.email_verified !== true ||
+    typeof payload.email !== "string" ||
+    !emails.has(payload.email.toLowerCase()) ||
+    !validAuthenticationTime(payload, now)
+  )
+    return undefined;
+  return {
+    uid: payload.sub,
+    email: payload.email.toLowerCase(),
+    authTime: payload.auth_time * 1000,
+  };
+}
+
 export function createDeveloperVerifier(
   projectId: string,
   keys: JWTVerifyGetKey = createRemoteJWKSet(
@@ -44,29 +95,7 @@ export function createDeveloperVerifier(
         currentDate: new Date(now()),
         clockTolerance: 5,
       });
-      const firebase = payload.firebase;
-      if (
-        !payload.sub ||
-        !/^[A-Za-z0-9_-]{1,128}$/.test(payload.sub) ||
-        /^__.*__$/.test(payload.sub) ||
-        !firebase ||
-        typeof firebase !== "object" ||
-        !("sign_in_provider" in firebase) ||
-        firebase.sign_in_provider !== "google.com" ||
-        payload.email_verified !== true ||
-        typeof payload.email !== "string" ||
-        !emails.has(payload.email.toLowerCase()) ||
-        typeof payload.auth_time !== "number" ||
-        !Number.isFinite(payload.auth_time) ||
-        payload.auth_time * 1000 > now() + 5000 ||
-        typeof payload.exp !== "number"
-      )
-        return undefined;
-      return {
-        uid: payload.sub,
-        email: payload.email.toLowerCase(),
-        authTime: payload.auth_time * 1000,
-      };
+      return developerIdentity(payload, emails, now);
     } catch {
       return undefined;
     }

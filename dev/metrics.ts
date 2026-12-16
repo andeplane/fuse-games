@@ -27,28 +27,65 @@ export function metricsQuery(filters: MetricsFilters): string {
   return `/api/dev/metrics?${query}`;
 }
 
-export function renderMetrics(
+interface Comparison {
+  periodControl: HTMLSelectElement;
+  sort: SortKey;
+  descending: boolean;
+}
+
+function gameRows(
+  dom: Dom,
+  data: MetricsResponse,
+  { periodControl, sort, descending }: Comparison,
+  onGame: (gameId: string) => void,
+) {
+  const { node, button } = dom;
+  const body = node("tbody");
+  const rows = comparisonRows(
+    data.games,
+    periodControl.value,
+    sort,
+    descending,
+  );
+  for (const row of rows) {
+    const tr = node("tr");
+    const name = node("th");
+    name.scope = "row";
+    name.append(
+      button(
+        row.gameId ?? "All games",
+        () => onGame(row.gameId ?? ""),
+        "text-button",
+      ),
+    );
+    tr.append(name);
+    for (const [key] of measures)
+      tr.append(node("td", "number", row[key].toLocaleString()));
+    body.append(tr);
+  }
+  if (!rows.length) {
+    const td = node("td", "empty-state", "No game activity for this period.");
+    td.colSpan = 6;
+    const row = node("tr");
+    row.append(td);
+    body.append(row);
+  }
+  return body;
+}
+
+function sortIndicator(key: SortKey, { sort, descending }: Comparison) {
+  if (key !== sort) return { aria: "none", suffix: "" };
+  return descending
+    ? { aria: "descending", suffix: " ↓" }
+    : { aria: "ascending", suffix: " ↑" };
+}
+
+function gameComparison(
   dom: Dom,
   data: MetricsResponse,
   onGame: (gameId: string) => void,
-): HTMLElement {
+) {
   const { node, button, field, select } = dom;
-  const section = node("section", "metrics-result");
-  const description = node(
-    "p",
-    "muted",
-    `Aligned ${data.period} periods · ${data.from} to ${data.toExclusive} (end exclusive) · UTC`,
-  );
-  section.append(description);
-  if (!data.series.some((row) => row.events > 0)) {
-    section.append(
-      node(
-        "p",
-        "empty-state",
-        "No activity in this range. Try another date range or game.",
-      ),
-    );
-  }
   const compare = node("section", "comparison");
   const compareHeading = node("div", "section-heading");
   compareHeading.append(node("h2", "", "Games compared"));
@@ -80,16 +117,15 @@ export function renderMetrics(
     const head = node("thead");
     const headingRow = node("tr");
     const columns = [["gameId", "Game"], ...measures] as const;
+    const comparison = { periodControl, sort, descending };
     for (const [key, label] of columns) {
       const th = node("th");
       th.scope = "col";
-      th.setAttribute(
-        "aria-sort",
-        sort === key ? (descending ? "descending" : "ascending") : "none",
-      );
+      const indicator = sortIndicator(key, comparison);
+      th.setAttribute("aria-sort", indicator.aria);
       th.append(
         button(
-          `${label}${sort === key ? (descending ? " ↓" : " ↑") : ""}`,
+          label + indicator.suffix,
           () => {
             descending = sort === key ? !descending : key !== "gameId";
             sort = key;
@@ -106,41 +142,73 @@ export function renderMetrics(
       headingRow.append(th);
     }
     head.append(headingRow);
-    const body = node("tbody");
-    const rows = comparisonRows(
-      data.games,
-      periodControl.value,
-      sort,
-      descending,
-    );
-    for (const row of rows) {
-      const tr = node("tr");
-      const name = node("th");
-      name.scope = "row";
-      name.append(
-        button(
-          row.gameId ?? "All games",
-          () => onGame(row.gameId ?? ""),
-          "text-button",
-        ),
-      );
-      tr.append(name);
-      for (const [key] of measures)
-        tr.append(node("td", "number", row[key].toLocaleString()));
-      body.append(tr);
-    }
-    if (!rows.length) {
-      const td = node("td", "empty-state", "No game activity for this period.");
-      td.colSpan = 6;
-      const row = node("tr");
-      row.append(td);
-      body.append(row);
-    }
+    const body = gameRows(dom, data, comparison, onGame);
     table.append(caption, head, body);
     tableWrap.replaceChildren(table);
   }
   periodControl.addEventListener("change", drawComparison);
   drawComparison();
+  return compare;
+}
+
+function chartData(node: Dom["node"], data: MetricsResponse) {
+  const details = node("details", "data-details");
+  details.append(node("summary", "", "View chart data as a table"));
+  const wrap = node("div", "table-wrap");
+  const table = node("table");
+  table.append(
+    node("caption", "sr-only", `${data.period} activity counts · UTC`),
+  );
+  const header = node("thead");
+  const headerRow = node("tr");
+  for (const label of [
+    "Period start · UTC",
+    ...measures.map(([, title]) => title),
+  ]) {
+    const th = node("th", "", label);
+    th.scope = "col";
+    headerRow.append(th);
+  }
+  header.append(headerRow);
+  const body = node("tbody");
+  for (const row of data.series) {
+    const tr = node("tr");
+    const date = node("th", "", row.periodStart);
+    date.scope = "row";
+    tr.append(date);
+    for (const [measure] of measures)
+      tr.append(node("td", "number", row[measure].toLocaleString()));
+    body.append(tr);
+  }
+  table.append(header, body);
+  wrap.append(table);
+  details.append(wrap);
+  return details;
+}
+
+export function renderMetrics(
+  dom: Dom,
+  data: MetricsResponse,
+  onGame: (gameId: string) => void,
+): HTMLElement {
+  const { node } = dom;
+  const section = node("section", "metrics-result");
+  const description = node(
+    "p",
+    "muted",
+    `Aligned ${data.period} periods · ${data.from} to ${data.toExclusive} (end exclusive) · UTC`,
+  );
+  section.append(description);
+  if (!data.series.some((row) => row.events > 0)) {
+    section.append(
+      node(
+        "p",
+        "empty-state",
+        "No activity in this range. Try another date range or game.",
+      ),
+    );
+  }
+  const compare = gameComparison(dom, data, onGame);
   section.append(compare);
   const heading = node(
     "h2",
@@ -178,37 +246,7 @@ export function renderMetrics(
     charts.append(figure);
   }
   section.append(charts);
-  const details = node("details", "data-details");
-  details.append(node("summary", "", "View chart data as a table"));
-  const wrap = node("div", "table-wrap");
-  const table = node("table");
-  table.append(
-    node("caption", "sr-only", `${data.period} activity counts · UTC`),
-  );
-  const header = node("thead");
-  const headerRow = node("tr");
-  for (const label of [
-    "Period start · UTC",
-    ...measures.map(([, title]) => title),
-  ]) {
-    const th = node("th", "", label);
-    th.scope = "col";
-    headerRow.append(th);
-  }
-  header.append(headerRow);
-  const body = node("tbody");
-  for (const row of data.series) {
-    const tr = node("tr");
-    const date = node("th", "", row.periodStart);
-    date.scope = "row";
-    tr.append(date);
-    for (const [measure] of measures)
-      tr.append(node("td", "number", row[measure].toLocaleString()));
-    body.append(tr);
-  }
-  table.append(header, body);
-  wrap.append(table);
-  details.append(wrap);
+  const details = chartData(node, data);
   section.append(details);
   return section;
 }

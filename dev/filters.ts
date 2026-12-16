@@ -133,13 +133,117 @@ export function constrain(
     ]),
   };
 }
+
+type FilterUpdate = (
+  edit: (filters: EventFilters) => void,
+  rebuild?: boolean,
+  focusKey?: string,
+) => void;
+function parseValue(text: string, valueType: HTMLSelectElement) {
+  if (valueType.value === "null") return null;
+  if (valueType.value === "boolean") return text.toLowerCase() === "true";
+  if (valueType.value === "number") return Number(text);
+  return text;
+}
+
+function newConstraint(): EventConstraint {
+  return { field: "kind", operator: "eq", value: "round" };
+}
+
+function constraintEditor(
+  dom: Dom,
+  fields: readonly string[],
+  update: FilterUpdate,
+) {
+  const { node, select, field, button } = dom;
+  const operators = [
+    ["eq", "is"],
+    ["neq", "is not"],
+    ["contains", "contains"],
+    ["gt", ">"],
+    ["gte", "≥"],
+    ["lt", "<"],
+    ["lte", "≤"],
+    ["exists", "exists"],
+  ] as const;
+  return (rule: EventConstraint, groupIndex: number, index: number) => {
+    const row = node("div", "constraint");
+    const property = select(
+      [...new Set([...fields, rule.field])].map((key) => [
+        key,
+        fieldLabel(key),
+      ]),
+      rule.field,
+    );
+    const operator = select(operators, rule.operator);
+    const value = node("input");
+    value.value = rule.value === null ? "null" : String(rule.value);
+    value.maxLength = 200;
+    const valueType = select(
+      [
+        ["string", "Text"],
+        ["number", "Number"],
+        ["boolean", "Boolean"],
+        ["null", "Null"],
+      ],
+      rule.value === null ? "null" : typeof rule.value,
+    );
+    value.disabled = valueType.value === "null";
+    property.dataset.eventField = "true";
+    for (const [name, control] of [
+      ["property", property],
+      ["operator", operator],
+      ["type", valueType],
+      ["value", value],
+    ] as const)
+      control.dataset.focusKey = `filter-${groupIndex}-${index}-${name}`;
+    const save = () => {
+      value.disabled = valueType.value === "null";
+      update((next) => {
+        const parsed = parseValue(value.value, valueType);
+        if (typeof parsed === "number" && !Number.isFinite(parsed)) return;
+        next.groups[groupIndex]![index] = {
+          field: property.value,
+          operator: operator.value as EventConstraint["operator"],
+          value: parsed,
+        };
+      }, false);
+    };
+    property.addEventListener("change", save);
+    operator.addEventListener("change", save);
+    value.addEventListener("change", save);
+    valueType.addEventListener("change", save);
+    row.append(
+      node("span", "filter-join", index ? "AND" : "Where"),
+      field("Property", property),
+      field("Condition", operator),
+      field("Type", valueType),
+      field("Value", value),
+      button(
+        "Remove",
+        () =>
+          update(
+            (next) => {
+              next.groups[groupIndex]!.splice(index, 1);
+              next.groups = next.groups.filter((group) => group.length);
+            },
+            true,
+            "filters-summary",
+          ),
+        "quiet",
+      ),
+    );
+    return row;
+  };
+}
+
 export function filterEditor(
   dom: Dom,
   filters: EventFilters,
   fields: readonly string[],
   change: (filters: EventFilters, rebuild?: boolean, focusKey?: string) => void,
 ): HTMLElement {
-  const { node, select, field, button } = dom;
+  const { node, button } = dom;
   const section = node("details", "filter-builder");
   section.open = filters.groups.length > 0;
   const count = filters.groups.reduce((sum, group) => sum + group.length, 0);
@@ -161,95 +265,12 @@ export function filterEditor(
     filters = next;
     change(next, rebuild, focusKey);
   };
-  const operators = [
-    ["eq", "is"],
-    ["neq", "is not"],
-    ["contains", "contains"],
-    ["gt", ">"],
-    ["gte", "≥"],
-    ["lt", "<"],
-    ["lte", "≤"],
-    ["exists", "exists"],
-  ] as const;
+  const constraint = constraintEditor(dom, fields, update);
   filters.groups.forEach((group, groupIndex) => {
     if (groupIndex) body.append(node("p", "filter-join", "OR"));
     const block = node("div", "filter-group");
     group.forEach((rule, index) => {
-      const row = node("div", "constraint");
-      const property = select(
-        [...new Set([...fields, rule.field])].map((key) => [
-          key,
-          fieldLabel(key),
-        ]),
-        rule.field,
-      );
-      const operator = select(operators, rule.operator);
-      const value = node("input");
-      value.value = rule.value === null ? "null" : String(rule.value);
-      value.maxLength = 200;
-      const valueType = select(
-        [
-          ["string", "Text"],
-          ["number", "Number"],
-          ["boolean", "Boolean"],
-          ["null", "Null"],
-        ],
-        rule.value === null ? "null" : typeof rule.value,
-      );
-      value.disabled = valueType.value === "null";
-      property.dataset.eventField = "true";
-      for (const [name, control] of [
-        ["property", property],
-        ["operator", operator],
-        ["type", valueType],
-        ["value", value],
-      ] as const)
-        control.dataset.focusKey = `filter-${groupIndex}-${index}-${name}`;
-      const save = () => {
-        value.disabled = valueType.value === "null";
-        update((next) => {
-          const text = value.value;
-          const parsed =
-            valueType.value === "null"
-              ? null
-              : valueType.value === "boolean"
-                ? text.toLowerCase() === "true"
-                : valueType.value === "number"
-                  ? Number(text)
-                  : text;
-          if (typeof parsed === "number" && !Number.isFinite(parsed)) return;
-          next.groups[groupIndex]![index] = {
-            field: property.value,
-            operator: operator.value as EventConstraint["operator"],
-            value: parsed,
-          };
-        }, false);
-      };
-      property.addEventListener("change", save);
-      operator.addEventListener("change", save);
-      value.addEventListener("change", save);
-      valueType.addEventListener("change", save);
-      row.append(
-        node("span", "filter-join", index ? "AND" : "Where"),
-        field("Property", property),
-        field("Condition", operator),
-        field("Type", valueType),
-        field("Value", value),
-        button(
-          "Remove",
-          () =>
-            update(
-              (next) => {
-                next.groups[groupIndex]!.splice(index, 1);
-                next.groups = next.groups.filter((group) => group.length);
-              },
-              true,
-              "filters-summary",
-            ),
-          "quiet",
-        ),
-      );
-      block.append(row);
+      block.append(constraint(rule, groupIndex, index));
     });
     if (group.length < 8)
       block.append(
@@ -258,11 +279,7 @@ export function filterEditor(
           () =>
             update(
               (next) => {
-                next.groups[groupIndex]!.push({
-                  field: "kind",
-                  operator: "eq",
-                  value: "round",
-                });
+                next.groups[groupIndex]!.push(newConstraint());
               },
               true,
               `filter-${groupIndex}-${group.length}-property`,
@@ -279,9 +296,7 @@ export function filterEditor(
         () =>
           update(
             (next) => {
-              next.groups.push([
-                { field: "kind", operator: "eq", value: "round" },
-              ]);
+              next.groups.push([newConstraint()]);
             },
             true,
             `filter-${filters.groups.length}-0-property`,

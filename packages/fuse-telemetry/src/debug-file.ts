@@ -5,6 +5,45 @@ import { MemoryDebugDatabase } from "./debug-memory.js";
 import { storedDebugRecord, type DebugRecord } from "./debug-store.js";
 import type { PrivateObjectStorage, StoredObject } from "./storage.js";
 
+function missingFile(error: unknown) {
+  return Boolean(
+    error &&
+    typeof error === "object" &&
+    "code" in error &&
+    error.code === "ENOENT",
+  );
+}
+
+function validatePayload(
+  raw: unknown,
+): asserts raw is { generation: string; mime: string; bytes: string } {
+  if (
+    !raw ||
+    typeof raw !== "object" ||
+    !("generation" in raw) ||
+    typeof raw.generation !== "string" ||
+    !("mime" in raw) ||
+    typeof raw.mime !== "string" ||
+    !("bytes" in raw) ||
+    typeof raw.bytes !== "string"
+  )
+    throw new Error("Invalid private object");
+}
+
+function readStoredObject(
+  raw: unknown,
+  generation?: string,
+): StoredObject | undefined {
+  validatePayload(raw);
+  return !generation || generation === raw.generation
+    ? {
+        generation: raw.generation,
+        mime: raw.mime,
+        bytes: Buffer.from(raw.bytes, "base64"),
+      }
+    : undefined;
+}
+
 /** Single-process durable local adapter. Never use this in multi-instance production. */
 export class FileDebugDatabase extends MemoryDebugDatabase {
   private constructor(private directory: string) {
@@ -25,13 +64,7 @@ export class FileDebugDatabase extends MemoryDebugDatabase {
         if (value) db.records.set(pair[0], value);
       }
     } catch (error) {
-      if (!(
-        error &&
-        typeof error === "object" &&
-        "code" in error &&
-        error.code === "ENOENT"
-      ))
-        throw error;
+      if (!missingFile(error)) throw error;
     }
     return db;
   }
@@ -101,32 +134,9 @@ export class FilePrivateObjectStorage implements PrivateObjectStorage {
   ): Promise<StoredObject | undefined> {
     try {
       const raw: unknown = JSON.parse(await readFile(this.path(key), "utf8"));
-      if (
-        !raw ||
-        typeof raw !== "object" ||
-        !("generation" in raw) ||
-        typeof raw.generation !== "string" ||
-        !("mime" in raw) ||
-        typeof raw.mime !== "string" ||
-        !("bytes" in raw) ||
-        typeof raw.bytes !== "string"
-      )
-        throw new Error("Invalid private object");
-      return !generation || generation === raw.generation
-        ? {
-            generation: raw.generation,
-            mime: raw.mime,
-            bytes: Buffer.from(raw.bytes, "base64"),
-          }
-        : undefined;
+      return readStoredObject(raw, generation);
     } catch (error) {
-      if (
-        error &&
-        typeof error === "object" &&
-        "code" in error &&
-        error.code === "ENOENT"
-      )
-        return;
+      if (missingFile(error)) return;
       throw error;
     }
   }
