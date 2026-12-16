@@ -1,4 +1,4 @@
-import { integer, plain } from "./codec.js";
+import { integer, plain } from "./snapshot-values.js";
 import type { Tuning } from "./world.js";
 
 export const ROUND_TICKS = 60 * 60;
@@ -34,6 +34,49 @@ export function finishContest(c: Contest, rules: Tuning["rules"]): void {
   c.phase = "over";
   c.winners = leaders(c, rules);
 }
+function addEntrant(c: Contest, entry: unknown, gain: number) {
+  if (
+    !plain(entry) ||
+    Object.keys(entry).length !== 4 ||
+    typeof entry.id !== "string" ||
+    !entry.id.length ||
+    entry.id.length > 128 ||
+    /[\x00-\x1f\x7f]/.test(entry.id) ||
+    !integer(entry.slot, 0, 4) ||
+    !integer(entry.score, -2 * c.elapsed, gain * c.elapsed) ||
+    typeof entry.out !== "boolean" ||
+    c.entries.some((e) => e.id === entry.id || e.slot >= (entry.slot as number))
+  )
+    return;
+  c.entries.push({
+    id: entry.id,
+    slot: entry.slot,
+    score: entry.score,
+    out: entry.out,
+  });
+
+  return true;
+}
+
+function liveContest(c: Contest, rules: Tuning["rules"]): Contest | undefined {
+  if (
+    c.entries.length < 2 ||
+    (c.phase === "active" && (c.winners.length || c.elapsed >= ROUND_TICKS)) ||
+    (rules === "elimination" && c.entries.some((e) => e.score !== 0))
+  )
+    return;
+  if (
+    c.phase === "over" &&
+    JSON.stringify(c.winners) !== JSON.stringify(leaders(c, rules))
+  )
+    return;
+  const survivors = c.entries.filter((e) => !e.out).length;
+  if (c.phase === "over" && c.elapsed < ROUND_TICKS && survivors > 1) return;
+  if (c.phase === "active" && c.elapsed > 0 && survivors <= 1) return;
+
+  return c;
+}
+
 /** `gain` is the most a single point can count for (3 with the 12B crown zone). */
 export function decodeContest(
   raw: unknown,
@@ -55,30 +98,17 @@ export function decodeContest(
   c.phase = raw.phase as Contest["phase"];
   c.elapsed = raw.elapsed;
   for (const entry of raw.entries) {
-    if (
-      !plain(entry) ||
-      Object.keys(entry).length !== 4 ||
-      typeof entry.id !== "string" ||
-      !entry.id.length ||
-      entry.id.length > 128 ||
-      /[\x00-\x1f\x7f]/.test(entry.id) ||
-      !integer(entry.slot, 0, 4) ||
-      !integer(entry.score, -2 * c.elapsed, gain * c.elapsed) ||
-      typeof entry.out !== "boolean" ||
-      c.entries.some(
-        (e) => e.id === entry.id || e.slot >= (entry.slot as number),
-      )
-    )
-      return;
-    c.entries.push({
-      id: entry.id,
-      slot: entry.slot,
-      score: entry.score,
-      out: entry.out,
-    });
+    if (!addEntrant(c, entry, gain)) return;
   }
   if (raw.winners.some((id) => typeof id !== "string")) return;
   c.winners = raw.winners as string[];
+  return validatePhase(c, rules);
+}
+
+function validatePhase(
+  c: Contest,
+  rules: Tuning["rules"],
+): Contest | undefined {
   if (rules === "free") {
     if (
       c.phase !== "active" ||
@@ -95,21 +125,7 @@ export function decodeContest(
     )
       return;
   } else {
-    if (
-      c.entries.length < 2 ||
-      (c.phase === "active" &&
-        (c.winners.length || c.elapsed >= ROUND_TICKS)) ||
-      (rules === "elimination" && c.entries.some((e) => e.score !== 0))
-    )
-      return;
-    if (
-      c.phase === "over" &&
-      JSON.stringify(c.winners) !== JSON.stringify(leaders(c, rules))
-    )
-      return;
-    const survivors = c.entries.filter((e) => !e.out).length;
-    if (c.phase === "over" && c.elapsed < ROUND_TICKS && survivors > 1) return;
-    if (c.phase === "active" && c.elapsed > 0 && survivors <= 1) return;
+    return liveContest(c, rules);
   }
   return c;
 }

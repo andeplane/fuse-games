@@ -3,11 +3,23 @@ import { ALL_POWERS, DASH_KEEP } from "./power-rules.js";
 /** All authoritative lengths/velocities use integer subunits (1024 per world unit). */
 export const RULES = "hook-havok-17";
 export const S = 1024;
+export const MAX_COUNTER = 0xffffffff;
+export const incrementCounter = (n: number) => Math.min(MAX_COUNTER, n + 1);
+export const ENGINE_HZ = 60;
+export const perTick = (speed: number) => Math.round((speed * S) / ENGINE_HZ);
+export const perTickSquared = (acceleration: number) =>
+  (acceleration * S) / (ENGINE_HZ * ENGINE_HZ);
+export const SPEED_CAP = perTick(1000);
+export const steeringAcceleration = (control: number) =>
+  Math.round(perTickSquared(2600) * control);
+export const MIN_FEET = -2000 * S;
+export const snapshotFloor = (height: number) => (height + 100) * S;
 /** Lantern Belfry's size; every map carries its own (`MAPS[map].width`, `height`). */
 export const WIDTH = 1600,
   HEIGHT = 900,
   HALF = 16 * S,
   BODY = 52 * S;
+export const CHEST_OFFSET = Math.round(BODY * 0.6);
 /** Hook flight in world units per tick; the rope never reels shorter than ROPE_MIN units. */
 export const HOOK_SPEED = 32,
   ROPE_MIN = 40;
