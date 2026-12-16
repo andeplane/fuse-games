@@ -117,56 +117,46 @@ export interface FuseroAudio {
   dispose(): void;
 }
 
-/**
- * Presentation only: effects already name the native UseSound branch. Speculative and confirmed
- * observations share (match,id), so rollback never plays a shot twice. No gameplay state is changed.
- */
-export function createFuseroAudio<Buffer>(
+function createSoundHistory() {
+  let seenFloor = -1;
+  const seen = new Set<number>();
+  return {
+    clear() {
+      seen.clear();
+      seenFloor = -1;
+    },
+    consume(effect: SoundEffect) {
+      if (
+        !Number.isSafeInteger(effect.id) ||
+        effect.id <= seenFloor ||
+        effect.id < 0 ||
+        seen.has(effect.id)
+      )
+        return;
+      // Some effect slots gain their final metadata on correction. Do not consume a silent slot.
+      if (effect.sound === undefined) return;
+      seen.add(effect.id);
+      if (seen.size > 4096) {
+        const oldest = seen.values().next().value!;
+        seen.delete(oldest);
+        seenFloor = Math.max(seenFloor, oldest);
+      }
+      return classicSoundFile(effect.sound);
+    },
+  };
+}
+
+function createSampleCache<Buffer>(
   deps: FuseroAudioDependencies<Buffer>,
-): FuseroAudio {
-  const forcedMute = deps.forcedMute === true;
-  let wanted = deps.initiallyEnabled !== false,
-    visible = true,
-    unlocked = false,
-    disposed = false;
-  let surface: FuseroAudioSurface<Buffer> | undefined,
-    unlocking: Promise<void> | undefined;
-  let match = "",
-    epoch = 0,
-    activation = 0,
-    unlockingActivation = -1,
-    seenFloor = -1;
-  const seen = new Set<number>(),
-    buffers = new Map<string, Buffer>();
+  getSurface: () => FuseroAudioSurface<Buffer> | undefined,
+  isDisposed: () => boolean,
+) {
+  const buffers = new Map<string, Buffer>();
   const loads = new Map<string, Promise<Buffer | undefined>>(),
     failures = new Map<string, number>();
-  const requests = new Set<AbortController>(),
-    voices = new Map<FuseroVoice, string>();
-  const listeners = new Set<() => void>(),
-    last: { effectId: number; sound: string }[] = [];
-  const enabled = () => !disposed && !forcedMute && wanted;
-  const active = () => enabled() && visible && unlocked;
-  const stopVoices = () => {
-    for (const voice of voices.keys()) voice.stop();
-    voices.clear();
-  };
-  const suspend = () => {
-    epoch++;
-    activation++;
-    unlocked = false;
-    stopVoices();
-    void surface?.suspend().catch(() => {});
-  };
-  const load = (file: string): Promise<Buffer | undefined> => {
-    const cached = buffers.get(file);
-    if (cached !== undefined) return Promise.resolve(cached);
-    const pending = loads.get(file);
-    if (pending) return pending;
-    const failed = failures.get(file);
-    if (failed !== undefined && deps.now() - failed < 5000)
-      return Promise.resolve(undefined);
-    const audio = surface;
-    if (!audio) return Promise.resolve(undefined);
+
+  const requests = new Set<AbortController>();
+  function request(file: string, audio: FuseroAudioSurface<Buffer>) {
     const controller = new AbortController();
     requests.add(controller);
     const base = deps.base.endsWith("/") ? deps.base : `${deps.base}/`;
@@ -178,14 +168,14 @@ export function createFuseroAudio<Buffer>(
       })
       .then((bytes) => audio.decode(bytes))
       .then((buffer) => {
-        if (!disposed) {
+        if (!isDisposed()) {
           buffers.set(file, buffer);
           failures.delete(file);
         }
         return buffer;
       })
       .catch(() => {
-        if (!disposed && !controller.signal.aborted)
+        if (!isDisposed() && !controller.signal.aborted)
           failures.set(file, deps.now());
         return undefined;
       })
@@ -195,145 +185,226 @@ export function createFuseroAudio<Buffer>(
       });
     loads.set(file, next);
     return next;
+  }
+  const load = (file: string): Promise<Buffer | undefined> => {
+    const cached = buffers.get(file);
+    if (cached !== undefined) return Promise.resolve(cached);
+    const pending = loads.get(file);
+    if (pending) return pending;
+    const failed = failures.get(file);
+    if (failed !== undefined && deps.now() - failed < 5000)
+      return Promise.resolve(undefined);
+    const audio = getSurface();
+    if (!audio) return Promise.resolve(undefined);
+    return request(file, audio);
   };
-  const api: FuseroAudio = {
-    forcedMute,
-    enabled,
-    setEnabled(value) {
-      if (disposed || forcedMute || value === wanted) return;
-      wanted = value;
-      if (!value) suspend();
-      else void api.unlock();
-      for (const changed of listeners) changed();
-    },
-    onChange(changed) {
-      listeners.add(changed);
-      return () => listeners.delete(changed);
-    },
-    unlock() {
-      if (!enabled() || !visible) return Promise.resolve();
-      if (unlocked) return Promise.resolve();
-      if (unlocking)
-        return unlockingActivation === activation
-          ? unlocking
-          : unlocking.then(() => api.unlock());
-      try {
-        surface ??= deps.open();
-      } catch {
-        return Promise.resolve();
-      }
-      const audio = surface;
-      if (!audio) return Promise.resolve();
-      const currentActivation = activation;
-      unlockingActivation = activation;
-      unlocking = audio
-        .resume()
-        .then(() => {
-          if (currentActivation === activation && enabled() && visible)
-            unlocked = true;
-        })
-        .catch(() => {})
-        .finally(() => {
-          unlocking = undefined;
-        });
-      return unlocking;
-    },
-    async observe(effects, matchId) {
-      if (disposed || !matchId) return;
-      if (match !== matchId) {
-        match = matchId;
-        seen.clear();
-        seenFloor = -1;
-        epoch++;
-        stopVoices();
-      }
-      const currentEpoch = epoch,
-        now = deps.now();
-      const due: Promise<void>[] = [];
-      for (const effect of effects) {
-        if (
-          !Number.isSafeInteger(effect.id) ||
-          effect.id <= seenFloor ||
-          effect.id < 0 ||
-          seen.has(effect.id)
-        )
-          continue;
-        // Some effect slots gain their final metadata on correction. Do not consume a silent slot.
-        if (effect.sound === undefined) continue;
-        seen.add(effect.id);
-        if (seen.size > 4096) {
-          const oldest = seen.values().next().value!;
-          seen.delete(oldest);
-          seenFloor = Math.max(seenFloor, oldest);
-        }
-        const file = classicSoundFile(effect.sound);
-        if (!file || !active()) continue;
-        due.push(
-          load(file)
-            .then((buffer) => {
-              // Old fetch/decode work cannot make a burst after mute, a hidden tab, resync or a new match.
-              if (
-                buffer === undefined ||
-                !surface ||
-                currentEpoch !== epoch ||
-                match !== matchId ||
-                !active() ||
-                deps.now() - now > 350
-              )
-                return;
-              // CGameScript::LoadGSSample requests maxplaying=10 for each original sample.
-              if (
-                [...voices.values()].filter((value) => value === file).length >=
-                10
-              )
-                return;
-              let voice: FuseroVoice | undefined,
-                ended = false;
-              voice = surface.play(buffer, () => {
-                ended = true;
-                if (voice) voices.delete(voice);
-              });
-              if (!ended) voices.set(voice, file);
-              last.push({ effectId: effect.id, sound: file });
-              if (last.length > 16) last.shift();
-            })
-            .catch(() => {}),
-        );
-      }
-      await Promise.all(due);
-    },
-    setVisible(value) {
-      if (disposed || visible === value) return;
-      visible = value;
-      if (!visible) suspend();
-      else if (surface) void api.unlock();
-    },
-    snapshot: () => ({
-      enabled: enabled(),
-      unlocked,
-      visible,
-      loaded: buffers.size,
-      loading: loads.size,
-      voices: voices.size,
-      last: last.map((value) => ({ ...value })),
-      failed: [...failures.keys()],
-    }),
+
+  return {
+    load,
+    buffers,
+    loads,
+    failures,
     dispose() {
-      if (disposed) return;
-      disposed = true;
-      epoch++;
-      unlocked = false;
-      stopVoices();
       for (const request of requests) request.abort();
       requests.clear();
       buffers.clear();
       loads.clear();
-      listeners.clear();
-      seen.clear();
-      void surface?.close().catch(() => {});
     },
   };
-  return api;
+}
+
+class AudioPlayback<Buffer> {
+  readonly forcedMute: boolean;
+  wanted: boolean;
+  visible = true;
+  unlocked = false;
+  disposed = false;
+  surface: FuseroAudioSurface<Buffer> | undefined;
+  unlocking: Promise<void> | undefined;
+  match = "";
+  epoch = 0;
+  activation = 0;
+  unlockingActivation = -1;
+  readonly voices = new Map<FuseroVoice, string>();
+  readonly samples;
+  readonly history = createSoundHistory();
+  readonly listeners = new Set<() => void>();
+  readonly last: { effectId: number; sound: string }[] = [];
+  readonly deps: FuseroAudioDependencies<Buffer>;
+  constructor(deps: FuseroAudioDependencies<Buffer>) {
+    this.deps = deps;
+    this.forcedMute = deps.forcedMute === true;
+    this.wanted = deps.initiallyEnabled !== false;
+    this.samples = createSampleCache(
+      deps,
+      () => this.surface,
+      () => this.disposed,
+    );
+  }
+  enabled = () => !this.disposed && !this.forcedMute && this.wanted;
+  active = () => this.enabled() && this.visible && this.unlocked;
+  stopVoices = () => {
+    for (const voice of this.voices.keys()) voice.stop();
+    this.voices.clear();
+  };
+  suspend = () => {
+    this.epoch++;
+    this.activation++;
+    this.unlocked = false;
+    this.stopVoices();
+    void this.surface?.suspend().catch(() => {});
+  };
+
+  playEffect(
+    effect: SoundEffect,
+    file: string,
+    {
+      matchId,
+      currentEpoch,
+      now,
+    }: { matchId: string; currentEpoch: number; now: number },
+  ) {
+    return this.samples
+      .load(file)
+      .then((buffer) => {
+        // Old fetch/decode work cannot make a burst after mute, a hidden tab, resync or a new match.
+        if (
+          buffer === undefined ||
+          !this.surface ||
+          currentEpoch !== this.epoch ||
+          this.match !== matchId ||
+          !this.active() ||
+          this.deps.now() - now > 350
+        )
+          return;
+        // CGameScript::LoadGSSample requests maxplaying=10 for each original sample.
+        if (
+          [...this.voices.values()].filter((value) => value === file).length >=
+          10
+        )
+          return;
+        let voice: FuseroVoice | undefined,
+          ended = false;
+        voice = this.surface.play(buffer, () => {
+          ended = true;
+          if (voice) this.voices.delete(voice);
+        });
+        if (!ended) this.voices.set(voice, file);
+        this.last.push({ effectId: effect.id, sound: file });
+        if (this.last.length > 16) this.last.shift();
+      })
+      .catch(() => {});
+  }
+  setEnabled(value: boolean) {
+    if (this.disposed || this.forcedMute || value === this.wanted) return;
+    this.wanted = value;
+    if (!value) this.suspend();
+    else void this.unlock();
+    for (const changed of this.listeners) changed();
+  }
+  onChange(changed: () => void) {
+    this.listeners.add(changed);
+    return () => this.listeners.delete(changed);
+  }
+  unlock(): Promise<void> {
+    if (!this.enabled() || !this.visible) return Promise.resolve();
+    if (this.unlocked) return Promise.resolve();
+    if (this.unlocking)
+      return this.unlockingActivation === this.activation
+        ? this.unlocking
+        : this.unlocking.then(() => this.unlock());
+    try {
+      this.surface ??= this.deps.open();
+    } catch {
+      return Promise.resolve();
+    }
+    const audio = this.surface;
+    if (!audio) return Promise.resolve();
+    const currentActivation = this.activation;
+    this.unlockingActivation = this.activation;
+    this.unlocking = audio
+      .resume()
+      .then(() => {
+        if (
+          currentActivation === this.activation &&
+          this.enabled() &&
+          this.visible
+        )
+          this.unlocked = true;
+      })
+      .catch(() => {})
+      .finally(() => {
+        this.unlocking = undefined;
+      });
+    return this.unlocking;
+  }
+  async observe(effects: readonly SoundEffect[], matchId: string) {
+    if (this.disposed || !matchId) return;
+    if (this.match !== matchId) {
+      this.match = matchId;
+      this.history.clear();
+      this.epoch++;
+      this.stopVoices();
+    }
+    const batch = { matchId, currentEpoch: this.epoch, now: this.deps.now() };
+    const due: Promise<void>[] = [];
+    for (const effect of effects) {
+      const file = this.history.consume(effect);
+      if (!file || !this.active()) continue;
+      due.push(this.playEffect(effect, file, batch));
+    }
+    await Promise.all(due);
+  }
+  setVisible(value: boolean) {
+    if (this.disposed || this.visible === value) return;
+    this.visible = value;
+    if (!this.visible) this.suspend();
+    else if (this.surface) void this.unlock();
+  }
+  snapshot(): FuseroAudioSnapshot {
+    return {
+      enabled: this.enabled(),
+      unlocked: this.unlocked,
+      visible: this.visible,
+      loaded: this.samples.buffers.size,
+      loading: this.samples.loads.size,
+      voices: this.voices.size,
+      last: this.last.map((value) => ({ ...value })),
+      failed: [...this.samples.failures.keys()],
+    };
+  }
+  dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
+    this.epoch++;
+    this.unlocked = false;
+    this.stopVoices();
+    this.samples.dispose();
+    this.listeners.clear();
+    this.history.clear();
+    void this.surface?.close().catch(() => {});
+  }
+}
+
+/**
+ * Presentation only: effects already name the native UseSound branch. Speculative and confirmed
+ * observations share (match,id), so rollback never plays a shot twice. No gameplay state is changed.
+ */
+export function createFuseroAudio<Buffer>(
+  deps: FuseroAudioDependencies<Buffer>,
+): FuseroAudio {
+  const player = new AudioPlayback(deps);
+  return {
+    forcedMute: player.forcedMute,
+    enabled: player.enabled,
+    setEnabled: (value) => player.setEnabled(value),
+    onChange: (changed) => player.onChange(changed),
+    unlock: () => player.unlock(),
+    observe: (effects, matchId) => player.observe(effects, matchId),
+    setVisible: (value) => player.setVisible(value),
+    snapshot: () => player.snapshot(),
+    dispose: () => player.dispose(),
+  };
 }
 
 /** Browser capability supplied explicitly by the composition root; tests use the same small public interface. */
