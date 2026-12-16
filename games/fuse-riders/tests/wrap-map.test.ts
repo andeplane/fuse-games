@@ -112,15 +112,28 @@ test("wrap geometry folds coordinates, takes the short way round and names the i
   assert.equal(wrapDelta(1590, 1600), -10);
   assert.equal(wrapDelta(-1590, 1600), 10);
   assert.equal(wrapDelta(300, 1600), 300);
-  assert.deepEqual(wrapImages(1600, 900, 100, 100, 200, 200), [
-    { dx: 0, dy: 0 },
-  ]);
-  assert.deepEqual(wrapImages(1600, 900, -10, 100, 50, 200), [
-    { dx: 0, dy: 0 },
-    { dx: 1600, dy: 0 },
-  ]);
+  assert.deepEqual(
+    wrapImages(
+      { width: 1600, height: 900 },
+      { minX: 100, minY: 100, maxX: 200, maxY: 200 },
+    ),
+    [{ dx: 0, dy: 0 }],
+  );
+  assert.deepEqual(
+    wrapImages(
+      { width: 1600, height: 900 },
+      { minX: -10, minY: 100, maxX: 50, maxY: 200 },
+    ),
+    [
+      { dx: 0, dy: 0 },
+      { dx: 1600, dy: 0 },
+    ],
+  );
   assert.equal(
-    wrapImages(1600, 900, 1550, 850, 1650, 950).length,
+    wrapImages(
+      { width: 1600, height: 900 },
+      { minX: 1550, minY: 850, maxX: 1650, maxY: 950 },
+    ).length,
     4,
     "a box over a corner shows up in all four",
   );
@@ -129,8 +142,7 @@ test("wrap geometry folds coordinates, takes the short way round and names the i
 test("a segment across an edge splits into travel-ordered pieces that end and begin on opposite edges", () => {
   const pieces = splitWrappedSegment(
     { x1: 1596, y1: 400, x2: 1604, y2: 400, createdTick: 5, expiresAtTick: 99 },
-    1600,
-    900,
+    { width: 1600, height: 900 },
   );
   assert.deepEqual(
     pieces.map(({ x1, x2 }) => [x1, x2]),
@@ -146,8 +158,7 @@ test("a segment across an edge splits into travel-ordered pieces that end and be
   );
   const backwards = splitWrappedSegment(
     { x1: 3, y1: 2, x2: -5, y2: -2, createdTick: 1, expiresAtTick: 9 },
-    1600,
-    900,
+    { width: 1600, height: 900 },
   );
   assert.equal(
     backwards.length,

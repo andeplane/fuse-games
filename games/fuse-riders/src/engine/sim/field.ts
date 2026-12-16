@@ -48,14 +48,12 @@ export function movementImages(
   movement: Movement,
   reach: number,
 ): WrapOffset[] {
-  return wrapImages(
-    state.width,
-    state.height,
-    Math.min(movement.oldX, movement.x) - reach,
-    Math.min(movement.oldY, movement.y) - reach,
-    Math.max(movement.oldX, movement.x) + reach,
-    Math.max(movement.oldY, movement.y) + reach,
-  );
+  return wrapImages(state, {
+    minX: Math.min(movement.oldX, movement.x) - reach,
+    minY: Math.min(movement.oldY, movement.y) - reach,
+    maxX: Math.max(movement.oldX, movement.x) + reach,
+    maxY: Math.max(movement.oldY, movement.y) + reach,
+  });
 }
 
 /**
@@ -81,7 +79,7 @@ export function layTrail(
     createdTick: state.tick,
     expiresAtTick: state.tick + powerTrailLifetimeTicks(player.powerPickups),
   };
-  if (open) return splitWrappedSegment(segment, state.width, state.height);
+  if (open) return splitWrappedSegment(segment, state);
   const clipped = clipTrailSegment(segment, bounds);
   return clipped ? [clipped] : [];
 }

@@ -30,7 +30,7 @@ function shellTrails(state: GameState, bomb: BombState, open: boolean) {
   // An edge reflects from either side, so a shell fired by an immune rider from inside an obstacle would rattle
   // between its walls for ever. The obstacle a shell is inside of lets it out, as it lets the rider out.
   const obstacleWalls = sortedObstacles(state)
-    .filter((obstacle) => obstacleDistanceSquared(obstacle, bomb.x, bomb.y) > 0)
+    .filter((obstacle) => obstacleDistanceSquared(obstacle, bomb) > 0)
     .flatMap(obstacleEdges);
   const solid: ShellTrail[] = [
     ...obstacleWalls,
@@ -44,14 +44,12 @@ function shellTrails(state: GameState, bomb: BombState, open: boolean) {
   // A shell about to cross an edge also meets what stands just beyond it, which the state holds on the far side.
   const shellReach = SHELL_SPEED / TICK_HZ + SHELL_RADIUS + TRAIL_WIDTH / 2;
   return open
-    ? wrapImages(
-        state.width,
-        state.height,
-        bomb.x - shellReach,
-        bomb.y - shellReach,
-        bomb.x + shellReach,
-        bomb.y + shellReach,
-      ).flatMap(({ dx, dy }) =>
+    ? wrapImages(state, {
+        minX: bomb.x - shellReach,
+        minY: bomb.y - shellReach,
+        maxX: bomb.x + shellReach,
+        maxY: bomb.y + shellReach,
+      }).flatMap(({ dx, dy }) =>
         dx === 0 && dy === 0
           ? solid
           : solid.map((trail) => ({

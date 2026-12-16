@@ -145,14 +145,12 @@ function nearbyTrails(
   reach: number,
 ) {
   const vantage = open
-    ? wrapImages(
-        game.width,
-        game.height,
-        player.x - reach,
-        player.y - reach,
-        player.x + reach,
-        player.y + reach,
-      )
+    ? wrapImages(game, {
+        minX: player.x - reach,
+        minY: player.y - reach,
+        maxX: player.x + reach,
+        maxY: player.y + reach,
+      })
     : [{ dx: 0, dy: 0 }];
   // Live trails within reach. Every segment on the board passes through here every tick for every bot,
   // so the loop allocates only for the candidates it keeps.
@@ -190,14 +188,12 @@ function nearbyScenery(
   // each image of it that comes within reach is a piece of its own.
   return game.obstacles.flatMap((obstacle) =>
     (open
-      ? wrapImages(
-          game.width,
-          game.height,
-          obstacle.x - obstacle.halfWidth - reach,
-          obstacle.y - obstacle.halfHeight - reach,
-          obstacle.x + obstacle.halfWidth + reach,
-          obstacle.y + obstacle.halfHeight + reach,
-        )
+      ? wrapImages(game, {
+          minX: obstacle.x - obstacle.halfWidth - reach,
+          minY: obstacle.y - obstacle.halfHeight - reach,
+          maxX: obstacle.x + obstacle.halfWidth + reach,
+          maxY: obstacle.y + obstacle.halfHeight + reach,
+        })
       : [{ dx: 0, dy: 0 }]
     )
       .map(({ dx, dy }) =>
@@ -206,8 +202,7 @@ function nearbyScenery(
           : { ...obstacle, x: obstacle.x + dx, y: obstacle.y + dy },
       )
       .filter(
-        (piece) =>
-          obstacleDistanceSquared(piece, player.x, player.y) < reach * reach,
+        (piece) => obstacleDistanceSquared(piece, player) < reach * reach,
       ),
   );
 }

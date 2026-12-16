@@ -132,11 +132,7 @@ test("a rider that rides into scenery dies against its face, not inside it", () 
   assert.equal(dead.y, 450, "and on the line it was riding");
   assert.ok(
     Math.sqrt(
-      obstacleDistanceSquared(
-        obstacleHitbox(game.obstacles[0]!),
-        dead.x,
-        dead.y,
-      ),
+      obstacleDistanceSquared(obstacleHitbox(game.obstacles[0]!), dead),
     ) <=
       RIDER_OBSTACLE_RADIUS + 1e-6,
   );
@@ -453,7 +449,7 @@ test("a shell bounces off scenery instead of passing through it", () => {
     const live = game.bombs.get(shell.id);
     if (!live) break;
     assert.ok(
-      !obstacleTouchesCircle(game.obstacles[0]!, live.x, live.y, 1),
+      !obstacleTouchesCircle(game.obstacles[0]!, live, 1),
       "never inside the rock",
     );
     if (live.shell!.vx < 0) {
@@ -523,12 +519,7 @@ test("pickups never drop against scenery", () => {
     for (const pickup of game.pickups) {
       dropped += 1;
       assert.ok(
-        !obstacleTouchesCircle(
-          game.obstacles[0]!,
-          pickup.x,
-          pickup.y,
-          PICKUP_RADIUS,
-        ),
+        !obstacleTouchesCircle(game.obstacles[0]!, pickup, PICKUP_RADIUS),
         `a pickup landed on the rock at ${pickup.x},${pickup.y}`,
       );
     }
@@ -571,10 +562,12 @@ test("portal gates are never laid across scenery", () => {
         assert.ok(
           !obstacleBlocksPath(
             game.obstacles[0]!,
-            gate.x,
-            gate.y - gate.halfLength,
-            gate.x,
-            gate.y + gate.halfLength,
+            {
+              x1: gate.x,
+              y1: gate.y - gate.halfLength,
+              x2: gate.x,
+              y2: gate.y + gate.halfLength,
+            },
             RIDER_RADIUS,
           ),
           `a gate crossed the rock at ${gate.x}`,
@@ -631,8 +624,7 @@ test("every round lays a board that leaves each rider a clear start", () => {
           assert.ok(
             !obstacleTouchesCircle(
               obstacle,
-              player.x,
-              player.y,
+              player,
               RIDER_RADIUS + TRAIL_WIDTH,
             ),
             `${player.id} started on top of scenery on ${game.map} seed ${seed}`,

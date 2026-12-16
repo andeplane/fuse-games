@@ -45,12 +45,13 @@ function riderPairs({ state, open }: TickContext, movementList: Movement[]) {
         b,
         touches: (time) =>
           pointSegmentDistanceSquared(
-            0,
-            0,
-            apartX,
-            apartY,
-            apartX + closingX * time,
-            apartY + closingY * time,
+            { x: 0, y: 0 },
+            {
+              x1: apartX,
+              y1: apartY,
+              x2: apartX + closingX * time,
+              y2: apartY + closingY * time,
+            },
           ) <= limit,
       });
     }

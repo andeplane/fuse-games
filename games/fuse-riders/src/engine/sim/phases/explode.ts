@@ -34,14 +34,12 @@ function blastCircles(state: GameState, bomb: BombState): BlastCircle[] {
   // under the same bomb id, so everything downstream — kills, cuts, chains, the drawing — covers both without knowing.
   return (
     edgesOpen(state)
-      ? wrapImages(
-          state.width,
-          state.height,
-          bomb.x - bomb.blastRange - RIDER_RADIUS,
-          bomb.y - bomb.blastRange - RIDER_RADIUS,
-          bomb.x + bomb.blastRange + RIDER_RADIUS,
-          bomb.y + bomb.blastRange + RIDER_RADIUS,
-        )
+      ? wrapImages(state, {
+          minX: bomb.x - bomb.blastRange - RIDER_RADIUS,
+          minY: bomb.y - bomb.blastRange - RIDER_RADIUS,
+          maxX: bomb.x + bomb.blastRange + RIDER_RADIUS,
+          maxY: bomb.y + bomb.blastRange + RIDER_RADIUS,
+        })
       : NO_WRAP
   ).map(({ dx, dy }) => ({
     x: bomb.x + dx,
@@ -64,7 +62,7 @@ function clearField(state: GameState, circles: BlastCircle[]) {
     (obstacle) =>
       obstacleIsPermanent(obstacle) ||
       !circles.some((part) =>
-        obstacleTouchesCircle(obstacle, part.x, part.y, part.radius),
+        obstacleTouchesCircle(obstacle, part, part.radius),
       ),
   );
 }

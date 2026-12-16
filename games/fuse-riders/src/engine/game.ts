@@ -386,8 +386,7 @@ function prepareRound(state: GameState): void {
                 y2: capsule.y2 - railDy,
               })),
             ),
-            railDx,
-            railDy,
+            { dx: railDx, dy: railDy },
           );
   state.tracks = railway?.tracks ?? [];
   state.obstacles = [

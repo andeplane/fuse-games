@@ -61,7 +61,10 @@ export function edgeGhosts(
   y: number,
   reach: number,
 ): WrapOffset[] {
-  return wrapImages(width, height, x - reach, y - reach, x + reach, y + reach);
+  return wrapImages(
+    { width, height },
+    { minX: x - reach, minY: y - reach, maxX: x + reach, maxY: y + reach },
+  );
 }
 
 /** Clockwise camera viewports. Scroll is the world point at the rotated viewport's origin. */

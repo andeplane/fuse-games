@@ -10,7 +10,23 @@
  */
 
 import type { ObstacleMotion } from "./scenery-motion.js";
-import { pointSegmentDistanceSquared } from "./geometry.js";
+import type { Bounds, Segment } from "./geometry.js";
+import { obstacleBlocksPath } from "./obstacle-geometry.js";
+
+export {
+  type ObstacleSegment,
+  type ObstacleHitbox,
+  OBSTACLE_HIT_SHAPES,
+  hitboxBlocksPath,
+  hitboxBounceNormal,
+  obstacleHitbox,
+  obstacleEdges,
+  obstacleBlocksPath,
+  obstacleBounceNormal,
+  obstacleDistanceSquared,
+  obstacleTouchesCircle,
+  segmentObstacleDistanceSquared,
+} from "./obstacle-geometry.js";
 
 export const ARENA_MAPS = [
   "classic",
@@ -157,50 +173,11 @@ export interface Obstacle {
 }
 
 /** Bounds the whole obstacle rectangle must sit inside, already inset by the boundary. */
-export interface ObstacleBounds {
-  minX: number;
-  minY: number;
-  maxX: number;
-  maxY: number;
-}
+export type ObstacleBounds = Bounds;
 /** A capsule no obstacle may touch: the spawn point and the road ahead of it. */
-export interface ClearCapsule {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
+export interface ClearCapsule extends Segment {
   radius: number;
 }
-export interface ObstacleSegment {
-  x1: number;
-  y1: number;
-  x2: number;
-  y2: number;
-  /** Surface radius: zero for a wall, rock radius for a point circle. */
-  radius: number;
-}
-
-/**
- * Every collision path uses the same complete rectangle or circle footprint. There is no shrink factor: the kinds that
- * once stood inside a smaller hitbox than they drew (cactus, tree, bush) are gone, and a piece is now met where it is.
- */
-export const OBSTACLE_HIT_SHAPES: Record<ObstacleKind, { round: boolean }> = {
-  rock: { round: true },
-  crate: { round: false },
-  building: { round: false },
-  pyramid: { round: false },
-  wall: { round: false },
-  train: { round: false },
-};
-export interface ObstacleHitbox extends Obstacle {
-  round: boolean;
-}
-export function obstacleHitbox(obstacle: Obstacle): ObstacleHitbox {
-  return { ...obstacle, round: obstacle.kind === "rock" };
-}
-export const hitboxBlocksPath = obstacleBlocksPath;
-export const hitboxBounceNormal = obstacleBounceNormal;
-
 /** A whole board's worth. Also the checkpoint's array bound, so a hostile layout cannot grow the state. */
 export const MAX_OBSTACLES = 40;
 /** Obstacles keep clear of the boundary wall, so a rider can always ride the perimeter. */
@@ -303,7 +280,7 @@ export interface ObstacleLayoutOptions {
  */
 export function generateObstacles(options: ObstacleLayoutOptions): Obstacle[] {
   const recipe = ARENA_MAP_RECIPES[options.map];
-  const { bounds, random, keepClear } = options;
+  const { random } = options;
   const placed: Obstacle[] = [];
   for (const species of recipe.species) {
     const count =
@@ -313,54 +290,52 @@ export function generateObstacles(options: ObstacleLayoutOptions): Obstacle[] {
       index < count && placed.length < MAX_OBSTACLES;
       index += 1
     ) {
-      for (
-        let attempt = 0;
-        attempt < OBSTACLE_PLACEMENT_ATTEMPTS;
-        attempt += 1
-      ) {
-        const variant = obstacleVariant({
-          kind: species.kind,
-          id: placed.length + 1,
-        })!;
-        const halfWidth = variant.width / 2;
-        const halfHeight = variant.height / 2;
-        const spanX = bounds.maxX - bounds.minX - 2 * halfWidth;
-        const spanY = bounds.maxY - bounds.minY - 2 * halfHeight;
-        // Two samples are drawn either way, so a board too small for this species does not shift every later roll.
-        const x = bounds.minX + halfWidth + random() * Math.max(0, spanX);
-        const y = bounds.minY + halfHeight + random() * Math.max(0, spanY);
-        if (spanX < 0 || spanY < 0) break;
-        const candidate: Obstacle = {
-          id: placed.length + 1,
-          kind: species.kind,
-          x,
-          y,
-          halfWidth,
-          halfHeight,
-        };
-        if (
-          keepClear.some((capsule) =>
-            obstacleBlocksPath(
-              candidate,
-              capsule.x1,
-              capsule.y1,
-              capsule.x2,
-              capsule.y2,
-              capsule.radius,
-            ),
-          )
-        )
-          continue;
-        if (
-          placed.some((other) => obstacleGap(candidate, other) < recipe.spacing)
-        )
-          continue;
-        placed.push(candidate);
-        break;
-      }
+      const candidate = placeObstacle(options, species, placed);
+      if (candidate) placed.push(candidate);
     }
   }
   return placed;
+}
+
+function placeObstacle(
+  { map, bounds, random, keepClear }: ObstacleLayoutOptions,
+  species: ObstacleSpecies,
+  placed: readonly Obstacle[],
+): Obstacle | undefined {
+  const recipe = ARENA_MAP_RECIPES[map];
+  for (let attempt = 0; attempt < OBSTACLE_PLACEMENT_ATTEMPTS; attempt += 1) {
+    const variant = obstacleVariant({
+      kind: species.kind,
+      id: placed.length + 1,
+    })!;
+    const halfWidth = variant.width / 2;
+    const halfHeight = variant.height / 2;
+    const spanX = bounds.maxX - bounds.minX - 2 * halfWidth;
+    const spanY = bounds.maxY - bounds.minY - 2 * halfHeight;
+    // Two samples are drawn either way, so a board too small for this species does not shift every later roll.
+    const x = bounds.minX + halfWidth + random() * Math.max(0, spanX);
+    const y = bounds.minY + halfHeight + random() * Math.max(0, spanY);
+    if (spanX < 0 || spanY < 0) break;
+    const candidate: Obstacle = {
+      id: placed.length + 1,
+      kind: species.kind,
+      x,
+      y,
+      halfWidth,
+      halfHeight,
+    };
+    if (
+      keepClear.some((capsule) =>
+        obstacleBlocksPath(candidate, capsule, capsule.radius),
+      )
+    )
+      continue;
+    if (placed.some((other) => obstacleGap(candidate, other) < recipe.spacing))
+      continue;
+    return candidate;
+  }
+
+  return undefined;
 }
 
 /** Rotation is by round rather than by roll, so a match visits every map in the rotation before it repeats one. */
@@ -375,99 +350,6 @@ export function chooseArenaMap(
   return ROTATION_MAPS[
     (offset + Math.max(0, round - 1)) % ROTATION_MAPS.length
   ]!;
-}
-
-/** Shell surfaces: four radius-zero walls, or a point expanded to the rock radius. */
-export function obstacleEdges(obstacle: Obstacle): ObstacleSegment[] {
-  if (obstacle.kind === "rock")
-    return [
-      {
-        x1: obstacle.x,
-        y1: obstacle.y,
-        x2: obstacle.x,
-        y2: obstacle.y,
-        radius: obstacle.halfWidth,
-      },
-    ];
-  const minX = obstacle.x - obstacle.halfWidth,
-    maxX = obstacle.x + obstacle.halfWidth;
-  const minY = obstacle.y - obstacle.halfHeight,
-    maxY = obstacle.y + obstacle.halfHeight;
-  return [
-    { x1: minX, y1: minY, x2: maxX, y2: minY, radius: 0 },
-    { x1: maxX, y1: minY, x2: maxX, y2: maxY, radius: 0 },
-    { x1: maxX, y1: maxY, x2: minX, y2: maxY, radius: 0 },
-    { x1: minX, y1: maxY, x2: minX, y2: minY, radius: 0 },
-  ];
-}
-
-/** Whether a swept point of the given radius touches the obstacle anywhere along the step. */
-export function obstacleBlocksPath(
-  obstacle: Obstacle,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-  radius: number,
-): boolean {
-  return (
-    segmentObstacleDistanceSquared(obstacle, x1, y1, x2, y2) <= radius * radius
-  );
-}
-
-/** Whether a disk overlaps the obstacle: blast destruction, and clearance for anything spawned on the board. */
-export function obstacleTouchesCircle(
-  obstacle: Obstacle,
-  x: number,
-  y: number,
-  radius: number,
-): boolean {
-  return obstacleDistanceSquared(obstacle, x, y) <= radius * radius;
-}
-
-/**
- * Outward unit normal of the surface nearest a point, for whatever bounces off scenery rather than dying on it.
- * Past a corner the diagonal is the true normal, which is what keeps a bounce off a corner from facing a flat side.
- */
-export function obstacleBounceNormal(
-  obstacle: Obstacle,
-  x: number,
-  y: number,
-): { nx: number; ny: number } {
-  const dx = x - obstacle.x,
-    dy = y - obstacle.y;
-  if (obstacle.kind === "rock") {
-    const length = Math.sqrt(dx * dx + dy * dy);
-    return length > 0 ? { nx: dx / length, ny: dy / length } : { nx: 1, ny: 0 };
-  }
-  const outX = Math.abs(dx) - obstacle.halfWidth,
-    outY = Math.abs(dy) - obstacle.halfHeight;
-  if (outX > 0 && outY > 0) {
-    const length = Math.sqrt(outX * outX + outY * outY);
-    return {
-      nx: (Math.sign(dx) * outX) / length,
-      ny: (Math.sign(dy) * outY) / length,
-    };
-  }
-  return outX > outY
-    ? { nx: Math.sign(dx) || 1, ny: 0 }
-    : { nx: 0, ny: Math.sign(dy) || 1 };
-}
-
-export function obstacleDistanceSquared(
-  obstacle: Obstacle,
-  x: number,
-  y: number,
-): number {
-  if (obstacle.kind === "rock") {
-    const dx = x - obstacle.x,
-      dy = y - obstacle.y;
-    const gap = Math.max(0, Math.sqrt(dx * dx + dy * dy) - obstacle.halfWidth);
-    return gap * gap;
-  }
-  const dx = Math.max(Math.abs(x - obstacle.x) - obstacle.halfWidth, 0);
-  const dy = Math.max(Math.abs(y - obstacle.y) - obstacle.halfHeight, 0);
-  return dx * dx + dy * dy;
 }
 
 /** Retained only while the whole rectangle is still in play: overtime walls crush what they reach. */
@@ -488,80 +370,4 @@ function obstacleGap(a: Obstacle, b: Obstacle): number {
   const dx = Math.max(Math.abs(a.x - b.x) - a.halfWidth - b.halfWidth, 0);
   const dy = Math.max(Math.abs(a.y - b.y) - a.halfHeight - b.halfHeight, 0);
   return Math.sqrt(dx * dx + dy * dy);
-}
-
-/**
- * Both shapes are convex, so the closest pair sits either on an endpoint of the segment or on a corner of the
- * rectangle — unless they cross, which the clip below settles first.
- */
-export function segmentObstacleDistanceSquared(
-  obstacle: Obstacle,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-): number {
-  if (obstacle.kind === "rock") {
-    const distance = Math.sqrt(
-      pointSegmentDistanceSquared(obstacle.x, obstacle.y, x1, y1, x2, y2, 0),
-    );
-    const gap = Math.max(0, distance - obstacle.halfWidth);
-    return gap * gap;
-  }
-  if (segmentCrossesObstacle(obstacle, x1, y1, x2, y2)) return 0;
-  let best = Math.min(
-    obstacleDistanceSquared(obstacle, x1, y1),
-    obstacleDistanceSquared(obstacle, x2, y2),
-  );
-  const minX = obstacle.x - obstacle.halfWidth,
-    maxX = obstacle.x + obstacle.halfWidth;
-  const minY = obstacle.y - obstacle.halfHeight,
-    maxY = obstacle.y + obstacle.halfHeight;
-  for (const [cx, cy] of [
-    [minX, minY],
-    [maxX, minY],
-    [maxX, maxY],
-    [minX, maxY],
-  ] as const) {
-    best = Math.min(
-      best,
-      pointSegmentDistanceSquared(cx, cy, x1, y1, x2, y2, 0),
-    );
-  }
-  return best;
-}
-
-/** Liang-Barsky: the segment survives clipping against all four slabs exactly when it meets the rectangle. */
-function segmentCrossesObstacle(
-  obstacle: Obstacle,
-  x1: number,
-  y1: number,
-  x2: number,
-  y2: number,
-): boolean {
-  const dx = x2 - x1,
-    dy = y2 - y1;
-  const edges: readonly (readonly [number, number])[] = [
-    [-dx, x1 - (obstacle.x - obstacle.halfWidth)],
-    [dx, obstacle.x + obstacle.halfWidth - x1],
-    [-dy, y1 - (obstacle.y - obstacle.halfHeight)],
-    [dy, obstacle.y + obstacle.halfHeight - y1],
-  ];
-  let enter = 0,
-    leave = 1;
-  for (const [p, q] of edges) {
-    if (p === 0) {
-      if (q < 0) return false;
-      continue;
-    }
-    const crossing = q / p;
-    if (p < 0) {
-      if (crossing > leave) return false;
-      if (crossing > enter) enter = crossing;
-    } else {
-      if (crossing < enter) return false;
-      if (crossing < leave) leave = crossing;
-    }
-  }
-  return true;
 }

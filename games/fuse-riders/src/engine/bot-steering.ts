@@ -79,16 +79,7 @@ function sweptHit(
 ) {
   return (
     endpointDistance <= squared(radius + distance) &&
-    segmentDistanceSquared(
-      step.x1,
-      step.y1,
-      step.x2,
-      step.y2,
-      other.x1,
-      other.y1,
-      other.x2,
-      other.y2,
-    ) <= squared(radius)
+    segmentDistanceSquared(step, other) <= squared(radius)
   );
 }
 
@@ -175,7 +166,7 @@ function hitsHazard(
   const { x1, y1, x2: x, y2: y, createdTick: tick } = step;
   if (
     obstacles.some((obstacle) =>
-      obstacleBlocksPath(obstacle, x1, y1, x, y, TRAIL_CLEARANCE),
+      obstacleBlocksPath(obstacle, { x1, y1, x2: x, y2: y }, TRAIL_CLEARANCE),
     )
   )
     return true;
@@ -199,14 +190,13 @@ function hitsHazard(
   return bombs.some((bomb) =>
     bomb.shell
       ? segmentDistanceSquared(
-          x1,
-          y1,
-          x,
-          y,
-          bomb.x + (bomb.shell.vx * (future - 1)) / TICK_HZ,
-          bomb.y + (bomb.shell.vy * (future - 1)) / TICK_HZ,
-          bomb.x + (bomb.shell.vx * future) / TICK_HZ,
-          bomb.y + (bomb.shell.vy * future) / TICK_HZ,
+          { x1, y1, x2: x, y2: y },
+          {
+            x1: bomb.x + (bomb.shell.vx * (future - 1)) / TICK_HZ,
+            y1: bomb.y + (bomb.shell.vy * (future - 1)) / TICK_HZ,
+            x2: bomb.x + (bomb.shell.vx * future) / TICK_HZ,
+            y2: bomb.y + (bomb.shell.vy * future) / TICK_HZ,
+          },
         ) < squared(RIDER_RADIUS + 18)
       : bomb.explodeAtTick <= tick &&
         hypot2(x - bomb.x, y - bomb.y) < bomb.blastRange + RIDER_RADIUS,

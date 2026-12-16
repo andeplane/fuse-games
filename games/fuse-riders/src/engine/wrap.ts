@@ -5,9 +5,13 @@
  * is folded back only when it is committed, so every swept test in between still sees one straight segment. Whatever
  * can reach across an edge is tested once more per edge it reaches, shifted by a whole board: `wrapImages` says which.
  */
-import { clipTrailSegment } from "./trail-clipping.js";
+import { clipTrailSegment, type TrailBounds } from "./trail-clipping.js";
 import type { TrailSegment } from "./primitives.js";
 
+interface BoardSize {
+  width: number;
+  height: number;
+}
 export interface WrapOffset {
   dx: number;
   dy: number;
@@ -33,12 +37,8 @@ export function wrapDelta(delta: number, size: number): number {
  * inside has one image; one hanging over an edge has two, and over a corner four.
  */
 export function wrapImages(
-  width: number,
-  height: number,
-  minX: number,
-  minY: number,
-  maxX: number,
-  maxY: number,
+  { width, height }: BoardSize,
+  { minX, minY, maxX, maxY }: TrailBounds,
 ): WrapOffset[] {
   const shiftsX = [
     0,
@@ -59,24 +59,23 @@ export function wrapImages(
  */
 export function splitWrappedSegment(
   segment: TrailSegment,
-  width: number,
-  height: number,
+  board: BoardSize,
 ): TrailSegment[] {
+  const { width, height } = board;
   const bounds = { minX: 0, minY: 0, maxX: width, maxY: height };
-  const images = wrapImages(
-    width,
-    height,
-    Math.min(segment.x1, segment.x2),
-    Math.min(segment.y1, segment.y2),
-    Math.max(segment.x1, segment.x2),
-    Math.max(segment.y1, segment.y2),
-  );
+  const images = wrapImages(board, {
+    minX: Math.min(segment.x1, segment.x2),
+    minY: Math.min(segment.y1, segment.y2),
+    maxX: Math.max(segment.x1, segment.x2),
+    maxY: Math.max(segment.y1, segment.y2),
+  });
   if (images.length === 1) return [segment];
-  const along = (piece: TrailSegment, dx: number, dy: number): number =>
+  const along = (piece: TrailSegment, { dx, dy }: WrapOffset): number =>
     (piece.x1 - dx - segment.x1) * (segment.x2 - segment.x1) +
     (piece.y1 - dy - segment.y1) * (segment.y2 - segment.y1);
   return images
-    .flatMap(({ dx, dy }) => {
+    .flatMap((offset) => {
+      const { dx, dy } = offset;
       const piece = clipTrailSegment(
         {
           ...segment,
@@ -89,7 +88,7 @@ export function splitWrappedSegment(
       );
       // A piece that is only the point where the segment touches an edge or a corner is no trail at all.
       return piece && (piece.x1 !== piece.x2 || piece.y1 !== piece.y2)
-        ? [{ piece, order: along(piece, dx, dy) }]
+        ? [{ piece, order: along(piece, offset) }]
         : [];
     })
     .sort((a, b) => a.order - b.order)

@@ -221,12 +221,13 @@ export class ArenaFloor {
       const parts = obstacleParts(obstacle, s.map, mover);
       const ghosts = open
         ? wrapImages(
-            w,
-            h,
-            obstacle.x - obstacle.halfWidth,
-            obstacle.y - obstacle.halfHeight,
-            obstacle.x + obstacle.halfWidth,
-            obstacle.y + obstacle.halfHeight,
+            { width: w, height: h },
+            {
+              minX: obstacle.x - obstacle.halfWidth,
+              minY: obstacle.y - obstacle.halfHeight,
+              maxX: obstacle.x + obstacle.halfWidth,
+              maxY: obstacle.y + obstacle.halfHeight,
+            },
           )
         : NO_GHOSTS;
       for (const { dx, dy } of ghosts) this.paintParts(g, parts, dx, dy);

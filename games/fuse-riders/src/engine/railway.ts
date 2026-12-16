@@ -81,10 +81,15 @@ export interface Railway {
   trains: TrainSpec[];
 }
 
+const VERTEX_STRIDE = RAIL_GRID.columns + 1;
 const CELLS = RAIL_GRID.columns * RAIL_GRID.rows;
 const column = (cell: number): number => cell % RAIL_GRID.columns;
 const row = (cell: number): number => Math.floor(cell / RAIL_GRID.columns);
-const cellAt = (c: number, r: number): number | undefined =>
+interface GridPosition {
+  column: number;
+  row: number;
+}
+const cellAt = ({ column: c, row: r }: GridPosition): number | undefined =>
   c < 0 || r < 0 || c >= RAIL_GRID.columns || r >= RAIL_GRID.rows
     ? undefined
     : r * RAIL_GRID.columns + c;
@@ -114,7 +119,7 @@ function neighboursIfSimple(
   const c = column(cell),
     r = row(cell);
   const inBlob = RING.map(([dc, dr]) => {
-    const other = cellAt(c + dc, r + dr);
+    const other = cellAt({ column: c + dc, row: r + dr });
     return other !== undefined && blob.has(other);
   });
   let runs = 0,
@@ -132,72 +137,55 @@ function neighboursIfSimple(
   return count;
 }
 
-/** Grows a blob from `start` toward `size` cells, by cells `open` admits; stops early when nothing more can be grown. */
-function growBlob(
-  start: number,
-  size: number,
+/** Draw one legal neighbour. A lone neighbour is an arm's tip, favoured over making the blob fatter. */
+function nextCell(
+  blob: ReadonlySet<number>,
   random: () => number,
   open: (cell: number) => boolean,
-): Set<number> {
-  const blob = new Set([start]);
-  while (blob.size < size) {
-    const candidates: number[] = [],
-      weights: number[] = [];
-    let total = 0;
-    for (let cell = 0; cell < CELLS; cell += 1) {
-      if (blob.has(cell) || !open(cell)) continue;
-      const neighbours = neighboursIfSimple(blob, cell);
-      if (neighbours === undefined) continue;
-      // A lone neighbour is the tip of an arm: growing there stretches the arm on rather than fattening the blob.
-      const weight = neighbours === 1 ? ARM_WEIGHT : 1;
-      candidates.push(cell);
-      weights.push(weight);
-      total += weight;
-    }
-    if (candidates.length === 0) break;
-    let pick = random() * total,
-      chosen = candidates[candidates.length - 1]!;
-    for (let index = 0; index < candidates.length; index += 1) {
-      pick -= weights[index]!;
-      if (pick < 0) {
-        chosen = candidates[index]!;
-        break;
-      }
-    }
-    blob.add(chosen);
+): number | undefined {
+  const candidates: { cell: number; weight: number }[] = [];
+  let total = 0;
+  for (let cell = 0; cell < CELLS; cell++) {
+    if (blob.has(cell) || !open(cell)) continue;
+    const neighbours = neighboursIfSimple(blob, cell);
+    if (neighbours === undefined) continue;
+    const weight = neighbours === 1 ? ARM_WEIGHT : 1;
+    candidates.push({ cell, weight });
+    total += weight;
   }
-  return blob;
+  if (!candidates.length) return undefined;
+  let pick = random() * total;
+  for (const { cell, weight } of candidates) {
+    pick -= weight;
+    if (pick < 0) return cell;
+  }
+  return candidates[candidates.length - 1]!.cell;
 }
 
-/**
- * The blob's outline as its corners, clockwise on screen (y grows downwards) from its top-left-most corner; undefined
- * when the outline is not one simple loop, which `neighboursIfSimple` already rules out.
- */
-function outline(blob: ReadonlySet<number>): TrackPoint[] | undefined {
-  const stride = RAIL_GRID.columns + 1;
-  const vertex = (c: number, r: number): number => r * stride + c;
-  const inside = (c: number, r: number): boolean => {
-    const cell = cellAt(c, r);
-    return cell !== undefined && blob.has(cell);
-  };
-  // Each boundary edge, directed with the blob on its right, keyed by the vertex it leaves.
+/** Each boundary edge keeps the occupied cell on its right, in clockwise order from the top edge. */
+function cellEdges(cell: number) {
+  const c = column(cell),
+    r = row(cell);
+  const nw = r * VERTEX_STRIDE + c,
+    ne = nw + 1,
+    sw = nw + VERTEX_STRIDE,
+    se = sw + 1;
+  return [
+    { from: nw, to: ne, neighbor: cellAt({ column: c, row: r - 1 }) },
+    { from: ne, to: se, neighbor: cellAt({ column: c + 1, row: r }) },
+    { from: se, to: sw, neighbor: cellAt({ column: c, row: r + 1 }) },
+    { from: sw, to: nw, neighbor: cellAt({ column: c - 1, row: r }) },
+  ];
+}
+
+function boundaryLoop(blob: ReadonlySet<number>): number[] | undefined {
   const next = new Map<number, number>();
-  const edge = (from: number, to: number): boolean => {
-    if (next.has(from)) return false;
-    next.set(from, to);
-    return true;
-  };
   for (const cell of [...blob].sort((a, b) => a - b)) {
-    const c = column(cell),
-      r = row(cell);
-    if (!inside(c, r - 1) && !edge(vertex(c, r), vertex(c + 1, r)))
-      return undefined;
-    if (!inside(c + 1, r) && !edge(vertex(c + 1, r), vertex(c + 1, r + 1)))
-      return undefined;
-    if (!inside(c, r + 1) && !edge(vertex(c + 1, r + 1), vertex(c, r + 1)))
-      return undefined;
-    if (!inside(c - 1, r) && !edge(vertex(c, r + 1), vertex(c, r)))
-      return undefined;
+    for (const { from, to, neighbor } of cellEdges(cell)) {
+      if (neighbor !== undefined && blob.has(neighbor)) continue;
+      if (next.has(from)) return undefined;
+      next.set(from, to);
+    }
   }
   const start = Math.min(...next.keys());
   const loop: number[] = [start];
@@ -206,9 +194,19 @@ function outline(blob: ReadonlySet<number>): TrackPoint[] | undefined {
     if (loop.length > next.size) return undefined;
   }
   if (loop.length !== next.size) return undefined; // an inner edge left over: a hole
+
+  return loop;
+}
+/**
+ * The blob's outline as its corners, clockwise on screen (y grows downwards) from its top-left-most corner; undefined
+ * when the outline is not one simple loop, which `neighboursIfSimple` already rules out.
+ */
+function outline(blob: ReadonlySet<number>): TrackPoint[] | undefined {
+  const loop = boundaryLoop(blob);
+  if (!loop) return undefined;
   const point = (id: number): TrackPoint => ({
-    x: RAIL_GRID.x + (id % stride) * RAIL_GRID.cellWidth,
-    y: RAIL_GRID.y + Math.floor(id / stride) * RAIL_GRID.cellHeight,
+    x: RAIL_GRID.x + (id % VERTEX_STRIDE) * RAIL_GRID.cellWidth,
+    y: RAIL_GRID.y + Math.floor(id / VERTEX_STRIDE) * RAIL_GRID.cellHeight,
   });
   const corners: TrackPoint[] = [];
   loop.forEach((id, index) => {
@@ -226,20 +224,14 @@ function outline(blob: ReadonlySet<number>): TrackPoint[] | undefined {
 /** Each corner cut by `RAIL_CHAMFER` along both rails meeting there; the rails are axis-aligned, so the cut is too. */
 function chamfer(corners: readonly TrackPoint[]): Track {
   const points: TrackPoint[] = [];
-  const toward = (from: number, to: number): number =>
-    Math.sign(to - from) * RAIL_CHAMFER;
   corners.forEach((here, index) => {
-    const before = corners[(index + corners.length - 1) % corners.length]!,
-      after = corners[(index + 1) % corners.length]!;
+    const toward = (other: TrackPoint) => ({
+      x: here.x + Math.sign(other.x - here.x) * RAIL_CHAMFER,
+      y: here.y + Math.sign(other.y - here.y) * RAIL_CHAMFER,
+    });
     points.push(
-      {
-        x: here.x + toward(here.x, before.x),
-        y: here.y + toward(here.y, before.y),
-      },
-      {
-        x: here.x + toward(here.x, after.x),
-        y: here.y + toward(here.y, after.y),
-      },
+      toward(corners[(index + corners.length - 1) % corners.length]!),
+      toward(corners[(index + 1) % corners.length]!),
     );
   });
   return { points };
@@ -254,16 +246,18 @@ function cellCapsuleDistanceSquared(
     minY = RAIL_GRID.y + row(cell) * RAIL_GRID.cellHeight,
     maxX = minX + RAIL_GRID.cellWidth,
     maxY = minY + RAIL_GRID.cellHeight;
-  const within = (x: number, y: number): boolean =>
+  const within = ({ x, y }: TrackPoint): boolean =>
     x >= minX && x <= maxX && y >= minY && y <= maxY;
-  if (within(capsule.x1, capsule.y1) || within(capsule.x2, capsule.y2))
+  if (
+    within({ x: capsule.x1, y: capsule.y1 }) ||
+    within({ x: capsule.x2, y: capsule.y2 })
+  )
     return 0;
-  const { x1, y1, x2, y2 } = capsule;
   return Math.min(
-    segmentDistanceSquared(x1, y1, x2, y2, minX, minY, maxX, minY),
-    segmentDistanceSquared(x1, y1, x2, y2, maxX, minY, maxX, maxY),
-    segmentDistanceSquared(x1, y1, x2, y2, maxX, maxY, minX, maxY),
-    segmentDistanceSquared(x1, y1, x2, y2, minX, maxY, minX, minY),
+    segmentDistanceSquared(capsule, { x1: minX, y1: minY, x2: maxX, y2: minY }),
+    segmentDistanceSquared(capsule, { x1: maxX, y1: minY, x2: maxX, y2: maxY }),
+    segmentDistanceSquared(capsule, { x1: maxX, y1: maxY, x2: minX, y2: maxY }),
+    segmentDistanceSquared(capsule, { x1: minX, y1: maxY, x2: minX, y2: minY }),
   );
 }
 
@@ -279,14 +273,8 @@ export function trackKeepsClear(
       const reach = capsule.radius + CAR_REACH;
       return (
         segmentDistanceSquared(
-          from.x,
-          from.y,
-          to.x,
-          to.y,
-          capsule.x1,
-          capsule.y1,
-          capsule.x2,
-          capsule.y2,
+          { x1: from.x, y1: from.y, x2: to.x, y2: to.y },
+          capsule,
         ) >=
         reach * reach
       );
@@ -366,7 +354,7 @@ function sidingCells(left: boolean): number[] {
     for (const c of left
       ? [0, 1]
       : [RAIL_GRID.columns - 2, RAIL_GRID.columns - 1])
-      cells.push(cellAt(c, r)!);
+      cells.push(cellAt({ column: c, row: r })!);
   return cells;
 }
 
@@ -401,7 +389,7 @@ function blockedCells(keepClear: readonly ClearCapsule[]) {
 function claimLine(blob: ReadonlySet<number>, claimed: Set<number>) {
   for (const cell of blob)
     for (const [dc, dr] of [[0, 0] as const, ...RING]) {
-      const other = cellAt(column(cell) + dc, row(cell) + dr);
+      const other = cellAt({ column: column(cell) + dc, row: row(cell) + dr });
       if (other !== undefined) claimed.add(other);
     }
 }
@@ -427,7 +415,12 @@ function tryLine(
   const size =
     MIN_LINE_CELLS +
     Math.floor(random() * (MAX_LINE_CELLS - MIN_LINE_CELLS + 1));
-  const blob = growBlob(start, size, random, open);
+  const blob = new Set([start]);
+  while (blob.size < size) {
+    const chosen = nextCell(blob, random, open);
+    if (chosen === undefined) break;
+    blob.add(chosen);
+  }
   if (blob.size < MIN_LINE_CELLS) return undefined;
   const corners = outline(blob);
   if (!corners) return undefined;
@@ -477,8 +470,7 @@ export function layRailway(
  */
 export function shiftRailway(
   railway: Railway,
-  dx: number,
-  dy: number,
+  { dx, dy }: { dx: number; dy: number },
 ): Railway {
   return {
     trains: railway.trains,
