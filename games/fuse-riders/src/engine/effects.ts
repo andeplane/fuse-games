@@ -112,11 +112,47 @@ export interface HasEffects<K extends string = EffectKind> {
 }
 
 /**
- * Everything the engine does with timed effects, for a table of kinds in their holding order. The engine uses the one
- * built from `EFFECT_KINDS` and `EFFECTS` (the exports below); a test builds one with a kind the game does not have to
- * show a new effect needs nothing but its row.
+ * Whether a rider's effects are a list these rules could have produced by `tick`: known kinds in table order and by
+ * deadline within a kind, one entry per kind that does not stack, at most MAX_SPEED_EFFECT_STACK of one that does,
+ * each within its row's `maxDurationTicks` of `tick`, none begun in the future. The checkpoint's guard.
  */
-export function effectTable<K extends string>(
+function canonicalEffects<K extends string>(
+  order: ReadonlyMap<K, number>,
+  rules: Readonly<Record<K, EffectRule>>,
+  effects: readonly Readonly<ActiveEffect<K>>[],
+  tick: number,
+): boolean {
+  const counts = new Map<K, number>();
+  for (let index = 0; index < effects.length; index++) {
+    const effect = effects[index]!,
+      previous = effects[index - 1];
+    if (!order.has(effect.kind)) return false;
+    const rule = rules[effect.kind];
+    const kept = (counts.get(effect.kind) ?? 0) + 1;
+    counts.set(effect.kind, kept);
+    if (
+      effect.sinceTick > tick ||
+      kept > (rule.stacking === "stack" ? MAX_SPEED_EFFECT_STACK : 1)
+    )
+      return false;
+    if (
+      rule.stacking === "stack" &&
+      effect.untilTick > tick + rule.maxDurationTicks
+    )
+      return false;
+    if (previous) {
+      const position = order.get(previous.kind)! - order.get(effect.kind)!;
+      if (
+        position > 0 ||
+        (position === 0 && previous.untilTick > effect.untilTick)
+      )
+        return false;
+    }
+  }
+  return true;
+}
+
+function effectOrder<K extends string>(
   kinds: readonly K[],
   rules: Readonly<Record<K, EffectRule>>,
 ) {
@@ -139,6 +175,19 @@ export function effectTable<K extends string>(
     return index;
   }
 
+  function isCanonical(
+    effects: readonly Readonly<ActiveEffect<K>>[],
+    tick: number,
+  ): boolean {
+    return canonicalEffects(order, rules, effects, tick);
+  }
+  return { insertionIndex, isCanonical };
+}
+
+function effectReaders<K extends string>(
+  kinds: readonly K[],
+  rules: Readonly<Record<K, EffectRule>>,
+) {
   /** Every deadline this rider holds for `kind`, earliest first; a spent `extend` or `replace` deadline included. */
   function effectDeadlines(player: HasEffects<K>, kind: K): number[] {
     return player.effects
@@ -151,54 +200,6 @@ export function effectTable<K extends string>(
     return (
       player.effects.find((effect) => effect.kind === kind)?.sinceTick ?? 0
     );
-  }
-
-  /** Puts `kind` on the rider until `untilTick`, as its row stacks it. */
-  function applyEffect(
-    player: EffectHolder<K>,
-    kind: K,
-    tick: number,
-    untilTick: number,
-  ): void {
-    const { stacking } = rules[kind];
-    const current =
-      stacking === "stack"
-        ? undefined
-        : player.effects.find((effect) => effect.kind === kind);
-    if (!current) {
-      if (
-        stacking === "stack" &&
-        effectDeadlines(player, kind).length >= MAX_SPEED_EFFECT_STACK
-      )
-        return;
-      // Kept sorted, so the earliest to expire is always first and replicas hold identical lists.
-      player.effects.splice(
-        insertionIndex(player.effects, kind, untilTick),
-        0,
-        {
-          kind,
-          sinceTick: tick,
-          untilTick,
-        },
-      );
-      return;
-    }
-    if (stacking === "replace") {
-      current.sinceTick = tick;
-      current.untilTick = untilTick;
-      return;
-    }
-    // A spell that had run out starts again from now; one still running is only pushed further out.
-    if (current.untilTick <= tick) current.sinceTick = tick;
-    current.untilTick = Math.max(current.untilTick, untilTick);
-  }
-
-  /** The one expiry: stacked deadlines that have passed leave the rider. Run before movement, every tick of play. */
-  function expireEffects(player: EffectHolder<K>, tick: number): void {
-    const spent = (effect: ActiveEffect<K>) =>
-      rules[effect.kind].stacking === "stack" && effect.untilTick <= tick;
-    if (player.effects.some(spent))
-      player.effects = player.effects.filter((effect) => !spent(effect));
   }
 
   /** The latest deadline this rider holds for `kind`, spent or not; 0 if it never had it. */
@@ -239,6 +240,26 @@ export function effectTable<K extends string>(
     return anyInForce(player, tick, "defensiveGrace");
   }
 
+  return {
+    effectDeadlines,
+    effectSince,
+    effectUntil,
+    hasEffect,
+    isHazardImmune,
+    isInvulnerable,
+    hasDefensiveGrace,
+  };
+}
+
+function movementEffects<K extends string>(
+  kinds: readonly K[],
+  rules: Readonly<Record<K, EffectRule>>,
+  {
+    effectDeadlines,
+    effectSince,
+    effectUntil,
+  }: ReturnType<typeof effectReaders<K>>,
+) {
   /** Every speed effect in force on `tick`, multiplied together in table order: one factor per deadline still ahead. */
   function speedMultiplier(player: HasEffects<K>, tick: number): number {
     let multiplier = 1;
@@ -277,58 +298,74 @@ export function effectTable<K extends string>(
     return offset ?? 0;
   }
 
-  /**
-   * Whether a rider's effects are a list these rules could have produced by `tick`: known kinds in table order and by
-   * deadline within a kind, one entry per kind that does not stack, at most MAX_SPEED_EFFECT_STACK of one that does,
-   * each within its row's `maxDurationTicks` of `tick`, none begun in the future. The checkpoint's guard.
-   */
-  function isCanonical(
-    effects: readonly Readonly<ActiveEffect<K>>[],
+  return { speedMultiplier, headingOffset };
+}
+
+/**
+ * Everything the engine does with timed effects, for a table of kinds in their holding order. The engine uses the one
+ * built from `EFFECT_KINDS` and `EFFECTS` (the exports below); a test builds one with a kind the game does not have to
+ * show a new effect needs nothing but its row.
+ */
+export function effectTable<K extends string>(
+  kinds: readonly K[],
+  rules: Readonly<Record<K, EffectRule>>,
+) {
+  const { insertionIndex, isCanonical } = effectOrder(kinds, rules);
+  const readers = effectReaders(kinds, rules);
+  /** Puts `kind` on the rider until `untilTick`, as its row stacks it. */
+  function applyEffect(
+    player: EffectHolder<K>,
+    kind: K,
     tick: number,
-  ): boolean {
-    const counts = new Map<K, number>();
-    for (let index = 0; index < effects.length; index++) {
-      const effect = effects[index]!,
-        previous = effects[index - 1];
-      if (!order.has(effect.kind)) return false;
-      const rule = rules[effect.kind];
-      const kept = (counts.get(effect.kind) ?? 0) + 1;
-      counts.set(effect.kind, kept);
+    untilTick: number,
+  ): void {
+    const { stacking } = rules[kind];
+    const current =
+      stacking === "stack"
+        ? undefined
+        : player.effects.find((effect) => effect.kind === kind);
+    if (!current) {
       if (
-        effect.sinceTick > tick ||
-        kept > (rule.stacking === "stack" ? MAX_SPEED_EFFECT_STACK : 1)
+        stacking === "stack" &&
+        readers.effectDeadlines(player, kind).length >= MAX_SPEED_EFFECT_STACK
       )
-        return false;
-      if (
-        rule.stacking === "stack" &&
-        effect.untilTick > tick + rule.maxDurationTicks
-      )
-        return false;
-      if (previous) {
-        const position = order.get(previous.kind)! - order.get(effect.kind)!;
-        if (
-          position > 0 ||
-          (position === 0 && previous.untilTick > effect.untilTick)
-        )
-          return false;
-      }
+        return;
+      // Kept sorted, so the earliest to expire is always first and replicas hold identical lists.
+      player.effects.splice(
+        insertionIndex(player.effects, kind, untilTick),
+        0,
+        {
+          kind,
+          sinceTick: tick,
+          untilTick,
+        },
+      );
+      return;
     }
-    return true;
+    if (stacking === "replace") {
+      current.sinceTick = tick;
+      current.untilTick = untilTick;
+      return;
+    }
+    // A spell that had run out starts again from now; one still running is only pushed further out.
+    if (current.untilTick <= tick) current.sinceTick = tick;
+    current.untilTick = Math.max(current.untilTick, untilTick);
+  }
+
+  /** The one expiry: stacked deadlines that have passed leave the rider. Run before movement, every tick of play. */
+  function expireEffects(player: EffectHolder<K>, tick: number): void {
+    const spent = (effect: ActiveEffect<K>) =>
+      rules[effect.kind].stacking === "stack" && effect.untilTick <= tick;
+    if (player.effects.some(spent))
+      player.effects = player.effects.filter((effect) => !spent(effect));
   }
 
   return {
     isCanonical,
     applyEffect,
     expireEffects,
-    effectDeadlines,
-    effectSince,
-    effectUntil,
-    hasEffect,
-    isHazardImmune,
-    isInvulnerable,
-    hasDefensiveGrace,
-    speedMultiplier,
-    headingOffset,
+    ...readers,
+    ...movementEffects(kinds, rules, readers),
   };
 }
 

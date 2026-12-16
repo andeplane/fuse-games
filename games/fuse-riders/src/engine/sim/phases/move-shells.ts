@@ -25,6 +25,46 @@ import { portalBounds } from "../field.js";
 import { wrapCoordinate, wrapImages } from "../../wrap.js";
 import { sortedPlayers } from "../../state.js";
 
+function shellTrails(state: GameState, bomb: BombState, open: boolean) {
+  // Scenery reflects a shell exactly as a trail does; it is the one surface a shell meets that it cannot cut.
+  // An edge reflects from either side, so a shell fired by an immune rider from inside an obstacle would rattle
+  // between its walls for ever. The obstacle a shell is inside of lets it out, as it lets the rider out.
+  const obstacleWalls = sortedObstacles(state)
+    .filter((obstacle) => obstacleDistanceSquared(obstacle, bomb.x, bomb.y) > 0)
+    .flatMap(obstacleEdges);
+  const solid: ShellTrail[] = [
+    ...obstacleWalls,
+    ...sortedPlayers(state).flatMap((player) =>
+      player.id === bomb.ownerId &&
+      state.tick - bomb.launchedTick < PROJECTILE_OWNER_GRACE_TICKS
+        ? []
+        : player.trail,
+    ),
+  ];
+  // A shell about to cross an edge also meets what stands just beyond it, which the state holds on the far side.
+  const shellReach = SHELL_SPEED / TICK_HZ + SHELL_RADIUS + TRAIL_WIDTH / 2;
+  return open
+    ? wrapImages(
+        state.width,
+        state.height,
+        bomb.x - shellReach,
+        bomb.y - shellReach,
+        bomb.x + shellReach,
+        bomb.y + shellReach,
+      ).flatMap(({ dx, dy }) =>
+        dx === 0 && dy === 0
+          ? solid
+          : solid.map((trail) => ({
+              ...trail,
+              x1: trail.x1 - dx,
+              y1: trail.y1 - dy,
+              x2: trail.x2 - dx,
+              y2: trail.y2 - dy,
+            })),
+      )
+    : solid;
+}
+
 /**
  * Shells fly their tick: off walls, trails and scenery, through a gate if they meet one, and across open edges.
  * The swept path is kept for the hit test that follows. A gun tracer past its few ticks of display is removed here.
@@ -54,45 +94,7 @@ export function moveShells(ctx: TickContext): void {
           top: state.boundaryInset + SHELL_RADIUS,
           bottom: state.height - state.boundaryInset - SHELL_RADIUS,
         };
-    // Scenery reflects a shell exactly as a trail does; it is the one surface a shell meets that it cannot cut.
-    // An edge reflects from either side, so a shell fired by an immune rider from inside an obstacle would rattle
-    // between its walls for ever. The obstacle a shell is inside of lets it out, as it lets the rider out.
-    const obstacleWalls = sortedObstacles(state)
-      .filter(
-        (obstacle) => obstacleDistanceSquared(obstacle, bomb.x, bomb.y) > 0,
-      )
-      .flatMap(obstacleEdges);
-    const solid: ShellTrail[] = [
-      ...obstacleWalls,
-      ...sortedPlayers(state).flatMap((player) =>
-        player.id === bomb.ownerId &&
-        state.tick - bomb.launchedTick < PROJECTILE_OWNER_GRACE_TICKS
-          ? []
-          : player.trail,
-      ),
-    ];
-    // A shell about to cross an edge also meets what stands just beyond it, which the state holds on the far side.
-    const shellReach = SHELL_SPEED / TICK_HZ + SHELL_RADIUS + TRAIL_WIDTH / 2;
-    const trails = open
-      ? wrapImages(
-          state.width,
-          state.height,
-          bomb.x - shellReach,
-          bomb.y - shellReach,
-          bomb.x + shellReach,
-          bomb.y + shellReach,
-        ).flatMap(({ dx, dy }) =>
-          dx === 0 && dy === 0
-            ? solid
-            : solid.map((trail) => ({
-                ...trail,
-                x1: trail.x1 - dx,
-                y1: trail.y1 - dy,
-                x2: trail.x2 - dx,
-                y2: trail.y2 - dy,
-              })),
-        )
-      : solid;
+    const trails = shellTrails(state, bomb, open);
     const motion = {
       x: bomb.x,
       y: bomb.y,
