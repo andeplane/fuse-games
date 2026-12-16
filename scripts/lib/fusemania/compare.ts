@@ -24,14 +24,15 @@ const QUANT: Readonly<Record<string, string>> = {
   S: "16th",
 };
 
-export function measureChart(analysis: Analysis, chart: Chart): Measures {
-  const { slotsPerBeat } = analysis,
-    perMeasure = 4 * slotsPerBeat;
-  const counts: Record<string, Counts> = {};
-  const bump = (table: string, key: string, by = 1): void => {
-    const found = (counts[table] ??= {});
-    found[key] = (found[key] ?? 0) + by;
-  };
+type Bump = (table: string, key: string, by?: number) => void;
+type Row = { slot: number; columns: number[] };
+type Bars = Map<number, { rhythm: string; exact: string; mirror: string }>;
+
+const name = (columns: readonly number[]): string =>
+  columns.map((column) => ARROWS[column]!).join("");
+
+function chartRows(analysis: Analysis, chart: Chart, bump: Bump) {
+  const { slotsPerBeat } = analysis;
   const bySlot = new Map<number, number[]>();
   let mines = 0,
     holds = 0;
@@ -63,9 +64,98 @@ export function measureChart(analysis: Analysis, chart: Chart): Measures {
     beatSeconds(analysis, row.slot / slotsPerBeat),
   );
   const notes = rows.reduce((sum, row) => sum + row.columns.length, 0);
-  const name = (columns: readonly number[]): string =>
-    columns.map((column) => ARROWS[column]!).join("");
+  return { rows, seconds, notes, mines, holds };
+}
 
+function countQuantization(
+  row: Row,
+  analysis: Analysis,
+  perMeasure: number,
+  bump: Bump,
+) {
+  const { slotsPerBeat } = analysis;
+  const level = analysis.levels[row.slot % slotsPerBeat] ?? "X",
+    quant = QUANT[level] ?? "other",
+    jump = row.columns.length > 1;
+  bump("quant", quant);
+  if (jump) {
+    bump("jump_quant", quant);
+    bump("jump_pair", name(row.columns));
+    bump(
+      "jump_beat",
+      level === "Q" ? String((row.slot % perMeasure) / slotsPerBeat) : "off",
+    );
+  }
+  return jump;
+}
+
+function recordBar(measures: Bars, row: Row, perMeasure: number) {
+  const measure = Math.floor(row.slot / perMeasure),
+    within = row.slot % perMeasure;
+  const entry = measures.get(measure) ?? {
+    rhythm: "",
+    exact: "",
+    mirror: "",
+  };
+  entry.rhythm += `${within},`;
+  entry.exact += `${within}${name(row.columns)},`;
+  entry.mirror += `${within}${name(row.columns.map((column) => MIRROR[column]!).sort((a, b) => a - b))},`;
+  measures.set(measure, entry);
+}
+
+function countPairs(
+  rows: Row[],
+  {
+    at,
+    slotsPerBeat,
+    speed,
+  }: { at: number; slotsPerBeat: number; speed: ReturnType<typeof speedOf> },
+  bump: Bump,
+) {
+  const row = rows[at]!,
+    before = rows[at - 1]!,
+    jump = row.columns.length > 1;
+  if (before.columns.length > 1 && !jump)
+    bump("after_jump", before.columns.includes(row.columns[0]!) ? "in" : "out");
+  if (jump || before.columns.length > 1) return;
+  bump(`bigram_${speed}`, name([before.columns[0]!, row.columns[0]!]));
+  const first = rows[at - 2];
+  if (
+    first?.columns.length === 1 &&
+    speedOf((before.slot - first.slot) / slotsPerBeat) === speed
+  )
+    bump(
+      `trigram_${speed}`,
+      name([first.columns[0]!, before.columns[0]!, row.columns[0]!]),
+    );
+}
+
+function countRepeats(measures: Bars, bump: Bump) {
+  for (const back of [1, 2, 4])
+    for (const [measure, entry] of measures) {
+      const earlier = measures.get(measure - back);
+      const table = `repeat_${back}_measures_back`;
+      bump(table, "measures");
+      if (earlier?.rhythm !== entry.rhythm) continue;
+      bump(table, "rhythm");
+      if (earlier.exact === entry.exact) bump(table, "exact");
+      else if (earlier.exact === entry.mirror) bump(table, "mirror");
+    }
+}
+
+export function measureChart(analysis: Analysis, chart: Chart): Measures {
+  const { slotsPerBeat } = analysis,
+    perMeasure = 4 * slotsPerBeat;
+  const counts: Record<string, Counts> = {};
+  const bump = (table: string, key: string, by = 1): void => {
+    const found = (counts[table] ??= {});
+    found[key] = (found[key] ?? 0) + by;
+  };
+  const { rows, seconds, notes, mines, holds } = chartRows(
+    analysis,
+    chart,
+    bump,
+  );
   let jumps = 0,
     peak = 0,
     longest8 = 0,
@@ -75,25 +165,10 @@ export function measureChart(analysis: Analysis, chart: Chart): Measures {
     run16 = 1,
     lastFifth = 0;
   const span = (seconds[seconds.length - 1] ?? 0) - (seconds[0] ?? 0);
-  const measures = new Map<
-    number,
-    { rhythm: string; exact: string; mirror: string }
-  >();
+  const measures: Bars = new Map();
   for (let at = 0, from = 0, inWindow = 0; at < rows.length; at++) {
-    const row = rows[at]!,
-      level = analysis.levels[row.slot % slotsPerBeat] ?? "X",
-      quant = QUANT[level] ?? "other",
-      jump = row.columns.length > 1;
-    bump("quant", quant);
-    if (jump) {
-      jumps++;
-      bump("jump_quant", quant);
-      bump("jump_pair", name(row.columns));
-      bump(
-        "jump_beat",
-        level === "Q" ? String((row.slot % perMeasure) / slotsPerBeat) : "off",
-      );
-    }
+    const row = rows[at]!;
+    if (countQuantization(row, analysis, perMeasure, bump)) jumps++;
     // The most notes in any one second.
     inWindow += row.columns.length;
     while (seconds[at]! - seconds[from]! >= 1)
@@ -101,19 +176,7 @@ export function measureChart(analysis: Analysis, chart: Chart): Measures {
     peak = Math.max(peak, inWindow);
     if (seconds[at]! - seconds[0]! >= 0.8 * span)
       lastFifth += row.columns.length;
-
-    const measure = Math.floor(row.slot / perMeasure),
-      within = row.slot % perMeasure;
-    const entry = measures.get(measure) ?? {
-      rhythm: "",
-      exact: "",
-      mirror: "",
-    };
-    entry.rhythm += `${within},`;
-    entry.exact += `${within}${name(row.columns)},`;
-    entry.mirror += `${within}${name(row.columns.map((column) => MIRROR[column]!).sort((a, b) => a - b))},`;
-    measures.set(measure, entry);
-
+    recordBar(measures, row, perMeasure);
     const before = rows[at - 1];
     if (!before) continue;
     const gap = (row.slot - before.slot) / slotsPerBeat,
@@ -127,33 +190,9 @@ export function measureChart(analysis: Analysis, chart: Chart): Measures {
     // A stream is four sixteenths or more: the fourth row brings the first three with it.
     if (run16 === 4) streamRows += 4;
     else if (run16 > 4) streamRows++;
-    if (before.columns.length > 1 && !jump)
-      bump(
-        "after_jump",
-        before.columns.includes(row.columns[0]!) ? "in" : "out",
-      );
-    if (jump || before.columns.length > 1) continue;
-    bump(`bigram_${speed}`, name([before.columns[0]!, row.columns[0]!]));
-    const first = rows[at - 2];
-    if (
-      first?.columns.length === 1 &&
-      speedOf((before.slot - first.slot) / slotsPerBeat) === speed
-    )
-      bump(
-        `trigram_${speed}`,
-        name([first.columns[0]!, before.columns[0]!, row.columns[0]!]),
-      );
+    countPairs(rows, { at, slotsPerBeat, speed }, bump);
   }
-  for (const back of [1, 2, 4])
-    for (const [measure, entry] of measures) {
-      const earlier = measures.get(measure - back);
-      const table = `repeat_${back}_measures_back`;
-      bump(table, "measures");
-      if (earlier?.rhythm !== entry.rhythm) continue;
-      bump(table, "rhythm");
-      if (earlier.exact === entry.exact) bump(table, "exact");
-      else if (earlier.exact === entry.mirror) bump(table, "mirror");
-    }
+  countRepeats(measures, bump);
   return {
     scalars: {
       nps: span > 0 ? notes / span : 0,

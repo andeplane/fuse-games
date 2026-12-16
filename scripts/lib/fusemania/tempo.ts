@@ -111,12 +111,7 @@ export function timeOfPulse(warp: Warp, count: number): number {
 export const clarityAt = (warp: Warp, time: number): number =>
   sampleAt(warp.clarity, warp.step, time);
 
-/** Follows the pulse near `f0` through the whole song. */
-export function fitWarp(
-  onsets: readonly BandOnset[],
-  duration: number,
-  f0: number,
-): Warp {
+function fitRamp(onsets: readonly BandOnset[], duration: number, f0: number) {
   const times = onsets.map((onset) => onset.time);
   const weights = onsets.map(onsetWeight);
   const middle = duration / 2;
@@ -177,89 +172,117 @@ export function fitWarp(
   // 2. What the parabola leaves: the pulse's phase around each sample time, relative to the whole song's.
   const sigma = 2.0;
   const clarity = new Float64Array(samples);
-  const measure = (): { re: Float64Array; im: Float64Array } => {
-    const re = new Float64Array(samples),
-      im = new Float64Array(samples),
-      mass = new Float64Array(samples);
-    for (let i = 0; i < times.length; i++) {
-      const time = times[i]!;
-      const angle = -TAU * f * (time - sampleAt(delta, step, time));
-      const cos = Math.cos(angle),
-        sin = Math.sin(angle);
-      const from = Math.max(0, Math.ceil((time - 3 * sigma) / step)),
-        to = Math.min(samples - 1, Math.floor((time + 3 * sigma) / step));
-      for (let j = from; j <= to; j++) {
-        const distance = (j * step - time) / sigma;
-        const gain = weights[i]! * Math.exp(-0.5 * distance * distance);
-        re[j] = re[j]! + gain * cos;
-        im[j] = im[j]! + gain * sin;
-        mass[j] = mass[j]! + gain;
-      }
+  return { times, weights, samples, f, step, delta, sigma, clarity };
+}
+
+type PulseGrid = ReturnType<typeof fitRamp>;
+
+function measurePhase({
+  times,
+  weights,
+  samples,
+  f,
+  step,
+  delta,
+  sigma,
+  clarity,
+}: PulseGrid) {
+  const re = new Float64Array(samples),
+    im = new Float64Array(samples),
+    mass = new Float64Array(samples);
+  for (let i = 0; i < times.length; i++) {
+    const time = times[i]!;
+    const angle = -TAU * f * (time - sampleAt(delta, step, time));
+    const cos = Math.cos(angle),
+      sin = Math.sin(angle);
+    const from = Math.max(0, Math.ceil((time - 3 * sigma) / step)),
+      to = Math.min(samples - 1, Math.floor((time + 3 * sigma) / step));
+    for (let j = from; j <= to; j++) {
+      const distance = (j * step - time) / sigma;
+      const gain = weights[i]! * Math.exp(-0.5 * distance * distance);
+      re[j] = re[j]! + gain * cos;
+      im[j] = im[j]! + gain * sin;
+      mass[j] = mass[j]! + gain;
     }
-    for (let j = 0; j < samples; j++)
-      clarity[j] = mass[j]! > 0 ? Math.hypot(re[j]!, im[j]!) / mass[j]! : 0;
-    return { re, im };
-  };
-  for (let round = 0; round < 4; round++) {
-    const { re, im } = measure();
-    let sumRe = 0,
-      sumIm = 0;
-    for (let j = 0; j < samples; j++) {
-      sumRe += re[j]!;
-      sumIm += im[j]!;
-    }
-    const mean = Math.atan2(sumIm, sumRe);
-    const sorted = Float64Array.from(clarity).sort();
-    const trusted = Math.max(0.12, 0.5 * sorted[samples >> 1]!);
-    const correction = new Float64Array(samples);
-    const known: number[] = [];
-    const wrap = (angle: number): number =>
-      angle - TAU * Math.round(angle / TAU);
-    let previous = 0,
-      unwrapped = 0;
-    for (let j = 0; j < samples; j++) {
-      // Where little of the weight is on the pulse (an intro, a break) the phase is noise, not tempo.
-      if (clarity[j]! < trusted) continue;
-      // Followed from one trusted sample to the next, so a residual of more than half a pulse is not mistaken for
-      // its alias on the other side (a whole pulse of error, which would be a sixteenth's jump in the grid).
-      const phase = Math.atan2(im[j]!, re[j]!) - mean;
-      unwrapped =
-        known.length === 0 ? wrap(phase) : unwrapped + wrap(phase - previous);
-      previous = phase;
-      correction[j] = unwrapped;
-      known.push(j);
-    }
-    const turns = Math.round(
-      [...known.map((j) => correction[j]!)].sort((a, b) => a - b)[
-        known.length >> 1
-      ]! / TAU,
-    );
-    // A late onset turns the phase back, so a negative phase is a pulse that runs later than modelled.
-    for (const j of known)
-      correction[j] = -(correction[j]! - TAU * turns) / (TAU * f);
-    // Such a stretch is bridged from the trusted samples either side of it, so the tempo carries through.
-    for (let j = 0, next = 0; j < samples && known.length > 0; j++) {
-      while (next < known.length && known[next]! < j) next++;
-      const after = known[Math.min(next, known.length - 1)]!,
-        before = known[Math.max(0, next - 1)]!;
-      if (after === j) continue;
-      correction[j] =
-        after < j || before > j || after === before
-          ? correction[after < j ? after : before]!
-          : correction[before]! +
-            ((correction[after]! - correction[before]!) * (j - before)) /
-              (after - before);
-    }
-    for (let j = 0; j < samples; j++) delta[j] = delta[j]! + correction[j]!;
   }
-  const { re, im } = measure();
+  for (let j = 0; j < samples; j++)
+    clarity[j] = mass[j]! > 0 ? Math.hypot(re[j]!, im[j]!) / mass[j]! : 0;
+  return { re, im };
+}
+
+type Phase = ReturnType<typeof measurePhase>;
+
+function meanPhase({ re, im }: Phase) {
+  const samples = re.length;
   let sumRe = 0,
     sumIm = 0;
   for (let j = 0; j < samples; j++) {
     sumRe += re[j]!;
     sumIm += im[j]!;
   }
-  const theta = -Math.atan2(sumIm, sumRe) / TAU;
+  return Math.atan2(sumIm, sumRe);
+}
+
+function unwrapPhase({ samples, f, clarity }: PulseGrid, phase: Phase) {
+  const { re, im } = phase;
+  const mean = meanPhase(phase);
+  const sorted = Float64Array.from(clarity).sort();
+  const trusted = Math.max(0.12, 0.5 * sorted[samples >> 1]!);
+  const correction = new Float64Array(samples);
+  const known: number[] = [];
+  const wrap = (angle: number): number => angle - TAU * Math.round(angle / TAU);
+  let previous = 0,
+    unwrapped = 0;
+  for (let j = 0; j < samples; j++) {
+    // Where little of the weight is on the pulse (an intro, a break) the phase is noise, not tempo.
+    if (clarity[j]! < trusted) continue;
+    // Followed from one trusted sample to the next, so a residual of more than half a pulse is not mistaken for
+    // its alias on the other side (a whole pulse of error, which would be a sixteenth's jump in the grid).
+    const phase = Math.atan2(im[j]!, re[j]!) - mean;
+    unwrapped =
+      known.length === 0 ? wrap(phase) : unwrapped + wrap(phase - previous);
+    previous = phase;
+    correction[j] = unwrapped;
+    known.push(j);
+  }
+  const turns = Math.round(
+    [...known.map((j) => correction[j]!)].sort((a, b) => a - b)[
+      known.length >> 1
+    ]! / TAU,
+  );
+  // A late onset turns the phase back, so a negative phase is a pulse that runs later than modelled.
+  for (const j of known)
+    correction[j] = -(correction[j]! - TAU * turns) / (TAU * f);
+  return { correction, known };
+}
+
+function bridgeGaps({ correction, known }: ReturnType<typeof unwrapPhase>) {
+  const samples = correction.length;
+  // Such a stretch is bridged from the trusted samples either side of it, so the tempo carries through.
+  for (let j = 0, next = 0; j < samples && known.length > 0; j++) {
+    while (next < known.length && known[next]! < j) next++;
+    const after = known[Math.min(next, known.length - 1)]!,
+      before = known[Math.max(0, next - 1)]!;
+    if (after === j) continue;
+    correction[j] =
+      after < j || before > j || after === before
+        ? correction[after < j ? after : before]!
+        : correction[before]! +
+          ((correction[after]! - correction[before]!) * (j - before)) /
+            (after - before);
+  }
+}
+
+function refinePulse(grid: PulseGrid) {
+  const { samples, delta } = grid;
+  const change = unwrapPhase(grid, measurePhase(grid));
+  bridgeGaps(change);
+  const { correction } = change;
+  for (let j = 0; j < samples; j++) delta[j] = delta[j]! + correction[j]!;
+}
+
+function constantTempoDrift(delta: Float64Array) {
+  const samples = delta.length;
   // The drift one constant tempo would have: delta against its least-squares line.
   let n = 0,
     sx = 0,
@@ -278,6 +301,20 @@ export function fitWarp(
   let ramp = 0;
   for (let j = 0; j < samples; j++)
     ramp = Math.max(ramp, Math.abs(delta[j]! - intercept - slope * j));
+  return ramp;
+}
+
+/** Follows the pulse near `f0` through the whole song. */
+export function fitWarp(
+  onsets: readonly BandOnset[],
+  duration: number,
+  f0: number,
+): Warp {
+  const grid = fitRamp(onsets, duration, f0);
+  const { f, step, delta, clarity } = grid;
+  for (let round = 0; round < 4; round++) refinePulse(grid);
+  const theta = -meanPhase(measurePhase(grid)) / TAU;
+  const ramp = constantTempoDrift(delta);
   return { f, step, delta, clarity, theta, ramp };
 }
 
