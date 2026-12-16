@@ -168,35 +168,48 @@ test("one second of room ticks preserves the DOS clock phase across restore", ()
   }
   assert.deepEqual(m, restored);
 });
+
+function verifyConveyor({
+  power,
+  flip,
+  coupled,
+}: {
+  power: boolean;
+  flip: boolean;
+  coupled: boolean;
+}) {
+  const parts = [
+    piece(1, "outlet", 70, 120),
+    piece(2, "motor", 320, 210, { flip }),
+    piece(3, "belt", 440, 210),
+    piece(4, "bowling", 440, 164),
+    piece(5, "ball", power ? 70 : 200, 100),
+  ];
+  const links: MachineLink[] = [{ kind: "wire", a: 1, b: 2 }];
+  if (coupled) links.push({ kind: "belt", a: 2, b: 3 });
+  const m = workshop(parts, links);
+  edit(m, { type: "run" });
+  let landed = false;
+  for (let i = 0; i < 40; i++) {
+    stepPhysics(m);
+    if (m.bodies[0]!.y >= 184) {
+      landed = true;
+      break;
+    }
+  }
+  assert.ok(landed);
+  assert.equal(m.active.includes(2), power);
+  assert.equal(
+    m.bodies[0]!.vx * 512,
+    power && coupled ? (flip ? 4096 : -4096) : 0,
+  );
+}
+
 test("the reference switch, motor flip and belt matrix determines conveyor direction", () => {
   for (const power of [false, true])
     for (const flip of [false, true])
       for (const coupled of [false, true]) {
-        const parts = [
-          piece(1, "outlet", 70, 120),
-          piece(2, "motor", 320, 210, { flip }),
-          piece(3, "belt", 440, 210),
-          piece(4, "bowling", 440, 164),
-          piece(5, "ball", power ? 70 : 200, 100),
-        ];
-        const links: MachineLink[] = [{ kind: "wire", a: 1, b: 2 }];
-        if (coupled) links.push({ kind: "belt", a: 2, b: 3 });
-        const m = workshop(parts, links);
-        edit(m, { type: "run" });
-        let landed = false;
-        for (let i = 0; i < 40; i++) {
-          stepPhysics(m);
-          if (m.bodies[0]!.y >= 184) {
-            landed = true;
-            break;
-          }
-        }
-        assert.ok(landed);
-        assert.equal(m.active.includes(2), power);
-        assert.equal(
-          m.bodies[0]!.vx * 512,
-          power && coupled ? (flip ? 4096 : -4096) : 0,
-        );
+        verifyConveyor({ power, flip, coupled });
       }
 });
 test("plugging a lamp or fan into its own switch isolates each circuit", () => {

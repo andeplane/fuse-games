@@ -92,21 +92,22 @@ export const compareLinks = (left: MachineLink, right: MachineLink): number =>
   left.a - right.a ||
   left.b - right.b;
 
+function validEndpoints(link: MachineLink) {
+  return (
+    isLinkKind(link.kind) &&
+    Number.isSafeInteger(link.a) &&
+    Number.isSafeInteger(link.b) &&
+    link.a >= 1 &&
+    link.b >= 1 &&
+    link.a !== link.b
+  );
+}
 export function canLink(
   parts: readonly LinkablePart[],
   links: readonly MachineLink[],
   link: MachineLink,
 ): boolean {
-  if (
-    !isLinkKind(link.kind) ||
-    !Number.isSafeInteger(link.a) ||
-    !Number.isSafeInteger(link.b) ||
-    link.a < 1 ||
-    link.b < 1 ||
-    link.a === link.b ||
-    links.length >= MAX_LINKS
-  )
-    return false;
+  if (!validEndpoints(link) || links.length >= MAX_LINKS) return false;
   const first = parts.find((part) => part.id === link.a);
   const second = parts.find((part) => part.id === link.b);
   if (!first || !second) return false;
