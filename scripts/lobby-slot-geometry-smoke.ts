@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
-import type { Page } from "playwright";
+import type { Locator, Page } from "playwright";
 import { launchSelected } from "./lib/browser.js";
 
 /** Real admission actions must not move neighbouring slots or change the pressed control's geometry. */
@@ -36,149 +36,178 @@ async function geometry(page: Page) {
     }),
   );
 }
+type ViewportSize = { width: number; height: number };
+async function openRoom(page: Page, game: string) {
+  await page.goto(new URL(`${game}/?mute`, base).href);
+  await page.getByRole("button", { name: "Play", exact: true }).click();
+  const host = page.getByRole("button", {
+    name: "Host room",
+    exact: true,
+  });
+  if (await host.isVisible()) await host.click();
+  const room = page.locator(".fui-room-layout");
+  await room.waitFor();
+  if (game === "fuse-particles") {
+    const admission = room.locator(".fui-slot-admission[open]");
+    await admission.getByRole("button", { name: "Back", exact: true }).click();
+    await admission.waitFor({ state: "hidden" });
+  }
+  await page.evaluate(() => document.fonts.ready);
+  const modes = room.locator(".fui-room-modes button");
+  if (await modes.count()) {
+    await modes.last().click();
+    await room
+      .locator(".fui-room-count")
+      .filter({ hasText: "0 / 6" })
+      .waitFor();
+  }
+  return room;
+}
+
+async function pressAddAI(page: Page, first: Locator) {
+  const ai = first.getByRole("button", { name: "Add AI", exact: true });
+  // Choosing a mode can leave the first seat behind the sticky header. A raw mouse
+  // press needs a hit test, since the viewport alone includes the covered area.
+  await ai.evaluate((button) =>
+    button.scrollIntoView({ block: "center", behavior: "instant" }),
+  );
+  assert.ok(
+    await ai.evaluate((button) => {
+      const box = button.getBoundingClientRect();
+      return button.contains(
+        document.elementFromPoint(
+          box.x + box.width / 2,
+          box.y + box.height / 2,
+        ),
+      );
+    }),
+    "the pressed button is clear of the top bar and sticky header",
+  );
+  const buttonBefore = await ai.boundingBox();
+  assert.ok(buttonBefore);
+  await page.mouse.move(
+    buttonBefore.x + buttonBefore.width / 2,
+    buttonBefore.y + buttonBefore.height / 2,
+  );
+  await page.mouse.down();
+  assert.deepEqual(
+    await ai.boundingBox(),
+    buttonBefore,
+    "pressing does not resize or shift the button",
+  );
+  await page.mouse.up();
+  await first.locator(".fui-slot-occupant > *").waitFor();
+}
+
+async function joinWithLongName(room: Locator) {
+  const second = room.locator('.fui-room-open-slot[data-slot="1"]');
+  await second.getByRole("button", { name: "Join", exact: true }).click();
+  const dialog = room.locator(".fui-slot-admission[open]");
+  await dialog
+    .locator('input:not([type="checkbox"]):not([type="radio"])')
+    .first()
+    .fill("A very long player name for slots");
+  await dialog.getByRole("button", { name: "Join", exact: true }).click();
+  await second.locator(".fui-slot-occupant > *").waitFor();
+}
+
+async function checkPrimaryAction(
+  page: Page,
+  room: Locator,
+  game: string,
+  viewport: ViewportSize,
+) {
+  const primary = room.locator(".fui-room-primary-action");
+  if (await primary.count()) {
+    await page.evaluate(() => scrollTo(0, 0));
+    const box = await primary.boundingBox();
+    assert.ok(box);
+    assert.ok(
+      box.y >= 0 && box.y + box.height <= viewport.height,
+      "main action is reachable before the slot list without scrolling",
+    );
+    if (game === "fuse-particles") {
+      assert.equal(await room.locator(".fui-room-configure").count(), 0);
+      assert.ok(await room.locator(".fp-map-tools select").isVisible());
+    } else {
+      // Settings sits beside the main action: before it in the room's header, after it under the invitation.
+      assert.match(
+        (await primary.evaluate((node) => {
+          const beside = node.closest(".fui-room-head")
+            ? node.previousElementSibling
+            : node.nextElementSibling;
+          return (
+            beside?.getAttribute("aria-label") ?? beside?.textContent?.trim()
+          );
+        })) ?? "",
+        /^Room settings$/,
+      );
+    }
+  }
+}
+
+async function checkSlotPositions(
+  page: Page,
+  game: string,
+  viewport: ViewportSize,
+) {
+  const room = await openRoom(page, game);
+  const before = await geometry(page);
+  assert.ok(before.length >= 2);
+  assert.ok(
+    before.every((slot) => slot.height === before[0]!.height),
+    "empty slots have one fixed height",
+  );
+  const first = room.locator('.fui-room-open-slot[data-slot="0"]');
+  await pressAddAI(page, first);
+  assert.deepEqual(
+    await geometry(page),
+    before,
+    "adding AI preserves every slot and the whole grid",
+  );
+  await joinWithLongName(room);
+  assert.deepEqual(
+    await geometry(page),
+    before,
+    "joining and a long name preserve the same slot geometry",
+  );
+  await checkPrimaryAction(page, room, game, viewport);
+  await first.getByRole("button").click();
+  await first.getByRole("button", { name: "Add AI", exact: true }).waitFor();
+  assert.deepEqual(
+    await geometry(page),
+    before,
+    "removing AI preserves slot geometry",
+  );
+  assert.ok(
+    await page.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+    "long names do not overflow the viewport",
+  );
+  evidence.push({ game, viewport, slots: before });
+  console.log(
+    `PASS ${game} ${viewport.width}: ${before[0]!.height}px slots, stable add/join/remove/press`,
+  );
+}
+
+async function checkViewport(game: string, viewport: ViewportSize) {
+  const context = await browser.newContext({ viewport });
+  try {
+    const page = await context.newPage();
+    page.setDefaultTimeout(15000);
+    await checkSlotPositions(page, game, viewport);
+  } finally {
+    await context.close();
+  }
+}
 try {
   for (const game of games)
     for (const viewport of [
       { width: 1440, height: 1000 },
       { width: 390, height: 844 },
     ]) {
-      const context = await browser.newContext({ viewport });
-      try {
-        const page = await context.newPage();
-        page.setDefaultTimeout(15000);
-        await page.goto(new URL(`${game}/?mute`, base).href);
-        await page.getByRole("button", { name: "Play", exact: true }).click();
-        const host = page.getByRole("button", {
-          name: "Host room",
-          exact: true,
-        });
-        if (await host.isVisible()) await host.click();
-        const room = page.locator(".fui-room-layout");
-        await room.waitFor();
-        if (game === "fuse-particles") {
-          const admission = room.locator(".fui-slot-admission[open]");
-          await admission
-            .getByRole("button", { name: "Back", exact: true })
-            .click();
-          await admission.waitFor({ state: "hidden" });
-        }
-        await page.evaluate(() => document.fonts.ready);
-        const modes = room.locator(".fui-room-modes button");
-        if (await modes.count()) {
-          await modes.last().click();
-          await room
-            .locator(".fui-room-count")
-            .filter({ hasText: "0 / 6" })
-            .waitFor();
-        }
-        const before = await geometry(page);
-        assert.ok(before.length >= 2);
-        assert.ok(
-          before.every((slot) => slot.height === before[0]!.height),
-          "empty slots have one fixed height",
-        );
-        const first = room.locator('.fui-room-open-slot[data-slot="0"]');
-        const ai = first.getByRole("button", { name: "Add AI", exact: true });
-        // Choosing a mode can leave the first seat behind the sticky header. A raw mouse
-        // press needs a hit test, since the viewport alone includes the covered area.
-        await ai.evaluate((button) =>
-          button.scrollIntoView({ block: "center", behavior: "instant" }),
-        );
-        assert.ok(
-          await ai.evaluate((button) => {
-            const box = button.getBoundingClientRect();
-            return button.contains(
-              document.elementFromPoint(
-                box.x + box.width / 2,
-                box.y + box.height / 2,
-              ),
-            );
-          }),
-          "the pressed button is clear of the top bar and sticky header",
-        );
-        const buttonBefore = await ai.boundingBox();
-        assert.ok(buttonBefore);
-        await page.mouse.move(
-          buttonBefore.x + buttonBefore.width / 2,
-          buttonBefore.y + buttonBefore.height / 2,
-        );
-        await page.mouse.down();
-        assert.deepEqual(
-          await ai.boundingBox(),
-          buttonBefore,
-          "pressing does not resize or shift the button",
-        );
-        await page.mouse.up();
-        await first.locator(".fui-slot-occupant > *").waitFor();
-        assert.deepEqual(
-          await geometry(page),
-          before,
-          "adding AI preserves every slot and the whole grid",
-        );
-        const second = room.locator('.fui-room-open-slot[data-slot="1"]');
-        await second.getByRole("button", { name: "Join", exact: true }).click();
-        const dialog = room.locator(".fui-slot-admission[open]");
-        await dialog
-          .locator('input:not([type="checkbox"]):not([type="radio"])')
-          .first()
-          .fill("A very long player name for slots");
-        await dialog.getByRole("button", { name: "Join", exact: true }).click();
-        await second.locator(".fui-slot-occupant > *").waitFor();
-        assert.deepEqual(
-          await geometry(page),
-          before,
-          "joining and a long name preserve the same slot geometry",
-        );
-        const primary = room.locator(".fui-room-primary-action");
-        if (await primary.count()) {
-          await page.evaluate(() => scrollTo(0, 0));
-          const box = await primary.boundingBox();
-          assert.ok(box);
-          assert.ok(
-            box.y >= 0 && box.y + box.height <= viewport.height,
-            "main action is reachable before the slot list without scrolling",
-          );
-          if (game === "fuse-particles") {
-            assert.equal(await room.locator(".fui-room-configure").count(), 0);
-            assert.ok(await room.locator(".fp-map-tools select").isVisible());
-          } else {
-            // Settings sits beside the main action: before it in the room's header, after it under the invitation.
-            assert.match(
-              (await primary.evaluate((node) => {
-                const beside = node.closest(".fui-room-head")
-                  ? node.previousElementSibling
-                  : node.nextElementSibling;
-                return (
-                  beside?.getAttribute("aria-label") ??
-                  beside?.textContent?.trim()
-                );
-              })) ?? "",
-              /^Room settings$/,
-            );
-          }
-        }
-        await first.getByRole("button").click();
-        await first
-          .getByRole("button", { name: "Add AI", exact: true })
-          .waitFor();
-        assert.deepEqual(
-          await geometry(page),
-          before,
-          "removing AI preserves slot geometry",
-        );
-        assert.ok(
-          await page.evaluate(
-            () => document.documentElement.scrollWidth <= innerWidth + 1,
-          ),
-          "long names do not overflow the viewport",
-        );
-        evidence.push({ game, viewport, slots: before });
-        console.log(
-          `PASS ${game} ${viewport.width}: ${before[0]!.height}px slots, stable add/join/remove/press`,
-        );
-      } finally {
-        await context.close();
-      }
+      await checkViewport(game, viewport);
     }
 } finally {
   await browser.close();
