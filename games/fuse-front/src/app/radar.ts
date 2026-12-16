@@ -88,42 +88,60 @@ export class Radar {
     if (!this.dedupe.accept(matchId, stamped) || !world) return undefined;
     const { event, step } = stamped;
     const team = seat < 0 ? -1 : teamOf(seat);
-    if (event.type === "capture") {
-      // A world showing the capture may have been watched before its event arrived: then the side before it counts.
-      const now = this.owners.get(event.sector);
-      const was =
-        now === teamOf(event.seat) ? this.before.get(event.sector) : now;
-      if (now !== teamOf(event.seat)) this.before.set(event.sector, now ?? -1);
-      this.owners.set(event.sector, teamOf(event.seat));
-      const flag = world.flags.find((f) => f.sector === event.sector);
-      return flag && team >= 0 && was === team && teamOf(event.seat) !== team
-        ? { x: flag.x + 0.5, y: flag.y + 0.5, kind: "lost" }
-        : undefined;
-    }
+    if (event.type === "capture") return this.capture(event, world, team);
     const at = shotAt(event);
     if (!at) return undefined;
     this.shots.push(at);
     if (this.shots.length > SHOTS_KEPT) this.shots.shift();
     if (team < 0) return undefined;
     if (event.type === "shot" && event.to.of === "building") {
-      const b = world.buildings.find((each) => each.id === event.to.id);
-      const fort = b?.kind === "fort";
-      if (!b || b.team !== team || (b.tier < 0 && !fort)) return undefined;
-      // Structures ping under negative keys, apart from the flags' sectors.
-      const key = -1 - b.id;
-      if (step - (this.fired.get(key) ?? -Infinity) < PING_GAP)
-        return undefined;
-      this.fired.set(key, step);
-      return { x: b.x + 0.5, y: b.y + 0.5, kind: fort ? "fort" : "tower" };
+      return this.structure(world, event.to.id, team, step);
     }
     for (const f of world.flags) {
       const centre = { x: f.x + 0.5, y: f.y + 0.5 };
       if (f.team !== team || !near(centre, at, FLAG_REACH)) continue;
-      if (step - (this.fired.get(f.sector) ?? -Infinity) < PING_GAP) return;
-      this.fired.set(f.sector, step);
+      if (!this.canPing(f.sector, step)) return;
       return { ...centre, kind: "attack" };
     }
     return undefined;
+  }
+
+  private capture(
+    event: Extract<CombatEvent, { type: "capture" }>,
+    world: WorldView,
+    team: number,
+  ): Ping | undefined {
+    // A world showing the capture may have been watched before its event arrived: then the side before it counts.
+    const now = this.owners.get(event.sector);
+    const was =
+      now === teamOf(event.seat) ? this.before.get(event.sector) : now;
+    if (now !== teamOf(event.seat)) this.before.set(event.sector, now ?? -1);
+    this.owners.set(event.sector, teamOf(event.seat));
+    const flag = world.flags.find((f) => f.sector === event.sector);
+    return flag && team >= 0 && was === team && teamOf(event.seat) !== team
+      ? { x: flag.x + 0.5, y: flag.y + 0.5, kind: "lost" }
+      : undefined;
+  }
+
+  private canPing(key: number, step: number): boolean {
+    if (step - (this.fired.get(key) ?? -Infinity) < PING_GAP) return false;
+    this.fired.set(key, step);
+    return true;
+  }
+
+  private structure(
+    world: WorldView,
+    id: number,
+    team: number,
+    step: number,
+  ): Ping | undefined {
+    const b = world.buildings.find((each) => each.id === id);
+    const fort = b?.kind === "fort";
+    if (!b || b.team !== team || (b.tier < 0 && !fort)) return undefined;
+    // Structures ping under negative keys, apart from the flags' sectors.
+    const key = -1 - b.id;
+    if (!this.canPing(key, step)) return;
+    return { x: b.x + 0.5, y: b.y + 0.5, kind: fort ? "fort" : "tower" };
   }
 
   /**

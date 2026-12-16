@@ -45,6 +45,23 @@ const DECIDES: ReadonlySet<CombatEvent["type"]> = new Set([
   "won",
 ]);
 
+function commandsAt(
+  room: Room,
+  map: GameMap,
+  from: World,
+  index: number,
+  pending: readonly Command[],
+): Command[] {
+  if (index % STEPS_PER_TICK !== 0) return [];
+  return from.players.flatMap(({ seat }) => {
+    if (!ridden(room, seat))
+      return botCommands(map, from, seat, room.play.bots[seat]!);
+    return index === 0
+      ? pending.filter((command) => command.seat === seat)
+      : [];
+  });
+}
+
 /**
  * A forward run costs a step of the whole battlefield, and a frame needs the same few steps as the frame before it
  * until the room folds another tick, a rollback replaces it or this device logs an order. So the steps are kept:
@@ -79,16 +96,7 @@ export function createForward(): (
       steps: () => Math.max(0, ahead) * STEPS_PER_TICK,
       advance(from, _base, index) {
         // As the fold does: a tick's commands go to its first step, a bot's from the world as the tick begins.
-        const commands =
-          index % STEPS_PER_TICK === 0
-            ? from.players.flatMap(({ seat }) =>
-                !ridden(room, seat)
-                  ? botCommands(map, from, seat, room.play.bots[seat]!)
-                  : index === 0
-                    ? pending.filter((command) => command.seat === seat)
-                    : [],
-              )
-            : [];
+        const commands = commandsAt(room, map, from, index, pending);
         const next = step(map, from, commands);
         if (
           next.winner !== NO_WINNER ||
