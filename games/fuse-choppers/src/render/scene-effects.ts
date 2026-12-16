@@ -63,11 +63,7 @@ function advanceParticles(particles: Particle[], dt: number): void {
   particles.length = kept;
 }
 
-export function createSceneEffects(random: () => number) {
-  const particles: Particle[] = [];
-  let seen = new Set<string>();
-  let shake = 0;
-
+function emitters(random: () => number, particles: Particle[]) {
   const add = (p: Partial<Particle> & Pick<Particle, "x" | "y">) => {
     if (particles.length >= MAX_PARTICLES) particles.shift();
     particles.push({
@@ -117,6 +113,13 @@ export function createSceneEffects(random: () => number) {
   const text = (x: number, y: number, label: string, color: string) =>
     add({ x, y, vy: -38, kind: "text", text: label, color, life: 1.1 });
 
+  return { add, burst, ring, text };
+}
+
+function effectRecipes(
+  { burst, ring, text }: ReturnType<typeof emitters>,
+  shake: (amount: number) => void,
+) {
   const recipes: Record<Effect["kind"], EffectRecipe> = {
     explode(fx, color, world, me) {
       burst(fx.x, fx.y, 40, ["#fff3b0", "#ffb13b", "#ff5a2a", color], 280, {
@@ -131,12 +134,12 @@ export function createSceneEffects(random: () => number) {
       ring(fx.x, fx.y, "#fff1c8", 70, 0.4, 4);
       ring(fx.x, fx.y, color, 110, 0.6, 2);
       text(fx.x, fx.y - 30, "CRASH!", color);
-      shake = Math.max(shake, isLocal(world, fx.slot, me) ? 14 : 8);
+      shake(isLocal(world, fx.slot, me) ? 14 : 8);
     },
     hit(fx, color, world, me) {
       burst(fx.x, fx.y, 12, [color, "#ffffff"], 170);
       ring(fx.x, fx.y, color, 28, 0.25, 2);
-      if (isLocal(world, fx.slot, me)) shake = Math.max(shake, 4);
+      if (isLocal(world, fx.slot, me)) shake(4);
     },
     shieldPop(fx) {
       ring(fx.x, fx.y, "#6cc4ff", 60, 0.45, 4);
@@ -154,7 +157,7 @@ export function createSceneEffects(random: () => number) {
       ring(fx.x, fx.y, "#c06bff", 300, 0.55, 6);
       ring(fx.x, fx.y, "#f0d0ff", 200, 0.4, 3);
       burst(fx.x, fx.y, 24, ["#c06bff", "#ffffff"], 340);
-      shake = Math.max(shake, 7);
+      shake(7);
     },
     scramble(fx) {
       text(fx.x, fx.y - 30, "SCRAMBLED!", "#ff7ad2");
@@ -173,7 +176,7 @@ export function createSceneEffects(random: () => number) {
       });
       ring(fx.x, fx.y, "#ff5a4a", 70, 0.45, 3);
       if (fx.slot >= 0) text(fx.x, fx.y - 28, "DRONE DOWN", color);
-      shake = Math.max(shake, 5);
+      shake(5);
     },
     exit(fx, color) {
       ring(fx.x, fx.y, color, 90, 0.6, 4);
@@ -194,6 +197,20 @@ export function createSceneEffects(random: () => number) {
       burst(fx.x, fx.y, 5, [color, "#ffffff"], 90);
     },
   };
+
+  return recipes;
+}
+
+export function createSceneEffects(random: () => number) {
+  const particles: Particle[] = [];
+  let seen = new Set<string>();
+  let shake = 0;
+
+  const emit = emitters(random, particles);
+  const { add } = emit;
+  const recipes = effectRecipes(emit, (amount) => {
+    shake = Math.max(shake, amount);
+  });
 
   function spawn(world: WorldView, me: string): void {
     for (const fx of world.fx) {
@@ -230,56 +247,57 @@ export function createSceneEffects(random: () => number) {
   };
 }
 
+function drawParticle(g: Paint, p: Particle, camX: number) {
+  const x = p.x - camX,
+    k = Math.max(0, p.life / p.max);
+  if (x < -120 || x > VIEW_W + 120) return;
+  switch (p.kind) {
+    case "ring":
+      g.globalCompositeOperation = "lighter";
+      g.strokeStyle = hexA(p.color, k);
+      g.lineWidth = 3 * k + 0.5;
+      g.beginPath();
+      g.arc(x, p.y, p.size, 0, Math.PI * 2);
+      g.stroke();
+      break;
+    case "smoke":
+      g.globalCompositeOperation = "source-over";
+      g.fillStyle = hexA(p.color, 0.5 * k);
+      g.beginPath();
+      g.arc(x, p.y, p.size, 0, Math.PI * 2);
+      g.fill();
+      break;
+    case "text":
+      g.globalCompositeOperation = "source-over";
+      g.globalAlpha = Math.min(1, k * 2);
+      g.font = "11px 'Press Start 2P', monospace";
+      g.textAlign = "center";
+      g.lineWidth = 3;
+      g.strokeStyle = "#05060f";
+      g.strokeText(p.text ?? "", x, p.y);
+      g.fillStyle = p.color;
+      g.fillText(p.text ?? "", x, p.y);
+      g.globalAlpha = 1;
+      break;
+    case "shard":
+      g.globalCompositeOperation = "source-over";
+      g.fillStyle = hexA(p.color, k);
+      g.fillRect(x - p.size, p.y - p.size / 2, p.size * 2, p.size);
+      break;
+    default:
+      g.globalCompositeOperation = "lighter";
+      g.fillStyle = hexA(p.color, k);
+      g.beginPath();
+      g.arc(x, p.y, p.size * (0.5 + k * 0.5), 0, Math.PI * 2);
+      g.fill();
+  }
+}
 function drawParticles(
   g: Paint,
   camX: number,
   particles: readonly Particle[],
 ): void {
   g.save();
-  for (const p of particles) {
-    const x = p.x - camX,
-      k = Math.max(0, p.life / p.max);
-    if (x < -120 || x > VIEW_W + 120) continue;
-    switch (p.kind) {
-      case "ring":
-        g.globalCompositeOperation = "lighter";
-        g.strokeStyle = hexA(p.color, k);
-        g.lineWidth = 3 * k + 0.5;
-        g.beginPath();
-        g.arc(x, p.y, p.size, 0, Math.PI * 2);
-        g.stroke();
-        break;
-      case "smoke":
-        g.globalCompositeOperation = "source-over";
-        g.fillStyle = hexA(p.color, 0.5 * k);
-        g.beginPath();
-        g.arc(x, p.y, p.size, 0, Math.PI * 2);
-        g.fill();
-        break;
-      case "text":
-        g.globalCompositeOperation = "source-over";
-        g.globalAlpha = Math.min(1, k * 2);
-        g.font = "11px 'Press Start 2P', monospace";
-        g.textAlign = "center";
-        g.lineWidth = 3;
-        g.strokeStyle = "#05060f";
-        g.strokeText(p.text ?? "", x, p.y);
-        g.fillStyle = p.color;
-        g.fillText(p.text ?? "", x, p.y);
-        g.globalAlpha = 1;
-        break;
-      case "shard":
-        g.globalCompositeOperation = "source-over";
-        g.fillStyle = hexA(p.color, k);
-        g.fillRect(x - p.size, p.y - p.size / 2, p.size * 2, p.size);
-        break;
-      default:
-        g.globalCompositeOperation = "lighter";
-        g.fillStyle = hexA(p.color, k);
-        g.beginPath();
-        g.arc(x, p.y, p.size * (0.5 + k * 0.5), 0, Math.PI * 2);
-        g.fill();
-    }
-  }
+  for (const p of particles) drawParticle(g, p, camX);
   g.restore();
 }
