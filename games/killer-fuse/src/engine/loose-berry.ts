@@ -49,23 +49,24 @@ export function moveLoose(berry: LooseBerry, arena: Arena): void {
   }
 }
 
-/**
- * A flying berry meets a body whose middle is (cx, cy), half sizes (hx, hy), moving at (vx, vy): the berry, which
- * weighs nothing, is thrown back along the axis it came in on with `bounce` times the closing speed.
- */
+interface ContactBody {
+  cx: number;
+  cy: number;
+  halfWidth: number;
+  halfHeight: number;
+  vx: number;
+  vy: number;
+}
+
+/** A flying berry bounces along its axis of approach at a multiple of the closing speed. */
 export function knock(
   berry: LooseBerry,
-  cx: number,
-  cy: number,
-  hx: number,
-  hy: number,
-  vx: number,
-  vy: number,
+  { cx, cy, halfWidth, halfHeight, vx, vy }: ContactBody,
   bounce: number,
 ): void {
   const dx = wrapDelta(berry.x, cx),
     dy = berry.y - Math.trunc(BERRY_HEIGHT / 2) - cy;
-  if (Math.abs(dx) * hy > Math.abs(dy) * hx) {
+  if (Math.abs(dx) * halfHeight > Math.abs(dy) * halfWidth) {
     const closing = berry.vx - vx;
     if (closing * dx < 0) berry.vx = limit(vx - bounce * closing);
   } else {
@@ -88,7 +89,18 @@ export function touchLoose(
   if (!berry.resting) {
     const half = halfOf(unit.kind),
       tall = Math.trunc(heightOf(unit.kind) / 2);
-    knock(berry, unit.x, unit.y - tall, half, tall, unit.vx, unit.vy, 1);
+    knock(
+      berry,
+      {
+        cx: unit.x,
+        cy: unit.y - tall,
+        halfWidth: half,
+        halfHeight: tall,
+        vx: unit.vx,
+        vy: unit.vy,
+      },
+      1,
+    );
     return false;
   }
   if (unit.ground < 0) return false;

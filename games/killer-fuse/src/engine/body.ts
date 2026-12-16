@@ -28,8 +28,7 @@ export const dirOf = (input: Input): -1 | 0 | 1 =>
 function hits(
   x: number,
   y: number,
-  half: number,
-  height: number,
+  { half, height }: Collider,
   solid: Rect,
   shift: number,
 ): boolean {
@@ -71,7 +70,7 @@ export function fits(
   if (bottom - box.height < 0) return false;
   for (const solid of arena.solids)
     for (const shift of SHIFTS)
-      if (hits(cx, bottom, box.half, box.height, solid, shift)) return false;
+      if (hits(cx, bottom, box, solid, shift)) return false;
   return true;
 }
 
@@ -92,7 +91,7 @@ export function moveBody(
   for (let i = 0; i < arena.solids.length; i += 1) {
     const solid = arena.solids[i]!;
     for (const shift of SHIFTS)
-      if (hits(x, feet, box.half, box.height, solid, shift)) {
+      if (hits(x, feet, box, solid, shift)) {
         x =
           body.vx > 0
             ? solid.x + shift - box.half
@@ -104,7 +103,7 @@ export function moveBody(
   for (let i = 0; i < arena.solids.length; i += 1) {
     const solid = arena.solids[i]!;
     for (const shift of SHIFTS)
-      if (hits(x, y, box.half, box.height, solid, shift)) {
+      if (hits(x, y, box, solid, shift)) {
         if (body.vy > 0) {
           y = solid.y;
           contact.ground = i;

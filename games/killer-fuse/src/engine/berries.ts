@@ -186,12 +186,14 @@ export function stepBerries(state: Round): void {
     )
       knock(
         berry,
-        state.snail.x,
-        track - Math.trunc(SNAIL_HEIGHT / 2),
-        SNAIL_HALF,
-        Math.trunc(SNAIL_HEIGHT / 2),
-        state.snail.vx,
-        0,
+        {
+          cx: state.snail.x,
+          cy: track - Math.trunc(SNAIL_HEIGHT / 2),
+          halfWidth: SNAIL_HALF,
+          halfHeight: Math.trunc(SNAIL_HEIGHT / 2),
+          vx: state.snail.vx,
+          vy: 0,
+        },
         2,
       );
     if (!gone) kept.push(berry);

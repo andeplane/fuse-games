@@ -42,15 +42,17 @@ const GLIDE_LOOK = 12;
 /** A flyer standing on a platform walks unless its next point is this far above its middle. */
 const WALK_BAND = 5 * S;
 
+interface Aim {
+  goal: BotMind["goal"];
+  target: number;
+  x: number;
+  y: number;
+  dive?: boolean;
+}
+
 function aimFlyer(
-  state: Round,
-  mind: BotMind,
-  level: LevelRules,
-  goal: BotMind["goal"],
-  target: number,
-  x: number,
-  y: number,
-  dive = false,
+  { state, mind, level }: FlyerPlan,
+  { goal, target, x, y, dive = false }: Aim,
 ): void {
   mind.goal = goal;
   mind.target = target;
@@ -63,14 +65,8 @@ function aimFlyer(
 const DIVE_APPROACH = Math.trunc((UNIT * 5) / 2);
 
 /** Aim at a target: level with it for a sword, or above it for a Queen who means to dive on a fighter. */
-function hunt(
-  state: Round,
-  unit: Unit,
-  mind: BotMind,
-  level: LevelRules,
-  target: Unit,
-  above: boolean,
-): void {
+function hunt(plan: FlyerPlan, target: Unit, above: boolean): void {
+  const { unit, level } = plan;
   const lift =
     above && unit.kind === "queen" && (isMilitary(target) || target.riding)
       ? DIVE_APPROACH
@@ -83,16 +79,13 @@ function hunt(
     Math.abs(centreY(target) - centreY(unit)) >= SWORD_BAND
       ? (dx >= 0 ? 2 : -2) * UNIT
       : 0;
-  aimFlyer(
-    state,
-    mind,
-    level,
-    "hunt",
-    target.slot,
-    target.x + target.vx * level.lead + beside,
-    centreY(target) - lift,
-    unit.kind === "queen",
-  );
+  aimFlyer(plan, {
+    goal: "hunt",
+    target: target.slot,
+    x: target.x + target.vx * level.lead + beside,
+    y: centreY(target) - lift,
+    dive: unit.kind === "queen",
+  });
 }
 
 function hiveCentre(arena: Arena, team: number): { x: number; y: number } {
@@ -155,10 +148,8 @@ function canDuel({ queen, level, caution, royal, pressed, unit }: FlyerPlan) {
       wrapDelta(unit.x, royal.x) * royal.facing < 0)
   );
 }
-function evade(
-  { level, caution, soldiers, royal, unit, queen, state, mind }: FlyerPlan,
-  duel: boolean,
-): boolean {
+function evade(plan: FlyerPlan, duel: boolean): boolean {
+  const { level, caution, soldiers, royal, unit, queen } = plan;
   // A sword that is cooling down cannot answer one that is ready; a Queen on her last life answers none.
   const radius = Math.trunc((level.awareness * S * (2 + caution)) / 2);
   const ready = soldiers.filter(
@@ -175,37 +166,38 @@ function evade(
   if (threat && unit.invuln === 0) {
     // Get away from it: sideways and up.
     const away = wrapDelta(unit.x, threat.x) >= 0 ? 1 : -1;
-    aimFlyer(
-      state,
-      mind,
-      level,
-      "evade",
-      threat.slot,
-      unit.x + away * 44 * S,
-      centreY(threat) - 22 * S,
-    );
+    aimFlyer(plan, {
+      goal: "evade",
+      target: threat.slot,
+      x: unit.x + away * 44 * S,
+      y: centreY(threat) - 22 * S,
+    });
 
     return true;
   }
   return false;
 }
-function defendQueen({ state, unit, mind, level, soldiers }: FlyerPlan) {
+function defendQueen(plan: FlyerPlan) {
+  const { state, unit, soldiers } = plan;
   // The Queen is on her last life: her Warriors stay with her and meet whoever comes for her.
   const own = state.units[unit.team]!;
   const raider = nearest(
     own,
     soldiers.filter((enemy) => distance(own, enemy) < 90 * S),
   );
-  if (raider) hunt(state, unit, mind, level, raider, false);
+  if (raider) hunt(plan, raider, false);
   else if (!own.dead)
-    aimFlyer(state, mind, level, "guard", own.slot, own.x, centreY(own));
+    aimFlyer(plan, {
+      goal: "guard",
+      target: own.slot,
+      x: own.x,
+      y: centreY(own),
+    });
 
   return !!raider || !own.dead;
 }
-function claimGate(
-  { state, unit, mind, level, soldiers, caution, arena }: FlyerPlan,
-  prey: Unit | undefined,
-): boolean {
+function claimGate(plan: FlyerPlan, prey: Unit | undefined): boolean {
+  const { state, unit, soldiers, caution, arena } = plan;
   let gate = -1,
     gateCost = UNREACHABLE * S;
   arena.gates.forEach((at, index) => {
@@ -229,7 +221,7 @@ function claimGate(
   });
   if (gate >= 0 && (!prey || gateCost < distance(unit, prey) + 40 * S)) {
     const at = arena.gates[gate]!;
-    aimFlyer(state, mind, level, "claim", gate, at.x, at.y - 8 * S);
+    aimFlyer(plan, { goal: "claim", target: gate, x: at.x, y: at.y - 8 * S });
 
     return true;
   }
@@ -272,7 +264,7 @@ function selectTarget(
 }
 
 function pursue(plan: FlyerPlan, enemies: Unit[], duel: boolean) {
-  const { state, unit, mind, level, arena, queen, royal } = plan;
+  const { state, unit, arena, queen, royal } = plan;
   const open = enemies.filter((enemy) => enemy.invuln === 0);
 
   if (!queen && state.eggs[unit.team] === 1 && !royal.dead && defendQueen(plan))
@@ -285,11 +277,11 @@ function pursue(plan: FlyerPlan, enemies: Unit[], duel: boolean) {
   if (queen && claimGate(plan, prey)) return;
   const target = selectTarget(plan, { open, workers, prey, duel });
   if (target) {
-    hunt(state, unit, mind, level, target, true);
+    hunt(plan, target, true);
     return;
   }
   const home = hiveCentre(arena, unit.team);
-  aimFlyer(state, mind, level, "guard", -1, home.x, home.y);
+  aimFlyer(plan, { goal: "guard", target: -1, ...home });
 }
 
 export function decideFlyer(
@@ -308,22 +300,6 @@ export function decideFlyer(
   // Otherwise a Queen grows more careful with every egg she loses.
   const caution = !queen || pressed ? 0 : QUEEN_EGGS - eggs;
   const soldiers = enemies.filter(isMilitary);
-  if (!chance(state, level.smart)) {
-    // A lapse. A Warrior charges whoever is nearest; a Queen, who has a game to lose, drifts home instead.
-    const anyone = queen ? undefined : nearest(unit, enemies);
-    const rest = queen
-      ? hiveCentre(arena, unit.team)
-      : { x: unit.x, y: centreY(unit) };
-    if (anyone) hunt(state, unit, mind, level, anyone, false);
-    else aimFlyer(state, mind, level, "guard", -1, rest.x, rest.y);
-    return;
-  }
-  // A rider cannot fight back and wins the game if left alone: it comes before everything but a last life.
-  const rider = state.units[state.snail.rider];
-  if (rider && rider.team !== unit.team && rider.invuln === 0 && caution < 2) {
-    hunt(state, unit, mind, level, rider, false);
-    return;
-  }
   const royal = state.units[1 - unit.team]!;
 
   const plan = {
@@ -339,6 +315,22 @@ export function decideFlyer(
     royal,
     soldiers,
   };
+  if (!chance(state, level.smart)) {
+    // A lapse. A Warrior charges whoever is nearest; a Queen, who has a game to lose, drifts home instead.
+    const anyone = queen ? undefined : nearest(unit, enemies);
+    const rest = queen
+      ? hiveCentre(arena, unit.team)
+      : { x: unit.x, y: centreY(unit) };
+    if (anyone) hunt(plan, anyone, false);
+    else aimFlyer(plan, { goal: "guard", target: -1, ...rest });
+    return;
+  }
+  // A rider cannot fight back and wins the game if left alone: it comes before everything but a last life.
+  const rider = state.units[state.snail.rider];
+  if (rider && rider.team !== unit.team && rider.invuln === 0 && caution < 2) {
+    hunt(plan, rider, false);
+    return;
+  }
   const duel = canDuel(plan);
   if (evade(plan, duel)) return;
   pursue(plan, enemies, duel);
