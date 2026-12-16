@@ -148,6 +148,44 @@ export interface TerrainBuffers {
   indices: Uint32Array;
 }
 
+// Tiles within two of water: only their vertices can be damp.
+function riverBanks(map: Ground) {
+  const near = new Uint8Array(map.width * map.height);
+  const mark = (tx: number, ty: number) => {
+    for (
+      let y = Math.max(0, ty - 2);
+      y <= Math.min(map.height - 1, ty + 2);
+      y++
+    )
+      for (
+        let x = Math.max(0, tx - 2);
+        x <= Math.min(map.width - 1, tx + 2);
+        x++
+      )
+        near[y * map.width + x] = 1;
+  };
+  for (let ty = 0; ty < map.height; ty++)
+    for (let tx = 0; tx < map.width; tx++)
+      if (wet(tile(map, tx, ty))) mark(tx, ty);
+  return near;
+}
+
+function gridTriangles({ cols, rows }: HeightField) {
+  const indices = new Uint32Array((cols - 1) * (rows - 1) * 6);
+  for (let j = 0, k = 0; j < rows - 1; j++)
+    for (let i = 0; i < cols - 1; i++, k += 6) {
+      const a = j * cols + i,
+        c = a + cols;
+      indices[k] = a;
+      indices[k + 1] = c;
+      indices[k + 2] = a + 1;
+      indices[k + 3] = a + 1;
+      indices[k + 4] = c;
+      indices[k + 5] = c + 1;
+    }
+  return indices;
+}
+
 /**
  * The ground mesh's vertex data: positions from the height field, colour by slope and height (darker on the river's
  * banks when `map` is given), world-space UVs.
@@ -159,14 +197,7 @@ export function terrainBuffers(field: HeightField, seed = 7, map?: Ground): Terr
   const positions = new Float32Array(count * 3), colors = new Float32Array(count * 3), uvs = new Float32Array(count * 2);
   const h = (i: number, j: number) =>
     heights[Math.min(rows - 1, Math.max(0, j)) * cols + Math.min(cols - 1, Math.max(0, i))]!;
-  // Tiles within two of water: only their vertices can be damp, so the rest skip the search (a big map is mostly dry).
-  const near = map && new Uint8Array(map.width * map.height);
-  if (map && near)
-    for (let ty = 0; ty < map.height; ty++)
-      for (let tx = 0; tx < map.width; tx++)
-        if (wet(tile(map, tx, ty)))
-          for (let y = Math.max(0, ty - 2); y <= Math.min(map.height - 1, ty + 2); y++)
-            for (let x = Math.max(0, tx - 2); x <= Math.min(map.width - 1, tx + 2); x++) near[y * map.width + x] = 1;
+const near=map&&riverBanks(map);
   for (let j = 0; j < rows; j++)
     for (let i = 0; i < cols; i++) {
       const v = j * cols + i, y = heights[v]!, x = i / res, z = j / res;
@@ -184,13 +215,7 @@ export function terrainBuffers(field: HeightField, seed = 7, map?: Ground): Terr
         colors[v * 3 + c] = (ground + (ROCK[c]! - ground) * rock) * tint;
       }
     }
-  const indices = new Uint32Array((cols - 1) * (rows - 1) * 6);
-  for (let j = 0, k = 0; j < rows - 1; j++)
-    for (let i = 0; i < cols - 1; i++, k += 6) {
-      const a = j * cols + i, c = a + cols;
-      indices[k] = a; indices[k + 1] = c; indices[k + 2] = a + 1;
-      indices[k + 3] = a + 1; indices[k + 4] = c; indices[k + 5] = c + 1;
-    }
+const indices=gridTriangles(field);
   return { positions, colors, uvs, indices };
 }
 

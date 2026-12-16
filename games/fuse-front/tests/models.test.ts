@@ -4,30 +4,36 @@ import * as THREE from "three";
 import type { HeroView } from "../src/engine/view.js";
 import {
   HERO_KINDS,
-  PAINTS,
   RING,
-  approachAngle,
-  bob,
   buildingModel,
-  detailMaps,
   heroKindOf,
-  legSwing,
-  mergeOwnedParts,
-  paintMaterials,
-  panelHeights,
   partModel,
-  patchTread,
-  recoil,
   ruinModel,
-  setDetail,
-  shade,
-  treadPhase,
   unitModel,
-  waveCloth,
-  type Model,
   type HeroKind,
   type ModelKind,
 } from "../src/render3d/models.js";
+import {
+  approachAngle,
+  bob,
+  legSwing,
+  recoil,
+  treadPhase,
+  waveCloth,
+} from "../src/render3d/model-motion.js";
+import {
+  PAINTS,
+  detailMaps,
+  paintMaterials,
+  panelHeights,
+  patchTread,
+  setDetail,
+} from "../src/render3d/paints.js";
+import {
+  mergeOwnedParts,
+  shade,
+  type Model,
+} from "../src/render3d/geometry.js";
 import { propSpots } from "../src/render3d/props.js";
 import { HERO_LEGS } from "../src/render3d/kit/heroes.js";
 import {
