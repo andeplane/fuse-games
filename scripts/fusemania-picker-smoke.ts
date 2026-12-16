@@ -1,5 +1,7 @@
+import type { Page } from "playwright";
 import assert from "node:assert/strict";
 import { launchSelected } from "./lib/browser.js";
+import { startGameCoverage } from "./lib/game-browser-coverage.js";
 
 type ProbeWindow = Window & {
   fusemania?: { clock(): { roomMs?: number } };
@@ -8,13 +10,8 @@ type ProbeWindow = Window & {
 };
 
 const base = process.env.ONLINE_URL ?? "http://127.0.0.1:5237/";
-const browser = await launchSelected("chrome", { headless: true });
-try {
-  const page = await browser.newPage({
-    viewport: { width: 1440, height: 900 },
-  });
-  const errors: string[] = [];
-  page.on("pageerror", (error) => errors.push(error.message));
+
+async function recordBestReads(page: Page) {
   await page.addInitScript(() => {
     const probe = window as unknown as ProbeWindow;
     const read = Storage.prototype.getItem;
@@ -40,6 +37,8 @@ try {
       return read.call(this, key);
     };
   });
+}
+async function checkHiddenPicker(page: Page) {
   await page.goto(new URL("fusemania/?solo=1&mute", base).href);
   await page
     .locator('main[data-screen="play"][data-stage="running"]')
@@ -62,7 +61,9 @@ try {
     0,
     "the hidden song picker skips personal-best lookups",
   );
-
+  return hiddenReads;
+}
+async function checkSelectedBest(page: Page) {
   const main = page.locator("main[data-screen]");
   const song = await main.getAttribute("data-song");
   assert.ok(song);
@@ -78,7 +79,24 @@ try {
   );
   await selectedBest.filter({ hasText: "98.80%" }).waitFor();
   assert.equal(await main.getAttribute("data-song"), song);
+}
+
+const browser = await launchSelected("chrome", {
+  headless: true,
+  args: ["--mute-audio"],
+});
+try {
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 900 },
+  });
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const finish = await startGameCoverage(page, { gameId: "fusemania" });
+  await recordBestReads(page);
+  const hiddenReads = await checkHiddenPicker(page);
+  await checkSelectedBest(page);
   assert.deepEqual(errors, []);
+  await finish();
   console.log(JSON.stringify({ hiddenReads, personalBestRefreshed: true }));
 } finally {
   await browser.close();
