@@ -84,10 +84,22 @@ function makeStage(room: Workshop) {
     backText: "View machine",
     onAction: (id) => {
       if (id === "next") {
-        location.href = pageUrl({
-          solo: "1",
-          puzzle: String(room.settings.puzzleIndex + 1),
-        });
+        // Apply the selection before the rematch on the same tick. Keeping
+        // this document alive also keeps the radio playing through results.
+        const puzzleIndex = room.settings.puzzleIndex + 1;
+        if (
+          solo &&
+          room.runtime.command({
+            type: "settings",
+            settings: { ...room.settings, puzzleIndex },
+          }) &&
+          room.runtime.command({ type: "action", action: "rematch" })
+        )
+          history.replaceState(
+            null,
+            "",
+            pageUrl({ solo: "1", puzzle: String(puzzleIndex) }),
+          );
         return;
       }
       room.runtime.command({

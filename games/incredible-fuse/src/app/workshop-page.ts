@@ -135,6 +135,12 @@ export function puzzleChoice(initial: number) {
 
 export function landing(workshop: () => void) {
   const choice = puzzleChoice(0);
+  function startSolo(params: Record<string, string>) {
+    enterSolo(window, pageUrl({ solo: "1", ...params }), (next) => {
+      query = next;
+      workshop();
+    });
+  }
   const card = createLandingCard({
     title: TITLE,
     tagline:
@@ -154,16 +160,7 @@ export function landing(workshop: () => void) {
     },
     soloText: "Start puzzle",
     soloInBar: true,
-    onSolo: () => {
-      enterSolo(
-        window,
-        pageUrl({ solo: "1", puzzle: choice.select.value }),
-        (params) => {
-          query = params;
-          workshop();
-        },
-      );
-    },
+    onSolo: () => startSolo({ puzzle: choice.select.value }),
     valid: validRoomCode,
     onJoin: (code) => {
       location.href = pageUrl({ room: code });
@@ -172,13 +169,7 @@ export function landing(workshop: () => void) {
   card.soloDetails.append(
     choice.element,
     localWorkshopPicker({
-      onOpen: () => {
-        location.href = pageUrl({
-          solo: "1",
-          puzzle: String(FREE_WORKSHOP),
-          local: "1",
-        });
-      },
+      onOpen: () => startSolo({ puzzle: String(FREE_WORKSHOP), local: "1" }),
     }),
   );
   choice.select.addEventListener("change", () => {

@@ -104,6 +104,39 @@ async function dragAndUndo(page: Page, saved: SavedMachine) {
   assert.deepEqual(await exportMachine(page), saved);
 }
 
+// Preview audio is muted. Verify the actual radio survives, including when
+// the workshop replaces the landing header on the same document.
+async function rememberRadio(page: Page) {
+  const radio = await page.locator(".fui-radio").elementHandle();
+  return async () => {
+    assert.ok(
+      await radio.evaluate(
+        (element) => element === document.querySelector(".fui-radio"),
+      ),
+      "the original radio must survive the transition",
+    );
+    await radio.dispose();
+  };
+}
+
+async function nextPuzzle(page: Page, url: URL) {
+  await page.goto(url.href);
+  await openPlayOptions(page, "single");
+  await page.getByRole("button", { name: "Start puzzle", exact: true }).click();
+  const checkRadio = await rememberRadio(page);
+  await page.getByRole("button", { name: "Incline", exact: true }).click();
+  const point = await workbenchScreenPoint(page, 160, 140);
+  await page.mouse.click(point.x, point.y);
+  const run = page.getByRole("button", { name: "Run machine", exact: true });
+  await run.click();
+  await page.getByRole("button", { name: "Next puzzle" }).click();
+  await page.getByText("Puzzle 02", { exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get("puzzle"), "1");
+  await checkRadio();
+  await run.click();
+  await page.getByRole("button", { name: "Rewind", exact: true }).click();
+}
+
 async function savedWorkshop(page: Page, url: URL) {
   await page.goto(url.href);
   await openPlayOptions(page, "single");
@@ -145,10 +178,12 @@ async function savedWorkshop(page: Page, url: URL) {
     buffer,
   });
   await page.getByText("1 parts loaded.", { exact: true }).waitFor();
+  const checkRadio = await rememberRadio(page);
   await page
     .getByRole("button", { name: "Open workbench", exact: true })
     .click();
   await board.waitFor();
+  await checkRadio();
   assert.equal(
     await page
       .getByRole("button", { name: "Save machine", exact: true })
@@ -295,6 +330,7 @@ async function checkWorkshop(browser: Browser, url: URL) {
   await openSharedPuzzle(host, guest, tv, url);
   await editFromPhone(host, guest);
   await solveAndReplay(host, guest, tv);
+  await nextPuzzle(host, url);
   await savedWorkshop(host, url);
   assert.deepEqual(errors, []);
   await Promise.all(coverage.map((finish) => finish()));
