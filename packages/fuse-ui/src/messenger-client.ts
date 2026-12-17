@@ -20,6 +20,17 @@ export interface MessengerClientDependencies {
   apiUrl(path: string): string;
 }
 
+function failed(response: Response): never {
+  const message =
+    response.status === 403
+      ? "Only accepted friends can chat. Refresh your contacts."
+      : response.status === 401
+        ? "Sign in to Fuse world to chat."
+        : response.status === 429
+          ? "Too many messages. Wait a little, then try again."
+          : "Could not load this conversation. Try again.";
+  throw new Error(message);
+}
 export function createMessengerClient(
   deps: MessengerClientDependencies,
 ): MessengerClient {
@@ -50,17 +61,7 @@ export function createMessengerClient(
     } catch {
       throw new Error("Could not reach your friend. Try again.");
     }
-    if (!response.ok) {
-      const message =
-        response.status === 403
-          ? "Only accepted friends can chat. Refresh your contacts."
-          : response.status === 401
-            ? "Sign in to Fuse world to chat."
-            : response.status === 429
-              ? "Too many messages. Wait a little, then try again."
-              : "Could not load this conversation. Try again.";
-      throw new Error(message);
-    }
+    if (!response.ok) failed(response);
     return parseConversation(await response.json());
   };
   return {

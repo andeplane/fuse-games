@@ -77,9 +77,14 @@ async function guestUnlocks(host: Page, guest: Page, home: URL) {
   const startingLevel = host.getByRole("combobox", {
     name: "Starting level",
   });
-  await startingLevel
-    .locator('option[value="1"]:enabled')
-    .waitFor({ state: "attached" });
+  const rider = (page: Page, name: string) =>
+    page.locator(".ef-lobby").getByText(name, { exact: true });
+  await Promise.all([
+    rider(host, "Ada (you)").waitFor(),
+    startingLevel
+      .locator('option[value="1"]:enabled')
+      .waitFor({ state: "attached" }),
+  ]);
   assert.deepEqual(await selectLevels(host, "Starting level"), ["0", "1"]);
   await guest.addInitScript(
     ([nameKey, ...bestKeys]) => {
@@ -89,9 +94,15 @@ async function guestUnlocks(host: Page, guest: Page, home: URL) {
     [names.name, ...LEVELS.slice(0, 3).map(({ id }) => names.best(id))],
   );
   await guest.goto(host.url());
-  await startingLevel
-    .locator('option[value="3"]:enabled')
-    .waitFor({ state: "attached" });
+  // A connected peer can still be waiting for a seat. Check admission on both
+  // screens and the resulting level unlock within the same navigation budget.
+  await Promise.all([
+    rider(guest, "Bo (you)").waitFor(),
+    rider(host, "Bo").waitFor(),
+    startingLevel
+      .locator('option[value="3"]:enabled')
+      .waitFor({ state: "attached" }),
+  ]);
   assert.deepEqual(await selectLevels(host, "Starting level"), [
     "0",
     "1",

@@ -26,14 +26,8 @@ export interface PartyFrame {
 const peer = (id: unknown): id is string =>
   typeof id === "string" && /^[0-9a-f]{24}$/.test(id);
 
-export function validAssignment(
-  raw: unknown,
-  gameId: string,
-  code: string,
-): raw is PartyAssignment {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
-  const a = raw as Partial<PartyAssignment>;
-  if (
+function validCredential(a: Partial<PartyAssignment>, code: string) {
+  return !(
     typeof a.code !== "string" ||
     a.code !== code ||
     !validRoomCode(code) ||
@@ -43,12 +37,30 @@ export function validAssignment(
     !/^[0-9a-f]{32}$/.test(a.attempt) ||
     typeof a.round !== "number" ||
     !Number.isSafeInteger(a.round) ||
-    a.round < 1 ||
+    a.round < 1
+  );
+}
+function validDevice(a: Partial<PartyAssignment>) {
+  return !(
     typeof a.host !== "boolean" ||
     typeof a.shared !== "boolean" ||
     typeof a.display !== "boolean" ||
     (a.display && (a.host || !a.shared)) ||
-    (a.shared ? !peer(a.displayPeerId) : a.displayPeerId !== undefined) ||
+    (a.shared ? !peer(a.displayPeerId) : a.displayPeerId !== undefined)
+  );
+}
+function validSeat(seat: AssignedSeat) {
+  return (
+    !!seat &&
+    peer(seat.id) &&
+    peer(seat.peerId) &&
+    validPlayerName(seat.name) &&
+    Number.isInteger(seat.slot) &&
+    seat.slot >= 0
+  );
+}
+function validSeats(a: Partial<PartyAssignment>, gameId: string) {
+  if (
     !Array.isArray(a.seats) ||
     !validPick(a.pick, a.seats.length) ||
     a.pick.gameId !== gameId
@@ -59,12 +71,7 @@ export function validAssignment(
   const slots = new Set<number>();
   for (const seat of a.seats) {
     if (
-      !seat ||
-      !peer(seat.id) ||
-      !peer(seat.peerId) ||
-      !validPlayerName(seat.name) ||
-      !Number.isInteger(seat.slot) ||
-      seat.slot < 0 ||
+      !validSeat(seat) ||
       seat.slot >= a.seats.length ||
       ids.has(seat.id) ||
       peers.has(seat.peerId) ||
@@ -77,6 +84,17 @@ export function validAssignment(
     slots.add(seat.slot);
   }
   return true;
+}
+
+export function validAssignment(
+  raw: unknown,
+  gameId: string,
+  code: string,
+): raw is PartyAssignment {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return false;
+  const a = raw as Partial<PartyAssignment>;
+  if (!validCredential(a, code) || !validDevice(a)) return false;
+  return validSeats(a, gameId);
 }
 
 export function partyGameSession(
@@ -194,6 +212,106 @@ function receiptFor(
   return receipt;
 }
 
+type PartyStatus = ReturnType<PartyGameRuntime["partyStatus"]>;
+type AssignedSeat = PartyAssignment["seats"][number];
+function matchingRoster(
+  seats: PartyAssignment["seats"],
+  players: PartyStatus["seats"],
+) {
+  return !players.some(
+    (p) => !seats.some((s) => s.peerId === p.id && s.slot === p.slot && !p.bot),
+  );
+}
+function lobbyCommands(
+  { seats, shared }: Pick<PartyAssignment, "seats" | "shared">,
+  error: PartyGameDriver["error"],
+) {
+  let nextJoin = 0;
+  let nextStart = 0;
+  return {
+    reset() {
+      nextJoin = nextStart = 0;
+    },
+    update(
+      runtime: PartyGameRuntime,
+      lobby: {
+        status: PartyStatus;
+        self: string;
+        tick: number;
+        mine: AssignedSeat;
+      },
+    ) {
+      const { status, self, tick, mine } = lobby;
+      const players = status.seats.filter((seat) => !seat.watcher);
+      if (!matchingRoster(seats, players))
+        return error("The room seats do not match the party.");
+      if (!players.some((p) => p.id === self)) {
+        if (tick >= nextJoin) {
+          nextJoin = tick + 20;
+          runtime.command({ type: "join", name: mine.name, slot: mine.slot });
+        }
+        return;
+      }
+      if (
+        runtime.managing &&
+        tick >= nextStart &&
+        status.canStart !== false &&
+        (!shared || status.displayReady) &&
+        seats.every((s) =>
+          players.some((p) => p.id === s.peerId && p.connected),
+        )
+      ) {
+        nextStart = tick + 20;
+        runtime.command({ type: "action", action: "start" });
+      }
+    },
+  };
+}
+
+function partySteps(
+  assignment: PartyAssignment,
+  send: (message: PartyGameMessage) => void,
+) {
+  const { attempt, display, seats, shared } = assignment;
+  let running = false;
+  let reported = false;
+  let lastError: string | undefined;
+  const error = (message: string) => {
+    if (reported || lastError === message) return;
+    lastError = message;
+    send({ type: "fuse-party-error", attempt, message });
+  };
+  const lobby = lobbyCommands({ seats, shared }, error);
+  const runningFrame = (result: PartyGameResult | undefined) => {
+    if (!running) {
+      running = true;
+      lastError = undefined;
+      send({ type: "fuse-party-running", attempt });
+    }
+    if (!result || display) return;
+    const receipt = receiptFor(assignment, result);
+    if (!receipt)
+      return error("The game could not confirm the party standings.");
+    reported = true;
+    send({ type: "fuse-party-result", receipt });
+  };
+  return {
+    error,
+    lobby,
+    runningFrame,
+    get reported() {
+      return reported;
+    },
+    get running() {
+      return running;
+    },
+    rollback() {
+      running = false;
+      lobby.reset();
+      error("Reconnecting to the round…");
+    },
+  };
+}
 /** One instance per child room. Only the applied roster can unlock start.
  * A command being queued is not evidence that it reached the room. */
 export function createPartyGame(
@@ -201,25 +319,19 @@ export function createPartyGame(
   send: (message: PartyGameMessage) => void = sendToParent,
 ): PartyGameDriver | undefined {
   if (!assignment) return;
-  const { attempt, display, displayPeerId, seats, shared } = assignment;
-  let running = false;
-  let reported = false;
-  let lastError: string | undefined;
-  let nextJoin = 0;
-  let nextStart = 0;
-  const error = (message: string) => {
-    if (reported || lastError === message) return;
-    lastError = message;
-    send({ type: "fuse-party-error", attempt, message });
-  };
+  const { display, displayPeerId, seats } = assignment;
+  const steps = partySteps(assignment, send);
+  const { error, lobby, runningFrame } = steps;
   return {
     error,
     tick(runtime, result) {
       // A predicted start can roll back. Check the stage every frame but
       // only read the roster again for a restored lobby or a result.
       if (
-        reported ||
-        (running && (display || !result) && runtime.partyStage !== "lobby")
+        steps.reported ||
+        (steps.running &&
+          (display || !result) &&
+          runtime.partyStage !== "lobby")
       )
         return;
       const status = runtime.partyStatus(displayPeerId);
@@ -230,56 +342,15 @@ export function createPartyGame(
         return error("This device is not assigned to the round.");
       }
       if (stage === "lobby") {
-        if (running) {
-          running = false;
-          nextJoin = nextStart = 0;
-          error("Reconnecting to the round…");
+        if (steps.running) {
+          steps.rollback();
         }
         if (!mine) return;
-        const players = status.seats.filter((seat) => !seat.watcher);
-        if (
-          players.some(
-            (p) =>
-              !seats.some(
-                (s) => s.peerId === p.id && s.slot === p.slot && !p.bot,
-              ),
-          )
-        )
-          return error("The room seats do not match the party.");
-        if (!players.some((p) => p.id === self)) {
-          if (tick >= nextJoin) {
-            nextJoin = tick + 20;
-            runtime.command({ type: "join", name: mine.name, slot: mine.slot });
-          }
-          return;
-        }
-        if (
-          runtime.managing &&
-          tick >= nextStart &&
-          status.canStart !== false &&
-          (!shared || status.displayReady) &&
-          seats.every((s) =>
-            players.some((p) => p.id === s.peerId && p.connected),
-          )
-        ) {
-          nextStart = tick + 20;
-          runtime.command({ type: "action", action: "start" });
-        }
-        return;
+        return lobby.update(runtime, { status, self, tick, mine });
       }
       if (stage !== "running" && stage !== "between" && stage !== "over")
         return;
-      if (!running) {
-        running = true;
-        lastError = undefined;
-        send({ type: "fuse-party-running", attempt });
-      }
-      if (!result || display) return;
-      const receipt = receiptFor(assignment, result);
-      if (!receipt)
-        return error("The game could not confirm the party standings.");
-      reported = true;
-      send({ type: "fuse-party-result", receipt });
+      runningFrame(result);
     },
   };
 }

@@ -57,6 +57,35 @@ export interface PhoneLayout {
   /** The tools overlay is open over the controls: keys must not steer. */
   blocked(): boolean;
 }
+function preventSelection(root: HTMLElement, isActive: () => boolean) {
+  // Long presses on the controls must not select text or open the callout; dialogs and fields keep theirs.
+  for (const type of ["selectstart", "contextmenu"])
+    root.addEventListener(type, (event) => {
+      const target = event.target as Node;
+      const element =
+        target.nodeType === 1 ? (target as Element) : target.parentElement;
+      if (isActive() && !element?.closest("dialog,input,textarea,select"))
+        event.preventDefault();
+    });
+}
+function enterPhase(
+  { root, clearControls }: Pick<PhoneLayoutOptions, "root" | "clearControls">,
+  hints: HTMLElement,
+  state: Pick<PhoneStage, "live" | "results"> & { controllerOnly: boolean },
+  { openTools, closeTools }: { openTools: () => void; closeTools: () => void },
+) {
+  const { live, results, controllerOnly } = state;
+  if (live) {
+    closeTools();
+    hints.remove();
+    root.append(hints);
+  } else if (results) {
+    if (controllerOnly) {
+      clearControls();
+      closeTools();
+    } else openTools();
+  }
+}
 
 /**
  * A phone's full-screen play layout: a MENU toggle that opens the tools over the controls, and control hints that fade
@@ -92,15 +121,7 @@ export function createPhoneLayout(options: PhoneLayoutOptions): PhoneLayout {
     hints.append(hint);
   }
   root.append(hints, toggle);
-  // Long presses on the controls must not select text or open the callout; dialogs and fields keep theirs.
-  for (const type of ["selectstart", "contextmenu"])
-    root.addEventListener(type, (event) => {
-      const target = event.target as Node;
-      const element =
-        target.nodeType === 1 ? (target as Element) : target.parentElement;
-      if (active && !element?.closest("dialog,input,textarea,select"))
-        event.preventDefault();
-    });
+  preventSelection(root, () => active);
   const setTools = (open: boolean) => {
     toolsOpen = open;
     root.classList.toggle(c("open"), open);
@@ -122,18 +143,13 @@ export function createPhoneLayout(options: PhoneLayoutOptions): PhoneLayout {
     });
   // Entering a round closes the tools and restarts the hint fade (re-appending restarts the CSS animation). Results
   // open an own-screen phone's tools; a controller gets its own rematch screen with the tools closed.
-  const enter = () => {
-    if (live) {
-      closeTools();
-      hints.remove();
-      root.append(hints);
-    } else if (results) {
-      if (controllerOnly) {
-        clearControls();
-        closeTools();
-      } else openTools();
-    }
-  };
+  const enter = () =>
+    enterPhase(
+      { root, clearControls },
+      hints,
+      { live, results, controllerOnly },
+      { openTools, closeTools },
+    );
   return {
     toggle,
     hints,

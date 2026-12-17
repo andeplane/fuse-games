@@ -1,5 +1,13 @@
+import {
+  audioOutput,
+  playbackControls,
+  type AudioOutput,
+} from "./audio-output.js";
 import type { SafeStorage } from "./safe-storage.js";
 import type { TopBarSound } from "./top-bar.js";
+import { clockedMusic } from "./song-clock.js";
+import { gameEffects } from "./game-effects.js";
+import { loopingMusic } from "./game-playlist.js";
 
 /**
  * Shared sound for the arcade games: one master bus with a remembered mute and two volumes (music, effects),
@@ -227,10 +235,7 @@ export interface ClockedSong {
    */
   shape(level: number, pan: number): void;
 }
-/** How long a `ClockedSong.shape` takes to arrive, in seconds. */
-export const SHAPE_EASE = 0.04;
-/** Decoded songs kept for replay; a decoded song is tens of megabytes, so only the latest few stay. */
-export const SONG_CACHE = 3;
+export { SHAPE_EASE, SONG_CACHE } from "./song-clock.js";
 
 export interface GameAudio {
   readonly prefs: Readonly<AudioPrefs>;
@@ -279,69 +284,37 @@ export interface GameAudio {
   setHidden(hidden: boolean): void;
 }
 
-export function createGameAudio(
+function duckMusic(
   deps: GameAudioDependencies,
-  options: { forceMute?: boolean } = {},
-): GameAudio {
-  const forcedMute = options.forceMute === true;
-  const prefs = forcedMute ? { ...DEFAULT_PREFS } : readPrefs(deps.storage);
+  bus: AudioOutput,
+): GameAudio["duck"] {
+  let duckToken = 0;
+  return ({ keep = 0.35, hold = 450 } = {}) => {
+    const context = bus.context();
+    const { duckBus, audible } = bus;
+    if (!context || !duckBus || !audible()) return;
+    const token = ++duckToken,
+      at = context.currentTime;
+    duckBus.gain.cancelScheduledValues(at);
+    duckBus.gain.setValueAtTime(duckBus.gain.value, at);
+    duckBus.gain.linearRampToValueAtTime(clamp01(keep), at + 0.04);
+    deps.later(() => {
+      if (token !== duckToken || !context || !duckBus) return;
+      const back = context.currentTime;
+      duckBus.gain.cancelScheduledValues(back);
+      duckBus.gain.setValueAtTime(clamp01(keep), back);
+      duckBus.gain.linearRampToValueAtTime(1, back + 0.6);
+    }, hold);
+  };
+}
+function soundSettings(
+  deps: GameAudioDependencies,
+  bus: AudioOutput,
+  forcedMute: boolean,
+  syncMusic: () => void,
+) {
+  const { applyLevels, prefs } = bus;
   const listeners = new Set<() => void>();
-  let context: AudioLike | undefined,
-    effects: GainLike | undefined,
-    musicBus: GainLike | undefined,
-    duckBus: GainLike | undefined,
-    unlocked = false,
-    hidden = false,
-    wantMusic = false,
-    songs: readonly Song[] = [],
-    baseUrl = "/",
-    songIndex = 0,
-    song: Song | undefined,
-    element: MusicElement | undefined,
-    duckToken = 0,
-    failures = 0,
-    clockView: AudioClock | undefined;
-  const hums: GainLike[] = [];
-  /** The clocked songs playing now; the looping music waits for them. */
-  const clocked = new Set<ClockedSong>();
-  const decoded = new Map<string, Promise<ClockedSong | undefined>>();
-  const glide = (param: ParamLike, value: number, seconds: number) => {
-    if (!context) return;
-    const at = context.currentTime;
-    param.cancelScheduledValues(at);
-    param.setValueAtTime(param.value, at);
-    param.linearRampToValueAtTime(value, at + seconds);
-  };
-
-  const ensure = (): AudioLike | undefined => {
-    if (forcedMute) return undefined;
-    if (!context) {
-      context = deps.open();
-      if (context) {
-        effects = context.createGain();
-        musicBus = context.createGain();
-        duckBus = context.createGain();
-        duckBus.connect(musicBus);
-        musicBus.connect(context.destination);
-        effects.connect(context.destination);
-        applyLevels();
-      }
-    }
-    return context;
-  };
-  const audible = () =>
-    !forcedMute &&
-    !prefs.muted &&
-    !hidden &&
-    unlocked &&
-    context?.state === "running";
-  const applyLevels = () => {
-    if (!context || !effects || !musicBus) return;
-    const at = context.currentTime;
-    const silent = prefs.muted ? 0 : 1;
-    effects.gain.setValueAtTime(prefs.effects * silent, at);
-    musicBus.gain.setValueAtTime(prefs.music * 0.7 * silent, at);
-  };
   const changed = () => {
     applyLevels();
     for (const listener of [...listeners]) listener();
@@ -354,217 +327,13 @@ export function createGameAudio(
       // A store that refuses writes only costs the remembered choice.
     }
   };
-
-  const loadSong = () => {
-    const audio = ensure();
-    if (!audio || !musicBus || !duckBus || songs.length === 0) return;
-    const next = songs[songIndex % songs.length]!;
-    if (!element) {
-      element = deps.createElement();
-      element.preload = "none";
-      audio.createMediaElementSource(element).connect(duckBus);
-    }
-    song = next;
-    element.loop = songs.length === 1;
-    element.src = /^(https?:|blob:)/.test(next.path)
-      ? next.path
-      : baseUrl + next.path;
-    element.onended = () => {
-      songIndex = (songIndex + 1) % songs.length;
-      loadSong();
-      playSong();
-    };
-    // A song that will not load is skipped once, then the music stays quiet rather than looping on errors.
-    element.onerror = () => {
-      if (element && failures++ < songs.length - 1) {
-        songIndex = (songIndex + 1) % songs.length;
-        loadSong();
-        playSong();
-      }
-    };
-  };
-  const playSong = () => {
-    if (!element || !audible() || !wantMusic || clocked.size > 0) return;
-    void element.play().then(
-      () => {
-        failures = 0;
-      },
-      () => {
-        // Blocked or missing: the next key or touch tries again through unlock().
-      },
-    );
-  };
-  const syncMusic = () => {
-    if (!wantMusic || prefs.music <= 0 || clocked.size > 0) {
-      element?.pause();
-      return;
-    }
-    if (!audible()) {
-      element?.pause();
-      return;
-    }
-    if (!element) loadSong();
-    playSong();
-  };
-
-  const clockedSong = (audio: AudioLike, buffer: BufferLike): ClockedSong => {
-    let source: BufferSourceLike | undefined;
-    // The song's own way to the music bus, made on the first `shape`: a gain, then a panner where there is one.
-    let shaper: { gain: GainLike; panner: PannerLike | undefined } | undefined;
-    let shaped = { level: 1, pan: 0 };
-    const way = (): NodeLike | undefined => shaper?.gain ?? duckBus;
-    const ease = (param: ParamLike, value: number) => {
-      const now = audio.currentTime;
-      param.cancelScheduledValues(now);
-      param.setValueAtTime(param.value, now);
-      param.linearRampToValueAtTime(value, now + SHAPE_EASE);
-    };
-    // A song that stops or runs out is itself again at once, so the next play never starts faded or to one side.
-    const unshape = () => {
-      shaped = { level: 1, pan: 0 };
-      if (!shaper) return;
-      for (const [param, value] of [
-        [shaper.gain.gain, 1],
-        [shaper.panner?.pan, 0],
-      ] as const) {
-        if (!param) continue;
-        param.cancelScheduledValues(audio.currentTime);
-        param.value = value;
-      }
-    };
-    const release = () => {
-      clocked.delete(song);
-      syncMusic();
-    };
-    const song: ClockedSong = {
-      duration: buffer.duration,
-      get playing() {
-        return source !== undefined;
-      },
-      play(at, offset) {
-        const old = source;
-        source = undefined;
-        if (old) {
-          old.onended = null;
-          old.stop();
-          old.disconnect();
-        }
-        const now = audio.currentTime;
-        let when = at,
-          from = offset;
-        if (from < 0) {
-          when -= from;
-          from = 0;
-        }
-        if (when < now) {
-          from += now - when;
-          when = now;
-        }
-        // Past the end, or a time that is not a number: nothing to play.
-        if (!duckBus || !(from < buffer.duration) || !Number.isFinite(when)) {
-          if (old) release();
-          return;
-        }
-        const next = audio.createBufferSource();
-        next.buffer = buffer;
-        next.connect(way() ?? duckBus);
-        next.onended = () => {
-          if (source !== next) return;
-          source = undefined;
-          next.disconnect();
-          unshape();
-          release();
-        };
-        next.start(when, from);
-        source = next;
-        clocked.add(song);
-        syncMusic();
-      },
-      stop() {
-        const old = source;
-        if (!old) return;
-        source = undefined;
-        old.onended = null;
-        old.stop();
-        old.disconnect();
-        unshape();
-        release();
-      },
-      shape(level, pan) {
-        const to = {
-          level: Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 1,
-          pan: Number.isFinite(pan) ? Math.min(1, Math.max(-1, pan)) : 0,
-        };
-        if (to.level === shaped.level && to.pan === shaped.pan) return;
-        if (!shaper) {
-          // Nothing is in the way of a song that was never shaped.
-          if (!duckBus) return;
-          const gain = audio.createGain(),
-            panner = audio.createStereoPanner?.();
-          gain.gain.value = 1;
-          if (panner) {
-            panner.pan.value = 0;
-            gain.connect(panner);
-            panner.connect(duckBus);
-          } else gain.connect(duckBus);
-          shaper = { gain, panner };
-          if (source) {
-            source.disconnect();
-            source.connect(gain);
-          }
-        }
-        shaped = to;
-        ease(shaper.gain.gain, to.level);
-        if (shaper.panner) ease(shaper.panner.pan, to.pan);
-      },
-    };
-    return song;
-  };
-
-  const output = (): GainLike | undefined => (audible() ? effects : undefined);
-  const self: GameAudio = {
-    prefs,
-    forcedMute,
-    get audible() {
-      return audible();
-    },
-    unlock() {
-      if (forcedMute) return;
-      const audio = ensure();
-      if (!audio) return;
-      unlocked = true;
-      if (audio.state === "running") {
-        syncMusic();
-        return;
-      }
-      // iOS only lets a song start inside the gesture itself, so it starts now; the bus stays silent until the
-      // context resumes.
-      if (
-        wantMusic &&
-        prefs.music > 0 &&
-        !prefs.muted &&
-        !hidden &&
-        clocked.size === 0
-      ) {
-        if (!element) loadSong();
-        void element?.play().catch(() => undefined);
-      }
-      void audio.resume().then(
-        () => syncMusic(),
-        () => {
-          // Resume is refused until a real gesture; the next one retries.
-        },
-      );
-    },
+  const controls: Pick<GameAudio, "setMuted" | "setVolume" | "onChange"> = {
     setMuted(muted) {
       if (forcedMute || prefs.muted === muted) return;
       prefs.muted = muted;
       save();
       changed();
       syncMusic();
-    },
-    toggleMuted() {
-      self.setMuted(!prefs.muted);
     },
     setVolume(which, level) {
       if (forcedMute) return;
@@ -575,105 +344,64 @@ export function createGameAudio(
       changed();
       syncMusic();
     },
-    tone({
-      frequency,
-      duration,
-      type = "sine",
-      volume = 0.1,
-      slide = 1,
-      delay = 0,
-    }) {
-      const out = output();
-      if (!context || !out) return;
-      const osc = context.createOscillator(),
-        gain = context.createGain(),
-        at = context.currentTime + delay;
-      osc.type = type;
-      osc.frequency.setValueAtTime(frequency, at);
-      if (slide !== 1)
-        osc.frequency.exponentialRampToValueAtTime(
-          Math.max(30, frequency * slide),
-          at + duration,
-        );
-      gain.gain.setValueAtTime(0.0001, at);
-      gain.gain.exponentialRampToValueAtTime(
-        Math.max(0.0002, volume),
-        at + 0.008,
-      );
-      gain.gain.exponentialRampToValueAtTime(0.0001, at + duration);
-      osc.connect(gain);
-      gain.connect(out);
-      osc.start(at);
-      osc.stop(at + duration + 0.02);
+    onChange(listener) {
+      listeners.add(listener);
+      return () => void listeners.delete(listener);
     },
-    noise({ duration, volume = 0.1, cutoff = 3000, delay = 0 }) {
-      const out = output();
-      if (!context || !out) return;
-      const length = Math.max(1, Math.floor(context.sampleRate * duration)),
-        buffer = context.createBuffer(1, length, context.sampleRate),
-        data = buffer.getChannelData(0);
-      for (let i = 0; i < length; i++)
-        data[i] = (deps.random() * 2 - 1) * (1 - i / length);
-      const source = context.createBufferSource(),
-        filter = context.createBiquadFilter(),
-        gain = context.createGain();
-      source.buffer = buffer;
-      filter.type = "lowpass";
-      filter.frequency.value = cutoff;
-      gain.gain.value = volume;
-      source.connect(filter);
-      filter.connect(gain);
-      gain.connect(out);
-      source.start(context.currentTime + delay);
+  };
+  return controls;
+}
+export function createGameAudio(
+  deps: GameAudioDependencies,
+  options: { forceMute?: boolean } = {},
+): GameAudio {
+  const forcedMute = options.forceMute === true;
+  const prefs = forcedMute ? { ...DEFAULT_PREFS } : readPrefs(deps.storage);
+  const bus = audioOutput(deps, prefs, forcedMute);
+  /** The clocked songs playing now; the looping music waits for them. */
+  const clocked = new Set<ClockedSong>();
+  const music = loopingMusic(deps, {
+    prefs,
+    clocked,
+    ensure: bus.ensure,
+    audible: bus.audible,
+    get musicBus() {
+      return bus.musicBus;
     },
-    hum({ type = "sawtooth", sub, cutoff = 520 } = {}) {
-      let voice:
-        | { main: OscillatorLike; under?: OscillatorLike; gain: GainLike }
-        | undefined;
-      return {
-        set(frequency, volume) {
-          const out = output();
-          if (!context) return;
-          if (!out) {
-            // Muted, hidden or suspended: a voice must not keep its last volume for when sound returns.
-            if (voice) {
-              voice.gain.gain.cancelScheduledValues(context.currentTime);
-              voice.gain.gain.setValueAtTime(0, context.currentTime);
-            }
-            return;
-          }
-          if (!voice) {
-            if (volume <= 0) return;
-            const main = context.createOscillator(),
-              filter = context.createBiquadFilter(),
-              gain = context.createGain(),
-              at = context.currentTime;
-            main.type = type;
-            main.frequency.setValueAtTime(frequency, at);
-            filter.type = "lowpass";
-            filter.frequency.value = cutoff;
-            gain.gain.setValueAtTime(0, at);
-            main.connect(filter);
-            filter.connect(gain);
-            gain.connect(out);
-            main.start(at);
-            voice = { main, gain };
-            if (sub) {
-              const under = context.createOscillator();
-              under.type = sub;
-              under.frequency.setValueAtTime(frequency / 2, at);
-              under.connect(filter);
-              under.start(at);
-              voice.under = under;
-            }
-            hums.push(gain);
-          }
-          glide(voice.main.frequency, frequency, 0.05);
-          if (voice.under) glide(voice.under.frequency, frequency / 2, 0.05);
-          glide(voice.gain.gain, Math.max(0, volume), 0.06);
-        },
-      };
+    get duckBus() {
+      return bus.duckBus;
     },
+  });
+  const { unlock, setHidden } = playbackControls(bus, music, forcedMute);
+  const { clock, loadSong } = clockedMusic({
+    deps,
+    ensure: bus.ensure,
+    active: bus.active,
+    clocked,
+    syncMusic: music.syncMusic,
+    get duckBus() {
+      return bus.duckBus;
+    },
+  });
+  const { setMuted, setVolume, onChange } = soundSettings(
+    deps,
+    bus,
+    forcedMute,
+    music.syncMusic,
+  );
+  const self: GameAudio = {
+    prefs,
+    forcedMute,
+    get audible() {
+      return bus.audible();
+    },
+    unlock,
+    setMuted,
+    toggleMuted() {
+      self.setMuted(!prefs.muted);
+    },
+    setVolume,
+    ...gameEffects(deps, bus),
     jingle(
       notes,
       gap,
@@ -686,143 +414,19 @@ export function createGameAudio(
         ),
       );
     },
-    duck({ keep = 0.35, hold = 450 } = {}) {
-      if (!context || !duckBus || !audible()) return;
-      const token = ++duckToken,
-        at = context.currentTime;
-      duckBus.gain.cancelScheduledValues(at);
-      duckBus.gain.setValueAtTime(duckBus.gain.value, at);
-      duckBus.gain.linearRampToValueAtTime(clamp01(keep), at + 0.04);
-      deps.later(() => {
-        if (token !== duckToken || !context || !duckBus) return;
-        const back = context.currentTime;
-        duckBus.gain.cancelScheduledValues(back);
-        duckBus.gain.setValueAtTime(clamp01(keep), back);
-        duckBus.gain.linearRampToValueAtTime(1, back + 0.6);
-      }, hold);
-    },
-    setSongs(next, base) {
-      songs = next;
-      baseUrl = base.endsWith("/") ? base : `${base}/`;
-      songIndex = songs.length ? Math.floor(deps.random() * songs.length) : 0;
-      song = undefined;
-      failures = 0;
-      if (element) {
-        element.pause();
-        element.onended = element.onerror = null;
-        element = undefined;
-      }
-      syncMusic();
-    },
+    duck: duckMusic(deps, bus),
+    setSongs: music.controls.setSongs,
     get nowPlaying() {
-      return song;
+      return music.controls.nowPlaying;
     },
-    startMusic() {
-      wantMusic = true;
-      syncMusic();
-    },
-    stopMusic() {
-      wantMusic = false;
-      element?.pause();
-    },
-    nextSong() {
-      if (songs.length === 0) return;
-      songIndex = (songIndex + 1) % songs.length;
-      failures = 0;
-      if (element) {
-        element.pause();
-        loadSong();
-      }
-      syncMusic();
-    },
-    clock() {
-      const audio = ensure();
-      if (!audio) return undefined;
-      const known = (seconds: number | undefined) =>
-        typeof seconds === "number" && Number.isFinite(seconds) && seconds > 0
-          ? Math.min(1, seconds)
-          : undefined;
-      clockView ??= {
-        now: () => audio.currentTime,
-        latency: () =>
-          known(audio.outputLatency) ?? known(audio.baseLatency) ?? 0,
-        latencies: () => ({
-          base: known(audio.baseLatency),
-          output: known(audio.outputLatency),
-        }),
-        output: () => {
-          const stamp = audio.getOutputTimestamp?.(),
-            contextTime = stamp?.contextTime,
-            performanceTime = stamp?.performanceTime;
-          return typeof contextTime === "number" &&
-            typeof performanceTime === "number" &&
-            Number.isFinite(contextTime) &&
-            Number.isFinite(performanceTime) &&
-            contextTime > 0 &&
-            performanceTime > 0
-            ? { contextTime, performanceTime }
-            : undefined;
-        },
-        get running() {
-          return unlocked && !hidden && audio.state === "running";
-        },
-      };
-      return clockView;
-    },
-    context: () => ensure(),
-    loadSong(url) {
-      const audio = ensure(),
-        fetchAudio = deps.fetchAudio;
-      if (!audio || !fetchAudio) return Promise.resolve(undefined);
-      const cached = decoded.get(url);
-      if (cached) {
-        // Asked for again: it is the latest once more.
-        decoded.delete(url);
-        decoded.set(url, cached);
-        return cached;
-      }
-      const pending: Promise<ClockedSong | undefined> = Promise.resolve()
-        .then(() => fetchAudio(url))
-        .then((data) => audio.decodeAudioData(data))
-        .then(
-          (buffer) => clockedSong(audio, buffer),
-          () => {
-            // A failure is not remembered, so asking again tries again.
-            if (decoded.get(url) === pending) decoded.delete(url);
-            return undefined;
-          },
-        );
-      decoded.set(url, pending);
-      for (const oldest of decoded.keys()) {
-        if (decoded.size <= SONG_CACHE) break;
-        decoded.delete(oldest);
-      }
-      return pending;
-    },
-    onChange(listener) {
-      listeners.add(listener);
-      return () => void listeners.delete(listener);
-    },
-    setHidden(value) {
-      if (hidden === value) return;
-      hidden = value;
-      // Pause the song itself too: not every browser stops a media element when its context is suspended.
-      if (value) element?.pause();
-      // A hum would otherwise hold its last note when the frames stop; the next frame's `set` brings it back.
-      if (value && context)
-        for (const gain of hums) {
-          gain.gain.cancelScheduledValues(context.currentTime);
-          gain.gain.setValueAtTime(0, context.currentTime);
-        }
-      if (context && unlocked) {
-        if (value) void context.suspend().catch(() => undefined);
-        else
-          void context.resume().then(
-            () => syncMusic(),
-            () => undefined,
-          );
-      }
-    },
+    startMusic: music.controls.startMusic,
+    stopMusic: music.controls.stopMusic,
+    nextSong: music.controls.nextSong,
+    clock,
+    context: bus.ensure,
+    loadSong,
+    onChange,
+    setHidden,
   };
   return self;
 }

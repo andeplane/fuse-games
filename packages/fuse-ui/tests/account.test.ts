@@ -55,19 +55,7 @@ function modal(dialog: HTMLDialogElement) {
 }
 
 /** The dialog's own harness: one document, one panel, and the fetches it is allowed to make. */
-function panelFixture(
-  options: {
-    pageSize?: number;
-    activityApiUrl?: string;
-    document?: Document;
-    auth?: Partial<AccountAuth<{ name: string }>>;
-    schedule?: (callback: () => void, delayMs: number) => () => void;
-  } = {},
-) {
-  const document = options.document ?? page().document;
-  const { auth, remembered, signIn } = fakeAuth();
-  const requests: string[] = [],
-    puts: string[] = [];
+function fakeReplies() {
   const day = 86_400_000,
     now = 1_700_000_000_000;
   const match = (index: number, endedAt: number): Match => ({
@@ -100,6 +88,38 @@ function panelFixture(
     activity: (_url: string): Response =>
       new Response(JSON.stringify({ events: [] })),
   };
+  return { now, day, replies };
+}
+function fakeFetch(
+  replies: ReturnType<typeof fakeReplies>["replies"],
+  requests: string[],
+  puts: string[],
+): typeof fetch {
+  return async (input, init) => {
+    const url = String(input);
+    requests.push(`${init?.method ?? "GET"} ${url}`);
+    if (init?.method === "PUT") puts.push(String(init.body));
+    if (url.startsWith("/history")) return replies.history(url);
+    if (url.startsWith("/matches")) return replies.feed(url);
+    if (url === "/leaderboard") return replies.leaderboard();
+    if (url.startsWith("/activity")) return replies.activity(url);
+    return replies.profile();
+  };
+}
+function panelFixture(
+  options: {
+    pageSize?: number;
+    activityApiUrl?: string;
+    document?: Document;
+    auth?: Partial<AccountAuth<{ name: string }>>;
+    schedule?: (callback: () => void, delayMs: number) => () => void;
+  } = {},
+) {
+  const document = options.document ?? page().document;
+  const { auth, remembered, signIn } = fakeAuth();
+  const requests: string[] = [],
+    puts: string[] = [];
+  const { now, day, replies } = fakeReplies();
   const tracked: string[] = [];
   const panel = createAccountDialog<
     { name: string },
@@ -108,16 +128,7 @@ function panelFixture(
     string
   >({
     auth: { ...auth, ...options.auth },
-    fetch: async (input, init) => {
-      const url = String(input);
-      requests.push(`${init?.method ?? "GET"} ${url}`);
-      if (init?.method === "PUT") puts.push(String(init.body));
-      if (url.startsWith("/history")) return replies.history(url);
-      if (url.startsWith("/matches")) return replies.feed(url);
-      if (url === "/leaderboard") return replies.leaderboard();
-      if (url.startsWith("/activity")) return replies.activity(url);
-      return replies.profile();
-    },
+    fetch: fakeFetch(replies, requests, puts),
     historyUrl: (before) =>
       `/history${before === undefined ? "" : `?before=${before}`}`,
     matchesUrl: (before) =>

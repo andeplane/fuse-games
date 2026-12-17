@@ -449,6 +449,49 @@ function updateResultAction(
 const STATS_CLOSED = "View full stats ↗",
   STATS_OPEN = "Hide full stats ↗";
 
+/** Keep existing action buttons and focus when the report order changes. */
+function resultActions(
+  doc: Document,
+  actions: HTMLElement,
+  options: ResultsScreenOptions,
+) {
+  const buttons = new Map<string, HTMLButtonElement>();
+  let order = "";
+  return (next: ResultsBar) => {
+    const ids = next.actions.map((action) => action.id);
+    const nextOrder = ids.join("\n");
+    if (nextOrder !== order) {
+      order = nextOrder;
+      const mounted = new Set(ids);
+      // Moving a button drops its focus: whoever had it gets it back.
+      const focused = [...buttons.values()].find(
+        (button) => button === doc.activeElement,
+      );
+      for (const [id, button] of buttons)
+        if (!mounted.has(id)) {
+          button.remove();
+          buttons.delete(id);
+        }
+      for (const action of next.actions) {
+        let button = buttons.get(action.id);
+        if (!button) {
+          button = el("button", "", "", doc);
+          button.type = "button";
+          button.dataset.action = action.id;
+          button.onclick = () => options.onAction(action.id);
+          buttons.set(action.id, button);
+        }
+        actions.append(button);
+      }
+      if (focused?.isConnected) focused.focus();
+    }
+    for (const action of next.actions) {
+      const button = buttons.get(action.id)!;
+      updateResultAction(button, action);
+    }
+  };
+}
+
 /** The whole screen: the report over the game, and the bar under it. */
 export function createResultsScreen(
   options: ResultsScreenOptions,
@@ -489,8 +532,7 @@ export function createResultsScreen(
   bar.append(fullStats, actions);
   element.append(back, body, bar);
 
-  const buttons = new Map<string, HTMLButtonElement>();
-  let order = "";
+  const updateActions = resultActions(doc, actions, options);
   return {
     element,
     body,
@@ -513,37 +555,7 @@ export function createResultsScreen(
       const text = next.status ?? "";
       if (status.textContent !== text) status.textContent = text;
       if (status.hidden !== !text) status.hidden = !text;
-      const ids = next.actions.map((action) => action.id);
-      const nextOrder = ids.join("\n");
-      if (nextOrder !== order) {
-        order = nextOrder;
-        const mounted = new Set(ids);
-        // Moving a button drops its focus: whoever had it gets it back.
-        const focused = [...buttons.values()].find(
-          (button) => button === doc.activeElement,
-        );
-        for (const [id, button] of buttons)
-          if (!mounted.has(id)) {
-            button.remove();
-            buttons.delete(id);
-          }
-        for (const action of next.actions) {
-          let button = buttons.get(action.id);
-          if (!button) {
-            button = el("button", "", "", doc);
-            button.type = "button";
-            button.dataset.action = action.id;
-            button.onclick = () => options.onAction(action.id);
-            buttons.set(action.id, button);
-          }
-          actions.append(button);
-        }
-        if (focused?.isConnected) focused.focus();
-      }
-      for (const action of next.actions) {
-        const button = buttons.get(action.id)!;
-        updateResultAction(button, action);
-      }
+      updateActions(next);
     },
     hide() {
       element.hidden = true;

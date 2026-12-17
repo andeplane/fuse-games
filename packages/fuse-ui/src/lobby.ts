@@ -188,20 +188,84 @@ export interface Roster {
   befriend(friends: RosterFriends | undefined): void;
 }
 
-/** The lobby's list of who is in the room: avatar, name, status and a HOST badge. */
-export function createRoster(options: RosterOptions = {}): Roster {
-  const doc = options.document ?? document;
-  const c = (part: RosterPart) =>
-    partClass(ROSTER_CLASSES, options.classes, part);
-  const element = el("div", "", c("root"), doc);
-  if (options.title) element.append(el("p", options.title, c("title"), doc));
-  const empty = options.emptyText
-    ? el("p", options.emptyText, c("empty"), doc)
-    : undefined;
-  if (empty) element.append(empty);
-  const rows = new Map<string, RosterRow>();
-  const listeners: ((members: readonly RosterMember[]) => void)[] = [];
-  let friends = options.friends;
+function newRosterRow(
+  options: RosterOptions,
+  doc: Document,
+  c: (part: RosterPart) => string,
+): RosterRow {
+  const entry = el("div", "", c("row"), doc),
+    info = el("div", "", c("info"), doc),
+    name = el("strong", "", c("name"), doc),
+    status = el("small", "", c("status"), doc),
+    host = el("span", options.hostText ?? "HOST", c("host"), doc);
+  host.hidden = true;
+  info.append(name, status);
+  entry.append(info);
+  return {
+    entry,
+    head: undefined,
+    avatar: undefined,
+    info,
+    friend: undefined,
+    name,
+    status,
+    host,
+    shown: "",
+  };
+}
+function updateRosterAvatar(
+  member: RosterMember,
+  row: RosterRow,
+  options: RosterOptions,
+) {
+  if (options.avatar && row.avatar !== member.avatar) {
+    const head =
+      member.avatar === undefined ? undefined : options.avatar(member.avatar);
+    if (row.head && head) row.head.replaceWith(head);
+    else if (head) row.entry.prepend(head);
+    else row.head?.remove();
+    row.head = head;
+    row.avatar = member.avatar;
+  }
+}
+function updateRosterDetails(member: RosterMember, row: RosterRow) {
+  if (member.color !== undefined)
+    row.entry.style.setProperty("--rider-color", member.color);
+  if (row.shown !== member.name) row.name.textContent = row.shown = member.name;
+  // A roster is diffed every frame; writing a value the DOM already holds still mutates it.
+  const status = member.status ?? "";
+  if (row.status.textContent !== status) row.status.textContent = status;
+  if (member.host) {
+    if (row.host.hidden) row.host.hidden = false;
+    if (!row.host.parentElement) row.name.after(row.host);
+  } else if (!row.host.hidden) row.host.hidden = true;
+  const ready = member.ready === undefined ? undefined : String(member.ready);
+  if (row.entry.dataset.ready !== ready) {
+    if (ready === undefined) delete row.entry.dataset.ready;
+    else row.entry.dataset.ready = ready;
+  }
+}
+function botRemoval(doc: Document, removeBot: RosterOptions["removeBot"]) {
+  const placeBotRemoval = (member: RosterMember, row: RosterRow) => {
+    if (!removeBot) return;
+    const hidden = !member.removableBot;
+    if (!hidden && !row.removeBot) {
+      const remove = button("×", removeBot.className, doc);
+      remove.setAttribute("aria-label", removeBot.label ?? "Remove bot");
+      const { id } = member;
+      remove.onclick = () => removeBot.onRemove(id);
+      row.entry.append(remove);
+      row.removeBot = remove;
+    }
+    if (row.removeBot && row.removeBot.hidden !== hidden)
+      row.removeBot.hidden = hidden;
+  };
+  return placeBotRemoval;
+}
+function rosterFriends(
+  friends: RosterFriends | undefined,
+  rows: Map<string, RosterRow>,
+) {
   /** A seat is matched to an account some time after it is taken, so this is asked on every update. */
   const placeFriend = (id: string, row: RosterRow) => {
     const publicId = friends?.publicIdOfMember(id);
@@ -220,96 +284,65 @@ export function createRoster(options: RosterOptions = {}): Roster {
     row.info.after(button);
     row.friend = { publicId, button };
   };
-  const removeBot = options.removeBot;
-  const placeBotRemoval = (member: RosterMember, row: RosterRow) => {
-    if (!removeBot) return;
-    const hidden = !member.removableBot;
-    if (!hidden && !row.removeBot) {
-      const remove = button("×", removeBot.className, doc);
-      remove.setAttribute("aria-label", removeBot.label ?? "Remove bot");
-      const { id } = member;
-      remove.onclick = () => removeBot.onRemove(id);
-      row.entry.append(remove);
-      row.removeBot = remove;
-    }
-    if (row.removeBot && row.removeBot.hidden !== hidden)
-      row.removeBot.hidden = hidden;
+  return {
+    befriend(next: RosterFriends | undefined) {
+      friends = next;
+      for (const [id, row] of rows) placeFriend(id, row);
+    },
+    refresh(id: string, row: RosterRow) {
+      if (friends || row.friend) placeFriend(id, row);
+    },
   };
+}
+function removeStaleRows(
+  members: readonly RosterMember[],
+  rows: Map<string, RosterRow>,
+) {
+  const present = new Set(members.map((member) => member.id));
+  for (const [id, row] of rows)
+    if (!present.has(id)) {
+      row.entry.remove();
+      rows.delete(id);
+    }
+}
+/** The lobby's list of who is in the room: avatar, name, status and a HOST badge. */
+export function createRoster(options: RosterOptions = {}): Roster {
+  const doc = options.document ?? document;
+  const c = (part: RosterPart) =>
+    partClass(ROSTER_CLASSES, options.classes, part);
+  const element = el("div", "", c("root"), doc);
+  if (options.title) element.append(el("p", options.title, c("title"), doc));
+  const empty = options.emptyText
+    ? el("p", options.emptyText, c("empty"), doc)
+    : undefined;
+  if (empty) element.append(empty);
+  const rows = new Map<string, RosterRow>();
+  const listeners: ((members: readonly RosterMember[]) => void)[] = [];
+  const friends = rosterFriends(options.friends, rows);
+  const placeBotRemoval = botRemoval(doc, options.removeBot);
   return {
     element,
     empty,
     observe: (listener) => {
       listeners.push(listener);
     },
-    befriend(next) {
-      friends = next;
-      for (const [id, row] of rows) placeFriend(id, row);
-    },
+    befriend: friends.befriend,
     row: (id) => rows.get(id)?.entry,
     *entries() {
       for (const [id, row] of rows) yield [id, row.entry];
     },
     update(members) {
-      const present = new Set(members.map((member) => member.id));
-      for (const [id, row] of rows)
-        if (!present.has(id)) {
-          row.entry.remove();
-          rows.delete(id);
-        }
+      removeStaleRows(members, rows);
       for (const member of members) {
         let row = rows.get(member.id);
         if (!row) {
-          const entry = el("div", "", c("row"), doc),
-            info = el("div", "", c("info"), doc),
-            name = el("strong", "", c("name"), doc),
-            status = el("small", "", c("status"), doc),
-            host = el("span", options.hostText ?? "HOST", c("host"), doc);
-          host.hidden = true;
-          info.append(name, status);
-          entry.append(info);
-          row = {
-            entry,
-            head: undefined,
-            avatar: undefined,
-            info,
-            friend: undefined,
-            name,
-            status,
-            host,
-            shown: "",
-          };
+          row = newRosterRow(options, doc, c);
           rows.set(member.id, row);
-          element.append(entry);
+          element.append(row.entry);
         }
-        if (options.avatar && row.avatar !== member.avatar) {
-          const head =
-            member.avatar === undefined
-              ? undefined
-              : options.avatar(member.avatar);
-          if (row.head && head) row.head.replaceWith(head);
-          else if (head) row.entry.prepend(head);
-          else row.head?.remove();
-          row.head = head;
-          row.avatar = member.avatar;
-        }
-        if (member.color !== undefined)
-          row.entry.style.setProperty("--rider-color", member.color);
-        if (row.shown !== member.name)
-          row.name.textContent = row.shown = member.name;
-        // A roster is diffed every frame; writing a value the DOM already holds still mutates it.
-        const status = member.status ?? "";
-        if (row.status.textContent !== status) row.status.textContent = status;
-        if (member.host) {
-          if (row.host.hidden) row.host.hidden = false;
-          if (!row.host.parentElement) row.name.after(row.host);
-        } else if (!row.host.hidden) row.host.hidden = true;
-        const ready =
-          member.ready === undefined ? undefined : String(member.ready);
-        if (row.entry.dataset.ready !== ready) {
-          if (ready === undefined) delete row.entry.dataset.ready;
-          else row.entry.dataset.ready = ready;
-        }
-        if (friends || row.friend) placeFriend(member.id, row);
+        updateRosterAvatar(member, row, options);
+        updateRosterDetails(member, row);
+        friends.refresh(member.id, row);
         placeBotRemoval(member, row);
       }
       if (empty && empty.hidden !== rows.size > 0) empty.hidden = rows.size > 0;

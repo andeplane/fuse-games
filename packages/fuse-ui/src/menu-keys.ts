@@ -20,6 +20,36 @@ function reachable(item: HTMLElement): boolean {
   );
 }
 
+function acceptsKeys(menu: HTMLElement, event: KeyboardEvent, doc: Document) {
+  if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey)
+    return false;
+  if (!menu.isConnected || menu.closest("[hidden]")) return false;
+  // Hidden by a style, not the attribute (a menu a game covers while it plays): the arrows are the game's.
+  if (menu.checkVisibility?.() === false) return false;
+  const dialog = doc.querySelector("dialog[open]");
+  if (dialog && !dialog.contains(menu)) return false;
+  const target = event.target as Element | null;
+  if (target?.closest?.("input, select, textarea, [contenteditable]"))
+    return false;
+  return true;
+}
+function focusElsewhere(
+  menu: HTMLElement,
+  active: Element | null,
+  doc: Document,
+) {
+  return (
+    active &&
+    active !== doc.body &&
+    !menu.contains(active) &&
+    active.matches?.("button, a[href], [tabindex]")
+  );
+}
+function nextIndex(key: string, at: number, length: number, forward: boolean) {
+  if (at === -1 || key === "Home" || key === "End")
+    return forward ? 0 : length - 1;
+  return (at + (forward ? 1 : -1) + length) % length;
+}
 /**
  * Arrow keys walk a menu's controls, Home and End jump to its ends, and Enter presses the focused one as the
  * browser does. The page hears the keys, so a menu that has just appeared takes them without a click or a Tab
@@ -38,51 +68,22 @@ export function menuKeys(
         ...menu.querySelectorAll<HTMLElement>("button, a[href]"),
       ]
     ).filter(reachable);
-  const onKey = (event: KeyboardEvent) => {
+  function onKey(event: KeyboardEvent) {
     const forward = NEXT.has(event.key) || event.key === "Home",
       backward = PREVIOUS.has(event.key) || event.key === "End";
     if (!forward && !backward) return;
-    if (
-      event.defaultPrevented ||
-      event.metaKey ||
-      event.ctrlKey ||
-      event.altKey
-    )
-      return;
-    if (!menu.isConnected || menu.closest("[hidden]")) return;
-    // Hidden by a style, not the attribute (a menu a game covers while it plays): the arrows are the game's.
-    if (menu.checkVisibility?.() === false) return;
-    const dialog = doc.querySelector("dialog[open]");
-    if (dialog && !dialog.contains(menu)) return;
-    const target = event.target as Element | null;
-    if (target?.closest?.("input, select, textarea, [contenteditable]")) return;
+    if (!acceptsKeys(menu, event, doc)) return;
     if (options.enabled && !options.enabled()) return;
     const list = items();
     if (!list.length) return;
     const active = doc.activeElement,
       at = list.findIndex((item) => item === active);
     // Focus on something else that is not the page itself (another menu's button) is that thing's to keep.
-    if (
-      at === -1 &&
-      active &&
-      active !== doc.body &&
-      !menu.contains(active) &&
-      active.matches?.("button, a[href], [tabindex]")
-    )
-      return;
-    const jump = event.key === "Home" || event.key === "End";
-    const next = jump
-      ? forward
-        ? 0
-        : list.length - 1
-      : at === -1
-        ? forward
-          ? 0
-          : list.length - 1
-        : (at + (forward ? 1 : -1) + list.length) % list.length;
+    if (at === -1 && focusElsewhere(menu, active, doc)) return;
+    const next = nextIndex(event.key, at, list.length, forward);
     event.preventDefault();
     list[next]!.focus();
-  };
+  }
   const scope: Pick<Document, "addEventListener" | "removeEventListener"> =
     options.scope ?? doc;
   scope.addEventListener("keydown", onKey as EventListener);

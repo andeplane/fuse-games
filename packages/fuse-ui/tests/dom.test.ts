@@ -145,7 +145,8 @@ test("DOM components stay self-contained; browser adapters use explicit shared b
         "party-game.ts": ["fuse-network-fe", "fuse-platform/player-name"],
         "analytics.ts": ["fuse-network-fe"],
         "analytics-storage.ts": ["fuse-telemetry/contracts"],
-        "playtest.ts": ["fuse-network-fe", "fuse-telemetry/contracts"],
+        "playtest-requests.ts": ["fuse-network-fe"],
+        "playtest-report.ts": ["fuse-telemetry/contracts"],
         "playtest-capture.ts": ["html-to-image"],
       };
       if (adapters[name]?.includes(specifier!)) continue;

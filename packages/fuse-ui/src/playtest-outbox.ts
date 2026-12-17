@@ -175,14 +175,35 @@ export interface UploadDependencies {
   changed(state: UploadState): void;
 }
 
-/** Serial, retry-safe uploads. A failed first segment blocks later ones, preserving one gap-free saved-through time. */
-export function createRecordingUploader(deps: UploadDependencies) {
-  let running: Promise<void> | undefined;
-  let cancelled = false;
-  let retry = 0;
-  let cancelRetry: (() => void) | undefined;
-  let again = false;
-  async function ownedItems() {
+function initialProgress(items: OutboxItem[]) {
+  const pending = items.filter((item) => item.kind === "segment").length;
+  const savedMs = items.reduce(
+    (saved, item) =>
+      item.kind === "recording" ? Math.max(saved, item.savedMs) : saved,
+    0,
+  );
+  const discarded: string | undefined = items.some(
+    (item) => item.kind === "recording" && item.blocked,
+  )
+    ? "An earlier recording cannot be uploaded after access changed; its unsent audio remains on this device."
+    : undefined;
+  return { pending, savedMs, discarded };
+}
+type Progress = ReturnType<typeof initialProgress>;
+function hasPendingSegments(remaining: OutboxItem[]) {
+  const blocked = new Set(
+    remaining.flatMap((item) =>
+      item.kind === "recording" && item.blocked ? [item.id] : [],
+    ),
+  );
+  return remaining.some(
+    (item) => item.kind === "segment" && !blocked.has(item.recordingId),
+  );
+}
+class RecordingDelivery {
+  constructor(private readonly deps: UploadDependencies) {}
+  async ownedItems() {
+    const { deps } = this;
     const ownerUid = deps.ownerUid();
     const items = await deps.store.list();
     const recordings = new Set(
@@ -199,7 +220,93 @@ export function createRecordingUploader(deps: UploadDependencies) {
       recordings.has(item.kind === "recording" ? item.id : item.recordingId),
     );
   }
-  async function drain() {
+  private readonly segmentsOf = async (id: string) =>
+    (await this.deps.store.list())
+      .filter(
+        (value): value is StoredSegment =>
+          value.kind === "segment" && value.recordingId === id,
+      )
+      .sort((a, b) => a.sequence - b.sequence);
+  cancelled = false;
+  private async send(item: StoredRecording, progress: Progress) {
+    const { deps, segmentsOf } = this;
+    let recording = item;
+    try {
+      for (;;) {
+        // Listed afresh each pass: the final segment of a recording is
+        // often stored while an earlier one is still uploading, and
+        // finishing from a stale list would drop it.
+        const segments = await segmentsOf(item.id);
+        for (const segment of segments) {
+          if (this.cancelled || recording.ownerUid !== deps.ownerUid())
+            return false;
+          await deps.upload.segment(recording, segment);
+          // First persist acknowledgement; a crash before removal simply retries an immutable upload.
+          recording = await deps.store.updateRecording(
+            recording.key,
+            (current) => ({
+              ...current,
+              savedMs: Math.max(current.savedMs, segment.endMs),
+            }),
+          );
+          await deps.store.remove(segment.key);
+          progress.pending = Math.max(0, progress.pending - 1);
+          progress.savedMs = recording.savedMs;
+          deps.changed({
+            pending: progress.pending,
+            savedMs: progress.savedMs,
+          });
+        }
+        if (this.cancelled || recording.ownerUid !== deps.ownerUid())
+          return false;
+        // `finished` and the segment list are read together, after every
+        // upload above: nothing stored before the stop can be missed.
+        recording = await deps.store.updateRecording(
+          recording.key,
+          (current) => current,
+        );
+        if ((await segmentsOf(item.id)).length) continue;
+        if (recording.finished) {
+          await deps.upload.finish(recording);
+          await deps.store.remove(recording.key);
+        }
+        return true;
+      }
+    } catch (error) {
+      if (error instanceof StaleUploadError) {
+        await deps.store.updateRecording(item.key, (current) => ({
+          ...current,
+          blocked: true,
+        }));
+        progress.discarded =
+          "Recording access changed. Unsent audio remains on this device.";
+        deps.changed({
+          pending: progress.pending,
+          savedMs: progress.savedMs,
+          error: progress.discarded,
+        });
+        return true;
+      }
+      if (!(error instanceof PermanentUploadError)) throw error;
+      // The service will never take this recording: keeping it would block
+      // every later one and fill the storage cap.
+      for (const segment of await segmentsOf(item.id))
+        await deps.store.remove(segment.key);
+      await deps.store.remove(recording.key);
+      progress.discarded = `A recording could not be saved and was discarded. ${error.message}`;
+      progress.pending = (await this.ownedItems()).filter(
+        (value) => value.kind === "segment",
+      ).length;
+      deps.changed({
+        pending: progress.pending,
+        savedMs: progress.savedMs,
+        error: progress.discarded,
+      });
+    }
+    return true;
+  }
+  async drain() {
+    const { deps } = this;
     // A segment whose recording row is gone can never upload, yet would count
     // toward the storage cap forever.
     const everything = await deps.store.list();
@@ -211,107 +318,31 @@ export function createRecordingUploader(deps: UploadDependencies) {
     for (const item of everything)
       if (item.kind === "segment" && !known.has(item.recordingId))
         await deps.store.remove(item.key);
-    const items = await ownedItems();
-    let pending = items.filter((item) => item.kind === "segment").length;
-    let savedMs = items.reduce(
-      (saved, item) =>
-        item.kind === "recording" ? Math.max(saved, item.savedMs) : saved,
-      0,
-    );
-    let discarded: string | undefined = items.some(
-      (item) => item.kind === "recording" && item.blocked,
-    )
-      ? "An earlier recording cannot be uploaded after access changed; its unsent audio remains on this device."
-      : undefined;
-    deps.changed({ pending, savedMs, error: discarded });
-    const segmentsOf = async (id: string) =>
-      (await deps.store.list())
-        .filter(
-          (value): value is StoredSegment =>
-            value.kind === "segment" && value.recordingId === id,
-        )
-        .sort((a, b) => a.sequence - b.sequence);
+    const items = await this.ownedItems();
+    const progress = initialProgress(items);
+    deps.changed({
+      pending: progress.pending,
+      savedMs: progress.savedMs,
+      error: progress.discarded,
+    });
     for (const item of items) {
       if (item.kind !== "recording" || item.blocked) continue;
-      let recording = item;
-      try {
-        for (;;) {
-          // Listed afresh each pass: the final segment of a recording is
-          // often stored while an earlier one is still uploading, and
-          // finishing from a stale list would drop it.
-          const segments = await segmentsOf(item.id);
-          for (const segment of segments) {
-            if (cancelled || recording.ownerUid !== deps.ownerUid()) return;
-            await deps.upload.segment(recording, segment);
-            // First persist acknowledgement; a crash before removal simply retries an immutable upload.
-            recording = await deps.store.updateRecording(
-              recording.key,
-              (current) => ({
-                ...current,
-                savedMs: Math.max(current.savedMs, segment.endMs),
-              }),
-            );
-            await deps.store.remove(segment.key);
-            pending = Math.max(0, pending - 1);
-            savedMs = recording.savedMs;
-            deps.changed({ pending, savedMs });
-          }
-          if (cancelled || recording.ownerUid !== deps.ownerUid()) return;
-          // `finished` and the segment list are read together, after every
-          // upload above: nothing stored before the stop can be missed.
-          recording = await deps.store.updateRecording(
-            recording.key,
-            (current) => current,
-          );
-          if ((await segmentsOf(item.id)).length) continue;
-          if (recording.finished) {
-            await deps.upload.finish(recording);
-            await deps.store.remove(recording.key);
-          }
-          break;
-        }
-      } catch (error) {
-        if (error instanceof StaleUploadError) {
-          await deps.store.updateRecording(item.key, (current) => ({
-            ...current,
-            blocked: true,
-          }));
-          discarded =
-            "Recording access changed. Unsent audio remains on this device.";
-          deps.changed({ pending, savedMs, error: discarded });
-          continue;
-        }
-        if (!(error instanceof PermanentUploadError)) throw error;
-        // The service will never take this recording: keeping it would block
-        // every later one and fill the storage cap.
-        for (const segment of await segmentsOf(item.id))
-          await deps.store.remove(segment.key);
-        await deps.store.remove(recording.key);
-        discarded = `A recording could not be saved and was discarded. ${error.message}`;
-        pending = (await ownedItems()).filter(
-          (value) => value.kind === "segment",
-        ).length;
-        deps.changed({ pending, savedMs, error: discarded });
-      }
+      if (!(await this.send(item, progress))) return;
     }
     // New recordings may have arrived while a request was pending.
-    const remaining = await ownedItems();
-    const blocked = new Set(
-      remaining.flatMap((item) =>
-        item.kind === "recording" && item.blocked ? [item.id] : [],
-      ),
-    );
-    if (
-      remaining.some(
-        (item) => item.kind === "segment" && !blocked.has(item.recordingId),
-      ) &&
-      !cancelled
-    )
-      again = true;
-    retry = 0;
+    const remaining = await this.ownedItems();
+    return { again: hasPendingSegments(remaining) && !this.cancelled };
   }
+}
+/** Serial, retry-safe uploads. A failed first segment blocks later ones, preserving one gap-free saved-through time. */
+export function createRecordingUploader(deps: UploadDependencies) {
+  let running: Promise<void> | undefined;
+  const delivery = new RecordingDelivery(deps);
+  let retry = 0;
+  let cancelRetry: (() => void) | undefined;
+  let again = false;
   function kick(): Promise<void> {
-    if (cancelled) return Promise.resolve();
+    if (delivery.cancelled) return Promise.resolve();
     cancelRetry?.();
     cancelRetry = undefined;
     if (running) {
@@ -321,11 +352,15 @@ export function createRecordingUploader(deps: UploadDependencies) {
     running = (async () => {
       do {
         again = false;
-        await drain();
-      } while (again && !cancelled);
+        const result = await delivery.drain();
+        if (result) {
+          if (result.again) again = true;
+          retry = 0;
+        }
+      } while (again && !delivery.cancelled);
     })()
       .catch(async (error: unknown) => {
-        const items = await ownedItems().catch(() => []);
+        const items = await delivery.ownedItems().catch(() => []);
         const pending = items.filter((item) => item.kind === "segment").length;
         deps.changed({
           pending,
@@ -335,7 +370,7 @@ export function createRecordingUploader(deps: UploadDependencies) {
               ? error.message
               : "Upload failed. Retry uploads.",
         });
-        if (!cancelled)
+        if (!delivery.cancelled)
           cancelRetry = deps.schedule(
             () => {
               void kick();
@@ -351,7 +386,7 @@ export function createRecordingUploader(deps: UploadDependencies) {
   return {
     kick,
     dispose() {
-      cancelled = true;
+      delivery.cancelled = true;
       cancelRetry?.();
     },
   };

@@ -173,9 +173,22 @@ function fixture() {
   };
 }
 
-test("the game menu offers recording only after server-approved sign-in, without a query flag", async () => {
-  const f = fixture();
-  try {
+function recordingTest(
+  name: string,
+  run: (f: ReturnType<typeof fixture>) => Promise<void>,
+) {
+  test(name, async () => {
+    const f = fixture();
+    try {
+      await run(f);
+    } finally {
+      await f.close();
+    }
+  });
+}
+recordingTest(
+  "the game menu offers recording only after server-approved sign-in, without a query flag",
+  async (f) => {
     assert.equal(f.toggle.hidden, true);
     assert.equal(
       f.root.querySelector(".fui-playtest-trigger")?.textContent,
@@ -219,14 +232,12 @@ test("the game menu offers recording only after server-approved sign-in, without
     assert.equal(f.toggle.hidden, true);
     assert.equal(f.stops(), 2, "sign-out stops active audio capture");
     assert.equal(f.requests.filter((path) => path === "/api/dev/me").length, 2);
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
-test("a recording challenged by the service resumes after one successful confirmation", async () => {
-  const f = fixture();
-  try {
+recordingTest(
+  "a recording challenged by the service resumes after one successful confirmation",
+  async (f) => {
     f.user(true);
     await f.flush();
     f.authorizeRecording(Response.json({}, { status: 401 }));
@@ -271,14 +282,12 @@ test("a recording challenged by the service resumes after one successful confirm
       "the same recent sign-in can start another session",
     );
     assert.equal(confirmation.hidden, true);
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
-test("changing accounts while confirming sign-in cancels the previous start", async () => {
-  const f = fixture();
-  try {
+recordingTest(
+  "changing accounts while confirming sign-in cancels the previous start",
+  async (f) => {
     f.user(true);
     await f.flush();
     f.authorizeRecording(Response.json({}, { status: 401 }));
@@ -300,14 +309,12 @@ test("changing accounts while confirming sign-in cancels the previous start", as
     assert.equal(f.starts(), 0);
     assert.equal(confirmation.hidden, true);
     assert.equal(f.toggle.textContent, "Start recording");
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
-test("an initially offline developer check recovers online without guest requests or duplicate checks", async () => {
-  const f = fixture();
-  try {
+recordingTest(
+  "an initially offline developer check recovers online without guest requests or duplicate checks",
+  async (f) => {
     f.browser.dispatchEvent(new f.browser.Event("online"));
     await f.flush();
     assert.equal(f.requests.length, 0);
@@ -331,18 +338,16 @@ test("an initially offline developer check recovers online without guest request
     await f.flush();
     assert.equal(f.toggle.hidden, false);
     assert.equal(f.starts(), 0);
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
-test("active recording can collapse, reopen, and stop from the persistent indicator", async () => {
-  const f = fixture();
-  const control = (label: string) =>
-    [...f.doc.querySelectorAll("button")].find(
-      (button) => button.textContent === label,
-    )!;
-  try {
+recordingTest(
+  "active recording can collapse, reopen, and stop from the persistent indicator",
+  async (f) => {
+    const control = (label: string) =>
+      [...f.doc.querySelectorAll("button")].find(
+        (button) => button.textContent === label,
+      )!;
     f.user(true);
     await f.flush();
     f.toggle.click();
@@ -387,14 +392,12 @@ test("active recording can collapse, reopen, and stop from the persistent indica
       f.items.size === 0,
       "the compact stop finishes the upload lifecycle",
     );
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
-test("resource denials recheck account access before stopping approved capture", async () => {
-  const f = fixture();
-  try {
+recordingTest(
+  "resource denials recheck account access before stopping approved capture",
+  async (f) => {
     f.user(true);
     await f.flush();
     f.toggle.click();
@@ -417,14 +420,12 @@ test("resource denials recheck account access before stopping approved capture",
     await f.flush();
     assert.equal(f.toggle.hidden, true);
     assert.equal(f.stops(), 1, "confirmed access denial stops capture");
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
-test("F-09: an obsolete recording stops capture and retains chunks without blocking a new session", async () => {
-  const f = fixture();
-  try {
+recordingTest(
+  "F-09: an obsolete recording stops capture and retains chunks without blocking a new session",
+  async (f) => {
     f.user(true);
     await f.flush();
     f.toggle.click();
@@ -463,14 +464,12 @@ test("F-09: an obsolete recording stops capture and retains chunks without block
       [...f.items.values()].filter((item) => item.kind === "segment").length,
       1,
     );
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
-test("another developer's durable backlog does not upload or block current capture", async () => {
-  const f = fixture();
-  try {
+recordingTest(
+  "another developer's durable backlog does not upload or block current capture",
+  async (f) => {
     f.items.set("older", {
       kind: "recording",
       key: "older",
@@ -524,14 +523,12 @@ test("another developer's durable backlog does not upload or block current captu
       ["older:0"],
       "current audio drains while the other developer's audio remains queued",
     );
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
-test("a resource denial from a previous account cannot revoke the current developer", async () => {
-  const f = fixture();
-  try {
+recordingTest(
+  "a resource denial from a previous account cannot revoke the current developer",
+  async (f) => {
     f.user(true);
     await f.flush();
     f.toggle.click();
@@ -553,14 +550,12 @@ test("a resource denial from a previous account cannot revoke the current develo
     assert.equal(f.toggle.hidden, false);
     assert.equal(f.stops(), 1);
     assert.equal(f.requests.filter((path) => path === "/api/dev/me").length, 2);
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
-test("sign-out invalidates both in-flight authorization and a pending microphone start", async () => {
-  const f = fixture();
-  try {
+recordingTest(
+  "sign-out invalidates both in-flight authorization and a pending microphone start",
+  async (f) => {
     const approval = deferred<Response>();
     f.deferApproval(approval.promise);
     f.user(true);
@@ -586,14 +581,12 @@ test("sign-out invalidates both in-flight authorization and a pending microphone
     assert.equal(f.stops(), 1);
     assert.equal(f.toggle.hidden, true);
     assert.equal(f.toggle.getAttribute("aria-pressed"), "false");
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
 
-test("a stale denial cannot revoke a later account; a current denial stops its capture", async () => {
-  const f = fixture();
-  try {
+recordingTest(
+  "a stale denial cannot revoke a later account; a current denial stops its capture",
+  async (f) => {
     const oldApproval = deferred<Response>();
     f.deferApproval(oldApproval.promise);
     f.user(true);
@@ -625,7 +618,5 @@ test("a stale denial cannot revoke a later account; a current denial stops its c
     );
     await f.flush();
     assert.equal(f.starts(), 1);
-  } finally {
-    await f.close();
-  }
-});
+  },
+);
