@@ -45,6 +45,51 @@ async function run(args: string[], env = process.env): Promise<number> {
   });
 }
 
+/** Match the standalone smoke jobs: each scenario starts with its own in-memory room state. */
+async function coverBrowserFlow(script: string): Promise<number> {
+  const roomService = createDevRoomService({
+    staticDirectory: resolve(root, "dist"),
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      roomService.server.once("error", reject);
+      roomService.server.listen(0, "127.0.0.1", () => {
+        roomService.server.off("error", reject);
+        resolve();
+      });
+    });
+    const address = roomService.server.address();
+    if (!address || typeof address === "string")
+      throw new Error("Coverage room service has no port");
+    const server = await createServer({
+      root,
+      server: {
+        host: "127.0.0.1",
+        port: 0,
+        open: false,
+        proxy: {
+          "/api": { target: `http://127.0.0.1:${address.port}`, ws: true },
+        },
+      },
+    });
+    try {
+      await server.listen();
+      const url = server.resolvedUrls?.local[0];
+      if (!url) throw new Error("Coverage Vite server has no local URL");
+      return await run(["exec", "tsx", script], {
+        ...process.env,
+        BROWSER: "chrome",
+        ONLINE_URL: url,
+        FUSE_GAME_COVERAGE_DIR: resolve(root, "coverage/tmp"),
+      });
+    } finally {
+      await server.close();
+    }
+  } finally {
+    await roomService.close();
+  }
+}
+
 const files = await tests("tests");
 const browserFlows: string[] = [];
 for (const parent of ["packages", "games"])
@@ -117,49 +162,10 @@ if (phase === "all" || phase === "browser")
   browserExit = await timed("browser", async () => {
     if (phase === "browser")
       await rm(resolve(root, "coverage/tmp"), { recursive: true, force: true });
-    const roomService = createDevRoomService({
-      staticDirectory: resolve(root, "dist"),
-    });
-    await new Promise<void>((resolve) =>
-      roomService.server.listen(0, "127.0.0.1", resolve),
-    );
-    const address = roomService.server.address();
-    if (!address || typeof address === "string")
-      throw new Error("Coverage room service has no port");
-    const server = await createServer({
-      root,
-      server: {
-        host: "127.0.0.1",
-        port: 0,
-        open: false,
-        proxy: {
-          "/api": { target: `http://127.0.0.1:${address.port}`, ws: true },
-        },
-      },
-    });
-    let exitCode = 1;
-    try {
-      await server.listen();
-      const url = server.resolvedUrls?.local[0];
-      if (!url) throw new Error("Coverage Vite server has no local URL");
-      exitCode = 0;
-      for (const script of share(browserFlows).sort()) {
-        const exit = await timed(script, () =>
-          run(["exec", "tsx", script], {
-            ...process.env,
-            BROWSER: "chrome",
-            ONLINE_URL: url,
-            FUSE_GAME_COVERAGE_DIR: resolve(root, "coverage/tmp"),
-          }),
-        );
-        exitCode ||= exit;
-      }
-    } finally {
-      try {
-        await server.close();
-      } finally {
-        await roomService.close();
-      }
+    let exitCode = 0;
+    for (const script of share(browserFlows).sort()) {
+      const exit = await timed(script, () => coverBrowserFlow(script));
+      exitCode ||= exit;
     }
     return exitCode;
   });
