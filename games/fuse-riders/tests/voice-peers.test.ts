@@ -1,7 +1,7 @@
+import type { VoiceChat } from "../src/online/voice-chat.js";
 import assert from "node:assert/strict";
 import test from "node:test";
-import { VoiceChat } from "../src/online/voice-chat.js";
-import { riderDom, installGlobals } from "./fixtures/rider-dom.js";
+import { withVoiceChat } from "./fixtures/voice-chat.js";
 
 function answerPeer(chat: VoiceChat) {
   const receiver = { track: { kind: "audio" } };
@@ -59,11 +59,8 @@ function silenceAndRenamePeer(chat: VoiceChat) {
   return { sound, control, original };
 }
 
-test("a silenced room device stays silent on reconnect, even after a rider name change", (t) => {
-  riderDom(t);
-  installGlobals(t, { navigator: { mediaDevices: new EventTarget() } });
-  const chat = new VoiceChat();
-  try {
+test("a silenced room device stays silent on reconnect, even after a rider name change", async (t) => {
+  await withVoiceChat(t, new EventTarget(), (chat) => {
     const { sound, control, original } = silenceAndRenamePeer(chat);
     answerPeer(chat);
     assert.equal(original.isConnected, false);
@@ -76,7 +73,5 @@ test("a silenced room device stays silent on reconnect, even after a rider name 
     chat.reset();
     assert.equal(control(), null);
     assert.equal(sound(), null);
-  } finally {
-    chat.close();
-  }
+  });
 });
