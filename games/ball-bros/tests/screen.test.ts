@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { parseHTML } from "linkedom";
+import { dom, flush } from "./screen-dom.js";
+import { NAME_KEY, safeStore } from "../src/app/session.js";
 import { createTopBar } from "fuse-ui";
 import type { Callbacks, Frame, RoomCommand } from "fuse-netcode";
 import type { PlayFrame } from "fuse-ui/play-metrics";
@@ -9,18 +10,7 @@ import {
   type Client,
   type ScreenOptions,
 } from "../src/app/game-screen.js";
-import { landing } from "../src/app/landing.js";
-import {
-  NAME_KEY,
-  chosenMap,
-  rememberRoom,
-  rememberShared,
-  roomFailure,
-  safeStore,
-  session,
-} from "../src/app/session.js";
 import { roomModel } from "../src/app/room-model.js";
-import { installLifecycle } from "../src/app/lifecycle.js";
 import {
   ballGame,
   createRoom,
@@ -32,40 +22,6 @@ import {
   type Impact,
   type Steering,
 } from "../src/engine/state.js";
-
-const flush = async () => {
-  await Promise.resolve();
-  await Promise.resolve();
-};
-
-test("every BFCache restoration rebuilds the stopped runtime", () => {
-  const listeners = new Map<string, (event: { persisted: boolean }) => void>();
-  let stops = 0,
-    restores = 0;
-  installLifecycle(
-    {
-      addEventListener(type, listener) {
-        listeners.set(type, listener);
-      },
-    },
-    {
-      dispose() {
-        stops++;
-      },
-      restore() {
-        restores++;
-      },
-    },
-  );
-  listeners.get("pageshow")!({ persisted: false });
-  assert.equal(restores, 0);
-  for (let i = 0; i < 3; i++) {
-    listeners.get("pagehide")!({ persisted: true });
-    listeners.get("pageshow")!({ persisted: true });
-  }
-  assert.equal(stops, 3);
-  assert.equal(restores, 3);
-});
 
 test("returning to the lobby clears the previous round's power timers", async () => {
   const s = screen();
@@ -82,38 +38,6 @@ test("returning to the lobby clears the previous round's power timers", async ()
   s.destroy();
 });
 
-test("a delayed room creation cannot navigate away from a newer screen", async () => {
-  const { root } = dom();
-  let complete!: (value: { code: string; token: string }) => void;
-  let active = true,
-    destination = "";
-  const store = safeStore(() => {
-    throw new Error();
-  });
-  const card = landing(root, {
-    store,
-    create: () =>
-      new Promise((resolve) => {
-        complete = resolve;
-      }),
-    active: () => active,
-    navigate: (query) => {
-      destination = query;
-      active = false;
-    },
-  });
-  const map = root.querySelector<HTMLSelectElement>(".map-select")!;
-  map.querySelector<HTMLOptionElement>('option[value="crossfire"]')!.selected =
-    true;
-  map.dispatchEvent(new root.ownerDocument.defaultView!.Event("change"));
-  assert.equal(chosenMap(store), "crossfire");
-  card.create.click();
-  card.solo!.click();
-  complete({ code: "AB42AA", token: "stale" });
-  await flush();
-  assert.equal(destination, "?solo=1");
-  assert.equal(store.getItem("ball-bros-host-AB42AA"), null);
-});
 function frame(
   stage: "lobby" | "running" | "over" = "lobby",
   matchId = "match",
@@ -137,138 +61,29 @@ function frame(
   }
   return { ...ballGame.view(r), logTick: r.tick, managerId: "a" };
 }
-const dom = () => {
-  const { document, window } = parseHTML(
-    "<html><body><div id='app'></div></body></html>",
-  );
-  return {
-    root: document.querySelector<HTMLElement>("#app")!,
-    document,
-    window,
-  };
-};
 const button = (root: HTMLElement, text: string) =>
   [...root.querySelectorAll("button")].find((b) => b.textContent === text)!;
 
-test("room identities are game-scoped, reloadable and never included in invites", async () => {
-  const memory = safeStore(() => {
-    throw new Error("blocked");
-  });
-  assert.equal(session("", memory, () => "guest").kind, "landing");
-  assert.equal(session("?solo=1", memory, () => "guest").kind, "solo");
-  assert.equal(
-    session("?room=<script>", memory, () => "guest").kind,
-    "invalid",
-  );
-  rememberRoom(memory, "AB42AA", "host-secret");
-  rememberShared(memory, "AB42AA", true);
-  assert.deepEqual(
-    session("?room=ab42aa", memory, () => "unused"),
-    {
-      kind: "room",
-      code: "AB42AA",
-      token: "host-secret",
-      display: false,
-      shared: true,
-    },
-  );
-  assert.equal(
-    (
-      session("?room=AB42AA&display=1", memory, () => "display-secret") as {
-        token: string;
-      }
-    ).token,
-    "display-secret",
-  );
-  const guest = session("?room=CD42AA", memory, () => "guest-secret");
-  assert.deepEqual(
-    session("?room=CD42AA", memory, () => "replacement"),
-    guest,
-  );
-  const flaky = safeStore(() => ({
-    getItem() {
-      throw new Error();
-    },
-    setItem() {
-      throw new Error();
-    },
-  }));
-  flaky.setItem("x", "saved");
-  assert.equal(flaky.getItem("x"), "saved");
-  const readOnly = safeStore(() => ({
-    getItem: () => "old-token",
-    setItem() {
-      throw new Error("quota");
-    },
-  }));
-  readOnly.setItem("credential", "new-token");
-  assert.equal(readOnly.getItem("credential"), "new-token");
-  const backing = new Map<string, string>();
-  const normal = safeStore(() => ({
-    getItem: (k) => backing.get(k) ?? null,
-    setItem: (k, v) => {
-      backing.set(k, v);
-    },
-  }));
-  normal.setItem("x", "ok");
-  assert.equal(normal.getItem("x"), "ok");
-  assert.match(roomFailure("unknown game"), /solo/);
-  assert.match(roomFailure("another game"), /another game/);
-  assert.equal(roomFailure("Link failed"), "Link failed");
-
-  const { root, window } = dom();
-  let navigated = "",
-    refuse = true;
-  const card = landing(root, {
-    store: memory,
-    navigate: (q) => {
-      navigated = q;
-    },
-    create: async () => {
-      if (refuse) throw new Error("unknown game");
-      return { code: "EF42AA", token: "new-secret" };
-    },
-  });
-  card.create.click();
-  await flush();
-  assert.match(card.error.textContent!, /solo/);
-  assert.equal(card.create.disabled, false);
-  refuse = false;
-  assert.equal(
-    root.querySelector("input[type=checkbox]"),
-    null,
-    "Shared TV is chosen in the room, not on the first page",
-  );
-  card.create.click();
-  await flush();
-  assert.equal(navigated, "?room=EF42AA");
-  assert.equal(
-    (session("?room=EF42AA", memory, () => "unused") as { shared: boolean })
-      .shared,
-    false,
-  );
-  assert.ok(!root.textContent!.includes("new-secret"));
-  card.solo!.click();
-  assert.equal(navigated, "?solo=1");
-  card.join.input.value = " ab42aa ";
-  card.join.button.click();
-  assert.equal(navigated, "?room=AB42AA");
-  card.join.input.value = "?";
-  card.join.input.dispatchEvent(
-    Object.assign(new window.Event("keydown"), { key: "Enter" }),
-  );
-  assert.match(card.error.textContent!, /room code/);
-});
-
-function screen(
+interface ScreenFixtureOptions {
+  online?: boolean;
+  display?: boolean;
+  shared?: boolean;
+  fail?: string;
+  closeHistory?: ScreenOptions["closeHistory"];
+  awaitAdmission?: boolean;
+  party?: { manager: boolean };
+  search?: string;
+}
+function screen({
   online = true,
   display = false,
   shared = false,
   fail = "",
-  closeHistory?: ScreenOptions["closeHistory"],
+  closeHistory,
   awaitAdmission = false,
-  party?: { manager: boolean },
-) {
+  party,
+  search,
+}: ScreenFixtureOptions = {}) {
   const { root, document, window } = dom();
   const inputs: [Steering, Steering, boolean][] = [],
     commands: RoomCommand<Settings>[] = [];
@@ -324,6 +139,7 @@ function screen(
     historyReceipts: () => current.history,
   };
   const options: ScreenOptions = {
+    search,
     party: party && { error: (message) => partyErrors.push(message) },
     ...(closeHistory ? { closeHistory } : {}),
     observePlay: (observed) => metrics.push(observed),
@@ -468,8 +284,66 @@ function screen(
   };
 }
 
+test("a hidden tab releases held inputs and stops updating the local paddle probe", async () => {
+  const s = screen({ search: "?probe" });
+  await flush();
+  const running = frame("running");
+  const mine = running.arena!.bases.find((base) => base.id === s.client.self)!;
+  s.update(running);
+  s.draw();
+  const probe = (): unknown => Reflect.get(s.window, "__ballBrosProbe");
+  const visible = probe();
+  assert.deepEqual(visible, { at: 10, angle: mine.angle, radius: mine.radius });
+  s.key("KeyW");
+  assert.deepEqual(s.inputs.at(-1), [0, 1, false]);
+  const visibility = (hidden: boolean) => {
+    Object.defineProperty(s.document, "hidden", {
+      configurable: true,
+      value: hidden,
+    });
+    s.document.dispatchEvent(new s.window.Event("visibilitychange"));
+    s.draw();
+  };
+  visibility(true);
+  assert.deepEqual(s.inputs.at(-1), [0, 0, false]);
+  assert.equal(probe(), visible);
+  visibility(false);
+  assert.notEqual(probe(), visible);
+  assert.deepEqual(probe(), visible);
+  s.destroy();
+});
+
+test("All games waits for history and cannot navigate after the screen is disposed", async () => {
+  let release: (() => void) | undefined;
+  let drains = 0;
+  const s = screen({
+    closeHistory(_read, stop) {
+      drains++;
+      release = stop;
+    },
+  });
+  await flush();
+  const link = s.root.querySelector<HTMLAnchorElement>("a.back")!;
+  const click = new s.window.Event("click", {
+    bubbles: true,
+    cancelable: true,
+  });
+  link.dispatchEvent(click);
+  assert.ok(click.defaultPrevented);
+  link.click();
+  assert.equal(drains, 1);
+  assert.equal(s.counters().stopped, 0);
+  assert.ok(release);
+  Object.defineProperty(link, "href", {
+    get: () => assert.fail("late navigation"),
+  });
+  s.destroy();
+  release();
+  assert.equal(s.counters().homes, 0);
+});
+
 test("an unavailable room never shows its invitation or seat controls", async () => {
-  const s = screen(true, false, false, "", undefined, true);
+  const s = screen({ awaitAdmission: true });
   await flush();
   assert.equal(s.counters().starts, 1);
   assert.equal(s.root.querySelector<HTMLElement>(".room-panel")!.hidden, true);
@@ -485,8 +359,10 @@ test("Leave holds the actual runtime until history closes and reads fresh correc
         stop: () => void;
       }
     | undefined;
-  const s = screen(true, false, false, "", (read, stop) => {
-    drain = { read, stop };
+  const s = screen({
+    closeHistory(read, stop) {
+      drain = { read, stop };
+    },
   });
   await flush();
   const predicted = frame("over");
@@ -691,7 +567,7 @@ test("room screen follows lobby, own identity, controls, corrected results, rema
 });
 
 test("product metrics observe actual room frames while previews and drawing emit nothing", async () => {
-  const preview = screen(false);
+  const preview = screen({ online: false });
   preview.draw();
   assert.deepEqual(preview.metrics, []);
   preview.destroy();
@@ -711,7 +587,7 @@ test("product metrics observe actual room frames while previews and drawing emit
 });
 
 test("shared phones show a controller, displays never play, and eliminated players stop sending", async () => {
-  const phone = screen(true, false, true);
+  const phone = screen({ shared: true });
   await flush();
   phone.update(frame("running"));
   assert.ok(phone.root.classList.contains("controller-mode"));
@@ -726,7 +602,7 @@ test("shared phones show a controller, displays never play, and eliminated playe
     true,
   );
   phone.destroy();
-  const tv = screen(true, true, true);
+  const tv = screen({ display: true, shared: true });
   await flush();
   tv.update(frame("running"));
   assert.equal(tv.radioStates.at(-1), true);
@@ -752,6 +628,25 @@ test("shared phones show a controller, displays never play, and eliminated playe
   tv.destroy();
 });
 
+async function checkCup(options: ScreenFixtureOptions) {
+  const s = screen(options);
+  await flush();
+  s.store.setItem(NAME_KEY, "Old name");
+  const empty = frame();
+  empty.players = [];
+  s.update(empty);
+  assert.equal(s.root.querySelector(".fui-name-entry"), null);
+  assert.equal(s.root.textContent?.includes("AB42AA"), false);
+  s.update(frame("running"));
+  s.key("KeyD");
+  if (options.display) assert.equal(s.inputs.length, 0);
+  else assert.deepEqual(s.inputs.at(-1), [1, 0, false]);
+  s.update(frame("over"));
+  assert.equal(s.root.querySelector<HTMLElement>(".fui-results")!.hidden, true);
+  assert.deepEqual(s.commands, []);
+  s.destroy();
+}
+
 test("Cup admission bypasses remembered seats and native results but retains play controls", async () => {
   for (const [display, shared, manager] of [
     [false, false, true],
@@ -759,33 +654,13 @@ test("Cup admission bypasses remembered seats and native results but retains pla
     [false, true, false],
     [true, true, false],
   ] as const) {
-    const s = screen(true, display, shared, "", undefined, false, { manager });
-    await flush();
-    s.store.setItem(NAME_KEY, "Old name");
-    const empty = frame();
-    empty.players = [];
-    s.update(empty);
-    assert.equal(s.root.querySelector(".fui-name-entry"), null);
-    assert.equal(s.root.textContent?.includes("AB42AA"), false);
-    s.update(frame("running"));
-    s.key("KeyD");
-    if (display) assert.equal(s.inputs.length, 0);
-    else assert.deepEqual(s.inputs.at(-1), [1, 0, false]);
-    s.update(frame("over"));
-    assert.equal(
-      s.root.querySelector<HTMLElement>(".fui-results")!.hidden,
-      true,
-    );
-    assert.deepEqual(s.commands, []);
-    s.destroy();
+    await checkCup({ display, shared, party: { manager } });
   }
 });
 
 test("a failed Cup arena offers recovery through the parent at startup and during play", async () => {
   for (const fault of ["create", "ready", "paint"]) {
-    const s = screen(true, false, false, fault, undefined, false, {
-      manager: false,
-    });
+    const s = screen({ fail: fault, party: { manager: false } });
     await flush();
     if (fault === "paint") {
       s.update(frame("running"));
@@ -801,6 +676,29 @@ test("a failed Cup arena offers recovery through the parent at startup and durin
     s.destroy();
   }
 });
+
+async function checkSoloRecovery(fault: string) {
+  const bad = screen({ online: false, fail: fault });
+  await flush();
+  if (fault === "paint") bad.draw();
+  assert.equal(button(bad.root, "RETRY ARENA").hidden, false);
+  bad.repair();
+  button(bad.root, "RETRY ARENA").click();
+  await flush();
+  assert.ok(bad.counters().starts >= 1);
+  bad.update(frame("running"));
+  button(bad.root, "RESTART ROUND").click();
+  await flush();
+  assert.ok(bad.counters().starts >= 2);
+  bad.update(frame("over"));
+  button(bad.root, "PLAY AGAIN").click();
+  await flush();
+  assert.deepEqual(bad.commands.at(-1), {
+    type: "action",
+    action: "rematch",
+  });
+  bad.destroy();
+}
 
 test("name entry, remembered lobby rejoin, renderer failures and solo restart remain usable", async () => {
   const s = screen();
@@ -827,7 +725,7 @@ test("name entry, remembered lobby rejoin, renderer failures and solo restart re
   });
   s.destroy();
   // A room whose arena stops keeps its failure in view: the next lobby frame must not hide both lines.
-  const stalled = screen(true, false, false, "paint");
+  const stalled = screen({ fail: "paint" });
   await flush();
   stalled.update(frame());
   stalled.draw();
@@ -844,26 +742,7 @@ test("name entry, remembered lobby rejoin, renderer failures and solo restart re
   assert.equal(room.hidden, false, "the retry brings the room back");
   stalled.destroy();
   for (const fault of ["ready", "paint"]) {
-    const bad = screen(false, false, false, fault);
-    await flush();
-    if (fault === "paint") bad.draw();
-    assert.equal(button(bad.root, "RETRY ARENA").hidden, false);
-    bad.repair();
-    button(bad.root, "RETRY ARENA").click();
-    await flush();
-    assert.ok(bad.counters().starts >= 1);
-    bad.update(frame("running"));
-    button(bad.root, "RESTART ROUND").click();
-    await flush();
-    assert.ok(bad.counters().starts >= 2);
-    bad.update(frame("over"));
-    button(bad.root, "PLAY AGAIN").click();
-    await flush();
-    assert.deepEqual(bad.commands.at(-1), {
-      type: "action",
-      action: "rematch",
-    });
-    bad.destroy();
+    await checkSoloRecovery(fault);
   }
   const model = roomModel(
     frame("running"),
