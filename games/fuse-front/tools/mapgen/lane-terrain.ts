@@ -1,9 +1,9 @@
+import { traceLine, type Tile, type Lane } from "../../src/engine/index.js";
 import {
-  DIRS,
-  traceLine,
-  type Tile,
-  type Lane,
-} from "../../src/engine/index.js";
+  sealBorder,
+  connectedGround,
+  coverDisconnected,
+} from "./connectivity.js";
 import type { LaneTemplate } from "./lanes.js";
 import { imageOf, type Rand } from "./placement.js";
 /** A base corner's distance from the map's edges, and the half-size of the open square about it. */
@@ -11,35 +11,6 @@ export const INSET = 12;
 export const BASE = 11;
 /** A lane is carved this many tiles either side of its path: five tiles wide. */
 export const HALF_WIDTH = 2;
-/**
- * Turns the walkable ground (`.` and `=`) that tile `from` cannot walk to (8 directions, no corner cutting) into rock,
- * returning per tile whether it was reached. The grid's border must be rock.
- */
-function keepReachable(
-  grid: string[],
-  width: number,
-  from: number,
-): Uint8Array {
-  const walk = (at: number) => grid[at] === "." || grid[at] === "=";
-  const reached = new Uint8Array(grid.length);
-  const queue = [from];
-  reached[from] = 1;
-  while (queue.length > 0) {
-    const at = queue.pop()!;
-    for (const [dx, dy] of DIRS) {
-      const to = at + dy * width + dx;
-      if (reached[to] || !walk(to)) continue;
-      if (dx !== 0 && dy !== 0 && (!walk(at + dx) || !walk(at + dy * width)))
-        continue;
-      reached[to] = 1;
-      queue.push(to);
-    }
-  }
-  for (let at = 0; at < grid.length; at++)
-    if (!reached[at] && walk(at)) grid[at] = "#";
-  return reached;
-}
-
 export const at = (p: Tile, dx: number, dy: number) => ({
   x: p.x + dx,
   y: p.y + dy,
@@ -86,17 +57,19 @@ function laneLayout(t: LaneTemplate) {
 
 export type Layout = ReturnType<typeof laneLayout>;
 
+function tracePath(path: Tile[]) {
+  const tiles: Tile[] = [];
+  for (let i = 1; i < path.length; i++)
+    // Each leg after the first starts on the tile the one before ended on.
+    traceLine(path[i - 1]!, path[i]!, (x, y, dx, dy) =>
+      i > 1 && dx === 0 && dy === 0 ? true : tiles.push({ x, y }) > 0,
+    );
+  return tiles;
+}
+
 function laneDistances({ N, paths, c0, c1 }: Layout) {
   /** Each lane's traced tiles from team 0's base, and every tile's distance (either axis) to the nearest, up to 9. */
-  const traced = paths.map(([, path]) => {
-    const tiles: Tile[] = [];
-    for (let i = 1; i < path.length; i++)
-      // Each leg after the first starts on the tile the one before ended on.
-      traceLine(path[i - 1]!, path[i]!, (x, y, dx, dy) =>
-        i > 1 && dx === 0 && dy === 0 ? true : tiles.push({ x, y }) > 0,
-      );
-    return tiles;
-  });
+  const traced = paths.map(([, path]) => tracePath(path));
   const distance = new Uint8Array(N * N).fill(9);
   for (const p of traced.flat())
     for (let dy = -8; dy <= 8; dy++)
@@ -119,11 +92,29 @@ function laneDistances({ N, paths, c0, c1 }: Layout) {
 
 export type Distances = ReturnType<typeof laneDistances>;
 
-function scatterRocks(
-  { N, image, get, set }: Layout,
-  { nearBase, laneNear }: Distances,
+function rockCluster(
+  p: Tile,
+  { get, set }: Layout,
+  { laneNear }: Distances,
   rand: Rand,
 ) {
+  const [rx, ry] = [rand.range(1, 3), rand.range(1, 3)];
+  for (let y = p.y - ry; y <= p.y + ry; y++)
+    for (let x = p.x - rx; x <= p.x + rx; x++) {
+      const d =
+        ((x - p.x) ** 2 * 100) / (rx * rx) + ((y - p.y) ** 2 * 100) / (ry * ry);
+      if (
+        d <= 70 + rand.int(50) &&
+        get(x, y) === "." &&
+        !laneNear({ x, y }, HALF_WIDTH + 1)
+      )
+        set(x, y, "#");
+    }
+}
+
+function scatterRocks(layout: Layout, distances: Distances, rand: Rand) {
+  const { N, image } = layout;
+  const { nearBase, laneNear } = distances;
   const clumps: Tile[] = [];
   for (let tries = 0; tries < 900; tries++) {
     const p = { x: rand.range(2, N / 2 - 1), y: rand.range(2, N - 3) };
@@ -131,29 +122,21 @@ function scatterRocks(
     if (!clumps.every(far) || !clumps.map(image).every(far)) continue;
     if (laneNear(p, HALF_WIDTH + 4) || nearBase(p, BASE + 4)) continue;
     clumps.push(p);
-    const [rx, ry] = [rand.range(1, 3), rand.range(1, 3)];
-    for (let y = p.y - ry; y <= p.y + ry; y++)
-      for (let x = p.x - rx; x <= p.x + rx; x++) {
-        const d =
-          ((x - p.x) ** 2 * 100) / (rx * rx) +
-          ((y - p.y) ** 2 * 100) / (ry * ry);
-        if (
-          d <= 70 + rand.int(50) &&
-          get(x, y) === "." &&
-          !laneNear({ x, y }, HALF_WIDTH + 1)
-        )
-          set(x, y, "#");
-      }
+    rockCluster(p, layout, distances, rand);
   }
 }
 
-function clearLanes({ paths, get, set }: Layout, { traced }: Distances) {
+function carvePath({ set, get }: Layout, p: Tile, name: Lane["name"]) {
+  for (let y = p.y - HALF_WIDTH; y <= p.y + HALF_WIDTH; y++)
+    for (let x = p.x - HALF_WIDTH; x <= p.x + HALF_WIDTH; x++)
+      // Top and bot bridge the river (each other's image, so a bridge already laid stays one); mid fords it.
+      set(x, y, "~=".includes(get(x, y)) && name !== "mid" ? "=" : ".");
+}
+
+function clearLanes(layout: Layout, { traced }: Distances) {
+  const { paths } = layout;
   for (const [index, [name]] of paths.entries())
-    for (const p of traced[index]!)
-      for (let y = p.y - HALF_WIDTH; y <= p.y + HALF_WIDTH; y++)
-        for (let x = p.x - HALF_WIDTH; x <= p.x + HALF_WIDTH; x++)
-          // Top and bot bridge the river (each other's image, so a bridge already laid stays one); mid fords it.
-          set(x, y, "~=".includes(get(x, y)) && name !== "mid" ? "=" : ".");
+    for (const p of traced[index]!) carvePath(layout, p, name);
 }
 
 function drawTerrain(layout: Layout, distances: Distances, rand: Rand) {
@@ -168,8 +151,7 @@ function drawTerrain(layout: Layout, distances: Distances, rand: Rand) {
   clearLanes(layout, distances);
   for (let y = c0.y - BASE; y <= c0.y + BASE; y++)
     for (let x = c0.x - BASE; x <= c0.x + BASE; x++) set(x, y, ".");
-  for (let i = 0; i < N; i++)
-    grid[i] = grid[(N - 1) * N + i] = grid[i * N] = grid[i * N + N - 1] = "#";
+  sealBorder(grid, N);
 }
 
 export function laneTerrain(t: LaneTemplate, rand: Rand) {
@@ -178,8 +160,9 @@ export function laneTerrain(t: LaneTemplate, rand: Rand) {
   drawTerrain(layout, distances, rand);
   const { N, grid, homes, c1 } = layout;
   // Keep only the ground the first fort walks to; the other base must be on it.
-  if (!keepReachable(grid, N, homes[0]!.y * N + homes[0]!.x)[c1.y * N + c1.x])
-    return;
+  const reached = connectedGround(grid, N, homes[0]!);
+  if (!reached[c1.y * N + c1.x]) return;
+  coverDisconnected(grid, reached);
 
   return { layout, distances };
 }

@@ -23,7 +23,7 @@ import {
   type Tile,
 } from "../../src/engine/index.js";
 import { connectivityFault } from "./generate.js";
-import { Rand, nearbyTile, clearAround } from "./placement.js";
+import { Rand, pairedSites, clearAround } from "./placement.js";
 import {
   laneTerrain,
   at,
@@ -52,26 +52,7 @@ export interface LaneTemplate {
 /** Where a side's outer tower, inner tower and gate stand, as a fraction of its lane's length from its own base. */
 const SLOTS = [0.4, 0.22, 0] as const;
 function placement({ N, get, image }: Layout, rand: Rand) {
-  // Placement: a tile is free when it and its image are open and unclaimed (and their doors, for a factory).
-  const claimed = new Set<number>();
-  const open = (x: number, y: number) =>
-    get(x, y) === "." && !claimed.has(y * N + x);
-  const free = (p: Tile, door: boolean) => {
-    const q = image(p);
-    return (
-      open(p.x, p.y) &&
-      open(q.x, q.y) &&
-      (!door || (open(p.x, p.y + 1) && open(q.x, q.y + 1)))
-    );
-  };
-  const claim = (p: Tile, door: boolean) => {
-    for (const q of [p, image(p)]) {
-      claimed.add(q.y * N + q.x);
-      if (door) claimed.add((q.y + 1) * N + q.x);
-    }
-  };
-  const near = (p: Tile, radius: number, door: boolean) =>
-    nearbyTile(p, radius, rand, (q) => free(q, door));
+  const { free, claim, near } = pairedSites({ width: N, get, image }, rand);
   const flags: Tile[] = [],
     camps: Tile[] = [];
   const buildings: MapFile["buildings"] = [];
@@ -86,9 +67,9 @@ function placeHomes(
 ) {
   for (const [k, fort] of homes.entries()) {
     const home = at(fort, 2, -2);
-    if (!free(fort, false) || !free(home, false)) return false;
-    claim(fort, false);
-    claim(home, false);
+    if (!free(fort) || !free(home)) return false;
+    claim(fort);
+    claim(home);
     forts.push({ seat: 2 * k, ...fort }, { seat: 2 * k + 1, ...image(fort) });
     flags.push(home, image(home));
   }
@@ -113,8 +94,8 @@ function placeTowers(
         -Math.sign(q.y - p.y) * 2 * sign,
         Math.sign(q.x - p.x) * 2 * sign,
       );
-      const slot = near(beside, 2, false);
-      if (slot !== undefined) claim(slot, false);
+      const slot = near(beside, 2);
+      if (slot !== undefined) claim(slot);
       return slot;
     }),
   );
@@ -142,6 +123,11 @@ function jungleFlags(
   { laneNear, nearBase }: Distances,
   { free, claim }: Placement,
 ) {
+  const allowed = (p: Tile) =>
+    free(p) &&
+    clearAround(get, p) &&
+    !laneNear(p, HALF_WIDTH + 4) &&
+    !nearBase(p, BASE + 8);
   const want = t.jungle / 2;
   let spacing = Math.floor(Math.sqrt((N * N) / 2 / want));
   const jungle: Tile[] = [];
@@ -153,16 +139,10 @@ function jungleFlags(
     };
     const far = (o: Tile) =>
       (o.x - p.x) ** 2 + (o.y - p.y) ** 2 >= spacing * spacing;
-    if (
-      !free(p, false) ||
-      !clearAround(get, p) ||
-      laneNear(p, HALF_WIDTH + 4) ||
-      nearBase(p, BASE + 8)
-    )
-      continue;
+    if (!allowed(p)) continue;
     if (!jungle.every(far) || !jungle.map(image).every(far) || !far(image(p)))
       continue;
-    claim(p, false);
+    claim(p);
     jungle.push(p);
   }
   if (jungle.length < want) return;
@@ -178,12 +158,12 @@ function placeCamps(
 ) {
   for (const flag of jungle) {
     const kind = rand.int(100) < t.vehicles ? "vehicleFactory" : "robotFactory";
-    const factory = near(flag, 3, true);
+    const factory = near(flag, 3, "factory");
     if (factory === undefined) return false;
-    claim(factory, true);
-    const camp = near(flag, 4, false);
+    claim(factory, "factory");
+    const camp = near(flag, 4);
     if (camp === undefined) return false;
-    claim(camp, false);
+    claim(camp);
     flags.push(flag, image(flag));
     buildings.push({ kind, ...factory }, { kind, ...image(factory) });
     camps.push(camp, image(camp));
@@ -221,8 +201,7 @@ function attempt(t: LaneTemplate, rand: Rand): MapFile | undefined {
   };
 }
 
-/** Generates the template's lane map: the first of up to 32 attempts the loader accepts and that joins everything. */
-export function generateLanes(template: LaneTemplate): MapFile {
+function validateLaneTemplate(template: LaneTemplate) {
   const { size, players, jungle } = template;
   if (size % 2 !== 0 || size < 96) throw new Error("size: even, at least 96");
   if (jungle % 2 !== 0 || jungle < 2)
@@ -230,6 +209,11 @@ export function generateLanes(template: LaneTemplate): MapFile {
   if (![2, 4, 6].includes(players)) throw new Error("players: 2, 4 or 6");
   if (template.lanes !== 1 && template.lanes !== 3)
     throw new Error("lanes: 1 or 3");
+}
+
+/** Generates the template's lane map: the first of up to 32 attempts the loader accepts and that joins everything. */
+export function generateLanes(template: LaneTemplate): MapFile {
+  validateLaneTemplate(template);
   const rand = new Rand(template.seed >>> 0);
   for (let tries = 0; tries < 32; tries++) {
     const file = attempt(template, rand);

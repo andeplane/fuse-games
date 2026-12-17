@@ -55,3 +55,43 @@ export function clearAround(
       if (get(x + dx, y + dy) !== ".") return false;
   return true;
 }
+
+type Footprint = "tile" | "factory";
+interface PlacementGrid {
+  width: number;
+  /** Restrict the original site to the western half on classic maps only. */
+  westEnd?: number;
+  get(x: number, y: number): string;
+  image(tile: Tile): Tile;
+}
+
+/** Reserve both halves of a map together. Both factory doors face south, even on a rotated map. */
+export function pairedSites(
+  { width, westEnd, get, image }: PlacementGrid,
+  rand: Rand,
+) {
+  const claimed = new Set<number>();
+  const open = ({ x, y }: Tile, rowOffset = 0) =>
+    get(x, y + rowOffset) === "." && !claimed.has((y + rowOffset) * width + x);
+  const free = (tile: Tile, kind: Footprint = "tile") => {
+    if (westEnd !== undefined && (tile.x < 1 || tile.x >= westEnd))
+      return false;
+    const twin = image(tile);
+    return (
+      open(tile) &&
+      open(twin) &&
+      (kind !== "factory" || (open(tile, 1) && open(twin, 1)))
+    );
+  };
+  const reserve = ({ x, y }: Tile, kind: Footprint) => {
+    claimed.add(y * width + x);
+    if (kind === "factory") claimed.add((y + 1) * width + x);
+  };
+  const claim = (tile: Tile, kind: Footprint = "tile") => {
+    reserve(tile, kind);
+    reserve(image(tile), kind);
+  };
+  const near = (p: Tile, radius: number, kind: Footprint = "tile") =>
+    nearbyTile(p, radius, rand, (q) => free(q, kind));
+  return { free, claim, near };
+}
