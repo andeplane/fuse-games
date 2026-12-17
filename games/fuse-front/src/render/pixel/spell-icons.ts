@@ -1,7 +1,7 @@
 import { Img } from "./image.js";
 import { hash } from "./noise.js";
 import { GOLD, METAL, TEAM, teamRamp } from "./palette.js";
-import { bolt, shape, sbox } from "./shape.js";
+import { bolt, shape, roundedBox } from "./shape.js";
 import { tank } from "./units.js";
 
 /** Spell icons are 30×30. */
@@ -16,7 +16,11 @@ export function iconShockwave(img: Img, x: number, y: number): void {
   img.ring(x + 15, y + 20, 13, 6, "#f08a20", 2);
   img.ring(x + 15, y + 20, 9, 4, "#f8d838");
   img.ring(x + 15, y + 20, 5, 2, "#fffbe0");
-  sbox(img, x + 10, y + 4, 10, 12, teamRamp(TEAM.red), 2);
+  roundedBox(
+    img,
+    { x: x + 10, y: y + 4, width: 10, height: 12, radius: 2 },
+    teamRamp(TEAM.red),
+  );
   img.rect(x + 12, y + 7, 6, 1, "#6e1410");
   img.rect(x + 12, y + 10, 6, 1, "#6e1410");
   for (const [a, b] of [
@@ -38,13 +42,10 @@ export function iconRally(img: Img, x: number, y: number): void {
       const t = (px - x - 5) / 16;
       return t >= 0 && t <= 1 && Math.abs(py - y - 15) <= 3 + t * 8;
     },
-    x + 4,
-    y + 4,
-    x + 22,
-    y + 26,
+    { left: x + 4, top: y + 4, right: x + 22, bottom: y + 26 },
     teamRamp(TEAM.red),
   );
-  sbox(img, x + 2, y + 11, 5, 8, METAL, 1);
+  roundedBox(img, { x: x + 2, y: y + 11, width: 5, height: 8 }, METAL);
   img.rect(x + 7, y + 19, 3, 6, "#101010");
   for (const r of [4, 7, 10])
     for (let a = -0.9; a <= 0.9; a += 0.05)
@@ -66,10 +67,7 @@ export function iconIronHide(img: Img, x: number, y: number): void {
         dy >= 0 && dy <= 24 && dx <= (dy < 12 ? 11 : 11 - (dy - 12) * 0.95)
       );
     },
-    x + 2,
-    y + 2,
-    x + 28,
-    y + 28,
+    { left: x + 2, top: y + 2, right: x + 28, bottom: y + 28 },
     METAL,
     2,
   );
@@ -98,10 +96,7 @@ export function iconOrbital(img: Img, x: number, y: number): void {
         (dy > 13 && dy <= 21 && dx <= 21 - dy)
       );
     },
-    x + 4,
-    y + 1,
-    x + 26,
-    y + 22,
+    { left: x + 4, top: y + 1, right: x + 26, bottom: y + 22 },
     GOLD,
   );
   img.ring(x + 15, y + 24, 10, 4, "#f03020", 2);

@@ -2,7 +2,7 @@ import { Img } from "./image.js";
 import { hash, vnoise } from "./noise.js";
 import { portrait } from "./portraits.js";
 import { hpBar } from "./effects.js";
-import { bolt } from "./shape.js";
+import { bolt, type PixelRect } from "./shape.js";
 import { SPELL_ICONS } from "./spell-icons.js";
 
 export { bolt };
@@ -12,10 +12,7 @@ export { logo } from "./logo.js";
 /** Noisy brushed steel over a box, seeded by `s`. */
 export function steelFill(
   img: Img,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
+  { x, y, width: w, height: h }: PixelRect,
   s = 1,
 ): void {
   for (let j = 0; j < h; j++)
@@ -33,13 +30,7 @@ export function steelFill(
 }
 
 /** A recessed dark slot, lit on its bottom and right edges. */
-export function bay(
-  img: Img,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-): void {
+export function bay(img: Img, { x, y, width: w, height: h }: PixelRect): void {
   img.rect(x, y, w, h, "#101010");
   img.rect(x + 1, y + 1, w - 2, h - 2, "#16181a");
   img.rect(x + 1, y + 1, w - 2, 1, "#26292c");
@@ -55,10 +46,7 @@ export function bay(
 export function minimap(
   img: Img,
   src: Img,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
+  { x, y, width: w, height: h }: PixelRect,
   owners: readonly string[] = ["RRRNBB", "RRRBBB", "RRNNBB"],
 ): void {
   for (let j = 0; j < h; j++)
@@ -92,7 +80,7 @@ export function minimap(
 /** The 480×58 bottom HUD strip: portrait, bars, four spell slots (W cooling down, R gold), info bay and minimap of `field`. */
 export function hudBottom(field: Img): Img {
   const img = new Img(480, 58);
-  steelFill(img, 0, 0, 480, 58, 3);
+  steelFill(img, { x: 0, y: 0, width: 480, height: 58 }, 3);
   img.rect(0, 0, 480, 1, "#101010");
   img.rect(0, 1, 480, 1, "#b0b4b8");
   img.rect(0, 57, 480, 1, "#101010");
@@ -104,15 +92,15 @@ export function hudBottom(field: Img): Img {
     bolt(img, sx, 4);
     bolt(img, sx, 52);
   }
-  bay(img, 5, 5, 46, 48);
+  bay(img, { x: 5, y: 5, width: 46, height: 48 });
   portrait(img, 6, 6, "brick", "red");
-  bay(img, 55, 5, 90, 48);
-  hpBar(img, 70, 29, 70, 0.72);
-  hpBar(img, 70, 38, 70, 0.55, "#4fb6e8");
-  hpBar(img, 70, 47, 70, 0.38, "#f8d030");
+  bay(img, { x: 55, y: 5, width: 90, height: 48 });
+  hpBar(img, { x: 70, y: 29, width: 70, fraction: 0.72 });
+  hpBar(img, { x: 70, y: 38, width: 70, fraction: 0.55 }, "#4fb6e8");
+  hpBar(img, { x: 70, y: 47, width: 70, fraction: 0.38 }, "#f8d030");
   SPELL_ICONS.forEach((f, i) => {
     const bx = 158 + i * 35;
-    bay(img, bx, 9, 32, 32);
+    bay(img, { x: bx, y: 9, width: 32, height: 32 });
     f(img, bx + 1, 10);
   });
   // Cooldown shade on W.
@@ -123,9 +111,9 @@ export function hudBottom(field: Img): Img {
   img.rect(262, 42, 34, 1, "#f8d030");
   img.rect(262, 8, 1, 35, "#f8d030");
   img.rect(295, 8, 1, 35, "#f8d030");
-  bay(img, 310, 5, 76, 48);
-  bay(img, 398, 4, 78, 50);
-  minimap(img, field, 399, 5, 76, 48);
+  bay(img, { x: 310, y: 5, width: 76, height: 48 });
+  bay(img, { x: 398, y: 4, width: 78, height: 50 });
+  minimap(img, field, { x: 399, y: 5, width: 76, height: 48 });
   return img;
 }
 
@@ -179,6 +167,6 @@ export function frame(kind: FrameKind): Img {
 /** A 16×16 tileable brushed-steel panel. */
 export function steelTile(): Img {
   const img = new Img(16, 16);
-  steelFill(img, 0, 0, 16, 16, 8);
+  steelFill(img, { x: 0, y: 0, width: 16, height: 16 }, 8);
   return img;
 }
