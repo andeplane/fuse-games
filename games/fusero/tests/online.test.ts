@@ -48,6 +48,7 @@ import {
 } from "../src/online/game.js";
 import { FuseroRuntime } from "../src/online/runtime.js";
 import { recordInjury } from "../src/engine/classic/match.js";
+import { roundDone } from "../src/engine/classic/world.js";
 
 type Bodies = Record<string, readonly unknown[][]>;
 function fold(room: Room, bodies: Bodies = {}, generation = 1): void {
@@ -76,6 +77,20 @@ function started(settings: Settings = DEFAULT_SETTINGS): Room {
   fold(room, { a: [[ACTION, "start", "match-1"]] });
   return room;
 }
+test("a host returning to the lobby keeps the seats and clears all round input", () => {
+  const room = started();
+  const lineup = [...room.seats.keys()];
+  fold(room, { a: [[PLAY, room.matchId, room.round, RIGHT]] });
+  assert.equal(room.held.a, RIGHT);
+  fold(room, { a: [[ACTION, "lobby", "fresh-lobby"]] });
+  assert.equal(room.stage, "lobby");
+  assert.equal(room.matchId, "fresh-lobby");
+  assert.deepEqual([...room.seats.keys()], lineup);
+  assert.equal(room.world, null);
+  assert.equal(room.round, 0);
+  assert.deepEqual(room.held, {});
+  assert.deepEqual(room.pendingPressed, {});
+});
 function humans(settings: Settings = DEFAULT_SETTINGS): Room {
   const room = createRoom("lobby", settings);
   fold(room, {
@@ -558,6 +573,7 @@ test("held controls ignore stale scope and generation, and disconnect releases m
 
 test("one native deathmatch ends without invented rounds; rematch resets its world", () => {
   const room = started({ ...DEFAULT_SETTINGS, timeLimitMs: 500 });
+  assert.equal(roundDone(room.world!), false);
   assert.equal(room.stage, "running");
   assert.equal(room.round, 1);
   assert.equal(room.world!.phase, "play");
@@ -565,6 +581,7 @@ test("one native deathmatch ends without invented rounds; rematch resets its wor
   assert.equal(room.stage, "over");
   assert.equal(room.round, 1);
   assert.equal(room.world!.phase, "done");
+  assert.equal(roundDone(room.world!), true);
   assert.ok(decode(encode(room), room.tick));
   const previousSeed = room.world!.seed;
   fold(room, { a: [[ACTION, "rematch", "match-2"]] });
@@ -755,6 +772,7 @@ test("runtime submits lobby inventories, rejects live changes and releases contr
   };
   runtime.start();
   run(100);
+  assert.equal(runtime.self, "a");
   assert.equal(
     runtime.loadout(chosen()),
     false,

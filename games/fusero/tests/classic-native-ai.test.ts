@@ -14,6 +14,9 @@ import {
   aiTerrain,
   maxFreeArea,
   traceWorm,
+  hasCollision,
+  PX_DIRT,
+  PX_ROCK,
   traceLine,
   len,
   minus,
@@ -99,6 +102,16 @@ function field(
     ),
   );
 }
+
+test("a terrain trace includes its endpoint and respects the material mask", () => {
+  const map = new Terrain(["..d#.."]);
+  const left = { x: 0, y: 0 };
+  const soil = { x: 2, y: 0 };
+  assert.equal(hasCollision(map, soil, left, PX_DIRT), true);
+  assert.equal(hasCollision(map, soil, left, PX_ROCK), false);
+  assert.equal(hasCollision(map, left, { x: 5, y: 0 }, PX_ROCK), true);
+  assert.equal(hasCollision(map, soil, soil, PX_DIRT), false);
+});
 
 test("native Classic bot presets include 100lt and five Rifles without consuming random draws", () => {
   let draws = 0;
