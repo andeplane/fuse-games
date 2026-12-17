@@ -70,8 +70,10 @@ interface Layer {
 
 export class FxLayer {
   readonly group = new THREE.Group();
-  private readonly pool = new Particles(POOL);
-  private readonly scorch = new Particles(DECALS);
+  private readonly particles = {
+    pool: new Particles(POOL),
+    scorch: new Particles(DECALS),
+  };
   private readonly quad = new THREE.PlaneGeometry(1, 1);
   /** Decals, then blended smoke, then additive light, each drawn over the last. */
   private readonly layers = ([[DECALS, THREE.NormalBlending], [POOL, THREE.NormalBlending], [POOL, THREE.AdditiveBlending]] as const)
@@ -110,14 +112,7 @@ export class FxLayer {
 
   /** Starts a cue's particles and takes a light for each flash it asks for, the oldest light first. */
   play(cue: Cue, now: number, ground: GroundAt): void {
-    for (const flash of emit(
-      cue,
-      now,
-      ground,
-      this.pool,
-      this.scorch,
-      Math.random,
-    )) {
+    for (const flash of emit(cue, now, ground, this.particles, Math.random)) {
       Object.assign(this.flashes[this.nextLight]!, flash, { born: now });
       this.nextLight = (this.nextLight + 1) % LIGHTS;
     }
@@ -127,8 +122,8 @@ export class FxLayer {
   update(now: number): void {
     const [decal, blend, glow] = this.layers as [Layer, Layer, Layer];
     for (const layer of this.layers) layer.frame.count = 0;
-    this.scorch.render(now, glow.frame, decal.frame);
-    this.pool.render(now, glow.frame, blend.frame);
+    this.particles.scorch.render(now, glow.frame, decal.frame);
+    this.particles.pool.render(now, glow.frame, blend.frame);
     for (const { frame, geometry, attrs } of this.layers) {
       geometry.instanceCount = frame.count;
       for (const attr of attrs) uploadLive(attr, frame.count);
@@ -141,8 +136,8 @@ export class FxLayer {
   }
 
   clear(): void {
-    this.pool.clear();
-    this.scorch.clear();
+    this.particles.pool.clear();
+    this.particles.scorch.clear();
     for (const flash of this.flashes) flash.born = -1e9;
   }
 
