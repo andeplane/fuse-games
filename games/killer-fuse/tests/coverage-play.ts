@@ -1,7 +1,23 @@
 /** Run in the release browser harness against Vite's game page and a local room service. */
 import assert from "node:assert/strict";
+import {
+  adjustPreferences,
+  useStick,
+  verifyTelemetry,
+} from "./coverage-controls.js";
+import {
+  guide,
+  configure,
+  requestSwap,
+  returnToLobby,
+  watchThenJoin,
+} from "./coverage-room.js";
 import type { Browser, Page } from "playwright";
-import { launchBrowser, newSmokePage } from "../../../scripts/lib/browser.js";
+import {
+  launchBrowser,
+  newSmokePage,
+  resizeSmokeViewport,
+} from "../../../scripts/lib/browser.js";
 import { startGameCoverage } from "../../../scripts/lib/game-browser-coverage.js";
 import {
   openPlayOptions,
@@ -57,13 +73,17 @@ async function checkArena(page: Page) {
   }, artworkProbe);
 }
 
-async function soloPlay(page: Page) {
+async function invalidRoom(page: Page) {
   await page.goto(game + "&room=xxx-invalid");
   assert.equal(
     await page.locator(".kf-error").innerText(),
     "Invalid room code",
   );
-  await page.goto(game);
+}
+
+async function soloPlay(page: Page) {
+  await page.goto(new URL("?debug", game).href);
+  await adjustPreferences(page, false);
   await page
     .getByRole("button", { name: "How to play", exact: true })
     .first()
@@ -77,6 +97,8 @@ async function soloPlay(page: Page) {
     .locator(".kf-room[data-stage=lobby][data-screen=lobby] .kf-start")
     .click();
   await checkArena(page);
+  await adjustPreferences(page, true);
+  await returnToLobby(page);
 }
 
 async function jumpLesson(page: Page) {
@@ -109,13 +131,14 @@ async function hostRoom(page: Page) {
   assert.ok(code);
   await page.locator(".fui-room-code").filter({ hasText: code }).waitFor();
   await takeHostSeat(page, "Host");
+  await guide(page);
   return code;
 }
 
 async function sharedPlay(host: Page, guest: Page) {
   const code = await hostRoom(host);
-  await guest.goto(game + "&room=" + encodeURIComponent(code));
-  await takeHostSeat(guest, "Guest");
+  await guest.goto(game + "&probe&room=" + encodeURIComponent(code));
+  await watchThenJoin(host, guest);
   for (const page of [host, guest]) {
     await page
       .locator(".fui-roster-name")
@@ -123,9 +146,16 @@ async function sharedPlay(host: Page, guest: Page) {
       .first()
       .waitFor();
   }
+  await configure(host, guest);
+  await requestSwap(host, guest);
   await host.locator(".kf-start").click();
   await Promise.all([checkArena(host), checkArena(guest)]);
   await guest.locator(".kf-flap").tap();
+  await verifyTelemetry(guest);
+  await useStick(guest);
+  await host.keyboard.press("x");
+  await resizeSmokeViewport(guest, { width: 844, height: 390 });
+  await checkArena(guest);
   const match = await host.evaluate(
     () => window.__killerFuse?.frame()?.matchId,
   );
@@ -138,13 +168,25 @@ async function sharedPlay(host: Page, guest: Page) {
 
 async function exerciseSolo(browser: Browser) {
   const solo = await player(browser);
-  await soloPlay(solo.page);
-  await jumpLesson(solo.page);
+  await invalidRoom(solo.page);
   await solo.finish();
+  const finishPlay = await startGameCoverage(solo.page, {
+    gameId: "killer-fuse",
+  });
+  await soloPlay(solo.page);
+  await finishPlay();
+  const finishLesson = await startGameCoverage(solo.page, {
+    gameId: "killer-fuse",
+  });
+  await jumpLesson(solo.page);
+  await finishLesson();
   await solo.page.close();
 }
 
-const browser = await launchBrowser("chrome", { headless: true });
+const browser = await launchBrowser("chrome", {
+  headless: true,
+  args: ["--mute-audio"],
+});
 try {
   await exerciseSolo(browser);
   const host = await player(browser);

@@ -9,7 +9,7 @@ import {
   type TeamId,
   teamRamp,
 } from "./palette.js";
-import { sbox, sell } from "./shape.js";
+import { roundedBox, oval } from "./shape.js";
 
 export type HeroId = "brick" | "vix" | "rivet" | "tally";
 export const HEROES: readonly HeroId[] = ["brick", "vix", "rivet", "tally"];
@@ -31,13 +31,17 @@ function shoulders(
   T: TeamColours,
   wide = 1,
 ): void {
-  sbox(img, x + 12, y + 32, 20, 14, teamRamp(T), 2);
-  sell(img, x + 9, y + 38, 9 * wide, 7, teamRamp(T), 2);
-  sell(img, x + 35, y + 38, 9 * wide, 7, teamRamp(T), 2);
+  roundedBox(
+    img,
+    { x: x + 12, y: y + 32, width: 20, height: 14, radius: 2 },
+    teamRamp(T),
+  );
+  oval(img, { cx: x + 9, cy: y + 38, rx: 9 * wide, ry: 7 }, teamRamp(T), 2);
+  oval(img, { cx: x + 35, cy: y + 38, rx: 9 * wide, ry: 7 }, teamRamp(T), 2);
 }
 
 function brick(img: Img, x: number, y: number, T: TeamColours): void {
-  sbox(img, x + 18, y + 27, 8, 8, DARK_METAL, 1);
+  roundedBox(img, { x: x + 18, y: y + 27, width: 8, height: 8 }, DARK_METAL);
   shoulders(img, x, y, T, 1.15);
   for (const sx of [x + 5, x + 34]) {
     img.px(sx, y + 36, "#f8d030");
@@ -46,7 +50,12 @@ function brick(img: Img, x: number, y: number, T: TeamColours): void {
     img.px(sx + 3, y + 35, "#f8d030");
     img.px(sx + 4, y + 36, "#f8d030");
   }
-  sbox(img, x + 8, y + 5, 28, 25, METAL, 4, 2);
+  roundedBox(
+    img,
+    { x: x + 8, y: y + 5, width: 28, height: 25, radius: 4 },
+    METAL,
+    2,
+  );
   img.rect(x + 10, y + 13, 24, 7, "#101010");
   img.rect(x + 12, y + 15, 7, 3, "#f8d030");
   img.rect(x + 25, y + 15, 7, 3, "#f8d030");
@@ -63,20 +72,26 @@ function brick(img: Img, x: number, y: number, T: TeamColours): void {
 }
 
 function vix(img: Img, x: number, y: number, T: TeamColours): void {
-  sell(
+  oval(
     img,
-    x + 22,
-    y + 17,
-    15,
-    16,
+    { cx: x + 22, cy: y + 17, rx: 15, ry: 16 },
     ["#101010", "#16181c", "#24282e", "#3a4048"],
     2,
   );
   shoulders(img, x, y, T, 0.85);
-  sbox(img, x + 11, y + 29, 22, 6, teamRamp(T), 2);
-  sbox(img, x + 14, y + 7, 16, 21, METAL, 5, 2);
+  roundedBox(
+    img,
+    { x: x + 11, y: y + 29, width: 22, height: 6, radius: 2 },
+    teamRamp(T),
+  );
+  roundedBox(
+    img,
+    { x: x + 14, y: y + 7, width: 16, height: 21, radius: 5 },
+    METAL,
+    2,
+  );
   img.rect(x + 15, y + 14, 14, 6, "#101010");
-  sell(img, x + 22, y + 17, 4, 4, [
+  oval(img, { cx: x + 22, cy: y + 17, rx: 4, ry: 4 }, [
     "#101010",
     "#7a1006",
     "#c81c10",
@@ -93,19 +108,19 @@ function vix(img: Img, x: number, y: number, T: TeamColours): void {
 }
 
 function rivet(img: Img, x: number, y: number, T: TeamColours): void {
-  sbox(img, x + 18, y + 27, 8, 8, DARK_METAL, 1);
+  roundedBox(img, { x: x + 18, y: y + 27, width: 8, height: 8 }, DARK_METAL);
   shoulders(img, x, y, T, 1);
   img.line(x + 4, y + 30, x + 12, y + 44, "#101010");
   img.line(x + 5, y + 30, x + 13, y + 44, "#a8acb0");
-  sbox(img, x + 1, y + 26, 8, 6, METAL, 1);
+  roundedBox(img, { x: x + 1, y: y + 26, width: 8, height: 6 }, METAL);
   img.rect(x + 3, y + 26, 3, 3, "#20262c");
-  sell(img, x + 22, y + 18, 12, 11, METAL, 2);
-  sell(img, x + 22, y + 9, 14, 7, GOLD, 2);
+  oval(img, { cx: x + 22, cy: y + 18, rx: 12, ry: 11 }, METAL, 2);
+  oval(img, { cx: x + 22, cy: y + 9, rx: 14, ry: 7 }, GOLD, 2);
   img.rect(x + 7, y + 12, 30, 3, "#101010");
   img.rect(x + 7, y + 12, 30, 1, "#f8d030");
   img.rect(x + 21, y + 2, 2, 8, "#d89a20");
   for (const ex of [x + 17, x + 27]) {
-    sell(img, ex, y + 18, 4, 4, [
+    oval(img, { cx: ex, cy: y + 18, rx: 4, ry: 4 }, [
       "#101010",
       "#7a3a08",
       "#e07818",
@@ -120,24 +135,21 @@ function rivet(img: Img, x: number, y: number, T: TeamColours): void {
 }
 
 function tally(img: Img, x: number, y: number, T: TeamColours): void {
-  sbox(img, x + 18, y + 27, 8, 8, DARK_METAL, 1);
+  roundedBox(img, { x: x + 18, y: y + 27, width: 8, height: 8 }, DARK_METAL);
   shoulders(img, x, y, T, 0.9);
-  sbox(
-    img,
-    x + 12,
-    y + 29,
-    20,
-    5,
-    ["#101010", "#8a5a10", "#d89a20", "#f8d030"],
-    2,
-  );
+  roundedBox(img, { x: x + 12, y: y + 29, width: 20, height: 5, radius: 2 }, [
+    "#101010",
+    "#8a5a10",
+    "#d89a20",
+    "#f8d030",
+  ]);
   img.rect(x + 30, y + 1, 1, 9, "#3a3c40");
-  sell(img, x + 30, y + 2, 2, 2, GOLD);
-  sell(img, x + 22, y + 16, 13, 12, METAL, 2);
-  sell(img, x + 8, y + 17, 3, 5, DARK_METAL);
-  sell(img, x + 36, y + 17, 3, 5, DARK_METAL);
+  oval(img, { cx: x + 30, cy: y + 2, rx: 2, ry: 2 }, GOLD);
+  oval(img, { cx: x + 22, cy: y + 16, rx: 13, ry: 12 }, METAL, 2);
+  oval(img, { cx: x + 8, cy: y + 17, rx: 3, ry: 5 }, DARK_METAL);
+  oval(img, { cx: x + 36, cy: y + 17, rx: 3, ry: 5 }, DARK_METAL);
   for (const ex of [x + 17, x + 27]) {
-    sell(img, ex, y + 15, 4, 4, [
+    oval(img, { cx: ex, cy: y + 15, rx: 4, ry: 4 }, [
       "#101010",
       "#0a4a6a",
       "#20a0d8",

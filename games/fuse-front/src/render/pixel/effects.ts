@@ -1,9 +1,18 @@
 /** Explosions, smoke, tracers, flames, selection rings and health bars. */
 import { type Colour, Img } from "./image.js";
+import type { Ellipse } from "./shape.js";
 import { hash } from "./noise.js";
 
-/** A rising column of `n` smoke puffs starting at (x, y), jittered by `seed`. */
-export function puffs(img: Img, x: number, y: number, n = 4, seed = 1): void {
+/** A rising column of smoke puffs starting at (x, y), jittered by `seed`. */
+export function puffs(
+  img: Img,
+  {
+    x,
+    y,
+    count: n = 4,
+    seed = 1,
+  }: { x: number; y: number; count?: number; seed?: number },
+): void {
   for (let i = 0; i < n; i++) {
     const px = x + i * 3 + Math.round(hash(i, 0, seed) * 3);
     const py = y - i * 4;
@@ -13,13 +22,15 @@ export function puffs(img: Img, x: number, y: number, n = 4, seed = 1): void {
   }
 }
 
-/** A fireball of radius `r` with smoke and sparks. */
+/** A fireball with smoke and sparks. */
 export function boom(
   img: Img,
-  cx: number,
-  cy: number,
-  r: number,
-  s: number,
+  {
+    cx,
+    cy,
+    radius: r,
+    seed: s,
+  }: { cx: number; cy: number; radius: number; seed: number },
 ): void {
   for (let i = 0; i < 6; i++) {
     const a = hash(i, 1, s) * 6.28;
@@ -66,13 +77,12 @@ export function boom(
   }
 }
 
+type Point = readonly [x: number, y: number];
+
 /** A dashed bullet trail from (x0, y0) to (x1, y1). */
 export function tracer(
   img: Img,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
+  { from: [x0, y0], to: [x1, y1] }: { from: Point; to: Point },
   c: Colour = "#fff4a0",
 ): void {
   const n = Math.hypot(x1 - x0, y1 - y0);
@@ -85,10 +95,12 @@ export function tracer(
 /** A flamethrower cone `len` pixels long pointing right (dir 1) or left (dir -1). */
 export function flame(
   img: Img,
-  x: number,
-  y: number,
-  dir: number,
-  len: number,
+  {
+    x,
+    y,
+    direction: dir,
+    length: len,
+  }: { x: number; y: number; direction: number; length: number },
 ): void {
   for (let i = 0; i < len; i++) {
     const w = 1 + i * 0.35;
@@ -103,23 +115,22 @@ export function flame(
 /** A selection ellipse with a dark drop line. */
 export function selRing(
   img: Img,
-  cx: number,
-  cy: number,
-  rx: number,
-  ry: number,
+  { cx, cy, rx, ry }: Ellipse,
   c: Colour = "#f8d030",
 ): void {
   img.ring(cx, cy, rx, ry, "#101010");
   img.ring(cx, cy - 1, rx, ry, c);
 }
 
-/** A `w`-pixel bar filled to `frac`. */
+/** A four-pixel bar with a fractional fill. */
 export function hpBar(
   img: Img,
-  x: number,
-  y: number,
-  w: number,
-  frac: number,
+  {
+    x,
+    y,
+    width: w,
+    fraction: frac,
+  }: { x: number; y: number; width: number; fraction: number },
   col: Colour = "#6ad83a",
 ): void {
   const fill = Math.round(w * Math.min(1, Math.max(0, frac || 0)));

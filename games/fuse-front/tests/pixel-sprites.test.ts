@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { SPELL_EFFECTS } from "../src/engine/spell-kit.js";
+import { spellIcon } from "../src/render/pixel/icons.js";
 import { hpBar } from "../src/render/pixel/effects.js";
 import { Img } from "../src/render/pixel/image.js";
 import {
@@ -30,7 +32,7 @@ test("a portrait never draws outside its square", () => {
 test("a health bar fills in proportion and clamps out-of-range fractions", () => {
   const filled = (frac: number): number => {
     const img = new Img(20, 4);
-    hpBar(img, 2, 1, 10, frac, "#00ff00");
+    hpBar(img, { x: 2, y: 1, width: 10, fraction: frac }, "#00ff00");
     let n = 0;
     // The bar's second row is the plain fill colour.
     for (let x = 0; x < img.w; x++) {
@@ -45,4 +47,19 @@ test("a health bar fills in proportion and clamps out-of-range fractions", () =>
   assert.equal(filled(2), filled(1));
   assert.equal(filled(-1), 0);
   assert.equal(filled(Number.NaN), 0);
+});
+
+test("each spell has a distinct pixel icon, separate from the unknown effect", () => {
+  const size = 30;
+  function icon(effect: string) {
+    const img = new Img(size, size);
+    spellIcon(effect)(img, 0, 0);
+    return img.d;
+  }
+  const seen = [icon("unknown")];
+  for (const effect of SPELL_EFFECTS) {
+    const bitmap = icon(effect);
+    for (const previous of seen) assert.notDeepEqual(bitmap, previous, effect);
+    seen.push(bitmap);
+  }
 });

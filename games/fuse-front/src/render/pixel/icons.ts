@@ -2,7 +2,7 @@
 import { Img } from "./image.js";
 import { hash } from "./noise.js";
 import { METAL, TEAM, teamRamp } from "./palette.js";
-import { sbox } from "./shape.js";
+import { roundedBox } from "./shape.js";
 import { tank } from "./units.js";
 import {
   iconIronHide,
@@ -84,7 +84,7 @@ const ICONS: Readonly<Record<string, IconDraw>> = {
     field(img, x, y, "#14181c", "#1e2428");
     stroke(img, x + 9, y + 26, x + 13, y + 18, "#8a8e92");
     stroke(img, x + 20, y + 26, x + 16, y + 18, "#8a8e92");
-    sbox(img, x + 9, y + 11, 12, 8, teamRamp(TEAM.red), 1);
+    roundedBox(img, { x: x + 9, y: y + 11, width: 12, height: 8 }, teamRamp(TEAM.red));
     img.rect(x + 20, y + 13, 8, 2, "#2a2e32");
     img.rect(x + 13, y + 3, 4, 6, "#f8d838");
   },
@@ -92,7 +92,7 @@ const ICONS: Readonly<Record<string, IconDraw>> = {
     field(img, x, y, "#14181c", "#1e2428");
     img.rect(x + 6, y + 4, 2, 22, "#c8ccd0");
     img.rect(x + 8, y + 4, 10, 7, "#c8301c");
-    sbox(img, x + 14, y + 13, 12, 13, METAL, 2);
+    roundedBox(img, { x: x + 14, y: y + 13, width: 12, height: 13, radius: 2 }, METAL);
     img.rect(x + 19, y + 15, 2, 9, "#f8d838");
   },
   overclock: (img, x, y) => {

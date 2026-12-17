@@ -38,11 +38,85 @@ test("mute never opens audio and unsupported sound does not block controls", () 
   audio.unlock();
   assert.equal(opened, 0);
   audio.play({ kind: "core", x: 0, y: 0, slot: 0 });
-  audio.muted = false;
-  audio.unlock();
+  audio.setMuted(false);
   assert.equal(opened, 1);
   assert.equal(audio.muted, true);
   audio.destroy();
+});
+
+test("impact sounds release both nodes and reuse the context after muting", () => {
+  const events: string[] = [];
+  let ended: (() => void) | undefined;
+  const envelope = {
+    setValueAtTime() {},
+    exponentialRampToValueAtTime() {},
+  };
+  const context = {
+    state: "running",
+    currentTime: 1,
+    destination: {},
+    async resume() {
+      events.push("resume");
+    },
+    async suspend() {
+      events.push("suspend");
+    },
+    async close() {
+      events.push("close");
+    },
+    createOscillator() {
+      return {
+        frequency: envelope,
+        connect() {},
+        start() {
+          events.push("start");
+        },
+        stop() {
+          events.push("stop");
+        },
+        disconnect() {
+          events.push("release tone");
+        },
+        set onended(callback: () => void) {
+          ended = callback;
+        },
+      };
+    },
+    createGain() {
+      return {
+        gain: envelope,
+        connect() {},
+        disconnect() {
+          events.push("release gain");
+        },
+      };
+    },
+  };
+  const audio = new Audio(false, () => {
+    events.push("open");
+    return context as unknown as AudioContext;
+  });
+  const hit = { kind: "paddle", x: 0, y: 0, slot: 0 } as const;
+  audio.unlock();
+  audio.play({ ...hit, kind: "wall" });
+  assert.deepEqual(events, ["open", "resume"]);
+  audio.play(hit);
+  audio.play(hit);
+  assert.deepEqual(events, ["open", "resume", "start", "stop"]);
+  assert.ok(ended);
+  ended();
+  audio.setMuted(true);
+  context.currentTime++;
+  audio.play(hit);
+  audio.setMuted(false);
+  audio.destroy();
+  assert.deepEqual(events.slice(4), [
+    "release tone",
+    "release gain",
+    "suspend",
+    "resume",
+    "close",
+  ]);
 });
 
 function replica() {

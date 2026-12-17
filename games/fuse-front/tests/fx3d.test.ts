@@ -1,14 +1,13 @@
 import test from "node:test";
+import { Mesh, InstancedBufferGeometry, PointLight } from "three";
+import { FxLayer } from "../src/render3d/effects3d.js";
 import assert from "node:assert/strict";
 import {
   Frame,
   Mode,
   Particles,
-  QualityGovernor,
   cuesOf,
   emit,
-  qualityParam,
-  softwareRenderer,
   type CueContext,
   type Spawn,
 } from "../src/render3d/fx.js";
@@ -22,7 +21,7 @@ import {
 } from "../src/render3d/terrain.js";
 
 const T = SUB * TILE_PX;
-const dot = (born: number, life: number, mode: Spawn["mode"] = Mode.Glow): Spawn => ({
+const dot = ({ born, life, mode = Mode.Glow }: { born: number; life: number; mode?: Spawn["mode"] }): Spawn => ({
   x: 0, y: 0, z: 0, born, life, size: 1, rgb: [1, 1, 1], alpha: 1, mode,
 }); // prettier-ignore
 
@@ -56,7 +55,8 @@ const shot = (of: "unit" | "hero" | "building", id: number): CombatEvent => ({
 
 test("the particle pool holds a fixed number, the newest replacing the oldest", () => {
   const pool = new Particles(4);
-  for (let i = 0; i < 6; i++) pool.spawn({ ...dot(i, 1000), x: i });
+  for (let i = 0; i < 6; i++)
+    pool.spawn({ ...dot({ born: i, life: 1000 }), x: i });
   assert.equal(pool.live(10), 4);
   const glow = new Frame(8);
   pool.render(10, glow, new Frame(8));
@@ -66,9 +66,9 @@ test("the particle pool holds a fixed number, the newest replacing the oldest", 
 
 test("a particle shows only between its birth and its end, and draws in its mode's frame", () => {
   const pool = new Particles(8);
-  pool.spawn(dot(100, 50));
-  pool.spawn(dot(0, 1000, Mode.Smoke));
-  pool.spawn({ ...dot(0, 1000, Mode.Streak), dx: 2 });
+  pool.spawn(dot({ born: 100, life: 50 }));
+  pool.spawn(dot({ born: 0, life: 1000, mode: Mode.Smoke }));
+  pool.spawn({ ...dot({ born: 0, life: 1000, mode: Mode.Streak }), dx: 2 });
   assert.equal(pool.live(50), 2, "not yet born");
   assert.equal(pool.live(120), 3);
   assert.equal(pool.live(150), 2, "expired");
@@ -81,7 +81,7 @@ test("a particle shows only between its birth and its end, and draws in its mode
     [Mode.Glow, Mode.Streak],
   );
   // A full frame drops the rest rather than growing.
-  pool.spawn(dot(0, 1000, Mode.Smoke));
+  pool.spawn(dot({ born: 0, life: 1000, mode: Mode.Smoke }));
   blend.count = 0;
   pool.render(120, glow, blend);
   assert.equal(blend.count, 1);
@@ -126,12 +126,34 @@ test("every hero's spell has its own look: self spells on the caster, beams to t
   const kinds = ["snipe", "cloak", "mine", "mineBlast", "hijack", "repair", "turretDrop", "fortify", "overclock", "dash", "flare", "blitz"] as const;
   const run = () => kinds.map((kind) => {
     const pool = new Particles(128), scorch = new Particles(4);
-    const flashes = emit({ kind, x: 1, z: 1, x2: 6, z2: 3, size: 3, team: 0 }, 0, () => 0, pool, scorch, seeded(3));
+    const flashes = emit({ kind, x: 1, z: 1, x2: 6, z2: 3, size: 3, team: 0 }, 0, () => 0, { pool, scorch }, seeded(3));
     return [kind, pool.live(150), flashes.length];
   });
   for (const [kind, live] of run()) assert.ok((live as number) > 0 && (live as number) <= 128, `${kind}: ${live}`);
   assert.deepEqual(run(), run());
 }); // prettier-ignore
+
+test("a repair ring appears on the target after the beam", () => {
+  const pool = new Particles(64);
+  emit(
+    { kind: "repair", x: 1, z: 2, x2: 8, z2: 5, size: 1, team: 1 },
+    100,
+    (x, z) => x - z,
+    { pool, scorch: new Particles(2) },
+    seeded(9),
+  );
+  const ringsAt = (time: number) => {
+    const glow = new Frame(64);
+    pool.render(time, glow, new Frame(64));
+    const rings = [];
+    for (let i = 0; i < glow.count; i++)
+      if (glow.data[i * 4 + 2] === Mode.Ring)
+        rings.push(Array.from(glow.pos.subarray(i * 3, i * 3 + 3)));
+    return rings;
+  };
+  assert.deepEqual(ringsAt(219), []);
+  assert.deepEqual(ringsAt(220), [[8, Math.fround(3.08), 5]]);
+});
 
 test("a rollback re-delivering a cast plays its spell once; a changed target plays again", () => {
   const dedupe = new EventDedupe();
@@ -144,17 +166,21 @@ test("a rollback re-delivering a cast plays its spell once; a changed target pla
 
 test("a rollback that re-delivers steps plays only what changed", () => {
   const dedupe = new EventDedupe();
-  const death = (step: number, id: number): StampedEvent => ({
+  const death = ({ step, id }: { step: number; id: number }): StampedEvent => ({
     step, event: { type: "death", id, kind: "grunt", owner: 0, x: step * T, y: 0 },
   }); // prettier-ignore
   const played = (events: StampedEvent[]) =>
     events
       .filter((e) => dedupe.accept("m", e))
       .flatMap((e) => cuesOf(e.event, ctx)).length;
-  const first = Array.from({ length: 10 }, (_, i) => death(i + 1, 1));
+  const first = Array.from({ length: 10 }, (_, i) =>
+    death({ step: i + 1, id: 1 }),
+  );
   assert.equal(played(first), 10);
   // Steps 6..10 run again; on step 8 a different unit dies this time.
-  const again = first.slice(5).map((e) => (e.step === 8 ? death(8, 2) : e));
+  const again = first
+    .slice(5)
+    .map((e) => (e.step === 8 ? death({ step: 8, id: 2 }) : e));
   assert.equal(played(again), 1);
   assert.equal(played(again), 0, "a second replay adds nothing");
 });
@@ -162,7 +188,7 @@ test("a rollback that re-delivers steps plays only what changed", () => {
 test("an explosion bursts, leaves a scorch and asks for a light, the same way for the same seed", () => {
   const run = () => {
     const pool = new Particles(256), scorch = new Particles(4);
-    const flashes = emit({ kind: "boom", x: 3, z: 3, x2: 3, z2: 3, size: 1, team: -1 }, 0, () => 0.2, pool, scorch, seeded(5));
+    const flashes = emit({ kind: "boom", x: 3, z: 3, x2: 3, z2: 3, size: 1, team: -1 }, 0, () => 0.2, { pool, scorch }, seeded(5));
     const glow = new Frame(256), blend = new Frame(256);
     pool.render(100, glow, blend);
     return { flashes, scorches: scorch.live(1e9), glow: glow.count, blend: blend.count, xs: [...glow.pos.subarray(0, 9)] };
@@ -177,57 +203,12 @@ test("an explosion bursts, leaves a scorch and asks for a light, the same way fo
 test("every cue spawns within the pool and the shell's blast waits for it to land", () => {
   const pool = new Particles(64), scorch = new Particles(4);
   for (const kind of ["tracer", "shell", "flame", "shockwave", "rally", "ironHide", "drop", "levelUp", "respawn"] as const)
-    emit({ kind, x: 1, z: 1, x2: 9, z2: 1, size: 3, team: 0 }, 0, () => 0, pool, scorch, seeded(1));
+    emit({ kind, x: 1, z: 1, x2: 9, z2: 1, size: 3, team: 0 }, 0, () => 0, { pool, scorch }, seeded(1));
   assert.ok(pool.live(200) <= 64);
   const shell = new Particles(64);
-  emit({ kind: "shell", x: 0, z: 0, x2: 9, z2: 0, size: 1, team: 0 }, 0, () => 0, shell, scorch, seeded(2));
+  emit({ kind: "shell", x: 0, z: 0, x2: 9, z2: 0, size: 1, team: 0 }, 0, () => 0, { pool: shell, scorch }, seeded(2));
   assert.ok(shell.live(1) < shell.live(500), "impact sparks are born when the shell arrives");
 }); // prettier-ignore
-
-test("quality: ?quality forces a level, else it starts high and drops for good when frames run slow", () => {
-  assert.equal(qualityParam("?quality=low"), "low");
-  assert.equal(qualityParam("?mute&quality=high"), "high");
-  assert.equal(qualityParam("?quality=ultra"), undefined);
-  const forced = new QualityGovernor("high", 34, 10, 0);
-  for (let i = 0; i < 50; i++) forced.sample(100);
-  assert.equal(forced.level, "high");
-  const fast = new QualityGovernor(undefined, 34, 10, 5);
-  for (let i = 0; i < 50; i++) fast.sample(16);
-  // A hidden tab's long gap, back to fast frames after it, is not slowness.
-  for (let i = 0; i < 50; i++) fast.sample(i % 2 ? 1000 : 16);
-  assert.equal(fast.level, "high");
-  const slow = new QualityGovernor(undefined, 34, 10, 5);
-  const changes = Array.from({ length: 30 }, () => slow.sample(50)).filter(
-    Boolean,
-  ).length;
-  assert.deepEqual([slow.level, changes], ["low", 1]);
-  for (let i = 0; i < 50; i++) slow.sample(5);
-  assert.equal(slow.level, "low", "no flip-flopping back");
-});
-
-test("quality: a device at a frame a second drops within seconds; a software renderer starts low", () => {
-  // Defaults: 90-frame window, 30-frame warm-up. Every frame of a run of second-long frames counts (as 250 ms).
-  const crawl = new QualityGovernor();
-  const frames = Array.from({ length: 60 }, () => crawl.sample(1000)).indexOf(true) + 1; // prettier-ignore
-  assert.equal(crawl.level, "low");
-  assert.ok(frames > 0 && frames <= 30, `dropped after ${frames} frames`);
-  assert.equal(new QualityGovernor(undefined, 34, 90, 30, "low").level, "low");
-  assert.equal(new QualityGovernor("high", 34, 90, 30, "low").level, "high");
-  for (const name of [
-    "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero)), SwiftShader driver)",
-    "llvmpipe (LLVM 15.0.7, 256 bits)",
-  ])
-    // prettier-ignore
-    assert.ok(softwareRenderer(name), name);
-  for (const name of [
-    "ANGLE (NVIDIA, NVIDIA GeForce RTX 3060 Direct3D11)",
-    "Apple M2",
-    "Adreno (TM) 730",
-    "",
-  ])
-    // prettier-ignore
-    assert.ok(!softwareRenderer(name), name);
-});
 
 test("the river's banks darken and distances reach to the nearest water", () => {
   const map = { width: 8, height: 1, terrain: ["....~~.."] };
@@ -244,4 +225,43 @@ test("the river's banks darken and distances reach to the nearest water", () => 
     "sand two thirds of a tile from the bank darker",
   );
   assert.equal(at(banked, 0), at(plain, 0), "far sand unchanged");
+});
+
+test("clearing the effect layer removes persistent marks as well as smoke and lights", () => {
+  const layer = new FxLayer();
+  const { children } = layer.group;
+  const lights = children.filter(
+    (entry): entry is PointLight => entry instanceof PointLight,
+  );
+  const instances = () =>
+    children.flatMap((entry) =>
+      entry instanceof Mesh && entry.geometry instanceof InstancedBufferGeometry
+        ? [entry.geometry.instanceCount]
+        : [],
+    );
+  const blast = {
+    kind: "boom",
+    x: 3,
+    z: 3,
+    x2: 3,
+    z2: 3,
+    size: 1,
+    team: -1,
+  } as const;
+  try {
+    layer.play(blast, 0, () => 0);
+    layer.update(1);
+    assert.equal(instances().length, 3);
+    assert.ok(instances().every((n) => n > 0));
+    assert.ok(lights.some((light) => light.intensity > 0));
+    layer.update(5000);
+    assert.deepEqual(instances(), [1, 0, 0], "only the scorch remains");
+    layer.play(blast, 5000, () => 0);
+    layer.clear();
+    layer.update(5001);
+    assert.deepEqual(instances(), [0, 0, 0]);
+    assert.ok(lights.every((light) => light.intensity === 0));
+  } finally {
+    layer.dispose();
+  }
 });

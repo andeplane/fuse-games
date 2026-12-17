@@ -1,6 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { Firestore } from "@google-cloud/firestore";
+import {
+  FieldPath,
+  Firestore,
+  Timestamp,
+  type Transaction,
+  type WhereFilterOp,
+  type OrderByDirection,
+} from "@google-cloud/firestore";
 import {
   FirestoreActivityDatabase,
   type ActivityDocument,
@@ -48,33 +55,35 @@ const document = (value: GameActivity): ActivityDocument => ({
   data: storeActivity(value),
 });
 
+function matchesDocument(
+  row: ActivityDocument,
+  request: ActivityDocumentQuery,
+) {
+  assert.ok(plain(row.data));
+  if (
+    request.scope !== undefined &&
+    (!Array.isArray(row.data.scopes) ||
+      !row.data.scopes.includes(request.scope))
+  )
+    return false;
+  if (request.groupId !== undefined && row.data.groupId !== request.groupId)
+    return false;
+  if (!request.before) return true;
+  assert.equal(typeof row.data.endedAt, "number");
+  assert.equal(typeof request.before.at, "number");
+  return (
+    Number(row.data.endedAt) < Number(request.before.at) ||
+    (row.data.endedAt === request.before.at && row.id < request.before.id)
+  );
+}
+
 class Documents implements ActivityDocumentReader {
   readonly requests: ActivityDocumentQuery[] = [];
   constructor(readonly rows: readonly ActivityDocument[]) {}
   async query(request: ActivityDocumentQuery) {
     this.requests.push(request);
     return this.rows
-      .filter((row) => {
-        assert.ok(plain(row.data));
-        if (
-          request.scope !== undefined &&
-          (!Array.isArray(row.data.scopes) ||
-            !row.data.scopes.includes(request.scope))
-        )
-          return false;
-        if (
-          request.groupId !== undefined &&
-          row.data.groupId !== request.groupId
-        )
-          return false;
-        if (!request.before) return true;
-        assert.equal(typeof row.data.endedAt, "number");
-        assert.equal(typeof request.before.at, "number");
-        return (
-          Number(row.data.endedAt) < Number(request.before.at) ||
-          (row.data.endedAt === request.before.at && row.id < request.before.id)
-        );
-      })
+      .filter((row) => matchesDocument(row, request))
       .sort((a, b) => {
         assert.ok(plain(a.data) && plain(b.data));
         return (
@@ -172,4 +181,112 @@ test("Firestore corrupt-row scanning has a fixed read budget and fails without a
     100,
   );
   assert.equal(reader.requests.length, 5);
+});
+
+// Stop at the SDK boundary so the real query adapter runs without credentials.
+function projectionStore(row: GameActivity) {
+  const calls: unknown[][] = [];
+  const snapshot = { id: row.id, data: () => storeActivity(row) };
+  const collection = {
+    where(field: string, operator: WhereFilterOp, value: unknown) {
+      calls.push(["where", field, operator, value]);
+      return this;
+    },
+    orderBy(field: string | FieldPath, direction: OrderByDirection) {
+      calls.push(["order", field, direction]);
+      return this;
+    },
+    startAfter(at: number, id: string) {
+      calls.push(["after", at, id]);
+      return this;
+    },
+    limit(size: number) {
+      calls.push(["limit", size]);
+      return this;
+    },
+    async get() {
+      return { docs: [snapshot] };
+    },
+    doc(id: string) {
+      calls.push(["doc", id]);
+      return {
+        id,
+        async get() {
+          return snapshot;
+        },
+      };
+    },
+  };
+  const store = {
+    collection(name: string) {
+      assert.equal(name, "unit-telemetry-activity");
+      return collection;
+    },
+  };
+  const db = new FirestoreActivityDatabase(
+    store as unknown as Firestore,
+    "unit",
+    { now: () => 1000 },
+  );
+  return { db, calls };
+}
+
+test("activity queries break ties by document ID and resume after both cursor fields", async () => {
+  const row = event(1);
+  const { db, calls } = projectionStore(row);
+  const filter: ActivityQuery = {
+    gameId: row.gameId,
+    before: { at: row.endedAt, id: event(2).id },
+  };
+  const page = await db.listActivity(filter, 5);
+  assert.deepEqual(
+    page.events.map((entry) => entry.id),
+    [row.id],
+  );
+  assert.equal(page.next, undefined);
+  assert.deepEqual(calls, [
+    ["where", "scopes", "array-contains", activityScope(filter)],
+    ["order", "endedAt", "desc"],
+    ["order", FieldPath.documentId(), "desc"],
+    ["after", row.endedAt, event(2).id],
+    ["limit", 6],
+  ]);
+});
+
+test("group and detail lookups use the group index and the event document respectively", async () => {
+  const row = event(1);
+  const { db, calls } = projectionStore(row);
+  assert.equal((await db.groupActivity(groupId, 5))[0]?.id, row.id);
+  assert.equal((await db.readActivity(row.id))?.id, row.id);
+  assert.deepEqual(calls, [
+    ["where", "groupId", "==", groupId],
+    ["order", "endedAt", "desc"],
+    ["order", FieldPath.documentId(), "desc"],
+    ["limit", 5],
+    ["doc", row.id],
+  ]);
+});
+
+test("only expiring activity projections carry a Firestore cleanup timestamp", () => {
+  const row = event(1);
+  const { db, calls } = projectionStore(row);
+  const writes: unknown[] = [];
+  const transaction = {
+    set(ref: { id: string }, data: unknown) {
+      writes.push([ref.id, data]);
+    },
+  };
+  const expiring = storeActivity(row, 1234);
+  const permanent = storeActivity(event(2));
+  for (const activity of [expiring, permanent])
+    db.write(transaction as unknown as Transaction, activity);
+  assert.ok(!Object.hasOwn(permanent, "cleanupAt"));
+  assert.deepEqual(calls, [
+    ["doc", row.id],
+    ["doc", permanent.id],
+  ]);
+  assert.deepEqual(writes, [
+    [row.id, { ...expiring, cleanupAt: Timestamp.fromMillis(1234) }],
+    [permanent.id, permanent],
+  ]);
 });

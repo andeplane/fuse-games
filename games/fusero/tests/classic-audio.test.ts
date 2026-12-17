@@ -6,6 +6,7 @@ import {
   CLASSIC_SOUND_ASSETS,
   classicSoundFile,
   createFuseroAudio,
+  createWebAudioSurface,
   type FuseroAudioDependencies,
   type FuseroAudioSurface,
   type FuseroVoice,
@@ -14,6 +15,75 @@ import {
   CLASSIC_PROJECTILES,
   CLASSIC_WEAPONS,
 } from "../src/engine/classic/catalog.js";
+
+test("the Web Audio adapter closes each voice once and releases it on completion", async () => {
+  assert.equal(
+    createWebAudioSurface(() => undefined),
+    undefined,
+  );
+  const calls: string[] = [];
+  const destination = {};
+  const decoded = {};
+  const bytes = new ArrayBuffer(4);
+  const source = {
+    buffer: null as unknown,
+    onended: undefined as (() => void) | undefined,
+    connect(node: unknown) {
+      assert.equal(node, destination);
+      calls.push("connect");
+    },
+    start() {
+      assert.equal(this.buffer, decoded);
+      calls.push("start");
+    },
+    stop() {
+      calls.push("stop");
+    },
+    disconnect() {
+      calls.push("disconnect");
+    },
+  };
+  const context = {
+    destination,
+    resume: async () => {
+      calls.push("resume");
+    },
+    suspend: async () => {
+      calls.push("suspend");
+    },
+    close: async () => {
+      calls.push("close");
+    },
+    decodeAudioData: async (data: ArrayBuffer) => {
+      assert.equal(data, bytes);
+      return decoded;
+    },
+    createBufferSource: () => source,
+  };
+  const audio = createWebAudioSurface(() => context as unknown as AudioContext);
+  assert.ok(audio);
+  await audio.resume();
+  const voice = audio.play(await audio.decode(bytes), () =>
+    calls.push("ended"),
+  );
+  voice.stop();
+  voice.stop();
+  assert.deepEqual(calls, ["resume", "connect", "start", "stop"]);
+  assert.ok(source.onended);
+  source.onended();
+  await audio.suspend();
+  await audio.close();
+  assert.deepEqual(calls, [
+    "resume",
+    "connect",
+    "start",
+    "stop",
+    "disconnect",
+    "ended",
+    "suspend",
+    "close",
+  ]);
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;

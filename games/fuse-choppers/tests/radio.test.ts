@@ -109,6 +109,22 @@ test("radio stays idle after navigation until explicitly played", () => {
   assert.equal(touch.plays, 1);
 });
 
+test("choosing a radio track persists it without autoplaying", (t) => {
+  const desktop = setup();
+  const { radio, player, values, window, play } = desktop;
+  t.after(() => radio.destroy());
+  const selector = radio.element.querySelector("select")!;
+  selector.querySelector<HTMLOptionElement>('option[value="1"]')!.selected =
+    true;
+  selector.dispatchEvent(new window.Event("change"));
+  assert.equal(JSON.parse(values.get(RADIO_KEY)!).track, MUSIC_TRACKS[1].id);
+  assert.equal(desktop.plays, 0);
+  assert.equal(play.getAttribute("aria-pressed"), "false");
+  play.click();
+  assert.equal(desktop.plays, 1);
+  assert.equal(player.src, "/party/" + MUSIC_TRACKS[1].path.slice(1));
+});
+
 test("track navigation wraps, ended advances or repeats, volume and selection persist", () => {
   const f = setup();
   f.play.click();

@@ -7,7 +7,7 @@ import {
   type TeamId,
   robotPalette,
 } from "./palette.js";
-import { bevel, sell } from "./shape.js";
+import { bevel, oval } from "./shape.js";
 
 /** Rows of a robot sprite facing right; see `robotPalette` for the characters. */
 export type RobotSprite = readonly string[];
@@ -79,8 +79,13 @@ export function tank(
   const r = heavy ? 5 : 4;
   turret(img, cx, cy, body);
   if (tm === "wreck")
-    sell(img, cx, cy, r, r - 1, ["#101010", "#141210", "#262220", "#3a3430"]);
-  else sell(img, cx, cy, r, r - 1, METAL);
+    oval(img, { cx, cy, rx: r, ry: r - 1 }, [
+      "#101010",
+      "#141210",
+      "#262220",
+      "#3a3430",
+    ]);
+  else oval(img, { cx, cy, rx: r, ry: r - 1 }, METAL);
   img.px(cx, cy, "#101010");
   img.px(cx + 1, cy + 1, T.t);
 }
@@ -158,14 +163,19 @@ export function buggy(
   img.rect(x + 2, y + 7, 13, 1, T.T);
   img.rect(dir > 0 ? x + 11 : x + 4, y + 3, 2, 5, "#101010");
   img.rect(dir > 0 ? x + 11 : x + 4, y + 4, 1, 3, "#60c0f0");
-  sell(img, x + 7, y + 5, 2, 2, METAL);
+  oval(img, { cx: x + 7, cy: y + 5, rx: 2, ry: 2 }, METAL);
   img.rect(dir > 0 ? x + 8 : x + 1, y + 5, 7, 1, "#101010");
 }
 
 /** A wooden crate stamped with a question mark (a mystery pickup). */
 export function crate(img: Img, x: number, y: number): void {
   img.rect(x + 2, y + 2, 14, 14, SHADOW);
-  bevel(img, x, y, 14, 14, ["#101010", "#5a3a18", "#9a6a38", "#c89458"]);
+  bevel(img, { x, y, width: 14, height: 14 }, [
+    "#101010",
+    "#5a3a18",
+    "#9a6a38",
+    "#c89458",
+  ]);
   img.line(x + 2, y + 2, x + 11, y + 11, "#5a3a18");
   img.line(x + 11, y + 2, x + 2, y + 11, "#5a3a18");
   img.sprite(

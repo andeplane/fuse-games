@@ -2,7 +2,7 @@
 import { type Img, SHADOW } from "./image.js";
 import { puffs } from "./effects.js";
 import { CONCRETE, TEAM, type TeamId, teamRamp } from "./palette.js";
-import { bevel, sell, type Ramp } from "./shape.js";
+import { bevel, oval, type Ramp } from "./shape.js";
 
 const concrete: Ramp = [
   "#101010",
@@ -31,8 +31,8 @@ export function hazard(
 export function fort(img: Img, x: number, y: number, tm: TeamId): void {
   const T = TEAM[tm];
   img.rect(x + 5, y + 10, 58, 42, SHADOW);
-  bevel(img, x, y + 8, 58, 42, concrete);
-  bevel(img, x + 5, y + 12, 48, 22, [
+  bevel(img, { x, y: y + 8, width: 58, height: 42 }, concrete);
+  bevel(img, { x: x + 5, y: y + 12, width: 48, height: 22 }, [
     "#101010",
     "#6a685e",
     "#9a988e",
@@ -56,8 +56,8 @@ export function fort(img: Img, x: number, y: number, tm: TeamId): void {
   }
   for (const tx of [x - 3, x + 49]) {
     img.rect(tx + 3, y + 3, 12, 14, SHADOW);
-    bevel(img, tx, y, 12, 14, concrete);
-    bevel(img, tx + 2, y + 2, 8, 7, teamRamp(T));
+    bevel(img, { x: tx, y, width: 12, height: 14 }, concrete);
+    bevel(img, { x: tx + 2, y: y + 2, width: 8, height: 7 }, teamRamp(T));
     img.rect(tx + 3, y + 11, 6, 1, "#101010");
   }
   img.rect(x + 28, y + 6, 2, 13, "#2a2a2a");
@@ -82,14 +82,14 @@ export function factory(
   const T = TEAM[tm];
   const W = kind === "vehicle" ? 48 : 40;
   img.rect(x + 5, y + 7, W, 29, SHADOW);
-  bevel(img, x + W - 10, y - 8, 7, 16, [
+  bevel(img, { x: x + W - 10, y: y - 8, width: 7, height: 16 }, [
     "#101010",
     "#33363a",
     "#5a5e62",
     "#8a8e92",
   ]);
   img.rect(x + W - 9, y - 8, 5, 2, "#101010");
-  bevel(img, x, y + 4, W, 28, concrete);
+  bevel(img, { x, y: y + 4, width: W, height: 28 }, concrete);
   const teeth = Math.floor((W - 2) / 10);
   for (let i = 0; i < teeth; i++) {
     const tx = x + 1 + i * 10;
@@ -124,7 +124,7 @@ export function factory(
   img.px(dx + dw + 2, y + 22, T.u);
   img.px(dx - 3, y + 23, T.T);
   img.px(dx + dw + 2, y + 23, T.T);
-  puffs(img, x + W - 8, y - 11, 4, x);
+  puffs(img, { x: x + W - 8, y: y - 11, count: 4, seed: x });
 }
 
 /** A gun turret centred on (x, y), barrel pointing right (dir 1) or left (dir -1). */
@@ -137,11 +137,11 @@ export function turret(
 ): void {
   const T = TEAM[tm];
   img.ell(x + 2, y + 2, 7, 4, SHADOW);
-  sell(img, x, y, 7, 4, concrete);
+  oval(img, { cx: x, cy: y, rx: 7, ry: 4 }, concrete);
   const bx = dir > 0 ? x + 2 : x - 10;
   img.rect(bx, y - 4, 9, 3, "#101010");
   img.rect(bx, y - 3, 8, 1, "#8a8e92");
-  sell(img, x, y - 2, 4, 3, teamRamp(T));
+  oval(img, { cx: x, cy: y - 2, rx: 4, ry: 3 }, teamRamp(T));
 }
 
 /** A capture flag whose pole stands at (x, y). */

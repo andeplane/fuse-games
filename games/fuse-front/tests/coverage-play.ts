@@ -1,4 +1,5 @@
 /** Host a room, choose both heroes and play through the pixel battlefield controls. */
+import { checkOrders } from "./coverage-orders.js";
 import { checkAudioGraph } from "./audio-graph.js";
 import assert from "node:assert/strict";
 import type { Page } from "playwright";
@@ -125,6 +126,8 @@ try {
   await inspectMatch(page);
   await move(page);
   await finish();
+  await page.context().close();
+  await checkOrders(browser, base, errors);
   const audioPage = await newSmokePage(
     browser,
     { viewport: { width: 1100, height: 800 } },

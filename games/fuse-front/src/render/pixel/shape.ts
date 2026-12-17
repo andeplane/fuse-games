@@ -4,6 +4,28 @@ import { hash } from "./noise.js";
 
 /** Outline, shadow, mid, light and an optional sparkle highlight. */
 export type Ramp = readonly [Colour, Colour, Colour, Colour, Colour?];
+/** Width and height are pixel counts. Custom masks use inclusive bounds instead. */
+export interface PixelRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface Ellipse {
+  cx: number;
+  cy: number;
+  rx: number;
+  ry: number;
+}
+
+interface MaskBounds {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 /** Whether a pixel lies inside a shape. */
 export type Inside = (x: number, y: number) => boolean;
 
@@ -37,83 +59,64 @@ function bevelShade(
   return up && !dn ? P[3] : dn ? P[1] : P[2];
 }
 
-/** Fills every pixel of the box (x0, y0)–(x1, y1) inside `ins`, bevelled `bev` pixels deep. */
+/** Shade only the pixels covered by the mask. Neighbour checks use the same shape as the fill. */
 export function shape(
   img: Img,
   ins: Inside,
-  x0: number,
-  y0: number,
-  x1: number,
-  y1: number,
-  P: Ramp,
-  bev = 1,
-): void {
-  for (let y = y0; y <= y1; y++)
-    for (let x = x0; x <= x1; x++) {
-      if (ins(x, y)) img.px(x, y, bevelShade(ins, x, y, P, bev));
-    }
+  { left, top, right, bottom }: MaskBounds,
+  ramp: Ramp,
+  depth = 1,
+) {
+  for (let y = top; y <= bottom; y++)
+    for (let x = left; x <= right; x++)
+      if (ins(x, y)) img.px(x, y, bevelShade(ins, x, y, ramp, depth));
 }
 
-/** A rounded rectangle with corner radius `r`. */
-export const roundRectInside =
-  (x: number, y: number, w: number, h: number, r: number): Inside =>
-  (px, py) => {
-    if (px < x || py < y || px >= x + w || py >= y + h) return false;
-    const cx = Math.min(Math.max(px, x + r), x + w - 1 - r);
-    const cy = Math.min(Math.max(py, y + r), y + h - 1 - r);
-    const dx = px - cx;
-    const dy = py - cy;
-    return dx * dx + dy * dy <= r * r + r * 0.6;
+/** Stamp a rounded panel. The corner radius and bevel depth are independent. */
+export function roundedBox(
+  img: Img,
+  { x, y, width, height, radius = 1 }: PixelRect & { radius?: number },
+  ramp: Ramp,
+  depth = 1,
+) {
+  const right = x + width,
+    bottom = y + height;
+  const contains: Inside = (px, py) => {
+    if (px < x || py < y || px >= right || py >= bottom) return false;
+    const dx = px - Math.min(Math.max(px, x + radius), right - 1 - radius);
+    const dy = py - Math.min(Math.max(py, y + radius), bottom - 1 - radius);
+    return dx * dx + dy * dy <= radius * radius + radius * 0.6;
   };
-
-export const ellipseInside =
-  (cx: number, cy: number, rx: number, ry: number): Inside =>
-  (px, py) =>
-    (px - cx) ** 2 / (rx * rx) + (py - cy) ** 2 / (ry * ry) <= 1;
-
-/** A bevelled rounded box. */
-export function sbox(
-  img: Img,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
-  P: Ramp,
-  r = 1,
-  bev = 1,
-): void {
-  shape(img, roundRectInside(x, y, w, h, r), x, y, x + w, y + h, P, bev);
+  shape(img, contains, { left: x, top: y, right, bottom }, ramp, depth);
 }
 
-/** A bevelled ellipse. */
-export function sell(
+/** A bevelled ellipse can have a fractional centre or radii. */
+export function oval(
   img: Img,
-  cx: number,
-  cy: number,
-  rx: number,
-  ry: number,
-  P: Ramp,
-  bev = 1,
-): void {
+  { cx, cy, rx, ry }: Ellipse,
+  ramp: Ramp,
+  depth = 1,
+) {
+  const contains: Inside = (px, py) =>
+    (px - cx) ** 2 / (rx * rx) + (py - cy) ** 2 / (ry * ry) <= 1;
   shape(
     img,
-    ellipseInside(cx, cy, rx, ry),
-    Math.floor(cx - rx - 1),
-    Math.floor(cy - ry - 1),
-    Math.ceil(cx + rx + 1),
-    Math.ceil(cy + ry + 1),
-    P,
-    bev,
+    contains,
+    {
+      left: Math.floor(cx - rx - 1),
+      top: Math.floor(cy - ry - 1),
+      right: Math.ceil(cx + rx + 1),
+      bottom: Math.ceil(cy + ry + 1),
+    },
+    ramp,
+    depth,
   );
 }
 
 /** A one-pixel bevelled rectangle: outline, fill, light top/left and dark bottom/right edges. */
 export function bevel(
   img: Img,
-  x: number,
-  y: number,
-  w: number,
-  h: number,
+  { x, y, width: w, height: h }: PixelRect,
   [out, lo, fill, hi]: Ramp,
 ): void {
   img.rect(x, y, w, h, out);
