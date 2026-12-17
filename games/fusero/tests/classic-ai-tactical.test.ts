@@ -12,6 +12,7 @@ import {
 import { createWorld } from "../src/engine/classic/world.js";
 import { DEFAULT_SETTINGS } from "../src/engine/classic/match-types.js";
 import { aiTerrain, len, minus } from "../src/engine/classic/ai-geometry.js";
+import { thinkAi } from "../src/engine/classic/ai-controller.js";
 import {
   createNativeAiState,
   createNativeAiShared,
@@ -222,6 +223,47 @@ function frame(world: ReturnType<typeof fixture>, c: Case): NativeAiFrame {
     controls: emptyAiControls(),
   };
 }
+test("low health prefers the closest pickup and breaks ties by id, not insertion order", () => {
+  const world = fixture();
+  world.settings.bonuses = true;
+  const current = frame(world, { ...scenario("aim", 0), health: 14 });
+  const pickup = (id: number, x: number) => ({
+    id,
+    x,
+    y: current.worm.y,
+    vx: 0,
+    vy: 0,
+    type: "health" as const,
+    life: 0,
+    flashTime: 0,
+    weaponId: 0,
+    spawnedAtMs: 0,
+  });
+  world.bonuses.push(pickup(7, 64), pickup(1, 90), pickup(3, 16));
+  thinkAi(current);
+  assert.equal(current.ai.targetType, "bonus");
+  assert.equal(current.ai.bonusId, 3);
+  assert.deepEqual(current.ai.bonusPosition, { x: 16, y: 170 });
+  world.settings.bonuses = false;
+  thinkAi(current);
+  assert.equal(current.ai.bonusId, null);
+  assert.equal(current.ai.targetType, "worm");
+});
+
+test("an isolated bot chooses a point in the top fifth reproducibly", () => {
+  function decide() {
+    const current = frame(fixture(), scenario("aim", 0));
+    current.targets = [];
+    thinkAi(current);
+    assert.equal(current.ai.targetType, "position");
+    const { x, y } = current.ai.targetPosition;
+    assert.ok(x >= 0 && x < current.terrain.width);
+    assert.ok(y >= 0 && y < current.terrain.height / 5);
+    return { x, y, rng: current.world.rng };
+  }
+  assert.deepEqual(decide(), decide());
+});
+
 function header(world: ReturnType<typeof fixture>): string[] {
   const port = aiTerrain(world.terrain),
     rows = Array.from({ length: port.height }, (_, y) =>
