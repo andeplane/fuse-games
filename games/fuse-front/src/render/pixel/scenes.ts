@@ -84,11 +84,11 @@ export function battlefield(): Img {
   for (const [x, y, tm] of flags) q.add(y, () => flag(img, x, y, tm));
   q.add(168, () => {
     tank(img, 142, 160, "wreck", { dir: 1 });
-    puffs(img, 150, 156, 5, 7);
+    puffs(img, { x: 150, y: 156, count: 5, seed: 7 });
   });
   q.add(186, () => {
     tank(img, 314, 172, "wreck", { dir: -1 });
-    puffs(img, 322, 168, 4, 9);
+    puffs(img, { x: 322, y: 168, count: 4, seed: 9 });
   });
   // Red army.
   q.add(118, () => robot(img, BRICK, 199, 103, "red", 1));
@@ -97,7 +97,7 @@ export function battlefield(): Img {
     q.add(y + 10, () => robot(img, GRUNT, x, y, "red", 1));
   q.add(150, () => {
     robot(img, TORCH, 228, 140, "red", 1);
-    flame(img, 239, 146, 1, 9);
+    flame(img, { x: 239, y: 146, direction: 1, length: 9 });
   });
   q.add(102, () => robot(img, LONG, 176, 90, "red", 1));
   q.add(132, () => tank(img, 168, 120, "red", { dir: 1 }));
@@ -138,18 +138,18 @@ export function battlefield(): Img {
       [236, 206, 150, 170],
     );
   }
-  selRing(img, 206, 117, 9, 3);
-  hpBar(img, 199, 99, 14, 0.72);
-  selRing(img, 311, 99, 8, 3, "#6aa0ff");
-  hpBar(img, 304, 82, 14, 0.55);
-  tracer(img, 222, 109, 262, 103);
-  tracer(img, 234, 120, 270, 113);
-  tracer(img, 186, 126, 266, 128, "#fffbe0");
-  tracer(img, 266, 102, 232, 108, "#c8e0ff");
-  tracer(img, 276, 140, 236, 136, "#c8e0ff");
-  boom(img, 252, 106, 6, 1);
-  boom(img, 268, 127, 5, 2);
-  boom(img, 238, 152, 4, 3);
+  selRing(img, { cx: 206, cy: 117, rx: 9, ry: 3 });
+  hpBar(img, { x: 199, y: 99, width: 14, fraction: 0.72 });
+  selRing(img, { cx: 311, cy: 99, rx: 8, ry: 3 }, "#6aa0ff");
+  hpBar(img, { x: 304, y: 82, width: 14, fraction: 0.55 });
+  tracer(img, { from: [222, 109], to: [262, 103] });
+  tracer(img, { from: [234, 120], to: [270, 113] });
+  tracer(img, { from: [186, 126], to: [266, 128] }, "#fffbe0");
+  tracer(img, { from: [266, 102], to: [232, 108] }, "#c8e0ff");
+  tracer(img, { from: [276, 140], to: [236, 136] }, "#c8e0ff");
+  boom(img, { cx: 252, cy: 106, radius: 6, seed: 1 });
+  boom(img, { cx: 268, cy: 127, radius: 5, seed: 2 });
+  boom(img, { cx: 238, cy: 152, radius: 4, seed: 3 });
   return img;
 }
 
@@ -207,13 +207,13 @@ export function titleScene(): Img {
     q.add(y + 10, () => robot(img, GRUNT, x, y, "blue", -1));
   q.add(126, () => tank(img, 262, 116, "blue", { dir: -1 }));
   q.flush();
-  selRing(img, 179, 102, 9, 3);
-  hpBar(img, 172, 84, 14, 0.9);
-  tracer(img, 186, 95, 236, 104);
-  tracer(img, 210, 94, 250, 92);
-  tracer(img, 148, 116, 260, 122, "#fffbe0");
-  boom(img, 240, 94, 6, 7);
-  boom(img, 258, 124, 5, 8);
+  selRing(img, { cx: 179, cy: 102, rx: 9, ry: 3 });
+  hpBar(img, { x: 172, y: 84, width: 14, fraction: 0.9 });
+  tracer(img, { from: [186, 95], to: [236, 104] });
+  tracer(img, { from: [210, 94], to: [250, 92] });
+  tracer(img, { from: [148, 116], to: [260, 122] }, "#fffbe0");
+  boom(img, { cx: 240, cy: 94, radius: 6, seed: 7 });
+  boom(img, { cx: 258, cy: 124, radius: 5, seed: 8 });
   return img;
 }
 
@@ -245,7 +245,7 @@ const CARD: Readonly<
     draw: (i) => {
       robot(i, TORCH, 8, 9, "red");
       robot(i, TORCH, 10, 16, "red");
-      flame(i, 19, 22, 1, 10);
+      flame(i, { x: 19, y: 22, direction: 1, length: 10 });
     },
   },
   longshot: {
@@ -253,7 +253,7 @@ const CARD: Readonly<
     draw: (i) => {
       blob(i, [20, 22, 9, 4], BIOME.desert.rock, 3);
       robot(i, LONG, 13, 10, "red");
-      tracer(i, 26, 16, 40, 14);
+      tracer(i, { from: [26, 16], to: [40, 14] });
     },
   },
   auto: { seed: 34, draw: (i) => crate(i, 13, 7) },
@@ -261,7 +261,7 @@ const CARD: Readonly<
     seed: 35,
     draw: (i) => {
       buggy(i, 11, 9, "red");
-      puffs(i, 6, 16, 3, 2);
+      puffs(i, { x: 6, y: 16, count: 3, seed: 2 });
     },
   },
   light: { seed: 36, draw: (i) => tank(i, 9, 9, "red", { dir: 1 }) },
@@ -333,8 +333,8 @@ export function mapThumb(biome: BiomeId, s: number): Img {
     ] as const)
       blob(img, [a, b, 5, 3], B.rock, a);
   }
-  bevel(img, 3, 15, 10, 8, teamRamp(TEAM.red));
-  bevel(img, 67, 15, 10, 8, teamRamp(TEAM.blue));
+  bevel(img, { x: 3, y: 15, width: 10, height: 8 }, teamRamp(TEAM.red));
+  bevel(img, { x: 67, y: 15, width: 10, height: 8 }, teamRamp(TEAM.blue));
   for (const [a, b] of [
     [22, 30],
     [58, 6],

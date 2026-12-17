@@ -249,3 +249,23 @@ test("a map's biome defaults to desert and loads as given", () => {
   assert.equal(tiny().biome, "desert");
   assert.equal(loadMap({ ...tinyFile(), biome: "arctic" }).biome, "arctic");
 });
+
+test("the first map error follows terrain, flag, building and fort placement order", () => {
+  const file = tinyFile();
+  const broken = {
+    ...file,
+    terrain: file.terrain.slice(1),
+    flags: [],
+    buildings: [{ kind: "unknown" }],
+    forts: [{ seat: -1 }],
+  };
+  assert.throws(() => loadMap(broken), /terrain: 10 rows/);
+  broken.terrain = file.terrain;
+  assert.throws(() => loadMap(broken), /flags: 1 to/);
+  const withFlags = { ...broken, flags: file.flags };
+  assert.throws(() => loadMap(withFlags), /building 0: unknown kind unknown/);
+  assert.throws(
+    () => loadMap({ ...withFlags, buildings: file.buildings }),
+    /fort: seat -1/,
+  );
+});

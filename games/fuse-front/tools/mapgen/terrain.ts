@@ -1,16 +1,16 @@
 import type { Tile } from "../../src/engine/index.js";
 import type { Template } from "./generate.js";
 import { imageOf, type Rand } from "./placement.js";
-const STEPS = [
-  [1, 0],
-  [-1, 0],
-  [0, 1],
-  [0, -1],
-  [1, 1],
-  [1, -1],
-  [-1, 1],
-  [-1, -1],
-] as const;
+import {
+  sealBorder,
+  connectedGround,
+  coverDisconnected,
+} from "./connectivity.js";
+
+interface Radii {
+  rx: number;
+  ry: number;
+}
 function westernGrid(t: Template, rand: Rand) {
   const { width: W, height: H } = t;
   const half = W / 2;
@@ -28,20 +28,11 @@ function westernGrid(t: Template, rand: Rand) {
   /** Ground kept open: around each fort and its home flag. */
   const reserved = (x: number, y: number) =>
     forts.some((f) => Math.abs(x - f.x - 3) <= 8 && Math.abs(y - f.y) <= 7);
-  const blob = (cx: number, cy: number, rx: number, ry: number, c: string) => {
-    for (let y = cy - ry - 1; y <= cy + ry + 1; y++)
-      for (let x = cx - rx - 1; x <= cx + rx + 1; x++) {
-        const d =
-          ((x - cx) * (x - cx) * 100) / (rx * rx) +
-          ((y - cy) * (y - cy) * 100) / (ry * ry);
-        if (d <= 70 + rand.int(50) && !reserved(x, y)) set(x, y, c);
-      }
-  };
   const spot = (margin: number, low = margin, high = half - margin): Tile => ({
     x: rand.range(low, high),
     y: rand.range(margin, H - 1 - margin),
   });
-  return { W, H, half, grid, get, set, forts, reserved, blob, spot, t, rand };
+  return { W, H, half, grid, get, set, forts, reserved, spot, t, rand };
 }
 
 export type Ground = ReturnType<typeof westernGrid>;
@@ -64,12 +55,13 @@ function makeCrossings(river: NonNullable<Template["river"]>, H: number) {
   return crossings;
 }
 
+const crossable = (tile: string) => tile === "~" || tile === "^";
+
 function cutCrossings(crossings: Crossing[], { set, get, half }: Ground) {
   for (const c of crossings)
     for (let y = c.y; y < c.y + 3; y++)
       for (let x = half - 8; x < half; x++)
-        if (get(x, y) === "~" || get(x, y) === "^")
-          set(x, y, c.bridge ? "=" : ".");
+        if (crossable(get(x, y))) set(x, y, c.bridge ? "=" : ".");
 }
 
 // The river: a band along the axis whose west bank wanders, crossed by bridges and fords in pairs about the middle.
@@ -95,16 +87,39 @@ function drawRiver(ground: Ground): Crossing[] {
   return crossings;
 }
 
-function drawLakesAndRocks({ t, spot, rand, blob }: Ground, riverEdge: number) {
+/** Fill a ragged ellipse without closing ground around the forts. */
+function scatter(
+  { set, rand, reserved }: Ground,
+  { x: cx, y: cy }: Tile,
+  { rx, ry }: Radii,
+  tile: "~" | "#",
+) {
+  for (let y = cy - ry - 1; y <= cy + ry + 1; y++)
+    for (let x = cx - rx - 1; x <= cx + rx + 1; x++) {
+      const d =
+        ((x - cx) * (x - cx) * 100) / (rx * rx) +
+        ((y - cy) * (y - cy) * 100) / (ry * ry);
+      if (d <= 70 + rand.int(50) && !reserved(x, y)) set(x, y, tile);
+    }
+}
+
+function drawLakesAndRocks(ground: Ground, riverEdge: number) {
+  const { t, spot, rand } = ground;
   // Lakes and rock clusters.
   for (let i = 0; i < (t.lakes ?? 0); i++) {
     const at = spot(8, 14, riverEdge - 6);
-    blob(at.x, at.y, rand.range(3, 6), rand.range(3, 5), "~");
+    scatter(ground, at, { rx: rand.range(3, 6), ry: rand.range(3, 5) }, "~");
   }
   for (let i = 0; i < (t.rocks ?? 0); i++) {
     const at = spot(3, 12, riverEdge - 1);
-    blob(at.x, at.y, rand.range(1, 3), rand.range(1, 2), "#");
+    scatter(ground, at, { rx: rand.range(1, 3), ry: rand.range(1, 2) }, "#");
   }
+}
+
+function plateauTile(radius: Radii, dx: number, dy: number) {
+  const edge = dx === radius.rx || dy === radius.ry;
+  const ramp = (dx <= 1 && dy !== 0) || (dy <= 1 && dx !== 0);
+  return edge && !ramp ? "^" : ".";
 }
 
 // Plateaus: a ring of cliff with a ramp on two sides, a turret behind one.
@@ -115,20 +130,16 @@ function drawPlateaus(
   const turrets: Tile[] = [];
   for (let i = 0; i < (t.plateaus ?? 0); i++) {
     const at = spot(12, 20, riverEdge - 10);
-    const rx = rand.range(5, 8),
-      ry = rand.range(4, 6);
+    const radius = { rx: rand.range(5, 8), ry: rand.range(4, 6) };
+    const { rx, ry } = radius;
     for (let y = at.y - ry; y <= at.y + ry; y++)
-      for (let x = at.x - rx; x <= at.x + rx; x++) {
-        const edge =
-          y === at.y - ry ||
-          y === at.y + ry ||
-          x === at.x - rx ||
-          x === at.x + rx;
-        const ramp =
-          (Math.abs(x - at.x) <= 1 && y !== at.y) ||
-          (Math.abs(y - at.y) <= 1 && x !== at.x);
-        if (!reserved(x, y)) set(x, y, edge && !ramp ? "^" : ".");
-      }
+      for (let x = at.x - rx; x <= at.x + rx; x++)
+        if (!reserved(x, y))
+          set(
+            x,
+            y,
+            plateauTile(radius, Math.abs(x - at.x), Math.abs(y - at.y)),
+          );
     turrets.push({ x: at.x, y: at.y - ry + 2 });
   }
   return turrets;
@@ -136,8 +147,7 @@ function drawPlateaus(
 
 function mirrorTerrain({ grid, t, W, H, half }: Ground) {
   // The border, and the east half as the image of the west.
-  for (let x = 0; x < W; x++) [grid[x], grid[(H - 1) * W + x]] = ["#", "#"];
-  for (let y = 0; y < H; y++) [grid[y * W], grid[y * W + W - 1]] = ["#", "#"];
+  sealBorder(grid, W);
   for (let y = 0; y < H; y++)
     for (let x = 0; x < half; x++) {
       const to = imageOf(t, x, y);
@@ -145,44 +155,15 @@ function mirrorTerrain({ grid, t, W, H, half }: Ground) {
     }
 }
 
-const walk = (c: string) => c === "." || c === "=";
-
-// Keep only the ground fort 0 can walk to (8 directions, no corner cutting); every fort must be on it.
-function reachableGround({ W, H, get, forts }: Ground) {
-  const reached = new Uint8Array(W * H);
-  const start = forts[0]!.y * W + forts[0]!.x;
-  const queue = [start];
-  reached[start] = 1;
-  while (queue.length > 0) {
-    const at = queue.pop()!;
-    const x = at % W,
-      y = (at - x) / W;
-    for (const [dx, dy] of STEPS) {
-      const to = (y + dy) * W + x + dx;
-      if (reached[to] || !walk(get(x + dx, y + dy))) continue;
-      if (
-        dx !== 0 &&
-        dy !== 0 &&
-        (!walk(get(x + dx, y)) || !walk(get(x, y + dy)))
-      )
-        continue;
-      reached[to] = 1;
-      queue.push(to);
-    }
-  }
-  return reached;
-}
-
 function joinForts(ground: Ground) {
-  const { W, H, grid, t, forts } = ground;
-  const reached = reachableGround(ground);
+  const { W, grid, t, forts } = ground;
+  const reached = connectedGround(grid, W, forts[0]!);
   for (const f of forts) {
     const image = imageOf(t, f.x, f.y);
     if (!reached[f.y * W + f.x] || !reached[image.y * W + image.x])
       return false;
   }
-  for (let at = 0; at < W * H; at++)
-    if (!reached[at] && walk(grid[at]!)) grid[at] = "#";
+  coverDisconnected(grid, reached);
   return true;
 }
 

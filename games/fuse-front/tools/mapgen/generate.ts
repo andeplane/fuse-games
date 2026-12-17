@@ -18,7 +18,7 @@ import {
   type Tile,
 } from "../../src/engine/index.js";
 
-import { imageOf, Rand, nearbyTile, clearAround } from "./placement.js";
+import { imageOf, Rand, pairedSites, clearAround } from "./placement.js";
 import { drawTerrain, type Ground } from "./terrain.js";
 export { imageOf, Rand };
 export interface Template {
@@ -47,30 +47,16 @@ export interface Template {
 }
 type Building = MapFile["buildings"][number];
 function placement({ t, W, get, half, rand }: Ground) {
-  // Placement: a west tile is free when it and its image are open and unclaimed. A factory's door is always the tile
-  // below it (`loadMap`), so under a half turn its partner's door is not its door's image: both must be open.
-  const claimed = new Set<number>();
-  const open = (x: number, y: number) =>
-    get(x, y) === "." && !claimed.has(y * W + x);
-  const free = (x: number, y: number, door: boolean) => {
-    const image = imageOf(t, x, y);
-    if (x < 1 || x >= half || !open(x, y) || !open(image.x, image.y))
-      return false;
-    return !door || (open(x, y + 1) && open(image.x, image.y + 1));
-  };
-  const claim = (x: number, y: number, door: boolean) => {
-    const image = imageOf(t, x, y);
-    claimed.add(y * W + x).add(image.y * W + image.x);
-    if (door) claimed.add((y + 1) * W + x).add((image.y + 1) * W + image.x);
-  };
-  const near = (x: number, y: number, radius: number, door: boolean) =>
-    nearbyTile({ x, y }, radius, rand, (q) => free(q.x, q.y, door));
-
+  const image = (p: Tile) => imageOf(t, p.x, p.y);
+  const { free, claim, near } = pairedSites(
+    { width: W, westEnd: half, get, image },
+    rand,
+  );
   const flags: Tile[] = [];
   const buildings: Building[] = [];
   const fortTiles: MapFile["forts"] = [];
   const pair = <T extends Tile>(item: T, list: T[]) => {
-    list.push(item, { ...item, ...imageOf(t, item.x, item.y) });
+    list.push(item, { ...item, ...image(item) });
   };
   return { free, claim, near, pair, flags, buildings, fortTiles };
 }
@@ -82,18 +68,18 @@ function placeHomes(
   { free, claim, near, pair, flags, buildings, fortTiles }: Placement,
 ) {
   for (const [k, f] of forts.entries()) {
-    claim(f.x, f.y, false);
+    claim(f);
     fortTiles.push(
       { seat: 2 * k, ...f },
       { seat: 2 * k + 1, ...imageOf(t, f.x, f.y) },
     );
     const home = { x: f.x + 5, y: f.y };
-    if (!free(home.x, home.y, false)) return false;
-    claim(home.x, home.y, false);
+    if (!free(home)) return false;
+    claim(home);
     pair(home, flags);
-    const factory = near(f.x + 3, f.y + 3, 3, true);
+    const factory = near({ x: f.x + 3, y: f.y + 3 }, 3, "factory");
     if (factory === undefined) return false;
-    claim(factory.x, factory.y, true);
+    claim(factory, "factory");
     pair<Building>({ kind: "robotFactory", ...factory }, buildings);
   }
   return true;
@@ -109,7 +95,7 @@ function placeFlags(
   for (let tries = 0; flags.length / 2 < want && spacing > 3; tries++) {
     if (tries === 400) [tries, spacing] = [0, spacing - 1];
     const at = spot(3);
-    if (!clearAround(get, at) || !free(at.x, at.y, false)) continue;
+    if (!clearAround(get, at) || !free(at)) continue;
     const far = (o: Tile) =>
       (o.x - at.x) ** 2 + (o.y - at.y) ** 2 >= spacing * spacing;
     if (
@@ -118,11 +104,17 @@ function placeFlags(
       !far(imageOf(t, at.x, at.y))
     )
       continue;
-    claim(at.x, at.y, false);
+    claim(at);
     pair(at, flags);
   }
   // A template's flag count is a promise: a draw that could not fit them all is drawn again.
   return !(flags.length / 2 < want);
+}
+
+function factoryAt(t: Template, rand: Rand): Building["kind"] | undefined {
+  const roll = rand.int(100);
+  if (roll < (t.vehicles ?? 30)) return "vehicleFactory";
+  if (roll < 85) return "robotFactory";
 }
 
 // A factory beside most neutral flags; turrets at the crossings and on the plateaus.
@@ -133,23 +125,17 @@ function placeStructures(
 ) {
   const homes = forts.length * 2;
   for (let i = homes; i < flags.length; i += 2) {
-    const roll = rand.int(100);
-    const kind =
-      roll < (t.vehicles ?? 30)
-        ? "vehicleFactory"
-        : roll < 85
-          ? "robotFactory"
-          : undefined;
-    const at = kind && near(flags[i]!.x, flags[i]!.y, 3, true);
+    const kind = factoryAt(t, rand);
+    const at = kind && near(flags[i]!, 3, "factory");
     if (!kind || !at || buildings.length + fortTiles.length + 2 > MAX_SITES)
       continue;
-    claim(at.x, at.y, true);
+    claim(at, "factory");
     pair({ kind, ...at }, buildings);
   }
   for (const guard of turrets) {
-    const at = near(guard.x, guard.y, 3, false);
+    const at = near(guard, 3);
     if (!at || buildings.length + fortTiles.length + 2 > MAX_SITES) continue;
-    claim(at.x, at.y, false);
+    claim(at);
     pair<Building>({ kind: "turret", ...at }, buildings);
   }
 }
