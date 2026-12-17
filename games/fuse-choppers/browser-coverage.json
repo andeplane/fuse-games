@@ -1,1 +1,1 @@
-{ "scripts": ["coverage-play.ts"] }
+{ "scripts": ["coverage-play.ts", "coverage-controls.ts"] }

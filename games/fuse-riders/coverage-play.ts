@@ -7,6 +7,7 @@ import { readyRoom } from "../../scripts/lib/ready-room.js";
 import { ridersPageUrl } from "../../scripts/lib/riders-url.js";
 import { openTopMenu } from "../../scripts/lib/top-menu.js";
 import { smokeTimeout } from "../../scripts/smoke-timeout.js";
+import { checkRiderLobby } from "./tests/coverage-lobby.js";
 
 const site = process.env.ONLINE_URL;
 assert.ok(
@@ -119,6 +120,7 @@ async function playMatch(host: Page, phone: Page) {
     for (const name of ["Anchor", "Pilot"])
       await seats.getByText(name, { exact: true }).waitFor();
   }
+  await checkRiderLobby(host, phone);
   await readyRoom(host);
   await phone.locator(".mobile-play").waitFor();
   const players = await phone.waitForFunction(() => {
@@ -160,8 +162,10 @@ const browser = await chromium.launch({
 try {
   const errors: string[] = [];
   const host = await browser.newPage({ viewport: DESKTOP });
-  const captureHost = await observe(host, "Anchor", errors);
+  const captureSolo = await observe(host, "Anchor", errors);
   await steerSolo(host);
+  await captureSolo();
+  const captureHost = await startGameCoverage(host, { gameId: "fuse-riders" });
   const phone = await browser.newPage({
     viewport: PHONE,
     isMobile: true,

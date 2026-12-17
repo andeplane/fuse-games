@@ -7,8 +7,36 @@ import { openPlayOptions } from "../../scripts/lib/main-menu.js";
 const DESKTOP = { width: 1140, height: 760 };
 const PHONE = { width: 390, height: 844 };
 
+async function pauseForHelp(page: Page) {
+  const paused = page.locator(".fl-paused");
+  await page.locator("button.fl-pause").click();
+  await paused
+    .getByRole("button", { name: "HOW TO PLAY", exact: true })
+    .click();
+  await page.locator("button.fl-tour-skip").click();
+  await paused.waitFor();
+  await paused.getByRole("button", { name: "RESUME", exact: true }).click();
+  await paused.waitFor({ state: "hidden" });
+}
+
+async function putChecklistAway(page: Page) {
+  const head = page.locator("button.fl-checklist-head");
+  await head.waitFor();
+  const expanded = await head.getAttribute("aria-expanded");
+  assert.ok(expanded === "true" || expanded === "false");
+  await head.click();
+  assert.equal(
+    await head.getAttribute("aria-expanded"),
+    String(expanded !== "true"),
+  );
+  await page.locator("button.fl-checklist-close").click();
+  await head.waitFor({ state: "hidden" });
+}
+
 async function playThroughMonday(page: Page) {
   await startWeek(page);
+  await putChecklistAway(page);
+  await pauseForHelp(page);
   await visitJobHub(page);
   await saveAndResume(page);
   await advanceWeek(page);
